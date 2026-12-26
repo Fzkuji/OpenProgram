@@ -4,7 +4,7 @@ import { installLoader } from '../_support/load.mjs';
 import { installDom } from '../_support/dom.mjs';
 installLoader({
   replace: {
-    "/lib/i18n/index.ts": 'export const useTranslation=()=>({text:(en)=>en});',
+    "/lib/i18n/index.ts": 'export const useTranslation=()=>({text:(en)=>en}); export const translateText=(en)=>en;',
     "/components/ui/dialog.tsx": 'export const Dialog=({open,children})=>open?children:null; export const DialogContent=({children})=>children; export const DialogHeader=DialogContent; export const DialogTitle=DialogContent; export const DialogDescription=DialogContent; export const DialogFooter=DialogContent;',
     "/components/ui/button.tsx": 'import {createElement as h} from "react"; export const Button=({variant,size,...props})=>h("button",props); export const buttonVariants=()=>"";',
     "/components/ui/folder-picker.tsx": 'export const useFolderPicker=()=>({pickFolder:async()=>"/extra",folderPickerDialog:null,manualOpen:false});',

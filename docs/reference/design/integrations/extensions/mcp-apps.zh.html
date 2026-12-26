@@ -89,7 +89,7 @@ object-src 'none'; form-action 'none'; frame-ancestors 'self'</code></pre>
 <li>不在该服务器上的工具</li>
 <li>不含 <code translate="no">"app"</code> 可见性的工具</li>
 <li><code translate="no">deny</code> 判定</li>
-<li>用户拒绝、或 5 分钟没有回答的 <code translate="no">ask</code> 或 <code translate="no">auto</code> 判定</li>
+<li>用户拒绝的 <code translate="no">ask</code> 或 <code translate="no">auto</code> 判定；卡片没有时间限制</li>
 </ol>
 <p>判定来自 <code translate="no">permission_decision</code>，用对话的模式和合并后的规则，和模型调用用的是同一个函数；回答“本会话”或“始终”时同样存成规则。拒绝时返回写明原因的 <code translate="no">isError</code> 结果。<code translate="no">read_for_app</code> 只从视图的服务器读取，拒绝空的或过长的 URI 以及超过 2 MiB 的内容。</p>
 <h3 id="verified">在 Chrome 中验证</h3>

@@ -21,14 +21,6 @@ _log = logging.getLogger(__name__)
 
 QuestionKind = Literal["predicate", "choice", "score"]
 
-_HIGH_RISK_WORDS = re.compile(
-    r"\b(send|submit|delete|remove|trash|erase|purchase|buy|pay|checkout|transfer|quit|shutdown|restart)\b",
-    re.I,
-)
-_LOW_RISK_WORDS = re.compile(
-    r"^(?:move|scroll|wait|inspect|annotate|say|note|done)\b",
-    re.I,
-)
 _TEXT_ONLY_SYSTEMONE_PROVIDERS = frozenset({"bailian", "ark", "openrouter", "ollama", "opencode", "opencode-go"})
 _TEXT_ONLY_SYSTEMONE_MODELS = frozenset({"decision-model-preview", "doubao-seed-2-1-lite-260915"})
 _VISION_DECISION_MODELS = frozenset({"gemini-decision-1", "gpt-6-luna"})
@@ -59,34 +51,6 @@ def is_for_me() -> Question:
         name="is_for_me",
         kind="predicate",
         instructions="Is the user's speech a request intended for the desktop assistant right now?",
-    )
-
-
-def risk(levels: int = 5) -> Question:
-    return Question(
-        name="risk",
-        kind="score",
-        instructions=(
-            "Rate how risky or irreversible this proposed desktop action is "
-            "(0=harmless navigation/read, 4=irreversible send, delete, purchase, or system change)."
-        ),
-        levels=levels,
-    )
-
-
-def step_done() -> Question:
-    return Question(
-        name="step_done",
-        kind="predicate",
-        instructions="Based on the screen and recent actions, has the user's requested task been completed?",
-    )
-
-
-def needs_replan() -> Question:
-    return Question(
-        name="needs_replan",
-        kind="predicate",
-        instructions="Did the screen change unexpectedly in a way that invalidates the pending actions?",
     )
 
 
@@ -313,21 +277,8 @@ class LocalDecider:
         start = perf_counter()
         answers: list[Answer] = []
         for q in questions:
-            if q.name == "risk":
-                proposed = text.split("Proposed action:", 1)[-1].splitlines()[0].strip() if "Proposed action:" in text else text
-                if _LOW_RISK_WORDS.match(proposed):
-                    score = 0
-                elif _HIGH_RISK_WORDS.search(proposed):
-                    score = max(1, q.levels - 1)
-                else:
-                    score = 1
-                answers.append(Answer(q.name, q.kind, score=score, ms=0.1, backend=self.name))
-            elif q.name == "is_for_me":
+            if q.name == "is_for_me":
                 prob = 0.85 if text.strip() else 0.1
-                answers.append(Answer(q.name, q.kind, probability=prob, ms=0.1, backend=self.name))
-            elif q.name == "needs_replan":
-                frac = float((state or {}).get("changed_fraction") or 0.0)
-                prob = 0.75 if frac > 0.45 else 0.0
                 answers.append(Answer(q.name, q.kind, probability=prob, ms=0.1, backend=self.name))
             elif q.kind == "predicate":
                 answers.append(Answer(q.name, q.kind, probability=0.0, ms=0.1, backend=self.name))

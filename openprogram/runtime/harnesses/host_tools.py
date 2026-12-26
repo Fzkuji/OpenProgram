@@ -256,25 +256,26 @@ def _decide(access: Access, name: str, arguments: dict[str, Any]) -> tuple[str, 
     if profile is not None and profile.reads_only is not None and profile.reads_only(arguments):
         return "", None
     runs = tool_profiles.named_call(name, arguments)
+    if runs is not None:
+        # The command found now is the one decided on and run.
+        command = dict(runs.arguments)
+        arguments = {**arguments, _FILLED: command}
+    decision = evaluate_harness_permission(request, tool=name, arguments=arguments)
+    if decision.refusal is not None:
+        return decision.refusal.text, None
     if runs is None:
-        # It acts on what an approved call started; only Plan holds it back.
-        verdict, _ = evaluate_harness_permission(request, tool=name, arguments=arguments)
-        return ("Plan mode is on: nothing is run or changed." if verdict == "deny" else ""), None
-    command = dict(runs.arguments)
-    verdict, _ = evaluate_harness_permission(request, tool=runs.tool.name, arguments=command, kind="execute")
-    if verdict == "deny":
-        return "The conversation's permission settings do not allow this command.", None
-    if verdict == "ask":
+        return "", None     # it acts on what an approved call started, so nobody is asked
+    if decision.outcome == "ask":
         owner = live_owner_from(access.execution_context, access.req.session_id, access.harness_id)
         if owner is None:
             return "The command needs an approval, and nobody can give one here.", None
-        decision = ask_live_approval(
-            owner, tool=runs.tool.name, arguments=command, prompt=f"允许执行 {runs.tool.name}？",
-            allowed_scopes=("once",), risk_level="high", publish=access.publish,
+        answer = ask_live_approval(
+            owner, tool=runs.tool.name, arguments=command,
+            allowed_scopes=("once",), publish=access.publish,
             cancel_event=access.cancel_event, ended=access.ended.is_set,
-            allowed_now=allowed_now(access.req, tool=runs.tool.name, arguments=command, kind="execute"),
+            allowed_now=allowed_now(access.req, tool=name, arguments=arguments),
         )
-        if not decision.allowed:
+        if not answer.allowed:
             return "The person declined this command.", None
     return "", command
 

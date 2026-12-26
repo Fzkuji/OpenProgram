@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useSessionStore } from "@/lib/session-store";
 import { activityTs, ConversationView, type ViewContent, type ViewSpec } from "@/lib/session-store/conversation-views";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { LOCAL_ID } from "@/lib/machines/store";
 import { pinnedProjectIds, type RecentsView } from "@/lib/prefs/recents-view";
-import { inProject, projectOwners, type ProjectGroupSource } from "@/lib/projects/project-groups";
+import { inProject, projectFinder, type ProjectGroupSource } from "@/lib/projects/project-groups";
 import { listView } from "./sections";
 
 const isRunning = (id: string) => runningConversations().has(id);
@@ -50,9 +50,8 @@ const useLive = (live: LiveView) => useSyncExternalStore(live.subscribe, live.re
 export function useConversationList(view: RecentsView, projects: readonly ProjectGroupSource[]) {
   const today = useNow(LOCAL_DAY) / 1000;
   const projectMode = view.groupBy === "project";
-  const owners = useMemo(() => projectOwners(projects), [projects]);
+  const projectOf = useMemo(() => projectFinder(projects), [projects]);
   const defaultId = projects.find((project) => project.is_default)?.id ?? null;
-  const projectOf = useCallback((id: string) => owners.get(id) ?? defaultId, [owners, defaultId]);
 
   const { groupBy, status, source, lastActivity, show, sort, sortDirection, project, pinnedProjects, defaultUnpinned, pinnedMachines } = view;
   const wholePinned = useMemo(() => {
@@ -70,14 +69,14 @@ export function useConversationList(view: RecentsView, projects: readonly Projec
   const shown = useMemo(() => new LiveView(listView({
     groupBy, status, source, lastActivity, show, sort, sortDirection, projectOf,
     isPinnedProject: (id) => wholePinned.has(id), isRunning, today,
-    onlyIn: project && project !== "all" ? inProject(projects, owners, project) : null,
-  })), [groupBy, status, source, lastActivity, show, sort, sortDirection, project, projects, owners, projectOf, wholePinned, today]);
+    onlyIn: project && project !== "all" ? inProject(projects, project) : null,
+  })), [groupBy, status, source, lastActivity, show, sort, sortDirection, project, projects, projectOf, wholePinned, today]);
   const list = useLive(shown);
 
   // A project's place follows every chat it has, also archived and filtered ones.
   const latest = useLive(useMemo(() => new LiveView({
-    fields: ["updated_at", "created_at"],
-    groupOf: (row) => projectMode ? projectOf(row.id) : null,
+    fields: ["updated_at", "created_at", "project_id"],
+    groupOf: (row) => projectMode ? projectOf(row) : null,
     compare: (a, b) => activityTs(b) - activityTs(a),
   }), [projectMode, projectOf]));
 
@@ -100,5 +99,5 @@ export function useConversationList(view: RecentsView, projects: readonly Projec
     };
   }, [shown]);
 
-  return { list, view: shown.view, latest, projectMode, projectOf, owners, defaultId, today };
+  return { list, view: shown.view, latest, projectMode, projectOf, defaultId, today };
 }

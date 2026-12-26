@@ -35,10 +35,11 @@ _NUMBER = re.compile(r"[-_ ]?\d+")
 _WITH_DATA = (
     "acp-check", "always-on-deliver", "always-on-mirror", "always-on-post", "always-on-recover", "always-on",
     "application-audio", "application", "artifact-send", "bound-reply", "channel-cmd", "channel-dispatch", "channel",
-    "computer-use-audio", "diagnosis", "feature-size", "feature", "harness-read", "hooks", "live-control-handoff",
-    "live-progress", "local-server", "lsp-err", "lsp-prewarm", "lsp", "machine-check", "op-cancel-grace",
-    "openprogram-agent", "openprogram-fleet-hb", "openprogram-print", "openprogram-sched-workflow", "refresh",
-    "reminder", "remote-list", "remove-instances", "shutdown", "source-repair", "stop-requests", "utility-host",
+    "computer-use-audio", "diagnosis", "feature-size", "feature", "harness-read", "hooks", "live-control-check",
+    "live-control-history", "live-control-job", "live-progress", "local-server", "lsp-err", "lsp-prewarm", "lsp",
+    "machine-check", "op-cancel-grace", "openprogram-agent", "openprogram-fleet-hb", "openprogram-print",
+    "openprogram-sched-workflow", "refresh", "reminder", "remote-list", "remove-instances", "shutdown", "source-repair",
+    "stop-requests", "utility-host",
 )
 
 

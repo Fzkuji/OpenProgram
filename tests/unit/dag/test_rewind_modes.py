@@ -61,7 +61,7 @@ class Session:
                 self.prompts.track(str(path))
             self.journal.backup_before_edit(reply, str(path))
             path.write_text(text, encoding="utf-8", newline="\n")
-            self.journal.commit_after_edit(reply, str(path), operation="edit")
+            self.journal.commit_after_edit(reply, str(path), operation="edit", after=path.read_bytes())
         _append(self.store, self.sid, reply, "assistant", user)
         self.store.set_head(self.sid, reply)
         self.head = reply
@@ -178,7 +178,7 @@ def test_file_another_session_changed_later_blocks_the_whole_restore(seeded, sto
     other = CheckpointStore(store._session_dir("other"))
     other.backup_before_edit("t", str(a))
     a.write_text("other session\n")
-    other.commit_after_edit("t", str(a), operation="edit")
+    other.commit_after_edit("t", str(a), operation="edit", after=a.read_bytes())
     plan, result = plan_rewind("s", "u1"), rewind_to("s", "u1")
     assert [(r["path"], r["reason"]) for r in plan["skipped"]] == [(str(a), "other_session")]
     assert result["status"] == "blocked"
@@ -222,7 +222,7 @@ def test_a_file_that_cannot_be_captured_does_not_stop_the_edit(store, tmp_path, 
     monkeypatch.setattr(PromptCheckpoints, "store_blob", unreadable)
     tokens = _store.set(shim), _current_turn_id.set("turn")
     try:
-        assert checkpoint_before_edit(str(path)) is True
+        assert checkpoint_before_edit(str(path))
     finally:
         _store.reset(tokens[0])
         _current_turn_id.reset(tokens[1])
@@ -238,7 +238,7 @@ def test_a_file_with_no_backup_is_reported_as_skipped(store, tmp_path, monkeypat
     session.prompts.track(str(path))
     session.journal.backup_before_edit("a1", str(path))
     path.write_text("changed\n")
-    session.journal.commit_after_edit("a1", str(path), operation="edit")
+    session.journal.commit_after_edit("a1", str(path), operation="edit", after=path.read_bytes())
     monkeypatch.undo()
     monkeypatch.setattr(
         "openprogram.state.store.session.session_store.shared._default_store", store, raising=False,
@@ -396,7 +396,7 @@ def test_conversation_only_with_only_skipped_files_warns(seeded, store):
     other = CheckpointStore(store._session_dir("other"))
     other.backup_before_edit("t", str(a))
     a.write_text("other\n")
-    other.commit_after_edit("t", str(a), operation="edit")
+    other.commit_after_edit("t", str(a), operation="edit", after=a.read_bytes())
     plan = plan_rewind("s", "u2", mode="conversation")
     assert plan["has_changes"] is False and plan["skipped"]
     _apply("s", "u2", mode="conversation")
@@ -437,7 +437,7 @@ def test_another_session_writing_before_our_later_edit_still_protects_the_file(s
     other = CheckpointStore(store._session_dir("other"))
     other.backup_before_edit("t", str(a))
     a.write_text("A1+B work")
-    other.commit_after_edit("t", str(a), operation="edit")
+    other.commit_after_edit("t", str(a), operation="edit", after=a.read_bytes())
     session.turn_edits((a, "A1+B work+A2"))
     plan, result = plan_rewind("s", "u1"), rewind_to("s", "u1")
     assert [(r["path"], r["reason"]) for r in plan["skipped"]] == [(str(a), "other_session")]
@@ -462,7 +462,7 @@ def test_a_write_by_another_session_before_the_prompt_does_not_protect_the_file(
     other = CheckpointStore(store._session_dir("other"))
     other.backup_before_edit("t", str(a))
     a.write_text("B")
-    other.commit_after_edit("t", str(a), operation="edit")
+    other.commit_after_edit("t", str(a), operation="edit", after=a.read_bytes())
     session = Session(store, "s")
     session.turn_edits((a, "A1"))
     _, result = _apply("s", "u1")
@@ -597,7 +597,7 @@ def test_rewind_drops_read_baselines(seeded, tmp_path):
     session, a = seeded
     read_tracking.mark_seen(str(a), session_id="s")
     _apply("s", "u2")
-    assert read_tracking.check_fresh(str(a), session_id="s") == read_tracking.NEVER_READ
+    assert read_tracking.check_fresh(str(a), a.read_bytes(), session_id="s") == read_tracking.NEVER_READ
 
 
 def test_rewind_blocks_a_change_no_journal_saw_before_cas(seeded, store, monkeypatch):

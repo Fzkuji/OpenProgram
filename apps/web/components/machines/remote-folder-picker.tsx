@@ -145,7 +145,7 @@ export function useRemoteFolderPicker(): {
             <DialogDescription>
               {text(
                 `The project's conversations run on ${name}, in this folder.`,
-                `这个项目的会话在 ${name} 上的这个文件夹里运行。`,
+                `这个项目的对话在 ${name} 上的这个文件夹里运行。`,
               )}
             </DialogDescription>
           </DialogHeader>

@@ -186,6 +186,71 @@ def test_runner_recovers_deferred_inbox_after_process_crash(
     finally:
         recovered.shutdown()
 
+@pytest.fixture
+def claimed_by_a_dead_worker(store_fixture, fake_worker, monkeypatch):
+    """A Job its Worker had claimed, and nothing more, when it died; and its execution."""
+    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.jobs import get_runner
+    from openprogram.runtime.jobs.runner import JobRunner, shutdown_runner
+
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+    fake_worker[1].set()
+    with monkeypatch.context() as dying:
+        dying.setattr(JobRunner, "_dispatch_loop", lambda _runner: None)
+        runner = get_runner()
+        job_id = runner.spawn_job(session_id="p1", prompt="first", agent_id="main", parent_msg_id="a1")
+        dead = runner._instance_id
+        assert runner._governor.claim_next(owner_instance_id=dead).job_id == job_id
+        shutdown_runner(wait=False)
+    alive = JobRunner._owner_holds_worker_lock
+    monkeypatch.setattr(JobRunner, "_owner_holds_worker_lock",
+                        lambda runner, owner: owner != dead and alive(runner, owner))
+    execution = default_store().get_execution(job_id)
+    assert execution.status.value == "queued"
+    return execution
+
+
+def test_a_job_whose_worker_died_before_its_turn_began_is_claimed_again(claimed_by_a_dead_worker, fake_worker):
+    from openprogram.runtime.jobs import get_runner
+
+    final = get_runner().await_job(claimed_by_a_dead_worker.execution_id, timeout=WORKER_START_TIMEOUT)
+
+    assert (final.status.value, final.error) == ("completed", None)
+    assert [call["prompt"] for call in fake_worker[0]] == ["first"]
+
+
+def test_a_job_asked_to_stop_before_its_worker_died_is_not_claimed_again(claimed_by_a_dead_worker, fake_worker):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.jobs import get_runner
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor
+
+    ResourceGovernor(UsageLedger()).request_stop(claimed_by_a_dead_worker.execution_id, "cancel.user")
+
+    assert get_runner().get_job(claimed_by_a_dead_worker.execution_id).status.value == "errored"
+    assert fake_worker[0] == []
+
+
+def test_the_runner_starts_beside_a_job_that_completed_as_its_worker_died(claimed_by_a_dead_worker, fake_worker):
+    """The turn had ended and its Job's record had not: the next runner writes it, and goes on."""
+    from openprogram.runtime.execution import AttemptStore, DriverRegistry, RuntimeControlService, default_store
+    from openprogram.runtime.execution.model import ExecutionStatus
+    from openprogram.runtime.jobs import get_runner
+
+    first = claimed_by_a_dead_worker
+    control = RuntimeControlService(default_store(), AttemptStore(default_store()), DriverRegistry())
+    leased, reserved = control.attempts.lease(first.execution_id, expected_version=first.status_version, owner_id="dead")
+    _, running = control.attempts.activate(leased.attempt_id, generation=leased.generation,
+                                           expected_execution_version=reserved.status_version)
+    control.finish_attempt(attempt_id=leased.attempt_id, generation=leased.generation, outcome="completed",
+                           expected_execution_version=running.status_version, target=ExecutionStatus.COMPLETED)
+
+    runner = get_runner()
+    assert runner.get_job(first.execution_id).status.value == "completed"
+    second = runner.spawn_job(session_id="p1", prompt="second", agent_id="main", parent_msg_id="a1")
+    assert runner.await_job(second, timeout=WORKER_START_TIMEOUT).status.value == "completed"
+    assert [call["prompt"] for call in fake_worker[0]] == ["second"]
+
+
 def test_sync_child_inside_governed_worker_borrows_parent_live_claim(
     store_fixture, monkeypatch,
 ):
@@ -260,26 +325,9 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
     from openprogram.runtime.jobs.types import JobStatus
     from openprogram.models.usage.ledger import UsageLedger
 
-    class FatalProcess:
-        terminated = False
-
-        def poll(self):
-            return None
-
-        def terminate(self):
-            self.terminated = True
-
-        def wait(self, timeout=None):
-            return 0
-
-    class FatalRuntime:
-        def __init__(self, process):
-            self._proc = process
-
     ledger = UsageLedger(tmp_path / "borrow-system-exit.db")
     runner = JobRunner(max_workers=1, governor=ResourceGovernor(ledger))
     monkeypatch.setattr("openprogram.runtime.jobs.get_runner", lambda: runner)
-    process = FatalProcess()
     observed: dict = {}
 
     def fake_execute(*, request, **_kwargs):
@@ -319,17 +367,11 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
                     and thread.is_alive()
                     for thread in threading.enumerate()
                 )
-                run_control.kill_active_runtime(
-                    session_id, execution_id=child_id,
-                )
             return AgentTurnResult(
                 head_id="parent-head", final_text="parent recovered",
             )
         child_id = execution_run_control.get_current_execution_id()
         observed["child_id"] = child_id
-        run_control.register_active_runtime(
-            session_id, FatalRuntime(process), execution_id=child_id,
-        )
         raise SystemExit("child fatal")
 
     monkeypatch.setattr(
@@ -363,13 +405,9 @@ def test_borrowed_child_system_exit_finalizes_and_cleans_child_ownership(
         assert observed["child_in_jobs"] is False
         assert observed["child_in_done"] is False
         assert observed["lease_alive"] is False
-        assert process.terminated is False
     finally:
         child_id = observed.get("child_id")
         if child_id is not None:
-            run_control.unregister_active_runtime(
-                "p1", execution_id=child_id,
-            )
             token = execution_run_control.current_token("p1", execution_id=child_id)
             if token is not None:
                 run_control.unregister_cancel_event(

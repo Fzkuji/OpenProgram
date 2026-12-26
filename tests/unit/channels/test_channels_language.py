@@ -42,7 +42,8 @@ def test_the_chats_kept_in_memory_are_bounded(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("question", [
-    {"kind": "approval", "options": ["allow", "deny"], "allow_custom": False},
+    {"kind": "approval", "prompt": "Run edit?", "prompt_zh": "允许执行 edit？", "reason": "Asked first.", "reason_zh": "需要先询问。",
+     "options": ["Allow", "Deny"], "options_zh": ["允许", "拒绝"], "allow_custom": False},
     {"kind": "form", "schema": {"name": {"title": "Name"}}},
     {"kind": "secure_input", "secure_form": {"address": "https://example.org"}},
     {"kind": "ask_many", "questions": [{"prompt": "A?", "options": ["x"], "multi": True}, {"prompt": "B?"}]},
@@ -55,6 +56,7 @@ def test_a_question_comes_whole_in_one_language(question) -> None:
 
     assert language.of_text(rendered("zh")) == "zh"
     assert not language._HAN.search(rendered("en")), rendered("en")
+    assert question.get("reason", "\0") not in rendered("zh")
 
 
 def test_help_and_receipts_have_both_languages() -> None:

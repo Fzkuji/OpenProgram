@@ -353,7 +353,7 @@ def test_d9_stdio_non_loopback_and_disabled_setting_never_expose_live_control(mo
         gateway_mcp._GATEWAY_LOCAL_LOOPBACK.reset(tok2)
 
 
-def test_d9_live_status_annotate_rate_limit_and_request_physical_approval(monkeypatch) -> None:
+def test_d9_live_status_annotate_rate_limit_and_request(monkeypatch) -> None:
     import asyncio
     import json
     import threading
@@ -380,7 +380,7 @@ def test_d9_live_status_annotate_rate_limit_and_request_physical_approval(monkey
     finally:
         mcp_svc.close()
 
-    # Running session fake with D6 physical approval gate + secret window/command state.
+    # Running session fake with secret window/command state.
     class FakeLiveSession:
         def __init__(self) -> None:
             self.id = "lc_test_1"
@@ -389,12 +389,10 @@ def test_d9_live_status_annotate_rate_limit_and_request_physical_approval(monkey
             self.drive_consent = False
             self.target_app = "SecretBankWindow"
             self._lock = threading.RLock()
-            self._pending_confirms: dict[str, dict] = {}
             self._annotations: list[dict] = []
             self._signals: list[tuple[str, dict]] = []
-            self.submitted: list[tuple[str, bool]] = []
-            self.physical_click_present = False
-            self._task = None
+            self.submitted: list[str] = []
+            self.busy = False
             self.input_monitor = type("Mon", (), {"_clock": staticmethod(time.monotonic)})()
 
         def _on_annotation(self, ann: dict) -> None:
@@ -406,29 +404,12 @@ def test_d9_live_status_annotate_rate_limit_and_request_physical_approval(monkey
         def _broadcast_overlay(self, **_kw) -> None:
             pass
 
-        def verify_physical_approval(self, *, shown_at: float) -> None:
-            if not self.physical_click_present:
-                raise RuntimeError("physical_input_required")
-
-        def resolve_confirmation(self, confirm_id: str, approved: bool) -> bool:
-            entry = self._pending_confirms.get(confirm_id)
-            if entry is None:
-                return False
-            if approved:
-                self.verify_physical_approval(shown_at=float(entry.get("shown_at") or 0.0))
-            fut = entry["future"]
-            if not fut.done():
-                entry["loop"].call_soon_threadsafe(fut.set_result, bool(approved))
-            return True
-
-        async def submit_utterance(self, text: str, *, final: bool = True) -> dict:
-            self.submitted.append((text, final))
-            done_fut = asyncio.get_running_loop().create_future()
-            done_fut.set_result(
-                type("PlanRes", (), {"status": "done", "summary": "clicked SecretButton in SecretBankWindow"})()
-            )
-            self._task = done_fut
+        async def submit_utterance(self, text: str) -> dict:
+            self.submitted.append(text)
             return {"accepted": True, "action": "started"}
+
+        async def work_ended(self) -> str:
+            return "done"
 
     fake_sess = FakeLiveSession()
     running_svc_stub = type("Svc", (), {"active": staticmethod(lambda: fake_sess)})()
@@ -460,44 +441,18 @@ def test_d9_live_status_annotate_rate_limit_and_request_physical_approval(monkey
         assert r21["status"] == "rate_limited"
         assert len(fake_sess._annotations) == 20
 
-        # 3. live_request without physical click: synthetic approval rejected, task never starts -> denied on timeout.
-        async def run_denied_without_click():
-            req_task = asyncio.create_task(mcp_svc2.live_request("Open settings", timeout_s=0.05))
-            await asyncio.sleep(0)
-            assert len(fake_sess._pending_confirms) == 1
-            cid, entry = next(iter(fake_sess._pending_confirms.items()))
-            assert "99aa001122334455" in entry["command"]
-            assert "Open settings" in entry["command"]
-            # Concurrent second request returns busy immediately.
-            busy_res = json.loads((await mcp_svc2.live_request("Second task", timeout_s=0.05)).content[0].text)
-            assert busy_res["status"] == "busy"
-            # Attempting to approve without physical click raises -> confirmation stays pending and times out as denied.
-            with pytest.raises(RuntimeError, match="physical_input_required"):
-                fake_sess.resolve_confirmation(cid, True)
-            res = json.loads((await req_task).content[0].text)
-            return res
-
-        denied = asyncio.run(run_denied_without_click())
-        assert denied["status"] == "denied"
-        assert fake_sess.submitted == [], "task must NEVER start without physical user click"
-
-        # 4. live_request with physical user click executes in current mode and sanitizes output.
-        async def run_approved_with_click():
-            fake_sess.physical_click_present = True
-            req_task = asyncio.create_task(mcp_svc2.live_request("Save the note", timeout_s=2.0))
-            await asyncio.sleep(0)
-            cid = next(iter(fake_sess._pending_confirms.keys()))
-            assert fake_sess.resolve_confirmation(cid, True) is True
-            return (await req_task).content[0].text
-
-        approved_raw = asyncio.run(run_approved_with_click())
+        # 3. live_request: refused while another task runs, else done at once in the mode the user chose.
+        fake_sess.busy = True
+        busy = json.loads(asyncio.run(mcp_svc2.live_request("Second task")).content[0].text)
+        assert busy["status"] == "busy" and fake_sess.submitted == []
+        fake_sess.busy = False
+        approved_raw = asyncio.run(mcp_svc2.live_request("Save the note")).content[0].text
         approved = json.loads(approved_raw)
         assert approved["status"] == "done"
         assert fake_sess.mode == "background" and fake_sess.drive_consent is False
-        assert fake_sess.submitted == [("Save the note", True)]
+        assert fake_sess.submitted == ["Save the note"]
         # Output MUST NOT leak screenshots, window names, or internal commands/summaries.
         assert "SecretBankWindow" not in approved_raw
-        assert "SecretButton" not in approved_raw
     finally:
         mcp_svc2.close()
 

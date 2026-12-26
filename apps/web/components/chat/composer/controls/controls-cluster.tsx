@@ -68,6 +68,8 @@ export interface ControlsClusterProps {
   chat: string | null;
   plusMenuOpen: boolean;
   setPlusMenuOpen(open: boolean): void;
+  /** Whether there is a text to attach to: not while Live Control shows its conversation in place of the box. */
+  takesText: boolean;
   onPickImages(): void;
   /** Present where a demonstration can be recorded (desktop App on macOS). */
   onRecord?(): void;
@@ -113,6 +115,7 @@ export const ControlsCluster = memo(function ControlsCluster({
   chat: compareChat,
   plusMenuOpen,
   setPlusMenuOpen,
+  takesText,
   onPickImages,
   onRecord,
   onResearch,
@@ -214,13 +217,15 @@ export const ControlsCluster = memo(function ControlsCluster({
               >
                 {/* Attach file — a plain action; selecting it closes the
                     menu. No shortcut hint — the app registers none. */}
-                <PlusMenuRow
-                  active={pendingImagesCount > 0 || pendingDocsCount > 0}
-                  icon={<AttachIcon size={16} />}
-                  label={text("Add files or photos", "添加文件或照片")}
-                  onSelect={() => onPickImages()}
-                />
-                {onScreenshot ? (
+                {takesText ? (
+                  <PlusMenuRow
+                    active={pendingImagesCount > 0 || pendingDocsCount > 0}
+                    icon={<AttachIcon size={16} />}
+                    label={text("Add files or photos", "添加文件或照片")}
+                    onSelect={() => onPickImages()}
+                  />
+                ) : null}
+                {takesText && onScreenshot ? (
                   <PlusMenuRow
                     active={false}
                     icon={<ScreenshotIcon size={16} />}
@@ -229,7 +234,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => onScreenshot()}
                   />
                 ) : null}
-                {onRecord ? (
+                {takesText && onRecord ? (
                   <PlusMenuRow
                     active={recordingActive}
                     icon={<RecordIcon size={16} />}
@@ -237,7 +242,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => onRecord()}
                   />
                 ) : null}
-                {compareChat ? (
+                {takesText && compareChat ? (
                   <PlusMenuRow
                     active={comparing}
                     icon={<Columns2 size={16} aria-hidden="true" />}
@@ -246,12 +251,14 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => toggleCompare(compareChat)}
                   />
                 ) : null}
-                <PlusMenuRow
-                  active={false}
-                  icon={<Telescope size={16} aria-hidden="true" />}
-                  label={text("In-depth research", "深度研究")}
-                  onSelect={onResearch}
-                />
+                {takesText ? (
+                  <PlusMenuRow
+                    active={false}
+                    icon={<Telescope size={16} aria-hidden="true" />}
+                    label={text("In-depth research", "深度研究")}
+                    onSelect={onResearch}
+                  />
+                ) : null}
                 {/* Opens and closes the floating bar; checked while it is open. */}
                 {liveControl.available ? (
                   <PlusMenuRow
@@ -338,7 +345,7 @@ export const ControlsCluster = memo(function ControlsCluster({
               {chosenCollections > 0 && (
                 <HoverTip label={<TipBody title={text("Knowledge collections chosen", "已选择知识库")} detail={text(
                   `This conversation searches ${chosenCollections} ${chosenCollections === 1 ? "collection" : "collections"} chosen for it. Click to use the collections of the project and Agent again.`,
-                  `此会话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和 Agent。`,
+                  `此对话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和 Agent。`,
                 )} />}>
                   <ToolChip
                     icon={<BookTextIcon size={16} />}
@@ -419,8 +426,8 @@ export const ControlsCluster = memo(function ControlsCluster({
                 label={
                   <TipBody
                     title={thinking
-                      ? text(`Thinking effort: ${formatEffortLabel(thinking)}`, `思考力度：${formatEffortLabel(thinking)}`)
-                      : text("Thinking effort", "思考力度")}
+                      ? text(`Thinking effort: ${formatEffortLabel(thinking)}`, `思考强度：${formatEffortLabel(thinking)}`)
+                      : text("Thinking effort", "思考强度")}
                     detail={text("How long the model thinks before answering. Click to adjust.", "模型回答前思考多久。点击调整。")}
                   />
                 }

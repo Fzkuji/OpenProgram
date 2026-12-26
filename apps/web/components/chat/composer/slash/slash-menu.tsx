@@ -75,7 +75,7 @@ export function SlashMenu({
   activeIndex,
   onPick,
 }: SlashMenuProps) {
-  const { text } = useTranslation();
+  useTranslation(); // drawn again when the language changes
   const markerRef = useRef<HTMLSpanElement | null>(null);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   const shown = visible && !closing && matches.length > 0;
@@ -131,7 +131,7 @@ export function SlashMenu({
             </span>
             <span className="shrink-0">{c.name}</span>
             {c.args ? <span className={styles.slashMenuArgs}>{c.args}</span> : null}
-            <span className={styles.slashMenuDesc}>{slashDescription(c, text)}</span>
+            <span className={styles.slashMenuDesc}>{c.description}</span>
           </div>
         ))}
       </div>,
@@ -145,57 +145,4 @@ export function SlashMenu({
       {menu}
     </>
   );
-}
-
-function slashDescription(c: SlashCommand, text: (en: string, zh: string) => string): string {
-  switch (c.name) {
-    case "/compact":
-      return text(
-        "Summarise older history; keep recent N tokens verbatim (default: window-adaptive)",
-        "总结较早历史；最近 N 个 token 原样保留（默认按窗口自适应）",
-      );
-    case "/clear":
-      return text('Start a fresh conversation (equivalent to "New chat")', "开始新会话（等同于“新会话”）");
-    case "/new":
-      return text("Alias of /clear - open a brand-new conversation", "/clear 的别名，打开一个全新会话");
-    case "/private":
-      return text("Open a private chat: not in the list, search, memory or exports, and deleted when it is closed", "打开私密对话：不进入会话列表、搜索、记忆和导出，关闭后删除");
-    case "/branch":
-      return text("Branch the current conversation from this point", "从当前位置创建当前会话的分支");
-    case "/skill":
-      return text("Run a registered skill by name", "按名称运行已注册技能");
-    case "/memory":
-      return text("Open the memory page in a new tab", "在新标签页打开记忆页面");
-    case "/task":
-      return text(
-        "Run another agent in this session as a new branch. Default inherits this conversation; --clean starts at a new root. Add --async to spawn a background job.",
-        "在当前会话中以新分支运行另一个 Agent。默认继承当前会话；--clean 从新根开始；--async 放到后台运行。",
-      );
-    case "/btw":
-      return text(
-        "Ask a side question: answered beside the running task and kept out of the conversation",
-        "旁支提问：在运行中的任务旁边回答，不写入会话",
-      );
-    case "/compare":
-      return text(
-        "Send the next message to two to four models and go on from the reply you choose",
-        "把下一条消息发给两到四个模型，从你选择的回复继续",
-      );
-    case "/voice":
-      return text(
-        "Start or end a voice conversation: what you say is sent when you pause, and replies are read aloud",
-        "开始或结束语音对话：说完停顿即发送，回复会读给你听",
-      );
-    case "/merge":
-      return text(
-        "Merge N peer branches into a reply on this session. Same-session: 'sid:head_id'. Mark base with '*' prefix.",
-        "把多个同级分支合并为当前会话的一条回复。同会话格式为 sid:head_id；用 * 前缀标记基准。",
-      );
-    case "/help":
-      return text("Open the command list (built-ins, plugin commands, skills)", "打开命令列表（内置、插件命令、技能）");
-    case "/doctor":
-      return text("Run health checks: python, node, skills, plugins, providers, mcp, cache", "运行健康检查：Python、Node、技能、插件、Provider、MCP、缓存");
-    default:
-      return c.description;
-  }
 }

@@ -12,12 +12,12 @@ Mirrors Claude Code's Edit/Write contract:
   * A successful read OR write updates the baseline, so the agent can
     keep editing a file it just touched without re-reading every time.
 
-State is per-session, in memory, keyed by absolute path. We snapshot a
-cheap fingerprint — ``(mtime_ns, size, sha1)`` — at read/write time and
-compare it at the next write. We include the content hash (not just
-mtime) because mtime alone is fragile: a fast user edit can land in the
-same mtime tick, and some tools preserve mtime. The hash is only taken
-on files we're about to read/write anyway, so it's not extra I/O of note.
+State is per-session, in memory, keyed by absolute path: the size and hash
+of the content, compared at the next write. A modification time alone is
+fragile: a fast user edit can land in the same tick, and some tools
+preserve it. The check takes the content the tool has read and is to change,
+and the record of a write the content that was written, so a save by the
+user in between is neither checked nor recorded for the agent's.
 
 Resolution of "which session" reuses the same ``_store`` ContextVar the
 file-backup helper uses, so it's a no-op outside a dispatcher-driven
@@ -65,7 +65,6 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _Fingerprint:
-    mtime_ns: int
     size: int
     sha1: str
 
@@ -78,16 +77,8 @@ _seen: "OrderedDict[str, dict[str, _Fingerprint]]" = OrderedDict()
 _lock = threading.Lock()
 
 
-def _fingerprint(abs_path: str) -> Optional[_Fingerprint]:
-    """Cheap content fingerprint, or None if the file can't be read."""
-    try:
-        native = filesystem_path(abs_path)
-        st = os.stat(native)
-        with open(native, "rb") as f:
-            digest = hashlib.sha1(f.read()).hexdigest()
-        return _Fingerprint(mtime_ns=st.st_mtime_ns, size=st.st_size, sha1=digest)
-    except OSError:
-        return None
+def _fingerprint(data: bytes) -> _Fingerprint:
+    return _Fingerprint(size=len(data), sha1=hashlib.sha1(data).hexdigest())
 
 
 def _current_session() -> Optional[str]:
@@ -313,14 +304,14 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     return True, found
 
 
-def mark_seen(abs_path: str, *, session_id: Optional[str] = None) -> Optional[dict]:
-    """Record the file's current on-disk state as the agent's baseline.
+def mark_seen(abs_path: str, data: Optional[bytes] = None, *, session_id: Optional[str] = None) -> Optional[dict]:
+    """Record ``data``, or what the file holds now, as the agent's baseline.
 
-    Called after a successful read (the agent now knows this content)
-    and after a successful write (the agent just produced this content).
+    Called with a read (the agent now knows this content) and after a
+    successful write with what was written (the agent just produced it).
     Inside a turn the record goes on the branch's history (returned);
     outside one only this process remembers it. No-op outside a session,
-    or if the file can't be fingerprinted. What counts is the state at this
+    or if the file can't be read. What counts is the state at this
     call, also when the record is held back.
     """
     if not abs_path:
@@ -328,10 +319,13 @@ def mark_seen(abs_path: str, *, session_id: Optional[str] = None) -> Optional[di
     sid = session_id or _current_session()
     if not sid:
         return None
-    fp = _fingerprint(abs_path)
-    if fp is None:
-        return None
-    return record_read(partial(_remember, sid, abs_path, fp))
+    if data is None:
+        try:
+            with open(filesystem_path(abs_path), "rb") as stream:
+                data = stream.read()
+        except OSError:
+            return None
+    return record_read(partial(_remember, sid, abs_path, _fingerprint(data)))
 
 
 def _remember(sid: str, abs_path: str, fp: _Fingerprint) -> Optional[dict]:
@@ -355,8 +349,8 @@ NEVER_READ = "never-read"   # existing file the agent never read → refuse
 STALE = "stale"             # changed on disk since the agent last saw it → refuse
 
 
-def check_fresh(abs_path: str, *, session_id: Optional[str] = None) -> str:
-    """Is it safe for the agent to write ``abs_path`` right now?
+def check_fresh(abs_path: str, data: bytes, *, session_id: Optional[str] = None) -> str:
+    """Has the agent seen ``data``, what a tool read of ``abs_path`` and is to change?
 
     Returns one of :data:`FRESH` / :data:`UNTRACKED` / :data:`NEVER_READ`
     / :data:`STALE`. The caller treats FRESH and UNTRACKED as "go ahead"
@@ -371,21 +365,14 @@ def check_fresh(abs_path: str, *, session_id: Optional[str] = None) -> str:
         return UNTRACKED
     tracked, entry = branch_baseline(sid, LOCAL_ENV, abs_path)
     if tracked:
-        baseline = (_Fingerprint(mtime_ns=0, size=int(entry.get("size") or 0), sha1=str(entry.get("hash")))
+        baseline = (_Fingerprint(size=int(entry.get("size") or 0), sha1=str(entry.get("hash")))
                     if entry is not None else None)
     else:
         with _lock:
             baseline = _seen.get(sid, {}).get(path_key(abs_path))
     if baseline is None:
         return NEVER_READ
-    current = _fingerprint(abs_path)
-    if current is None:
-        # File vanished since we saw it — treat as stale (something else
-        # touched it); the agent should re-read / re-evaluate.
-        return STALE
-    if current.sha1 != baseline.sha1 or current.size != baseline.size:
-        return STALE
-    return FRESH
+    return FRESH if _fingerprint(data) == baseline else STALE
 
 
 def stale_message(abs_path: str, outcome: str) -> str:

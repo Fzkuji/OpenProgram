@@ -19,7 +19,9 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.caller import authority_of
+
 
 _log = logging.getLogger(__name__)
 
@@ -416,7 +418,7 @@ def list_branches_summary(
                 turn_count = user_turns or len(chain)
             except Exception:  # noqa: BLE001
                 turn_count = 0
-            preview = _last_text(sid, head_id=head)
+            preview = tr(*_last_text(sid, head_id=head))
         is_active = bool(item.get("active")) if "active" in item else bool(head and head == active_head)
         enriched_branches.append({
             **item,
@@ -524,29 +526,13 @@ def build_branch_config_patch(
     return patch, None
 
 
-def _broadcast_session_events(
-    session_id: str,
-    row: dict[str, Any] | None = None,
-    *,
-    settings_changed: bool = False,
-    list_changed: bool = False,
-) -> None:
+def _agent_settings_changed(session_id: str) -> None:
     try:
         from openprogram.runtime import interface_link
 
-        if row is not None:
-            interface_link.broadcast({"type": "session_updated", "data": row})
-        if settings_changed:
-            interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
+        interface_link.broadcast({"type": "agent_settings_changed", "data": {"session_id": session_id}})
     except Exception:  # noqa: BLE001
         _log.debug("interface_link broadcast skipped for %s", session_id, exc_info=True)
-    if list_changed:
-        try:
-            from openprogram.interfaces.server.websocket_actions.session import broadcast_sessions_changed
-
-            broadcast_sessions_changed({session_id})
-        except Exception:  # noqa: BLE001
-            _log.debug("broadcast_sessions_changed skipped for %s", session_id, exc_info=True)
 
 
 def create_configured_session(
@@ -614,13 +600,8 @@ def create_configured_session(
         db.update_branch_config(sid, row_doc.get("active_branch_id"), recomputed)
 
     created = _session_meta(db, sid) or {"id": sid, "agent_id": chosen_agent, "title": title}
-    if live_worker:
-        _broadcast_session_events(
-            sid,
-            created,
-            settings_changed=bool(branch_patch),
-            list_changed=True,
-        )
+    if live_worker and branch_patch:
+        _agent_settings_changed(sid)
     return created, None
 
 
@@ -742,13 +723,8 @@ def update_configured_session(
         changes.append("archived")
 
     updated = _session_meta(db, sid) or row
-    if live_worker and changes:
-        _broadcast_session_events(
-            sid,
-            updated,
-            settings_changed=settings_changed,
-            list_changed=("archived" in changes or "cwd" in changes or "title" in changes),
-        )
+    if live_worker and settings_changed:
+        _agent_settings_changed(sid)
     return {**_target_fields(target, sid), "changes": changes, "session": updated}, None, 200
 
 
@@ -1430,11 +1406,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
             if archive:
                 if not db.set_archived(execution.session_id, True):
                     return _unconfirmed("Archive")
-                _broadcast_session_events(
-                    execution.session_id,
-                    _session_meta(db, execution.session_id),
-                    list_changed=True,
-                )
             return {
                 "ok": True,
                 "kind": "execution",
@@ -1464,11 +1435,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
                     schedule_sync(sid, True)
                 except Exception:  # noqa: BLE001
                     _log.debug("harness archive sync skipped for %s", sid, exc_info=True)
-            _broadcast_session_events(
-                sid,
-                _session_meta(db, sid),
-                list_changed=bool(archive),
-            )
             return {
                 "ok": True,
                 "kind": "session",
@@ -1509,7 +1475,6 @@ def _stop_target(body: dict[str, Any]) -> tuple[dict[str, Any], int]:
     if archive:
         out = _archive_agent_impl(f"{run_sid}:{tip}", reason)
         archived_flag = out.startswith("[archive_agent]")
-        _broadcast_session_events(run_sid, _session_meta(db, run_sid), list_changed=True)
 
     return {
         "ok": True,
@@ -1667,7 +1632,9 @@ def register(app) -> None:
             if not until_asked:
                 return {}
             glance = await asyncio.to_thread(session_glance, db, session_id)
-            return {"tool": glance["tool"], "steps": glance["steps"]}
+            running = [block for block in glance["now"] or () if block.get("state") == "running"]
+            return {"tool": {"name": running[-1]["tool"], "input": running[-1]["input"]} if running else None,
+                    "steps": glance["steps"]}
 
         from openprogram.runtime.context.session_database import default_db
 
@@ -1768,7 +1735,6 @@ def register(app) -> None:
 
         from openprogram.interfaces.server import server as _s
         from openprogram.interfaces.server.websocket_actions.merge import (
-            _mirror_merge_head,
             _normalize_peers,
             _run as _run_merge,
         )
@@ -1872,10 +1838,6 @@ def register(app) -> None:
         except Exception:  # noqa: BLE001
             _log.debug("merge_branches_result broadcast failed", exc_info=True)
         if not payload.get("failed") and payload.get("target_assistant_id"):
-            try:
-                await asyncio.to_thread(_mirror_merge_head, _s, target_session_id, payload)
-            except Exception:  # noqa: BLE001
-                _log.warning("merge head not mirrored for session %s", target_session_id, exc_info=True)
             try:
                 from openprogram.interfaces.server.transcript import publisher
 

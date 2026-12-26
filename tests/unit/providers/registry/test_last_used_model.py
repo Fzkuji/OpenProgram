@@ -301,7 +301,7 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch, tmp_pat
     monkeypatch.setattr(server, "_get_or_create_session", lambda sid=None: conv)
     monkeypatch.setattr(server, "_is_run_active", lambda sid: False)
     monkeypatch.setattr(server, "_default_agent_id", lambda: "main")
-    monkeypatch.setattr(server, "_emit_running_task_event", lambda *a: None)
+    monkeypatch.setattr(server, "_emit_running_task_event", lambda *a, **k: None)
     monkeypatch.setattr(
         "openprogram.interfaces.server.websocket_actions.session.broadcast_sessions_list",
         lambda: None,
@@ -345,7 +345,6 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch, tmp_pat
                 admission.execution_id,
                 expected_version=admission.status_version,
                 owner_id="unit-test",
-                ttl_seconds=30,
             )
             active, running = service.attempts.activate(
                 attempt.attempt_id,
@@ -375,15 +374,14 @@ def test_restored_session_function_run_uses_its_agent_model(monkeypatch, tmp_pat
         lambda **k: None,
     )
 
-    def inline_thread(target=None, args=(), kwargs=None, daemon=None):
+    def inline_thread(target=None, args=(), kwargs=None, daemon=None, name=None):
         return SimpleNamespace(
             start=lambda: target(*(args or ()), **(kwargs or {})),
             is_alive=lambda: False,
         )
 
     monkeypatch.setattr(
-        routes_chat,
-        "threading",
+        "openprogram.runtime.conversation.turn_admission.start_turn.threading",
         SimpleNamespace(Thread=inline_thread),
     )
 

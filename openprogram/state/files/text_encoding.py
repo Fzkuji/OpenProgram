@@ -15,12 +15,14 @@ import logging
 import os
 import re
 import sys
-from dataclasses import dataclass
+from collections import defaultdict, deque
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
 from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.language import tr
 
 _log = logging.getLogger(__name__)
 
@@ -36,6 +38,15 @@ BYTE_ORDER_MARKS = (
     (codecs.BOM_UTF16_LE, "utf-16-le"),
     (codecs.BOM_UTF16_BE, "utf-16-be"),
 )
+
+#: How many bytes at the start of a file say whether it holds text.
+HEAD_BYTES = 8192
+
+#: The encoding of a text that can be shown, but not stored again as it was.
+UNKNOWN = "unknown"
+
+_LINE_END_RE = re.compile(r"(\r\n|\r|\n)")
+_LINE_ENDS = {"\r\n": "CRLF", "\n": "LF", "\r": "CR"}
 
 #: What bytes that are not UTF-8 look like, as a regular expression of ripgrep: a byte that
 #: never occurs, a character that is too short or too long, or written in a form UTF-8 forbids.
@@ -58,30 +69,44 @@ _DOUBLE_BYTE = {"cp932": "Shift-JIS", "cp936": "GBK", "cp949": "Korean", "cp950"
 _NO_TEXT_RE = re.compile("[\x80-\x9f\ue000-\uf8ff]")
 #: What single bytes of a Western text are in a double-byte page: © and ° are half-width katakana.
 _SINGLE_BYTES_RE = re.compile("[\x80-\xa0\uf8f0-\uf8f3\uff61-\uff9f]")
+#: A character of GB18030 outside ASCII. Group 1 holds one of two bytes and is empty for one of four, such as an emoji.
+_GB18030_RE = re.compile(rb"[\x81-\xfe][\x30-\x39][\x81-\xfe][\x30-\x39]|([\x81-\xfe][\x40-\xfe])")
 
 
 def wide_encoding(head: bytes) -> tuple[str, bytes] | None:
     """``(encoding, mark)`` when ``head``, the start of a file, is UTF-16 or UTF-32 text.
 
-    The bytes after the mark have to decode: a binary file can begin with the
-    same two bytes. ``head`` may stop inside a character.
+    The bytes after the mark have to decode, and to no NUL: a binary file can
+    begin with the same two bytes. ``head`` may stop inside a character.
     """
     for mark, encoding in BYTE_ORDER_MARKS:
         if encoding == "utf-8" or not head.startswith(mark):
             continue
         try:
-            codecs.getincrementaldecoder(encoding)().decode(head[len(mark):])
+            text = codecs.getincrementaldecoder(encoding)().decode(head[len(mark):])
         except UnicodeDecodeError:
             continue
-        return encoding, mark
+        if "\0" not in text:
+            return encoding, mark
     return None
+
+
+def holds_text(data: bytes) -> bool:
+    """Whether a file that starts with ``data`` holds text: no NUL character is in its first :data:`HEAD_BYTES`."""
+    head = data[:HEAD_BYTES]
+    return b"\0" not in head or wide_encoding(head) is not None
+
+
+def _declaration(head: bytes) -> re.Match[bytes] | None:
+    """Where the text of a file declares its encoding: group 1 is the name, at its place in ``head``."""
+    first_two = b"".join(head[:4096].splitlines(True)[:2]).replace(b"\r", b"\n")
+    return (_PEP263_ENCODING_RE.search(first_two) or _XML_ENCODING_RE.search(first_two)
+            or _META_CHARSET_RE.search(head[:2048]))
 
 
 def declared_encoding(head: bytes) -> str | None:
     """The codec the text of a file names: a Python coding line, an XML declaration, an HTML ``charset``."""
-    first_two = b"\n".join(head[:4096].splitlines()[:2])
-    match = (_PEP263_ENCODING_RE.search(first_two) or _XML_ENCODING_RE.search(first_two)
-             or _META_CHARSET_RE.search(head[:2048]))
+    match = _declaration(head)
     if match is None:
         return None
     try:
@@ -98,16 +123,32 @@ def code_page() -> str | None:
     return name if re.fullmatch(r"cp\d+", name) and name != "cp65001" else None
 
 
-class UndecodableText(ValueError):
-    """No encoding is known for a file's bytes. The message goes on from the file's path."""
+class UnwritableText(ValueError):
+    """A text that cannot take the place of the one in a file. The message goes on from the file's path and is for
+    a model; :meth:`for_person` has the one for a person."""
+
+    def __init__(self, reason: str, *, encoding: str = "", missing: str = "") -> None:
+        super().__init__(reason)
+        self.encoding = encoding  # The one in which the text would be read as another, or that has no code for ...
+        self.missing = missing    # ... these characters of it.
+
+    def for_person(self) -> str:
+        if self.missing:
+            return tr(f"The encoding {self.encoding} has no code for: {self.missing}.",
+                      f"编码 {self.encoding} 中没有这些字符：{self.missing}。")
+        if self.encoding:
+            return tr(f"Stored in {self.encoding}, this text would be read as another one the next time.",
+                      f"以 {self.encoding} 存储后，此文本下次会被读成另一段文本。")
+        return tr("The encoding of this file is not known, so the change cannot be saved in it.",
+                  "无法确定此文件的编码，因此不能把修改保存进去。")
+
+
+class UndecodableText(UnwritableText):
+    """No encoding is known for a file's bytes, so none for a text that is to take their place either."""
 
     def __init__(self, reason: str, *, mixed: bool = False) -> None:
         super().__init__(reason)
         self.mixed = mixed  # Lines in UTF-8 beside lines in the code page.
-
-
-class UnwritableText(ValueError):
-    """A text that cannot take the place of the one in a file. The message goes on from the file's path."""
 
 
 @dataclass(frozen=True)
@@ -134,9 +175,9 @@ class FileText:
     def encoded(self, text: str) -> str | bytes:
         """``text`` as the file is to hold it: bytes, or ``str`` for UTF-8 without a mark.
 
-        A text that declares another encoding than the file is in goes into that one. ``UnwritableText`` when the encoding lacks a character, or when the
-        file is in one of several encodings that would store the new text
-        differently.
+        :func:`file_text` reads exactly ``text`` from the bytes. ``UnwritableText`` when it would not, when the
+        encoding lacks a character, or when the file is in one of several encodings that would store the new
+        text differently.
         """
         if self.encoding == "utf-8" and not self.mark:
             return text
@@ -150,22 +191,27 @@ class FileText:
                               for char in missing)
             raise UnwritableText(
                 f"is in {self.name}, in which {chars} cannot be encoded. Nothing was changed. "
-                "Use characters this encoding has, or convert the file to UTF-8 first.")
+                "Use characters this encoding has, or convert the file to UTF-8 first.",
+                encoding=self.name, missing=chars)
         payload = self.mark + body
         if self.in_code_page and self.also and not _same_in(self.also, self.data, payload):
             raise UnwritableText(
                 f"is not UTF-8 and states no encoding: its bytes fit {self.name}, the system's code page, and "
                 f"{' and '.join(self.also)} too, which would store this change differently. Nothing was changed. "
                 "Convert the file to UTF-8 first, or change it with a command that names its encoding.")
+        if _read_as(payload) != ("\ufeff" if self.mark else "") + text:
+            raise UnwritableText(
+                f"is in {self.name}, in which the bytes of the new text would be read as another text the next time. "
+                "Nothing was changed. Convert the file to UTF-8 first.", encoding=self.name)
         return payload
 
     def written_note(self, text: str) -> str:
         """What the result of writing ``text`` says about an encoding the file does not state."""
-        if text.isascii():
-            return ""
         declared = self._declared_anew(text)
         if declared:
-            return f"; in {declared}, as its text declares now, while the file was in {self.name}"
+            return f"; in {declared}, while the file was in {self.name}"
+        if text.isascii():
+            return ""
         if self.in_code_page:
             return f"; in {self.name}, the file's encoding"
         if self.also and any(not char.isascii() for char in set(text) - set(self.text)):
@@ -173,11 +219,26 @@ class FileText:
         return ""
 
     def _declared_anew(self, text: str) -> str | None:
-        """The encoding ``text`` declares, when a file without a mark is in another legacy one."""
-        if self.mark or self.encoding == "utf-8":
+        """The encoding ``text`` goes into when that is not the file's: the one it declares, and UTF-8 when it lacks
+        the declaration that alone stated the file's. A UTF-16 file stays in it until its declaration changes."""
+        if self.encoding == "utf-8":
             return None
-        declared = declared_encoding(text[:4096].encode("utf-8", "replace"))
+        if self.encoding.startswith("utf-"):
+            before, declared = (declared_encoding(each[:4096].encode("utf-8", "replace")) for each in (self.text, text))
+            declared = None if declared == before else declared
+        else:  # Looked for where file_text will: a character can take more bytes in UTF-8.
+            declared = (declared_encoding(text[:4096].encode(self.encoding, "replace"))
+                        or ("utf-8" if self.declared else None))
         return declared if declared and _family(declared) != _family(self.encoding) else None
+
+
+def _read_as(data: bytes) -> str | None:
+    """The text :func:`file_text` reads from ``data``, a byte order mark as its first character."""
+    try:
+        file = file_text(data)
+    except UndecodableText:
+        return None
+    return "\ufeff" + file.text if file.mark else file.text
 
 
 def _page_name(page: str) -> str:
@@ -296,8 +357,9 @@ def _is_simplified_chinese(data: bytes) -> bool:
     Nearly all of its characters outside ASCII are punctuation or among the
     3,755 most common of GB 2312, whose two bytes are both above A0. Accented
     letters of a Western text stand beside ASCII letters and do not form them.
+    A character of four bytes says nothing either way.
     """
-    pairs = re.findall(rb"[\x81-\xfe][\x30-\xfe]", data)
+    pairs = [pair for pair in _GB18030_RE.findall(data) if pair]
     common = sum(0xB0 <= first <= 0xD7 and second >= 0xA1 for first, second in pairs)
     marks = sum(first in (0xA1, 0xA3) and second >= 0xA1 for first, second in pairs)
     return common >= 4 and common + marks >= 0.9 * len(pairs)
@@ -314,36 +376,122 @@ def _east_asian(data: bytes, page: str) -> tuple[str, ...]:
                  if text is not None and not _SINGLE_BYTES_RE.search(text))
 
 
+def shown_text(data: bytes) -> tuple[str, str]:
+    """The text of a file that :func:`holds_text`, to look at, and the name of its encoding,
+    :data:`UNKNOWN` where a change could not be stored in it."""
+    try:
+        file = file_text(data)
+    except UndecodableText:
+        return decoded(data), UNKNOWN
+    return file.text, file.name
+
+
+def fitting(data: bytes) -> dict[str, str]:
+    """The encodings a file may be read in when its own is :data:`UNKNOWN`, each with the text it gives. Every
+    byte is text in them, so which one is right only a reader can tell. A byte order mark leaves no choice."""
+    if any(data.startswith(mark) for mark, _ in BYTE_ORDER_MARKS):
+        return {}
+    texts = {encoding: _strict(data, encoding) for encoding in (*_east_asian(data, ""), "cp1252", "cp1251")}
+    return {encoding: text for encoding, text in texts.items() if text is not None}
+
+
+def text_of(data: bytes) -> str:
+    """The text of a file whose bytes are ``data``, with ``\n`` line ends."""
+    return with_lf(shown_text(data)[0])
+
+
+def with_lf(text: str) -> str:
+    """``text`` with ``\n`` line ends."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def with_line_ends(text: str, before: str) -> str:
+    """``text`` with the line ends of ``before``, the text it takes the place of.
+
+    Without a CR in ``before`` the text stays as it is, and one kind of line
+    end holds for all of it. Of several kinds the lines before the first and
+    after the last difference keep theirs; between them a line keeps the one
+    that the same line had, and a new line gets that of the line at its place.
+    """
+    if "\r" not in before:
+        return text
+    parts = _LINE_END_RE.split(before)
+    old, ends = parts[::2], parts[1::2]
+    new = with_lf(text).split("\n")
+    if len(set(ends)) == 1:
+        return ends[0].join(new)
+    most = min(len(old), len(new))
+    first = next((at for at in range(most) if old[at] != new[at]), most)
+    last = next((at for at in range(most - first) if old[-1 - at] != new[-1 - at]), most - first)
+    kept: defaultdict[str, deque[str]] = defaultdict(deque)
+    for line, end in zip(old[first:len(old) - last], ends[first:]):
+        kept[line].append(end)
+    chosen = ends[:first]
+    for at, line in enumerate(new[first:len(new) - last], first):
+        chosen.append(kept[line].popleft() if kept[line] else ends[min(at, len(ends) - 1)])
+    chosen += ends[len(old) - last:]
+    return "".join(line + end for line, end in zip(new, [*chosen[:len(new) - 1], ""]))
+
+
+def as_the_file(text: str, data: bytes) -> bytes:
+    """``text``, which a person wrote in place of that of a file that holds ``data``, in the encoding, with the
+    byte order mark and with the line ends of the file. ``UnwritableText`` as from ``encoded``, and when the
+    encoding of the file is not known."""
+    # The person read the text in this encoding, so of those the bytes fit it is the right one.
+    before = replace(file_text(data), also=())
+    payload = before.encoded(with_line_ends(text.removeprefix("\ufeff") if before.mark else text, before.text))
+    return payload if isinstance(payload, bytes) else payload.encode("utf-8")
+
+
+def as_utf8(text: str, data: bytes) -> str:
+    """``text``, which a person wrote in place of that of a file that holds ``data``, for storing in UTF-8: with
+    the line ends of the file, and ``utf-8`` for the encoding it declares."""
+    head = text[:4096].encode("ascii", "replace")  # One byte for each character.
+    declaration = _declaration(head)
+    if declaration and declared_encoding(head) != "utf-8":
+        text = f"{text[:declaration.start(1)]}utf-8{text[declaration.end(1):]}"
+    try:
+        before = file_text(data).text
+    except UndecodableText:
+        # A line end is the same byte in every encoding a file without a mark can have.
+        encoding = next((encoding for mark, encoding in BYTE_ORDER_MARKS if data.startswith(mark)), "latin-1")
+        before = data.decode(encoding, "replace")
+    return with_line_ends(text, before)
+
+
 def rewritten(path: str | os.PathLike, data: bytes, content: str) -> tuple[str | bytes, str]:
     """``content`` as the whole new text of the file at ``path``, which holds ``data``, and
-    what the result says of its encoding.
+    what the result says of its encoding and line ends.
 
-    The file keeps its byte order mark or code page, unless the new text
-    declares another encoding or is a script for :func:`for_powershell`.
-    ``UnwritableText`` as from ``encoded``.
+    The file keeps its line ends, and its byte order mark or code page as with
+    ``encoded``. UTF-8 takes the place of a code page that the file does not
+    state when its bytes fit another one too, and a script for
+    :func:`for_powershell` is in UTF-8. ``UnwritableText`` as from ``encoded``.
     """
-    if sys.platform == "win32" and os.fspath(path).lower().endswith(_POWERSHELL_SUFFIXES):
-        return content, ""
     try:
         before = file_text(data)
     except UndecodableText:
-        return content, ""
+        return content, "" if content.isascii() else "; in UTF-8, as the encoding the file had is not known"
+    given, content = content, with_line_ends(content, before.text)
+    kinds = set(_LINE_END_RE.findall(before.text)) if content != given else set()
+    ends = f"; with the file's {' and '.join(_LINE_ENDS[end] for end in _LINE_ENDS if end in kinds)} line ends" if kinds else ""
+    if sys.platform == "win32" and os.fspath(path).lower().endswith(_POWERSHELL_SUFFIXES):
+        return content, ends
     if not before.mark and (before.encoding == "utf-8" or content.startswith("\ufeff")):
-        return content, ""
+        return content, ends
     if before.encoding == "utf-8" and content.startswith("#!"):
-        return content, ""  # The system reads that line only at the very start of a file.
+        return content, ends  # The system reads that line only at the very start of a file.
     content = content.removeprefix("\ufeff")
-    declared = declared_encoding(content[:4096].encode("utf-8", "replace"))
-    if (_family(declared) != _family(before.encoding) if declared
-            else before.declared or before.in_code_page and before.also):
+    if before.in_code_page and before.also and not declared_encoding(content[:4096].encode("utf-8", "replace")):
         note = "" if content.isascii() else f"; in UTF-8, while the file was in {before.name}"
-        return content, note
-    note = f"; in {before.name} with the file's byte order mark" if before.mark else before.written_note(content)
-    return before.encoded(content), note
+        return content, note + ends
+    note = (f"; in {before.name} with the file's byte order mark" if before.mark and not before._declared_anew(content)
+            else before.written_note(content))
+    return before.encoded(content), note + ends
 
 
 def decoded(data: bytes) -> str:
-    """The text in ``data``, whose writer did not say its encoding, with ``\n`` line ends.
+    """The text in ``data``, the output of a program or what :func:`file_text` cannot tell, with ``\n`` line ends.
 
     A byte order mark decides; otherwise the text is UTF-8, or in the Windows
     ANSI code page when it is not valid UTF-8.
@@ -361,15 +509,13 @@ def decoded(data: bytes) -> str:
             text = _not_all_utf8(data)
         else:
             text = data.decode(encoding, errors="replace")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    return with_lf(text)
 
 
 def decoded_or_none(data: bytes) -> str | None:
-    """:func:`decoded`, or ``None`` when ``data`` holds no text."""
-    if _FALLBACK == "utf-8" and wide_encoding(data) is None and _utf8_or_none(data) is None:
-        return None
-    text = decoded(data)
-    return None if "\0" in text else text
+    """:func:`text_of`, or ``None`` when ``data`` holds no text."""
+    text, encoding = shown_text(data)
+    return None if "\0" in text or encoding == UNKNOWN and _FALLBACK == "utf-8" else with_lf(text)
 
 
 def _not_all_utf8(data: bytes) -> str:
@@ -424,11 +570,11 @@ def text_sha256(text: str) -> str:
 
 
 def read_text(path: str | os.PathLike) -> str:
-    """The text of the file at ``path``, decoded by :func:`decoded`.
+    """The text of the file at ``path``, as :func:`text_of` gives it.
 
     ``OSError`` when it cannot be read, ``UnicodeError`` when it holds no text.
     """
-    text = decoded(Path(filesystem_path(path)).read_bytes())
+    text = text_of(Path(filesystem_path(path)).read_bytes())
     if "\0" in text:
         raise UnicodeError("the file holds no text, or states no encoding that can be read")
     return text

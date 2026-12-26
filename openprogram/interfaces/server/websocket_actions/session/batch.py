@@ -7,10 +7,12 @@ import logging
 import time
 from typing import Any, Callable, Iterable, Sequence
 
+from openprogram.host._platform import changes
 from openprogram.state.store.session.conversation_work import run_for_conversation
 from openprogram.state.store.session.read_marks import unread_fields
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
-from .lifecycle import _close_browser_tabs, _remove_conversation_instances, end_pull_request_repairs, end_shared_links
+from .deletion import _close_browser_tabs, delete_sessions
 
 _log = logging.getLogger(__name__)
 
@@ -21,17 +23,7 @@ _BATCH_FLAG_KEYS = ("pinned", "archived", "unread", "group")
 def _running_session_ids() -> set[str]:
     from openprogram.interfaces.server import server as _s
 
-    with _s._running_tasks_lock:
-        return {sid for sid in _s._running_tasks if sid}
-
-
-def _projects_changed(project_id: str | None = None) -> None:
-    try:
-        from openprogram.interfaces.server.websocket_actions.project import _projects_changed as emit
-
-        emit(project_id)
-    except Exception:
-        _log.debug("projects_changed broadcast failed", exc_info=True)
+    return _s.running_session_ids()
 
 
 def has_active_always_on_goal(session_id: str) -> bool:
@@ -164,12 +156,10 @@ async def batch_update_sessions(
     *,
     fields: dict[str, Any],
     sync_external: bool = True,
-    project_id: str | None = None,
-    emit_projects_changed: bool = True,
     raise_on_error: bool = False,
     completed_ids: list[str] | None = None,
 ) -> list[str]:
-    """Update flags on multiple sessions and broadcast one coalesced batch frame."""
+    """Update flags on multiple sessions."""
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
@@ -200,6 +190,7 @@ async def batch_update_sessions(
                 res = await run_for_conversation(sid, _write)
             except Exception as exc:
                 _s._log(f"[batch_update_sessions] {sid}: {exc}")
+                changes.signal(ROWS_TOPIC, sid)     # a client may show the change already
                 if raise_on_error:
                     raise
                 continue
@@ -223,22 +214,6 @@ async def batch_update_sessions(
                 await run_for_conversation(sid, archive_changed, sid, flag)
                 if sync_external:
                     await run_for_conversation(sid, schedule_sync, sid, flag)
-
-        if updated_ids:
-            items = [{"id": sid, **clean_fields} for sid in updated_ids]
-            _s._broadcast(json.dumps(
-                {
-                    "type": "sessions_batch_updated",
-                    "data": {
-                        "ids": updated_ids,
-                        "patch": clean_fields,
-                        "items": items,
-                    },
-                },
-                default=str,
-            ))
-            if has_archived and emit_projects_changed:
-                _projects_changed(project_id)
     return updated_ids
 
 
@@ -247,77 +222,17 @@ async def archive_sessions_batch(
     *,
     archived: bool = True,
     sync_external: bool = True,
-    project_id: str | None = None,
-    emit_projects_changed: bool = True,
     raise_on_error: bool = False,
     completed_ids: list[str] | None = None,
 ) -> list[str]:
-    """Archive or unarchive multiple sessions with a single coalesced WS broadcast."""
+    """Archive or unarchive multiple sessions."""
     return await batch_update_sessions(
         session_ids,
         fields={"archived": bool(archived)},
         sync_external=sync_external,
-        project_id=project_id,
-        emit_projects_changed=emit_projects_changed,
         raise_on_error=raise_on_error,
         completed_ids=completed_ids,
     )
-
-
-async def delete_sessions_batch(
-    session_ids: Sequence[str],
-    *,
-    project_id: str | None = None,
-) -> list[str]:
-    """Stop active work, delete multiple sessions from disk, and broadcast one batch frame."""
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
-
-    ordered = _dedupe_ids(session_ids)
-    if not ordered:
-        return []
-
-    db = default_db()
-    deleted_ids: list[str] = []
-
-    for sid in ordered:
-        with _s._deleting_sessions(sid):
-            await run_for_conversation(
-                sid,
-                _s._stop_session_work,
-                sid,
-                reason="the target session was deleted",
-            )
-            with _s._sessions_lock:
-                conv = _s._sessions.pop(sid, None)
-            if conv:
-                if conv.get("runtime") and hasattr(conv["runtime"], "close"):
-                    try:
-                        conv["runtime"].close()
-                    except Exception:
-                        _log.debug("closing runtime of session %s failed", sid, exc_info=True)
-                _s._cleanup_session_resources(sid, conv)
-            _s._follow_up_queues.pop(sid, None)
-            with _s._running_tasks_lock:
-                _s._running_tasks.pop(sid, None)
-            try:
-                await run_for_conversation(sid, db.delete_session, sid)
-            except Exception as exc:
-                _s._log(f"[batch_delete_sessions] {sid}: {exc}")
-                continue
-        _close_browser_tabs(sid)
-        deleted_ids.append(sid)
-
-    if deleted_ids:
-        _remove_conversation_instances(*deleted_ids)
-        await end_pull_request_repairs(*deleted_ids)
-        await end_shared_links(*deleted_ids)
-        _s._broadcast(json.dumps({
-            "type": "sessions_batch_deleted",
-            "data": {"session_ids": deleted_ids},
-        }))
-        _projects_changed(project_id)
-    return deleted_ids
 
 
 def _project_scope_ids(project_id: str) -> set[str]:
@@ -379,7 +294,6 @@ async def handle_archive_stale_sessions(ws, cmd: dict) -> None:
                 eligible_ids,
                 archived=True,
                 sync_external=True,
-                project_id=project_id,
             )
             result["count"] = len(archived_ids)
             result["session_ids"] = archived_ids
@@ -449,8 +363,8 @@ async def handle_batch_delete_sessions(ws, cmd: dict) -> None:
     }
     try:
         local_ids, forwarded_ids = await _partition_and_forward_remote(ws, cmd, session_ids)
-        deleted_ids = await delete_sessions_batch(local_ids) if local_ids else []
-        result["session_ids"] = [*deleted_ids, *forwarded_ids]
+        errors = await delete_sessions(local_ids)
+        result["session_ids"] = [*(sid for sid in local_ids if errors[sid] is None), *forwarded_ids]
         result["ok"] = True
     except Exception as exc:
         result["error"] = str(exc)
@@ -536,5 +450,4 @@ def auto_unarchive_session(session_id: str) -> bool:
 
     archive_changed(session_id, False)
     schedule_sync(session_id, False)
-    _projects_changed()
     return True

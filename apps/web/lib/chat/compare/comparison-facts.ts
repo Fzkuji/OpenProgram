@@ -55,6 +55,7 @@ export interface ComparedColumn {
   branch_id?: string | null;
   status: ColumnStatus;
   error?: string;
+  error_zh?: string;
   started_at?: number | null;
   finished_at?: number | null;
   tokens?: { input: number; output: number };
@@ -160,7 +161,7 @@ function statusText(column: ComparedColumn, text: Text): string {
 
 /** Why a column shows no reply. `error` is the Worker's reason, when it gave one. */
 export function withoutReply(column: ComparedColumn, text: Text): string {
-  if (column.error) return column.error;
+  if (column.error) return text(column.error, column.error_zh || column.error);
   switch (column.status) {
     case "running": return text("Waiting for the reply…", "正在等待回复…");
     case "stopped": return text("Stopped before this model wrote anything.", "在这个模型写出内容之前已停止。");

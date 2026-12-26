@@ -10,7 +10,12 @@ class ProjectSocket extends EventTarget {
   static OPEN = 1;
   readyState = ProjectSocket.OPEN;
   sent = [];
-  send(raw) { this.sent.push(JSON.parse(raw)); }
+  /** Which fields of a project the page reads is in no answer. */
+  send(raw) {
+    const { fields, ...request } = JSON.parse(raw);
+    assert.ok(fields.includes("machine_id"));
+    this.sent.push(request);
+  }
   reply(data) {
     this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "projects_list", data }) }));
   }

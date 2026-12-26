@@ -156,6 +156,7 @@ export type DurableWait = {
   expires_at: number | null;
   request?: {
     prompt?: string;
+    prompt_zh?: string;
     options?: string[];
     multi?: boolean;
     allow_custom?: boolean;

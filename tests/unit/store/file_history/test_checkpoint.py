@@ -152,7 +152,7 @@ def test_counts_are_of_the_lines_the_review_pane_shows(session_dir, workdir, bef
     store = CheckpointStore(session_dir)
     store.backup_before_edit("turn1", str(target))
     target.write_bytes(after)
-    store.commit_after_edit("turn1", str(target), operation="edit")
+    store.commit_after_edit("turn1", str(target), operation="edit", after=target.read_bytes())
     (row,) = store.list_file_history("turn1")
     assert row["stats"] == {"added": added, "removed": removed, "binary": False}
 
@@ -179,7 +179,7 @@ def test_what_files_were_before_lies_beside_the_record(session_dir, workdir):
     store = CheckpointStore(session_dir)
     store.backup_before_edit("turn1", str(target))
     target.write_text("after", encoding="utf-8")
-    store.commit_after_edit("turn1", str(target), operation="edit")
+    store.commit_after_edit("turn1", str(target), operation="edit", after=target.read_bytes())
 
     recovery = session_dir / "file-undo" / "turn1"
     assert (recovery / "manifest.json").is_file()
@@ -236,7 +236,7 @@ def test_history_apply_without_dir_fd_reverts_and_reapplies(
     store = CheckpointStore(session_dir)
     store.backup_before_edit("turn1", str(target))
     target.write_text("after", encoding="utf-8")
-    store.commit_after_edit("turn1", str(target), operation="edit")
+    store.commit_after_edit("turn1", str(target), operation="edit", after=target.read_bytes())
 
     reverted = store.apply_history_operation(
         "turn1", "revert", idempotency_key="fallback-revert",

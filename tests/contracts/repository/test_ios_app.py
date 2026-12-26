@@ -149,32 +149,42 @@ def test_a_computers_tab_counts_the_projects_unread_on_it() -> None:
     assert "OpenProgramComputers.isUnread($0.key, in: id)" in _patch("ChatListUI")
 
 
-def test_a_project_opens_as_the_list_of_its_chats() -> None:
-    """From a row of either chat list and from everywhere else, not as the
-    one page with the messages of all its chats."""
+def test_a_project_opens_as_telegrams_chat_with_tabs() -> None:
+    """The owner chose Telegram's chat with an AI bot for projects and agents:
+    a tap opens the chat, the tabs of the others stand at its left, the first
+    one is New. No list of chats comes between, and the tabs are not hidden."""
     for module in ("ChatListUI", "ChatListV2Screen"):
-        assert re.search(r"^\+.*navigateToForumChannel\(", _patch(module), re.MULTILINE), module
-    opening = _patch("TelegramUI").split("+++ b/Sources/NavigateToChatController.swift\n", 1)[1].split("\n--- a/", 1)[0]
-    assert re.search(r"^-.*viewForumAsMessages = \.single\(true\)$", opening, re.MULTILINE)
-    assert re.search(r"^\+.*viewForumAsMessages = \.single\(false\)$", opening, re.MULTILINE)
+        assert not re.search(r"^\+.*navigateToForumChannel\(", _patch(module), re.MULTILINE), module
+    telegram = _patch("TelegramUI")
+    assert not re.search(r"^[+-].*viewForumAsMessages = \.single\(", telegram, re.MULTILINE)
+    assert len(re.findall(r"^\+\s+kind: .*displayForumAsTabs\) \? \.botForum\(forumManagedByUser: true\)", telegram, re.MULTILINE)) == 2
+    assert not re.search(r"^\+.*displayForumAsTabs \{\n[+ ]\s+return nil$", telegram, re.MULTILINE)
+    assert len(re.findall(r"^\+.*topicListPanelLocation.*\.side$|^\+.*\?\? \.side$", _patch("ChatPresentationInterfaceState"), re.MULTILINE)) == 2
 
 
-def test_no_page_mixes_the_messages_of_all_chats() -> None:
-    """An agent opens as the list of its chats too, the menu of a list has no
-    way to a page of messages, and New Chat shows the card of a new chat."""
-    for module in ("ChatListUI", "ChatListV2Screen"):
-        assert re.search(r"^\+.*peer\._asPeer\(\)\.isForum, .*displayForumAsTabs, threadId == nil", _patch(module), re.MULTILINE), module
+def test_the_avatar_of_a_project_is_round() -> None:
+    """The owner's choice: Telegram draws a forum's as a rounded square."""
+    assert "+            context.addEllipse(in: " in _patch("AvatarNode")
+    for module in ("PeerInfoScreen", "ProfileScreen"):
+        assert re.search(r"^-.*isForumOrMonoForum", _patch(module), re.MULTILINE), module
+
+
+def test_a_chat_offers_no_list_in_place_of_its_tabs() -> None:
+    """The menu has no way to Telegram's other look of a forum, and an agent's
+    New keeps the tabs and is begun by its first message."""
     lists, telegram = _patch("ChatListUI"), _patch("TelegramUI")
-    # Telegram gives the tap on a bot's row its newest chat, and an empty page of a bot a Start button.
-    assert re.search(r"^-\s+threadId = forumTopicData\.id$", lists, re.MULTILINE)
+    # An empty page of a bot has a Start button in Telegram.
     assert re.search(r"^\+.*!botInfo\.flags\.contains\(\.hasForum\)", _patch("ChatTextInputPanelNode"), re.MULTILINE)
     # An empty page has no tabs in Telegram; the New Chat tab of an agent is one among them.
     assert len(re.findall(r"^\+.*isEmpty && .*threadId == nil && !chatPresentationInterfaceState\.hasTopics", telegram, re.MULTILINE)) == 2
     for item in ("Chat_ContextViewAsTopics", "Chat_ContextViewAsMessages"):
         assert re.search(rf"^-.*strings\.{item}\b", lists, re.MULTILINE), item
         assert not re.search(rf"^[+ ].*strings\.{item}\b", lists, re.MULTILINE), item
-    assert "+        return ([.ChatInfoEntry(.newThreadInfo, presentationData)], currentState)" in telegram
-    assert re.search(r"^\+.*isAgent \|\| isForumChannel, !viewForumAsMessages", telegram, re.MULTILINE)
+
+def test_the_answer_in_a_chat_just_begun_is_no_notice() -> None:
+    """Until the page has the chat's number it is the page of a new topic."""
+    for page in ("topController", "controller"):
+        assert f"|| {page}.chatLocation.threadId == EngineMessage.newTopicThreadId" in _patch("TelegramUI")
 
 
 def test_a_message_an_agent_has_read_has_two_ticks_in_its_chat() -> None:

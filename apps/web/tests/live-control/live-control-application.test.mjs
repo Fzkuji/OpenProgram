@@ -3,9 +3,7 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_LIVE_CONTROL_MODE,
   LIVE_CONTROL_APPLICATION,
-  computeHudHeight,
   liveControlEnabled,
-  remainingConfirmSeconds,
   resolveInitialLiveControlMode,
 } from "../../lib/live-control/live-control-application.ts";
 
@@ -17,36 +15,6 @@ test("live control is offered only while the live_control application is enabled
   assert.equal(liveControlEnabled([row(false)]), false);
   assert.equal(liveControlEnabled([]), false);
   assert.equal(liveControlEnabled([{ id: "workflow_recording", enabled: true, loaded: true, entries: [] }]), false);
-});
-
-test("remainingConfirmSeconds clamps at zero and rounds up", () => {
-  assert.equal(remainingConfirmSeconds({ deadline_at: 105 }, 100_000), 5);
-  assert.equal(remainingConfirmSeconds({ deadline_at: 100.2 }, 100_000), 1);
-  assert.equal(remainingConfirmSeconds({ deadline_at: 99 }, 100_000), 0);
-});
-
-test("computeHudHeight grows for drivePrompt, pending confirmations, and expanded non-empty steps", () => {
-  assert.equal(computeHudHeight(null, false), 76);
-  assert.equal(computeHudHeight(null, false, true), 150);
-  assert.equal(computeHudHeight({ pending_confirmations: [], steps: [] }, true, false), 76);
-  const withConfirm = computeHudHeight({
-    pending_confirmations: [{ id: "1", command: "press cmd+v", reason: "paste", deadline_at: 10, timeout_s: 15 }],
-    steps: [],
-  }, false);
-  assert.equal(withConfirm, 150);
-  const withDriveAndConfirm = computeHudHeight({
-    pending_confirmations: [{ id: "1", command: "press cmd+v", reason: "paste", deadline_at: 10, timeout_s: 15 }],
-    steps: [],
-  }, false, true);
-  assert.equal(withDriveAndConfirm, 224);
-  const withSteps = computeHudHeight({
-    pending_confirmations: [],
-    steps: [
-      { command: "click 10 20", verb: "click", via: "dry-run", ok: true },
-      { command: "type \"hi\"", verb: "type", via: "dry-run", ok: true },
-    ],
-  }, true);
-  assert.equal(withSteps, 76 + 28 + 2 * 24);
 });
 
 test("live-control HUD page uses shared Nova UI primitives and owner-auth bootstrap", async () => {
@@ -67,10 +35,7 @@ test("live-control HUD page uses shared Nova UI primitives and owner-auth bootst
   assert.match(hudSource, /指导/);
   assert.match(hudSource, /后台/);
   assert.match(hudSource, /接管/);
-  assert.match(hudSource, /这一步需要接管鼠标/);
-  assert.match(hudSource, /跳过/);
-  assert.match(hudSource, /\/needs-drive\/dismiss/);
-  assert.match(hudSource, /mode\.needs_drive_dismissed/);
+  assert.doesNotMatch(hudSource, /confirm\/|needs-drive|允许/, "nothing waits for a click");
   assert.match(hudSource, /\/api\/system\/access\//);
 });
 

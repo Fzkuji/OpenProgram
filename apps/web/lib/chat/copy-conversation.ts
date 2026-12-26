@@ -46,6 +46,7 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
         title: data.title || "",
         updated_at: Date.now() / 1000,
         private: copyIsPrivate || undefined,
+        project_id: store.conversations[sessionId]?.project_id,
       });
     }
     openSession(data.new_session_id, { newTab: !!store.runningTasks[sessionId] });
@@ -53,7 +54,7 @@ export async function copyConversation(sessionId: string, text: Text, msgId?: st
   } catch (err: unknown) {
     const reason = err instanceof Error ? err.message : String(err);
     showToast(
-      text(`Could not copy the conversation: ${reason}`, `未能复制会话：${reason}`),
+      text(`Could not copy the conversation: ${reason}`, `未能复制对话：${reason}`),
       { tone: "error" },
     );
     return null;

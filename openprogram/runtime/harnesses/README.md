@@ -14,6 +14,7 @@ it does, asks the person its approvals and keeps the record.
 - **`archive_sync.py`** — Propagate OpenProgram archive/unarchive changes back to supported external harnesses
 - **`capabilities.py`** — The capabilities an external engine actually supplies to a conversation
 - **`execution.py`** — Admission and dispatch for the selected external conversation engine
+- **`failure.py`** — Why an outside agent could not run a turn, in both languages
 - **`folder_files.py`** — The files of a folder that an outside agent reads by itself, before it is started or continued there
 - **`handoff.py`** — Which harness thread a turn continues, and the turns that thread has not seen
 - **`host_tools.py`** — OpenProgram's tools for the conversation an outside agent runs, given to that agent
@@ -21,7 +22,7 @@ it does, asks the person its approvals and keeps the record.
 - **`launch.py`** — How an outside agent's program is started, its message among the arguments
 - **`machine.py`** — An outside agent that runs where the conversation's folder is: on an SSH host or in a WSL distribution
 - **`models.py`** — The outside agents installed on this computer, their sign-in and models (``GET /api/harnesses``)
-- **`permissions.py`** — Shared OpenProgram permission-mode and rule evaluation for external harnesses
+- **`permissions.py`** — An outside agent's tool calls, decided as OpenProgram's own
 - **`session_removal.py`** — Remove a session an outside agent kept, in the way the agent itself documents
 - **`steering.py`** — Messages the person sends while an outside agent's turn runs
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers

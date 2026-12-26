@@ -13,11 +13,12 @@ import os
 import pytest
 
 from openprogram.models.gateway import key_scope
+from openprogram.programs.applications.live_control.codex_voice import voice_prompt
 from openprogram.programs.applications.live_control.gemini_live import (
     DEFAULT_MODEL_ID,
     GeminiLiveBackend,
 )
-from openprogram.programs.applications.live_control.realtime import LIVE_PROMPT, TOOLS
+from openprogram.programs.applications.live_control.realtime import TOOLS
 
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
@@ -60,7 +61,7 @@ def test_gemini_live_connect_and_disconnect(monkeypatch: pytest.MonkeyPatch) -> 
             idle_disconnect_s=0.0,
         )
         try:
-            await backend.connect(LIVE_PROMPT, TOOLS)
+            await backend.connect(voice_prompt("background"), TOOLS)
             assert backend._session is not None
         finally:
             await backend.close()

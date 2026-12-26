@@ -4,55 +4,84 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import logging
+import threading
 import time
 from typing import Callable, Iterable
 
+from openprogram.host._platform import changes
+from openprogram.state.store.catalog.catalog import Changed
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC, first_list_served
 
+from .deletion import after_deletion
 
-def _project_names() -> Callable[[str], str]:
-    """``session id -> project name``, the home folder's for a session in no
-    project, so grouping by project never leaves an "Ungrouped" bucket. One
-    look-up for all of them, when the first is asked for."""
-    try:
-        from openprogram.state.store.project import project_store as _ps
-        default_name = _ps.get_default_project().name or "Home"
+_log = logging.getLogger(__name__)
 
-        @functools.cache
-        def names() -> dict[str, str]:
-            projects = _ps.list_projects()
-            named = {p.id: p.name for p in projects if not p.is_default}
-            return {sid: named[pid] for pid, sids in _ps.conversations_by_project(projects).items() if pid in named for sid in sids}
-        return lambda session_id: names().get(session_id) or default_name
-    except Exception:
-        return lambda _session_id: ""
+#: Signalled when the clients are told to read the projects again (``project._projects_changed``).
+PROJECTS_TOPIC = "projects"
 
 
-def _project_name_of(session_id: str) -> str:
-    """The same for one session, from its record."""
+def _project_names() -> Callable[[str | None], str]:
+    """``project id -> its name``: the home folder's for a conversation that names no project, or one that is
+    gone, so grouping by project never leaves an "Ungrouped" bucket. Each project is looked up once."""
     from openprogram.state.store.project import project_store as _ps
-    return (_ps.project_for_session(session_id) or _ps.get_default_project()).name or "Home"
+
+    @functools.cache
+    def name(project_id: str | None) -> str:
+        return ((_ps.get_project(project_id) if project_id else None) or _ps.get_default_project()).name or "Home"
+    return name
+
+
+def _linked_rows(local_ids: set[str]) -> list[dict]:
+    """The rows of the connected computers; a conversation of ``local_ids`` is one of this computer."""
+    from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+    from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
+
+    rows = remote_session_rows(local_ids)
+    return [*rows, *mesh_remote_session_rows(local_ids.union(row["id"] for row in rows))]
+
+
+def list_counts(projects: Iterable | None = None, *, local_only: bool = False) -> dict:
+    """How many conversations the list has: ``active``, ``archived``, and in ``projects`` the active ones of each
+    project. The one place that counts them; clients show what it says.
+
+    A conversation that names no project, or one that is not there, counts for the home project. ``projects`` is what
+    ``project_store.list_projects`` just gave, so that the file of each project is looked at once.
+    """
+    from openprogram.interfaces.server.websocket_actions.project import linked_projects
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.project import project_store as _ps
+
+    catalog = default_db().catalog
+    active = {_ps.DEFAULT_PROJECT_ID: 0, **{p.id: 0 for p in (_ps.list_projects() if projects is None else projects)}}
+    found = catalog.shown_by_project()
+    if not local_only:
+        active.update((project["id"], 0) for project in linked_projects(set()))
+        if linked := _linked_rows(set()):
+            here = catalog.shown()
+            found += [(row["project_id"], bool(row.get("archived")), 1) for row in linked if row["id"] not in here]
+    archived = 0
+    for project_id, is_archived, count in found:
+        if is_archived:
+            archived += count
+        else:
+            active[project_id if project_id in active else _ps.DEFAULT_PROJECT_ID] += count
+    return {"active": sum(active.values()), "archived": archived, "projects": active}
+
+
+def _with_counts(counts: dict) -> dict:
+    """``counts`` as a list carries them; a page of 1.16.1 that is still open reads the two totals."""
+    return {"counts": counts, "archived_count": counts["archived"], "total_active": counts["active"]}
 
 
 def _project_member_ids(project_id: str) -> set[str] | None:
-    """Return all session IDs belonging to ``project_id`` (with default fallback), or None if unknown."""
-    try:
-        from openprogram.interfaces.server.remote_machines.links import project_key, remote_projects, split_project_key
-        from openprogram.state.store.project import project_store as _ps
+    """The ids of a project's conversations, also of one on a linked computer; None when there is no such project."""
+    from openprogram.interfaces.server.remote_machines.links import project_key, split_project_key
+    from openprogram.state.store.project import project_store as _ps
 
-        remote_split = split_project_key(project_id)
-        if remote_split is not None:
-            from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_projects
-
-            for rp in [*remote_projects(set()), *mesh_remote_projects(set())]:
-                if rp.get("id") == project_key(*remote_split):
-                    return set(rp.get("session_ids") or [])
-            return set()
-
-        target = _ps.get_project(project_id)
-        return None if target is None else set(_ps.conversation_ids(target.id))
-    except Exception:
-        return None
+    if (there := split_project_key(project_id)) is not None:
+        return {row["id"] for row in _linked_rows(set()) if row["project_id"] == project_key(*there)}
+    return None if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
 
 
 def _all_db_rows() -> list[dict]:
@@ -64,7 +93,7 @@ def _all_db_rows() -> list[dict]:
 
 def _format_session_row(
     row: dict,
-    project_name: Callable[[str], str],
+    project_name: Callable[[str | None], str],
     app_activity_fn,
 ) -> dict | None:
     sid = row.get("id", "")
@@ -110,7 +139,7 @@ def _format_session_row(
         **({"unread_at": row["unread_at"]} if row.get("unread") and row.get("unread_at") else {}),
         "sort_at": row.get("sort_at") or 0,
         "sort_since": row.get("sort_since") or 0,
-        "project": project_name(sid),
+        "project": project_name(row.get("project_id")),
         # The project it names. One that names none, or one that is gone, is the home folder's.
         "project_id": row.get("project_id") or None,
         # Being answered in its own app now (the Claude app, Codex): what it is doing.
@@ -124,8 +153,7 @@ def _format_session_row(
 def _running_session_ids() -> set[str]:
     try:
         from openprogram.interfaces.server import server as _s
-        with _s._running_tasks_lock:
-            return set(_s._running_tasks.keys())
+        return _s.running_session_ids()
     except Exception:
         return set()
 
@@ -152,24 +180,142 @@ def build_session_row(session_id: str) -> dict | None:
 
     database = default_db()
     row = database.listed_session(session_id) or database.get_session(session_id)
-    return _format_session_row(row, _project_name_of, app_activity) if row else None
+    return _format_session_row(row, _project_names(), app_activity) if row else None
 
 
-def broadcast_session_upsert(session_id: str) -> None:
-    """Broadcast a single up-to-date session summary row (create or activity bump)."""
-    row = build_session_row(session_id)
-    if row is None or row.get("private"):
-        return
-    from openprogram.interfaces.server import server as _s
-    _s._broadcast(json.dumps({"type": "session_updated", "data": row}, default=str))
+def _rows_of(session_ids: Iterable[str], *, local_only: bool = False) -> dict[str, dict]:
+    """The rows the list has for these conversations, also of one that is on a linked computer now. None for a private
+    one, one that is still arriving from another computer, and one without a title or a message: no list has it."""
+    if not (session_ids := list(session_ids)):
+        return {}
+    from openprogram.interfaces.server.remote_machines.links import remote_session_rows
+    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+    from openprogram.runtime.context.session_database import default_db
+
+    database, project_name = default_db(), _project_names()
+    rows: dict[str, dict] = {}
+    not_here: list[str] = []
+    for session_id in session_ids:
+        held = database.listed_session(session_id)
+        if held is None:
+            not_here.append(session_id)
+        elif not held.get("private") and not held.get("arriving") and (
+                row := _format_session_row(held, project_name, app_activity)) is not None:
+            rows[session_id] = row
+    if not local_only:
+        rows.update((row["id"], row) for row in remote_session_rows(set(), not_here))
+    return rows
 
 
-#: More conversations than this changed at once go to the clients as one list.
-_ROWS_AT_ONCE = 20
+#: The rows of the list's first page. When more changed at once, that page goes to the clients in their place.
+_PAGE_ROWS = 150
+#: What changed within this long is told together.
+_COLLECT_SECONDS = 0.1
+#: How often the sender looks without a signal, for its own mistakes.
+_RESYNC_SECONDS = 300.0
+
+
+class ListSender:
+    """Tells every client what changed in the list; nobody else sends one of its rows or deletions. What else belongs
+    to a deleted conversation goes with it (``after_deletion``).
+
+    The store signals ``session_rows`` after each write, and the change log of the catalog then names what any
+    process changed. A signal with an id is for what the log cannot name: whether this process runs the
+    conversation, whether it waits for the person, a change that was refused, and the row of one on a linked
+    computer (``remote_machines.links``). That one is told in any case. ``projects`` says that there may be other
+    projects, which the counts name.
+    One thread sends, so the frames keep their order.
+    """
+
+    def __init__(self) -> None:
+        self._signals = changes.listen(ROWS_TOPIC, PROJECTS_TOPIC)
+        self._stopped = threading.Event()
+        #: How far the log was told; what stood before the first look is in the list a client asks for.
+        self._stamp: int | None = None
+        self._asked: set[str] = set()
+        #: The clients were told to read the projects again; the counts follow.
+        self._other_projects = False
+        #: The conversations this process runs, as they were last told.
+        self._running: dict[str, dict] = {}
+        #: The counts told last, and with them which projects there are.
+        self._counts: dict = {}
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="session-list-sender", daemon=True).start()
+
+    def close(self) -> None:
+        self._stopped.set()
+        self._signals.close()
+
+    def _run(self) -> None:
+        while not self._stopped.is_set():
+            try:
+                self.tell()
+            except Exception:  # noqa: BLE001 - the stamp stays, so the next look tells all of it
+                _log.warning("the changes of the conversation list were not told", exc_info=True)
+            self._note(changes.wait_for(self._signals, resync=_RESYNC_SECONDS))
+            self._stopped.wait(_COLLECT_SECONDS)
+
+    def _note(self, signals: set[str]) -> None:
+        self._other_projects |= PROJECTS_TOPIC in signals
+        self._asked.update(id for signal in signals if (id := signal.partition(":")[2]))
+
+    def tell(self) -> None:
+        """Send what changed since the last look."""
+        from openprogram.interfaces.server import server as _s
+        from openprogram.interfaces.server.remote_machines.links import out_of_reach
+        from openprogram.runtime.context.session_database import default_db
+
+        self._note(self._signals.wait(0))
+        asked, database = set(self._asked), default_db()
+        if self._stamp is None:
+            self._stamp, self._counts = database.catalog.latest(), list_counts()
+        changed = database.catalog.changes(self._stamp)
+        rows, gone, running, shorter = [], [], {}, False
+        deleted = set(changed.gone)
+        looked_at = dict.fromkeys([*(found.id for found in changed.rows), *changed.gone, *asked])
+        listed = _rows_of(looked_at)
+        for session_id in looked_at:
+            row = listed.get(session_id)
+            if row is None:
+                if session_id not in deleted and out_of_reach(session_id):
+                    shorter = True      # not deleted: the list goes out without it, and a client keeps its draft
+                elif session_id in deleted or (session_id in asked and database.catalog.conversation(session_id) is None
+                                               and not database.is_there(session_id)):
+                    gone.append(session_id)
+                continue
+            if row["status"] == "running":
+                # The steps of a turn change only its time and its last words: they go out with its end.
+                running[session_id] = {**row, "updated_at": None, "last": None}
+                if running[session_id] == self._running.get(session_id) and session_id not in asked:
+                    continue
+            rows.append(row)
+        counts = list_counts() if rows or gone or shorter or self._other_projects else self._counts
+        if not self._other_projects and counts["projects"].keys() != self._counts["projects"].keys():
+            from openprogram.interfaces.server.websocket_actions.project import _projects_changed
+
+            _projects_changed()     # a conversation can bring its project with it
+        many = len(rows) > _PAGE_ROWS
+        if many or shorter:
+            broadcast_sessions_list()
+        for row in () if many else rows:
+            # By the machine another computer's Worker knows that the row is not one of this computer.
+            machine = {"machine_id": row["machine_id"]} if row.get("machine_id") else {}
+            _s._broadcast(json.dumps({"type": "session_updated", "data": row, **machine}, default=str))
+        for session_id in gone:
+            _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
+        if changed.gone:
+            threading.Thread(target=after_deletion, args=(changed.gone,), name="after-deletion", daemon=True).start()
+        if counts != self._counts:
+            _s._broadcast(json.dumps({"type": "session_counts", "data": counts}))
+        self._running = {id: row for id, row in self._running.items() if id not in looked_at} | running
+        self._asked -= asked
+        self._other_projects = False
+        self._stamp, self._counts = changed.stamp, counts
 
 
 def broadcast_external_changes(session_ids: Iterable[str]) -> None:
-    """A sidebar upsert alone does not invalidate an open transcript."""
+    """A row of the list alone does not invalidate an open transcript."""
     from openprogram.interfaces.server import server as _s
 
     changed = {sid for sid in session_ids if sid}
@@ -180,44 +326,7 @@ def broadcast_external_changes(session_ids: Iterable[str]) -> None:
             "type": "external_transcript_changed",
             "data": {"session_id": sid, "session_ids": [sid]},
         }))
-    broadcast_sessions_changed(changed)
-
-
-def broadcast_sessions_changed(session_ids: Iterable[str]) -> None:
-    """Tell every client how each of these conversations now stands in the list: a frame
-    each, or the whole list once when they are many."""
-    changed = {session_id for session_id in session_ids if session_id}
-    if len(changed) > _ROWS_AT_ONCE:
-        broadcast_sessions_list()
-        return
-    for session_id in changed:
-        broadcast_session_upsert(session_id)
-
-
-_registry_followed = False
-
-
-def _follow_registry() -> None:
-    """Tell every client what another process changed in the conversation
-    registry, once this process's store has read it. Called with the first list."""
-    global _registry_followed
-    if _registry_followed:
-        return
-    _registry_followed = True
-    from openprogram.host._platform import changes
-
-    changes.subscribe(ROWS_TOPIC, _registry_rows_changed)
-
-
-def _registry_rows_changed(session_ids: tuple[str, ...]) -> None:
-    from openprogram.interfaces.server import server as _s
-    from openprogram.runtime.context.session_database import default_db
-
-    database = default_db()
-    deleted = {session_id for session_id in session_ids if database.listed_session(session_id) is None}
-    for session_id in sorted(deleted):
-        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id}))
-    broadcast_sessions_changed(set(session_ids) - deleted)
+    changes.signal(ROWS_TOPIC, *changed)
 
 
 def _row_visible(row: dict) -> bool:
@@ -246,9 +355,9 @@ def build_sessions_page(
 ) -> dict:
     """Build a full or Telegram-style cursor-paged session list payload.
 
-    Returns ``rows``, ``has_more``, ``next_cursor``, ``archived_count``,
-    and ``total_active``. Selects eligible rows before formatting details so
-    ordinary paged reads format only the rows actually returned.
+    Returns ``rows``, ``has_more``, ``next_cursor`` and ``counts``, those of the
+    whole list (``list_counts``). Selects eligible rows before formatting details
+    so ordinary paged reads format only the rows actually returned.
     """
     import heapq
     from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
@@ -256,8 +365,7 @@ def build_sessions_page(
     rows = _all_db_rows()
     members = _project_member_ids(project_id) if project_id else None
 
-    archived_count = 0
-    total_visible = 0
+    counts = list_counts(local_only=local_only)
     # Each candidate is ``(updated_at, -seq, row, is_local)`` so ``nlargest``
     # matches Python's stable descending sort on ``updated_at``.
     candidates: list[tuple[float, int, dict, bool]] = []
@@ -269,36 +377,21 @@ def build_sessions_page(
         sid = row["id"]
         if seen_ids is not None:
             seen_ids.add(sid)
-        total_visible += 1
-        is_archived = bool(row.get("archived"))
-        if is_archived:
-            archived_count += 1
-            if not include_archived:
-                continue
+        if row.get("archived") and not include_archived:
+            continue
         if members is not None and sid not in members:
             continue
         candidates.append((_row_ts(row), -seq, row, True))
         seq += 1
 
     if not local_only:
-        from openprogram.interfaces.server.remote_machines.links import remote_session_rows
-        from openprogram.interfaces.server.remote_machines.mesh_bridge import mesh_remote_session_rows
-
-        legacy_rows = remote_session_rows(seen_ids)
-        seen_ids.update(str(r["id"]) for r in legacy_rows if r.get("id"))
-        for row in (*legacy_rows, *mesh_remote_session_rows(seen_ids)):
-            total_visible += 1
-            is_archived = bool(row.get("archived"))
-            if is_archived:
-                archived_count += 1
-                if not include_archived:
-                    continue
+        for row in _linked_rows(seen_ids):
+            if row.get("archived") and not include_archived:
+                continue
             if members is not None and row["id"] not in members:
                 continue
             candidates.append((row.get("updated_at") or 0, -seq, row, False))
             seq += 1
-
-    total_active = total_visible - archived_count
 
     def _materialize(selected: list[tuple[float, int, dict, bool]]) -> list[dict]:
         if not selected:
@@ -320,8 +413,7 @@ def build_sessions_page(
             "rows": _materialize(candidates),
             "has_more": False,
             "next_cursor": None,
-            "archived_count": archived_count,
-            "total_active": total_active,
+            "counts": counts,
         }
 
     clamped_limit = max(1, min(int(limit), 10_000))
@@ -378,8 +470,7 @@ def build_sessions_page(
             "rows": _materialize(selected),
             "has_more": has_more,
             "next_cursor": next_cursor,
-            "archived_count": archived_count,
-            "total_active": total_active,
+            "counts": counts,
         }
 
     older = [
@@ -399,8 +490,7 @@ def build_sessions_page(
         "rows": _materialize(selected),
         "has_more": has_more,
         "next_cursor": next_cursor,
-        "archived_count": archived_count,
-        "total_active": total_active,
+        "counts": counts,
     }
 
 
@@ -413,6 +503,17 @@ def _list_stamp(catalog) -> str:
 _STAMP_LASTS_MS = 29 * 86_400_000
 
 
+def _changes_after(stamp: str) -> Changed | None:
+    """What the catalog says changed after ``stamp``, or ``None`` when that cannot be told."""
+    from openprogram.runtime.context.session_database import default_db
+
+    catalog = default_db().catalog
+    made, _, last = stamp.partition(":")
+    if made != str(catalog.compared) or not last.isdigit() or int(last) < time.time() * 1000 - _STAMP_LASTS_MS:
+        return None
+    return catalog.changes(int(last))
+
+
 def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict | None:
     """What changed in this computer's list after ``stamp``, or ``None`` when that cannot be told.
 
@@ -423,26 +524,34 @@ def build_sessions_since(stamp: str, *, include_archived: bool = True) -> dict |
     it (``app_activity``) change without one, and ``get_running_sessions`` and
     ``session_updated`` tell those.
     """
-    from openprogram.interfaces.server.server_runtime.app_activity import current as app_activity
+    changed = _changes_after(stamp)
+    if changed is None:
+        return None
+    ids = [found.id for found in changed.rows]
+    rows = {id: row for id, row in _rows_of(ids, local_only=True).items() if include_archived or not row["archived"]}
+    return {"rows": list(rows.values()), "removed": [*changed.gone, *(id for id in ids if id not in rows)],
+            "stamp": f"{stamp.partition(':')[0]}:{changed.stamp}"}
+
+
+def build_page_since(stamp: str, **page) -> dict:
+    """The first page (``build_sessions_page``) for a client that holds more rows than the page has.
+
+    ``changed`` has the other rows that changed after ``stamp``, archived ones too, and ``removed`` the ids of
+    the conversations that were deleted. Both are left out when that cannot be told: the page is then all the client
+    knows. The new ``stamp`` is the one to ask with the next time.
+    """
     from openprogram.runtime.context.session_database import default_db
 
-    database = default_db()
-    catalog = database.catalog
-    made, _, last = stamp.partition(":")
-    if made != str(catalog.compared) or not last.isdigit() or int(last) < time.time() * 1000 - _STAMP_LASTS_MS:
-        return None
-    changed = catalog.changes(int(last))
-    rows: list[dict] = []
-    removed = list(changed.gone)
-    for found in changed.rows:
-        row = database.listed_session(found.id)
-        # A private one, or one that is still arriving from another computer, is in no list.
-        if (row is None or row.get("private") or row.get("arriving") or not _row_visible(row)
-                or (row.get("archived") and not include_archived)):
-            removed.append(found.id)
-        elif (formatted := _format_session_row(row, _project_name_of, app_activity)) is not None:
-            rows.append(formatted)
-    return {"rows": rows, "removed": removed, "stamp": f"{made}:{changed.stamp}"}
+    # Read first: a change while the page is made is told again, not left out.
+    beside: dict = {"stamp": _list_stamp(default_db().catalog)}
+    found = _changes_after(stamp)
+    rows = _rows_of([*(row.id for row in found.rows), *found.gone], local_only=page.get("local_only", False)) if found is not None else {}
+    built = build_sessions_page(**page)
+    if found is not None:
+        shown = {row["id"] for row in built["rows"]}
+        beside["changed"] = [row for id, row in rows.items() if id not in shown]
+        beside["removed"] = [id for id in found.gone if id not in rows]
+    return {**built, "beside": beside}
 
 
 def _with_fields(rows: list[dict], fields: object) -> list[dict]:
@@ -467,16 +576,16 @@ def build_sessions_list(*, local_only: bool = False) -> list[dict]:
 
 
 def broadcast_sessions_list() -> None:
-    """Broadcast the prioritized page-1 session list to every connected client."""
+    """Tell every client that the list changed in many places. Each asks again for what changed; the page is for
+    those of 1.16.1, which take its rows."""
     from openprogram.interfaces.server import server as _s
-    page = build_sessions_page(include_archived=False, limit=150)
+    page = build_sessions_page(include_archived=False, limit=_PAGE_ROWS)
     _s._broadcast(json.dumps({
         "type": "sessions_list",
         "data": page["rows"],
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
-        "archived_count": page["archived_count"],
-        "total_active": page["total_active"],
+        **_with_counts(page["counts"]),
         "include_archived": False,
         "broadcast": True,
     }, default=str))
@@ -496,9 +605,9 @@ async def handle_list_sessions(ws, cmd: dict):
     A client that keeps the list sends ``since``: the ``stamp`` of the list it
     has, or an empty text for none. It gets a ``stamp`` with the whole list,
     and from then on only what changed (``changes: true``). ``fields`` names
-    the fields of a row the client reads.
+    the fields of a row the client reads. With ``limit`` the answer is the
+    first page, and beside it what else changed (``build_page_since``).
     """
-    _follow_registry()
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
     if include_archived is None:
@@ -531,8 +640,9 @@ async def handle_list_sessions(ws, cmd: dict):
                                            "has_more": False, "stamp": whole["stamp"]}, default=str))
         first_list_served.set()
         return
+    is_first_page = limit is not None and before_ts is None and project_id is None
     page = await asyncio.to_thread(
-        build_sessions_page,
+        functools.partial(build_page_since, since) if isinstance(since, str) and is_first_page else build_sessions_page,
         local_only=local_only,
         include_archived=include_archived,
         limit=limit,
@@ -546,12 +656,14 @@ async def handle_list_sessions(ws, cmd: dict):
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
-        "archived_count": page["archived_count"],
-        "total_active": page["total_active"],
+        **_with_counts(page["counts"]),
         "include_archived": include_archived,
         "local_only": local_only,
         "project_id": project_id,
+        **page.get("beside", {}),
     }
+    if "changed" in payload:
+        payload["changed"] = _with_fields(payload["changed"], cmd.get("fields"))
     if cmd.get("request_id") is not None:
         payload["request_id"] = cmd.get("request_id")
     await ws.send_text(json.dumps(payload, default=str))

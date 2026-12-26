@@ -4,9 +4,10 @@
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Spinner } from "@/components/ui/spinner";
+import { useTranslation } from "@/lib/i18n";
+import { stateWords, type ConversationState } from "@/lib/session-store/conversation-state";
 import styles from "../sidebar.module.css";
-
-type MarkerState = "working" | "needs_input" | "failed" | "unread" | "idle";
+import { STATE_COLOR } from "./state-dot";
 
 /** The dot to the left of a conversation title, mirroring Claude Code's
  *  status markers (colours sampled from claude.ai/code):
@@ -18,13 +19,7 @@ type MarkerState = "working" | "needs_input" | "failed" | "unread" | "idle";
  *  Fixed 16px slot so titles stay aligned regardless of state. A change
  *  of state cross-fades the two marks (scale + opacity) instead of
  *  swapping them in one frame. */
-export function StatusMarker({
-  state,
-  labels,
-}: {
-  state: MarkerState;
-  labels: { working: string; needsInput: string; failed: string; unread: string };
-}) {
+export function StatusMarker({ state }: { state: ConversationState }) {
   const reducedMotion = useReducedMotion();
   return (
     <span className={`${styles.convMarker} relative flex h-4 w-[16px] shrink-0`} data-marker={state} data-flip-point="">
@@ -37,20 +32,16 @@ export function StatusMarker({
           exit={{ opacity: 0, scale: 0.4 }}
           transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.2, 0.7, 0.2, 1] }}
         >
-          <MarkerGlyph state={state} labels={labels} />
+          <MarkerGlyph state={state} />
         </motion.span>
       </AnimatePresence>
     </span>
   );
 }
 
-function MarkerGlyph({
-  state,
-  labels,
-}: {
-  state: MarkerState;
-  labels: { working: string; needsInput: string; failed: string; unread: string };
-}) {
+function MarkerGlyph({ state }: { state: ConversationState }) {
+  const { text } = useTranslation();
+  const label = stateWords(state, text);
   if (state === "working") {
     return (
       <Spinner
@@ -58,41 +49,19 @@ function MarkerGlyph({
         data-flip-glyph="ring"
         className="block text-[color:var(--status-working)]"
         role="img"
-        aria-label={labels.working}
-        data-tip={labels.working}
+        aria-label={label}
+        data-tip={label}
       />
     );
   }
-  if (state === "needs_input") {
-    // Awaiting the user → amber filled dot.
+  if (state !== "idle") {
     return (
       <span
         data-flip-glyph="dot"
-        className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-needs-input)]"
-        aria-label={labels.needsInput}
-        data-tip={labels.needsInput}
-      />
-    );
-  }
-  if (state === "failed") {
-    // Failed, not yet opened → red filled dot.
-    return (
-      <span
-        data-flip-glyph="dot"
-        className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-failed)]"
-        aria-label={labels.failed}
-        data-tip={labels.failed}
-      />
-    );
-  }
-  if (state === "unread") {
-    // Finished, not yet opened → blue filled dot.
-    return (
-      <span
-        data-flip-glyph="dot"
-        className="block size-[8px] shrink-0 rounded-full bg-[color:var(--status-unread)]"
-        aria-label={labels.unread}
-        data-tip={labels.unread}
+        className="block size-[8px] shrink-0 rounded-full"
+        style={{ background: STATE_COLOR[state] }}
+        aria-label={label}
+        data-tip={label}
       />
     );
   }

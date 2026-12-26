@@ -22,7 +22,7 @@ import hashlib
 import os
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Optional
 from zlib import crc32
 
@@ -42,7 +42,7 @@ FACTS_FILE = "facts.json"
 #: Raised whenever a function the values are made by answers differently
 #: (``test_conversation_facts.py`` compares their source): files written by the
 #: earlier rule are then worked out again.
-FACTS_VERSION = 5
+FACTS_VERSION = 7
 
 #: The session fields a value depends on. ``merged_heads`` decides which branches there are; ``branch_refs`` and
 #: ``branches`` hold their records, and the selected one runs the session's ``agent_id``. What a rewind withdrew is a
@@ -72,13 +72,13 @@ def set_facts_refresher(refresher: Optional[FactsRefresher]) -> None:
 
 
 def written_by_a_person(message: dict[str, Any]) -> bool:
-    """Whether a person typed this message (not a schedule, a hook or the runtime)."""
+    """Whether a person typed this message, or said it to Live Control (not a schedule, a hook or the runtime)."""
     if message.get("role") != "user":
         return False
     if message.get("steering"):
         # Typed into a running turn, so it carries that turn's speaker.
         return True
-    return (message.get("display") != "runtime" and not message.get("automation")
+    return (message.get("display") != "runtime" and message.get("automation") in (None, "", "live_control")
             and message.get("speaker_kind") != "runtime")
 
 
@@ -94,18 +94,26 @@ def last_person_at(chain: list[dict[str, Any]]) -> float:
     return 0.0
 
 
+def last_text(messages: Sequence[Mapping[str, Any]]) -> tuple[str, str]:
+    """The newest words of a chain of messages on one line, for a reader of English and of Chinese."""
+    from openprogram.state.messages.failure_text import words_of
+    from ..reading.text_clip import shorten
+
+    said = (words_of(message, message.get("content")) for message in reversed(messages))
+    en, zh = next((pair for pair in said if pair[0]), ("", ""))
+    return shorten(en, 70), shorten(zh, 70)
+
+
 def compute_facts(idx, session_id: str) -> dict[str, Any]:
     """The facts of a folded conversation.
 
     ``preview``: the preview line of the latest user message. ``last_person_at``:
     when a person last wrote on the selected branch. ``branches``: ``branch_rows``,
-    each with ``messages``, ``chars`` and ``last_text`` of its chain. ``memory``:
+    each with ``messages``, ``chars`` and the English :func:`last_text` of its chain. ``memory``:
     ``state.memory.waiting_turns.waiting_groups`` of the branches memory reads.
 
     A chain that is broken gives None for what is read from it, not a smaller number.
     """
-    from ..reading.text_clip import shorten
-
     rendered: dict[str, dict[str, Any]] = {}
 
     def messages(nodes: Iterable) -> list[dict[str, Any]]:
@@ -132,7 +140,7 @@ def compute_facts(idx, session_id: str) -> dict[str, Any]:
         texts = None if read is None else [message.get("content") for message in read]
         row["messages"] = None if texts is None else len(texts)
         row["chars"] = None if texts is None else sum(len(str(text or "")) for text in texts)
-        row["last_text"] = None if texts is None else shorten(next(filter(None, reversed(texts)), ""), 70)
+        row["last_text"] = None if read is None else last_text(read)[0]
 
     heads = live_heads(idx.head_id, rows)
     if heads:
@@ -280,5 +288,5 @@ class FactsOperations:
 
 __all__ = [
     "FACTS_FILE", "FACTS_VERSION", "FactsOperations", "MAX_WAIT_SECONDS", "compute_facts", "last_person_at",
-    "set_facts_refresher", "written_by_a_person",
+    "last_text", "set_facts_refresher", "written_by_a_person",
 ]

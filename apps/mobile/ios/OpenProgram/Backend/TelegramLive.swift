@@ -323,10 +323,15 @@ extension TelegramServer {
                     }
                 }
             }
+            let firstLine = command == nil ? trimmed.components(separatedBy: .newlines)[0] : ""
             var openingUpdates: [Api.Update] = []
+            // Telegram names a topic by the first 16 characters of the message that begins it.
+            if let begun = resolvedChat, begun.untitled, begun.title.count <= 16, firstLine.count > begun.title.count, firstLine.hasPrefix(begun.title) {
+                begun.title = String(firstLine.prefix(48))
+                catalogue.retitled?(begun)
+            }
             if resolvedChat == nil {
                 let message = randoms.first ?? 0
-                let firstLine = command == nil ? trimmed.components(separatedBy: .newlines)[0] : ""
                 let autoTitle = firstLine.isEmpty ? TelegramWorld.unnamed : String(firstLine.prefix(48))
                 // Sent again by a Telegram that has no answer for it, as after
                 // the app was closed, the message is in the chat it began.
@@ -627,11 +632,16 @@ extension TelegramServer {
         let unread = self.catalogue.unread(in: row)
         switch row {
         case let .forum(channel):
-            guard let chat = self.catalogue.project(channel: channel).flatMap({ self.catalogue.chats(of: $0).first }) else {
+            guard let project = self.catalogue.project(channel: channel) else {
                 return
             }
-            let highest = max(self.catalogue.highest(beside: chat, .forum), self.readRows[row] ?? 0)
-            self.push(.updateShort(.init(update: .updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: channel, maxId: highest, stillUnreadCount: unread, pts: self.catalogue.pts(channel: channel))), date: now())))
+            var update = Api.Update.updateChannel(.init(channelId: channel))
+            if let chat = self.catalogue.chats(of: project).first {
+                let highest = max(self.catalogue.highest(beside: chat, .forum), self.readRows[row] ?? 0)
+                update = .updateReadChannelInbox(.init(flags: 0, folderId: nil, channelId: channel, maxId: highest, stillUnreadCount: unread, pts: self.catalogue.pts(channel: channel)))
+            }
+            // The forum sent along says how many chats it has.
+            self.push(.updates(.init(updates: [update], users: [], chats: [self.catalogue.channel(project)], date: now(), seq: 0)))
         case let .agent(user):
             guard let chat = self.catalogue.agent(user: user).flatMap({ self.catalogue.chats(with: $0).first }) else {
                 return
@@ -681,6 +691,9 @@ extension TelegramServer {
         }
         if !gone.isEmpty {
             self.pushGone(gone, side, channel: chat.channel)
+        }
+        if side == .forum {
+            self.catalogue.recount([.forum(chat.channel)])
         }
     }
 

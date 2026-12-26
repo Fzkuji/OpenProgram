@@ -29,11 +29,12 @@ def _steer(h, execution, command_id, message):
     assert h.store.get_command(command_id).status.value in {"accepted", "applying", "applied"}
 
 
-@pytest.mark.parametrize("phase", ["text", "thinking", "start"])
+@pytest.mark.parametrize("phase", ["text", "thinking", "start", "nothing"])
 def test_steer_interrupts_silent_text_stream_and_continues_once(real_agent_chat, monkeypatch, phase):
     h = real_agent_chat
     provider = ScriptedProvider()
-    provider.add_response(ScriptedThinking("partial thought") if phase == "thinking" else ScriptedText("partial answer"))
+    if phase != "nothing":
+        provider.add_response(ScriptedThinking("partial thought") if phase == "thinking" else ScriptedText("partial answer"))
     provider.add_response(ScriptedText("answer with correction"))
     entered, closed = threading.Event(), threading.Event()
     contexts = []
@@ -42,9 +43,13 @@ def test_steer_interrupts_silent_text_stream_and_continues_once(real_agent_chat,
         index = len(contexts)
         contexts.append(context.model_copy(deep=True))
         try:
+            if index == 0 and phase == "nothing":
+                entered.set()
+                while not h.provider.release.is_set():
+                    await asyncio.sleep(0)
             async for event in provider.stream_simple(model, context, options):
                 yield event
-                if index == 0 and event.type == {"text": "text_delta", "thinking": "thinking_delta", "start": "start"}[phase]:
+                if index == 0 and event.type == {"text": "text_delta", "thinking": "thinking_delta", "start": "start"}.get(phase):
                     entered.set()
                     while not h.provider.release.is_set():
                         await asyncio.sleep(0)
@@ -63,7 +68,7 @@ def test_steer_interrupts_silent_text_stream_and_continues_once(real_agent_chat,
         _wait(lambda: h.store.get_execution(execution.execution_id).status.value == "completed")
         assert h.store.get_command("steer-text").status.value == "applied"
         serialized = str([message.model_dump() for message in contexts[1].messages])
-        if phase != "start":
+        if phase in ("text", "thinking"):
             assert ("partial thought" if phase == "thinking" else "partial answer") in serialized
         assert serialized.count("use the correction") == 1
         if phase == "thinking":
@@ -106,8 +111,7 @@ def test_stop_with_pending_steer_keeps_reply_in_cold_history(real_agent_chat):
         assert "already generated" in str(branch)
         assert h.store.get_command("pending-steer").rejection_code == "superseded_by_cancel"
         # A subsequent explicit send must link to the retained reply.
-        conv = {"id": h.session_id, "head_id": source.user_message_id, "messages": []}
-        h.server._append_msg(conv, {"id": "next-user", "role": "user", "content": "continue"})
+        h.server.append_user_message({"id": h.session_id}, {"id": "next-user", "role": "user", "content": "continue"})
         branch = SessionStore(h.sessions.root_path).get_branch(h.session_id)
         assert [m["id"] for m in branch][-2:] == [source.assistant_message_id, "next-user"]
         from openprogram.runtime.execution.event_effects import ExecutionEventEffects

@@ -105,7 +105,7 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
                 and int(r.get("kCGWindowNumber", 0) or 0) == int(window_id)
             ),
             None,
-        )
+        ) or next((r for r in self.windows_elsewhere(pid) if int(r.get("kCGWindowNumber", 0)) == int(window_id)), None)
         if row is None:
             raise ComputerUseError(f"window {window_id} for process {pid} is no longer on screen")
         bounds = row.get("kCGWindowBounds") or {}
@@ -119,6 +119,50 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
             scale=eff_scale,
             has_screenshot=True,
         )
+
+    def window_ids(self, pid: int) -> set[int]:
+        """The windows ``pid`` lists itself, on every Space: not its menus, sheets, suggestions and hints."""
+        from . import frameworks
+
+        _, ax, _, _ = frameworks._frameworks()
+        root = ax.AXUIElementCreateApplication(int(pid))
+        ax.AXUIElementSetMessagingTimeout(root, 0.5)
+        return {self._ax_window_id(window) for window in self._windows(root)} - {0}
+
+    def windows_elsewhere(self, pid: int) -> list[dict]:
+        """The window server's rows of the windows of ``pid`` on Spaces that are not shown now, front to back."""
+        from . import frameworks
+
+        _, ax, _, _ = frameworks._frameworks()
+        root = ax.AXUIElementCreateApplication(int(pid))
+        ax.AXUIElementSetMessagingTimeout(root, 0.5)
+        listed = [window for window in self._attr(root, "AXWindows") or [] if window != root]
+        found = {self._ax_window_id(window) for window in self._other_space_windows(root, listed)}
+        return [row for row in self._window_rows() if int(row.get("kCGWindowNumber", 0)) in found] if found else []
+
+    def press(self, element: Any, *, menu: bool = False) -> bool:
+        """Press a control, or open its context menu, through Accessibility; False when it takes neither."""
+        with self._lock:
+            offered = self._actions(element)
+            return any(action in offered and self._perform(element, action) == 0
+                       for action in (("AXShowMenu",) if menu else ("AXPress", "AXPick")))
+
+    def press_at(self, pid: int, point: tuple[float, float], *, menu: bool = False) -> bool:
+        """The same for what ``pid`` shows at a screen ``point`` outside its windows: a menu, the Dock, an icon."""
+        from . import frameworks
+
+        _, ax, _, _ = frameworks._frameworks()
+        root = ax.AXUIElementCreateApplication(int(pid))
+        ax.AXUIElementSetMessagingTimeout(root, 1.0)
+        code, element = ax.AXUIElementCopyElementAtPosition(root, float(point[0]), float(point[1]), None)
+        # What is hit can be the text or the picture inside the control.
+        for _ in range(4):
+            if code != 0 or element is None or self._attr(element, "AXRole") in ("AXWindow", "AXApplication"):
+                return False
+            if self.press(element, menu=menu):
+                return True
+            element = self._attr(element, "AXParent")
+        return False
 
     def _refuse_focused_secure_field(self, pid: int) -> None:
         from ..cross_platform.base import ComputerUseError

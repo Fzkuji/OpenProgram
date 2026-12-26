@@ -51,3 +51,23 @@ def test_an_ended_job_is_closed_once_per_state(monkeypatch):
     clock[0] += projection.RECLOSE_SECONDS
     runner._project_existing_canonical_terminals()
     assert runner.closed.count("j_done") == 3, "and every ended Job is closed again after five minutes"
+
+
+def test_one_job_that_cannot_be_closed_does_not_keep_the_others_open(monkeypatch):
+    monkeypatch.setattr(projection, "_clock", lambda: 0.0)
+    monkeypatch.setattr(shared, "_store_load", lambda session_id, job_id: None)
+    executions = {"j_bad": _execution("j_bad"), "j_good": _execution("j_good")}
+    runner = _Runner([_job("j_bad", JobStatus.COMPLETED), _job("j_good", JobStatus.COMPLETED)], executions)
+    close, tried = runner._project_canonical_terminal, []
+
+    def refuse_one(execution, **fence):
+        tried.append(execution.execution_id)
+        if execution.execution_id == "j_bad":
+            raise RuntimeError("no admission")
+        close(execution, **fence)
+
+    runner._project_canonical_terminal = refuse_one
+    for _ in range(2):
+        runner._project_existing_canonical_terminals()
+    assert runner.closed == ["j_good"]
+    assert tried.count("j_bad") == 1, "it is not tried and logged on every pass"

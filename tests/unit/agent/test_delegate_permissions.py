@@ -142,7 +142,6 @@ def test_a_foreground_sub_agent_asks_on_its_callers_card_named(owner):
     assert permission_decision(_tool(), request, {"command": "make"}).outcome == "ask"
     manifest = wrap_with_approval(_tool(), request, lambda _event: None, _live=False)._interaction_manifest(
         "c1", {"command": "make"})
-    assert "scout" not in manifest["prompt"], "the card names the asker beside the request, not in its text"
     assert manifest["request_metadata"]["asked_by"] == "scout"
 
 

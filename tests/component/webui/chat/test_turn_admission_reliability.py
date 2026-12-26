@@ -13,7 +13,8 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     real_agent_chat,
 )
 from tests.component.providers.scripted_provider import ScriptedText
-from tests.component.webui.chat.test_send_after_result import slots  # noqa: F401
+from openprogram.runtime.conversation.turn_admission.start_turn import run_turn as RUN_TURN
+from tests.support.claims import give_back, owners
 
 
 def _send(h, request_id: str, text: str, ws=None) -> list[dict]:
@@ -106,8 +107,8 @@ def test_disconnect_during_ack_cannot_strand_a_durable_execution(real_agent_chat
         _wait(lambda: h.provider.call_count == 1 and not h.server._is_run_active(h.session_id), timeout=8)
     finally:
         if h.provider.call_count == 0:
-            # On the broken baseline release only this failed test's slot.
-            h.server._release_run_reservation(h.session_id, first["msg_id"])
+            # Give back only this failed test's claim.
+            give_back(h.session_id, first["msg_id"])
     _repeat(_send(h, "lost", "first"), "lost", first["execution_id"])
     assert _ack(_send(h, "new", "after disconnect"))["execution_id"] != first["execution_id"]
     _wait(lambda: h.provider.call_count == 2 and not h.server._is_run_active(h.session_id))
@@ -141,31 +142,7 @@ def test_two_clients_racing_a_single_request_admit_exactly_one_execution(real_ag
     assert len([row for row in h.sessions.get_branch(h.session_id) if row.get("role") == "user"]) == 1
 
 
-def test_a_send_racing_the_old_owners_final_release_is_not_refused(slots, monkeypatch):
-    """Removal between the busy observation and wait must count as release."""
-    from openprogram.interfaces.server.server_runtime import session_lifecycle
-
-    sid = "s-finishing"
-    assert slots._try_reserve_run(sid, "old")
-    session_lifecycle.mark_run_finishing(sid, "old")
-    original = slots._try_reserve_run_locked
-    released = threading.Event()
-
-    def inspect_then_release(session_id, msg_id, **kwargs):
-        result = original(session_id, msg_id, **kwargs)
-        if not result and not released.is_set():
-            assert slots._finish_owned_run(sid, "old")
-            released.set()
-        return result
-
-    monkeypatch.setattr(slots, "_try_reserve_run_locked", inspect_then_release)
-    assert slots._try_reserve_run(sid, "new")
-    assert released.is_set()
-    assert slots._run_identity(sid)["msg_id"] == "new"
-    assert not slots._finish_owned_run(sid, "old")
-
-
-@pytest.mark.parametrize("phase", ["_save_run_config", "_admit_and_commit", "_publish_running_task"])
+@pytest.mark.parametrize("phase", ["_save_run_config", "_admit_and_commit", "_launch"])
 def test_socket_cancelled_mid_transition_cannot_lose_a_turn(real_agent_chat, monkeypatch, phase):
     from openprogram.interfaces.server.websocket_actions.chat import handle_chat, turn
 
@@ -204,7 +181,9 @@ def test_socket_cancelled_mid_transition_cannot_lose_a_turn(real_agent_chat, mon
     _repeat(_send(h, "cancelled-socket", "one"), "cancelled-socket", eid)
 
 
-def test_handoff_failure_settles_the_execution_and_releases_its_slot(real_agent_chat, monkeypatch):
+def test_handoff_failure_settles_the_execution_and_releases_its_branch(real_agent_chat, monkeypatch):
+    from openprogram.runtime.execution.branch_holder import Claim
+
     h = real_agent_chat
     h.provider.add_response(ScriptedText("next"))
 
@@ -212,7 +191,7 @@ def test_handoff_failure_settles_the_execution_and_releases_its_slot(real_agent_
         raise RuntimeError("broadcast failed")
 
     with monkeypatch.context() as failure:
-        failure.setattr(h.server, "_emit_slot_state", fail)
+        failure.setattr(Claim, "tell", fail)
         with pytest.raises(RuntimeError, match="broadcast failed"):
             _send(h, "first", "one")
     eid = h.store.execution_for_request(h.session_id, "first")
@@ -240,18 +219,6 @@ def test_stop_before_ack_fences_only_the_original_request(real_agent_chat):
     _wait(lambda: h.provider.call_count == 1 and not h.server._is_run_active(h.session_id))
 
 
-def test_competing_requests_on_other_branches_share_one_request_identity(slots):
-    sid = "s-finishing"
-    assert slots._try_reserve_run(sid, "main-1", key="send:one")
-    assert not slots._try_reserve_branch_run(sid, "side", "side-1", key="send:one")
-    assert slots._try_reserve_branch_run(sid, "side", "side-2", key="send:two")
-    assert slots._finish_owned_run(sid, "main-1")
-    assert not slots._try_reserve_run(sid, "main-2", key="send:two")
-    assert slots._try_reserve_run(sid, "main-3", key="send:three")
-    assert slots._finish_owned_run(sid, "main-3")
-    assert slots._finish_owned_run(sid, "side-2")
-
-
 def test_durable_request_lookup_does_not_walk_the_history(tmp_path, monkeypatch):
     from tests.component.execution.control.test_stop_by_request import SESSION, _admit, _world
 
@@ -275,34 +242,6 @@ def test_durable_request_lookup_does_not_walk_the_history(tmp_path, monkeypatch)
     assert store.request_receipt(SESSION, "req-18", None)["execution_id"] == "turn-18"
     assert store.request_receipt(SESSION, "missing", None) is None
     assert rows.reads == 2
-
-
-def test_a_retiring_execution_outlives_its_slot_without_refusing_the_next_send(slots, monkeypatch):
-    from openprogram.runtime.execution.run_control.tokens import turn_ended
-
-    sid = "s-finishing"
-    checked, terminal = threading.Event(), threading.Event()
-
-    def task(session_id):
-        if terminal.is_set():
-            return None
-        checked.set()
-        return {"session_id": session_id, "status": "cancelling", "execution_id": "old"}
-
-    monkeypatch.setattr(slots, "_canonical_foreground_task", task)
-    result = []
-    worker = threading.Thread(target=lambda: result.append(slots._try_reserve_run(sid, "new")))
-    worker.start()
-    try:
-        assert checked.wait(5)
-        assert not result
-        assert sid not in slots._running_tasks
-    finally:
-        terminal.set()
-        turn_ended(sid)
-        worker.join(5)
-    assert result == [True]
-    assert slots._run_identity(sid)["msg_id"] == "new"
 
 
 def test_function_route_cannot_reuse_a_chat_request_before_writing_the_project(real_agent_chat, monkeypatch):
@@ -349,23 +288,6 @@ def test_web_send_interrupts_a_waiting_wake_even_after_the_send_finishes(real_ag
     assert interruptions == [True]
 
 
-def test_owner_completion_after_stop_clears_only_that_owner(slots, monkeypatch):
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
-
-    sid = "s-finishing"
-    assert slots._try_reserve_run(sid, "old")
-    slots._set_branch_run_execution(sid, "old", execution_id="old-exec", status_version=1)
-    assert slots._release_session_occupancy_for_execution({"session_id": sid, "execution_id": "old-exec"})
-    assert slots._try_reserve_run(sid, "new")
-    slots._set_branch_run_execution(sid, "new", execution_id="new-exec", status_version=1)
-    frames = []
-    monkeypatch.setattr(slots, "_broadcast", lambda message, *a, **kw: frames.append(json.loads(message)))
-    ServerRunSlot().finish(sid, "old", execution_id="old-exec")
-    assert frames[-1]["type"] == "running_task_clear"
-    assert frames[-1]["data"]["execution_id"] == "old-exec"
-    assert slots._run_identity(sid)["execution_id"] == "new-exec"
-
-
 @pytest.fixture
 def goal_form(tmp_path, monkeypatch):
     """The public function entry with real Goal persistence and the runner held before activation."""
@@ -376,6 +298,7 @@ def goal_form(tmp_path, monkeypatch):
     from openprogram.programs.tools.planning import goal as goals
     from openprogram.programs.tools.planning.goal import chat
     from openprogram.runtime.context.session_database import SessionDB
+    from openprogram.runtime.conversation.turn_admission import start_turn
     from tests.component.execution.control.test_stop_by_request import SESSION, _world
 
     db = SessionDB(tmp_path / "sessions")
@@ -386,9 +309,8 @@ def goal_form(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_get_or_create_session", lambda sid: {"id": sid})
     monkeypatch.setattr(server.runtime_management, "_enabled_model_keys", lambda: ["test:model"])
     monkeypatch.setattr(goals, "_emit_goal_update", lambda *a: None)
-    reached = threading.Event()
-    hold = chat._hold_run_slot
-    monkeypatch.setattr(chat, "_hold_run_slot", lambda *args: reached.set() or False)
+    reached, run_turn = threading.Event(), start_turn.run_turn
+    monkeypatch.setattr(start_turn, "run_turn", lambda *args: reached.set())
 
     def submit(text="test", request_id="req-1", **options):
         return run_agent_method_call(
@@ -396,7 +318,7 @@ def goal_form(tmp_path, monkeypatch):
 
     try:
         yield SimpleNamespace(sid=SESSION, submit=submit, store=store, service=service,
-                              reached=reached, goals=goals, chat=chat, server=server, hold=hold)
+                              reached=reached, run_turn=run_turn, goals=goals, chat=chat, server=server)
     finally:
         db.close()
 
@@ -417,7 +339,7 @@ def test_goal_form_binds_the_initial_execution_to_its_request_and_stop(goal_form
     assert goal["execution_id"] == eid
     assert goal["text"] == "test"
     assert goal["phase"] == "queued"
-    assert form.sid not in form.server._running_tasks
+    _wait(lambda: not owners(form.sid))
     for text, code in (("test", "request_admitted"), ("changed", "request_conflict")):
         response = form.submit(text)
         assert response["status_code"] == 409
@@ -466,47 +388,26 @@ def test_goal_form_reserves_before_creating_and_never_replaces_a_concurrent_requ
     _submit(_stop())
 
 
-def test_goal_form_transfers_the_reserved_slot_to_its_real_goal_runner(goal_form, monkeypatch):
-    """Force adoption to start before the form returns its provisional slot."""
-    from openprogram.interfaces.server.server_runtime.session_lifecycle import ServerRunSlot
+def test_goal_form_hands_its_claim_to_the_goal_turn(goal_form, monkeypatch):
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.execution import branch_holder
     from tests.component.execution.control.test_stop_by_request import _stop, _submit
 
     form = goal_form
-    attempted, active, release, finished = (threading.Event() for _ in range(4))
-    release_slot = form.server._release_run_reservation
+    active, release = threading.Event(), threading.Event()
 
-    class Slot(ServerRunSlot):
-        def adopt(self, sid, owner, **kwargs):
-            result = super().adopt(sid, owner, **kwargs)
-            attempted.set()
-            return result
-
-        def finish(self, sid, owner, **kwargs):
-            super().finish(sid, owner, **kwargs)
-            finished.set()
-
-    def return_slot(sid, owner):
-        assert attempted.wait(5)
-        release_slot(sid, owner)
-
-    async def activate(self, admission):
+    async def activate(self, admission, *, on_activated=None):
+        on_activated(None)
         active.set()
         assert await asyncio.to_thread(release.wait, 8)
 
-    monkeypatch.setattr(run_slot, "_port", Slot())
-    monkeypatch.setattr(form.server, "_release_run_reservation", return_slot)
-    monkeypatch.setattr(form.chat, "_hold_run_slot", form.hold)
+    monkeypatch.setattr("openprogram.runtime.conversation.turn_admission.start_turn.run_turn", RUN_TURN)
     monkeypatch.setattr(CanonicalAgentAdapter, "activate", activate)
     try:
         first = form.submit()
         assert active.wait(5)
-        with form.server._running_tasks_lock:
-            task = form.server._running_tasks[form.sid]
-            assert task["msg_id"] == first["msg_id"]
-            assert task["execution_id"] == first["execution_id"]
-            assert not task.get("_reserved")
+        [claim] = branch_holder.claims(form.sid)
+        assert (claim.owner, claim.execution_id) == (first["msg_id"], first["execution_id"])
         response = form.submit()
         assert response["code"] == "request_admitted"
         assert response["execution_id"] == first["execution_id"]
@@ -514,8 +415,7 @@ def test_goal_form_transfers_the_reserved_slot_to_its_real_goal_runner(goal_form
         assert command.execution_id == first["execution_id"]
     finally:
         release.set()
-    assert finished.wait(5)
-    assert form.sid not in form.server._running_tasks
+    _wait(lambda: not owners(form.sid))
 
 
 def test_function_http_normalizes_structured_receipts_and_checks_authority_before_lookup(
@@ -629,9 +529,11 @@ def test_structured_function_receipt_survives_actual_forced_tool_admission(goal_
     from openprogram.models.providers.structured_output import normalize_response_format
     from openprogram.programs._host import runtime
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission import start_turn
     from tests.component.execution.control.test_stop_by_request import _activate, _stop, _submit
 
     form = goal_form
+    monkeypatch.setattr(start_turn, "run_turn", form.run_turn)  # only the activation is held here
     monkeypatch.setattr(runtime, "get", lambda _: SimpleNamespace(_is_agent_method=True))
     monkeypatch.setattr(chat, "_resolve_work_dir", lambda sid: str(tmp_path))
     monkeypatch.setattr(form.server.runtime_management, "_resolve_session_provider_model",

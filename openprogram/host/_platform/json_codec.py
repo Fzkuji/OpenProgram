@@ -3,8 +3,8 @@
 ``orjson`` writes five times as fast as the standard module and reads long
 texts twice as fast (records of many small values at the same speed); neither
 lets another thread run meanwhile. It gives other results for a few values, so
-every reader and writer of large JSON goes through ``loads`` and ``dumps`` here
-and none imports it itself
+every reader and writer of large JSON goes through ``loads``, ``members`` and
+``dumps`` here and none imports it itself
 (``tests/unit/platform/test_json_codec.py``). The rules, whichever of the two
 does the work:
 
@@ -17,6 +17,8 @@ Reading
     - Bytes are UTF-8. ``errors="replace"`` is for files other programs write.
     - Anything else raises ``ValueError``, a text nested too deep for the
       standard module too.
+    - ``members`` reads one large object member by member, for a reader that
+      keeps little of each.
 
 Writing
     - Compact UTF-8. Keys keep their order; ``sort_keys`` orders them by text.
@@ -38,6 +40,8 @@ from __future__ import annotations
 import datetime
 import enum
 import json
+from collections.abc import Iterator
+from json.decoder import WHITESPACE
 from typing import Any
 
 import orjson
@@ -86,6 +90,41 @@ def loads(raw: bytes | bytearray | memoryview | str, *, errors: str = "surrogate
         return json.loads(raw)
     except RecursionError as too_deep:  # Callers skip a damaged line or frame by its ValueError.
         raise ValueError("a JSON text nested too deep") from too_deep
+
+
+def members(raw: bytes | str) -> Iterator[tuple[str, Any]]:
+    """The members of the object a JSON text holds, one after another.
+
+    Each is read when it is asked for, so the whole object is never in memory.
+    What is wrong with the text raises ``ValueError`` where it is met: a reader
+    keeps nothing before it has read the last member.
+    """
+    text = raw if isinstance(raw, str) else raw.decode(json.detect_encoding(raw), "surrogatepass")
+    del raw
+    read = json.JSONDecoder().raw_decode
+
+    def past(marks: str, at: int) -> tuple[str, int]:
+        at = WHITESPACE.match(text, at).end()
+        if at == len(text) or text[at] not in marks:
+            raise json.JSONDecodeError(f"Expecting one of {marks}", text, at)
+        return text[at], WHITESPACE.match(text, at + 1).end()
+
+    mark, at = past("{", 0)
+    if text[at:at + 1] == "}":
+        mark, at = past("}", at)
+    while mark != "}":
+        if text[at:at + 1] != '"':
+            raise json.JSONDecodeError("Expecting a key", text, at)
+        key, at = read(text, at)
+        at = past(":", at)[1]
+        try:
+            value, at = read(text, at)
+        except RecursionError as too_deep:
+            raise ValueError("a JSON text nested too deep") from too_deep
+        yield key, value
+        mark, at = past(",}", at)
+    if at != len(text):
+        raise json.JSONDecodeError("Extra data", text, at)
 
 
 def _content(value: Any) -> Any:
@@ -164,4 +203,4 @@ def dumps_text(value: Any) -> str:
     return dumps(value).decode("utf-8")
 
 
-__all__ = ["dumps", "dumps_text", "loads"]
+__all__ = ["dumps", "dumps_text", "loads", "members"]

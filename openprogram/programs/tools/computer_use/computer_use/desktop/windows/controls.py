@@ -124,25 +124,4 @@ def page_addresses(hwnd: int) -> list[str]:
     return (first and [page for page in values("document") if page.startswith(_PAGE)]) or values("edit")
 
 
-def name_at(point: tuple[float, float]) -> str:
-    """The name of the control a click at a point of the screen reaches, or "".
-
-    The element under the point is often a text or an icon inside the button
-    that takes the click, so its ancestors are looked at up to that button.
-    """
-    from ctypes import wintypes
-    automation, _ = win32._uia()
-    element = automation.ElementFromPoint(wintypes.POINT(int(round(point[0])), int(round(point[1]))))
-    first = ""
-    for _ in range(6):
-        if not element:
-            break
-        name = str(element.CurrentName or "").strip()
-        if CONTROL_TYPES.get(int(element.CurrentControlType)) in INTERACTIVE:
-            return name or first
-        first = first or name
-        element = win32._THREAD.walker.GetParentElement(element)
-    return first
-
-
-__all__ = ["INTERACTIVE", "MAX_CONTROLS", "name_at", "page_addresses", "read_again", "read_controls"]
+__all__ = ["INTERACTIVE", "MAX_CONTROLS", "page_addresses", "read_again", "read_controls"]

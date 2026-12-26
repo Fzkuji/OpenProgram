@@ -55,6 +55,18 @@ class RecoveryOperations:
             return
 
 
+    def _never_started(self, job_id: str) -> bool:
+        """Whether no turn of a claimed Job began. It did nothing yet, so it is
+        claimed again, unless a command says how it goes on."""
+        execution = self._execution_store.get_execution(job_id)
+        return (
+            execution is not None and execution.status.value == "queued"
+            and execution.current_attempt_id is None
+            and not any(command.status.value in {"accepted", "applying"}
+                        for command in self._execution_store.list_commands(job_id))
+        )
+
+
     def _recover_unactivated_canonical_resume(self, job_id: str) -> bool:
         """Requeue a lost resource claim that never activated an attempt."""
         execution = self._execution_store.get_execution(job_id)
@@ -173,6 +185,7 @@ class RecoveryOperations:
                 write_terminal=shared._store_write_terminal,
                 mark_worker_lost=self._mark_worker_lost,
                 owner_is_alive=self._owner_holds_worker_lock,
+                never_started=self._never_started,
             )
         except Exception:
             shared._log.exception("failed to reconcile durable job resources")
@@ -250,6 +263,7 @@ class RecoveryOperations:
             result.finalized_preparing
             or result.released_missing
             or result.released_worker_lost
+            or result.requeued_unstarted
         ):
             self._dispatch_wake.set()
 
@@ -500,7 +514,11 @@ class RecoveryOperations:
         while not self._shutdown_event.is_set():
             started = time.monotonic()
             self._reconcile_wake.clear()
-            self._reconcile_pass()
+            try:
+                self._reconcile_pass()
+            except Exception:
+                # The next pass tries again; without this thread nothing would.
+                shared._log.exception("a repair pass of the Jobs did not finish")
             timeout = shared._RECONCILE_RESYNC_SECS
             try:
                 due = self._execution_waits.next_due()

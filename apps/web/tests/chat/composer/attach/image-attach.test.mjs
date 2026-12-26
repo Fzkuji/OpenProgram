@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  MAX_IMAGE_BYTES,
-  imagePreviewDataUrl,
-  readImageFile,
-} from "../../../../components/chat/composer/attach/image/image-attach.ts";
+import { installLoader, STUBS } from "../../../_support/load.mjs";
+
+installLoader({ stubs: { "@/lib/i18n": STUBS.i18n } });
+const { MAX_IMAGE_BYTES, imagePreviewDataUrl, readImageFile } = await import("../../../../components/chat/composer/attach/image/image-attach.ts");
 
 test("the preview shows the attached bytes", () => {
   assert.equal(imagePreviewDataUrl({ data: "bytes", media_type: "image/jpeg" }), "data:image/jpeg;base64,bytes");

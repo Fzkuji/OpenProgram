@@ -211,6 +211,18 @@ def test_a_limited_key_gets_what_it_names(monkeypatch, cmd, allowed):
     assert authorize_ws_action(_WS(OWNER).scope, cmd["action"], cmd=cmd)[0] is True
 
 
+@pytest.mark.parametrize("authority, told", [(OWNER, True), (KEY, False)])
+def test_moving_a_conversation_tells_a_limited_key_of_no_other_project(monkeypatch, authority, told):
+    from openprogram.interfaces.server.websocket_actions import project
+
+    monkeypatch.setattr(project, "_move_session_to_project", lambda *_ids: (True, None, "default", "n"))
+    monkeypatch.setattr(project, "_projects_changed", lambda *_ids: None)
+    monkeypatch.setattr(project, "_projects_snapshot", lambda *_a, **_k: {"projects": [{"id": "theirs"}], "status": "x"})
+    ws = _WS(authority)
+    asyncio.run(project.handle_move_session_to_project(ws, {"session_id": "s", "project_id": "default"}))
+    assert [frame["type"] for frame in ws.sent] == ["session_moved", *(["projects_list"] if told else [])]
+
+
 def test_a_job_is_answered_as_its_conversation_is(monkeypatch):
     from openprogram.runtime import jobs
 
@@ -383,6 +395,8 @@ TAKES_THE_OWNER = {
     "runtime/conversation/always_on/runtime.py": "check-ins run inside the process",
     "runtime/conversation/turn_admission/owner_turn.py": "default of an owner turn",
     "programs/tools/planning/goal/chat.py": "default of a Goal's own turns",
+    "programs/applications/live_control/jobs.py": "what the owner asks for in Live Control",
+    "programs/applications/live_control/history.py": "what the owner said to Live Control",
     "interfaces/cli/print_mode/print_turn.py": "the CLI is the owner's",
     "interfaces/cli/repl/turn.py": "the CLI is the owner's",
     "interfaces/acp/server.py": "an editor of the owner starts it",
@@ -401,7 +415,6 @@ NAMES_NOBODY = {
     ("interfaces/cli/repl/handlers.py", "start_from_controls"): "the CLI is the owner's",
     ("programs/tools/planning/goal/standing.py", "start_from_controls"): "a standing Goal wakes by itself",
     ("programs/_host/ui/host_calls.py", "start_owner_turn"): "an application the owner opened, without tools",
-    ("programs/applications/live_control/handoff.py", "start_owner_turn_when_free"): "the owner's voice hands a task over",
     ("runtime/scheduler/reminders.py", "start_owner_turn_when_free"): "a reminder of the owner comes due",
     ("programs/tools/planning/work_board/runs.py", "start_owner_turn"):
         "the board starts what the owner released; a task of a limited caller waits for them",

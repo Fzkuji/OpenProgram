@@ -85,7 +85,11 @@ def _absorbed_by_merge_or_parent(
 
     # If a tracked Job extended ``node_id`` (e.g. send_message Turn 2), ``single_tip``
     # is ``node_id``'s own live continuation and must snap ``node_id -> single_tip``.
+    # One that has not started, like that of the message being placed, extended nothing yet.
+    from openprogram.runtime.jobs.types import JobStatus
     for job in _fast_jobs(session_id):
+        if getattr(job, "status", None) in (JobStatus.PENDING, JobStatus.QUEUED):
+            continue
         if (
             getattr(job, "parent_msg_id", None) == node_id
             or getattr(job, "target_branch_head_id", None) == node_id

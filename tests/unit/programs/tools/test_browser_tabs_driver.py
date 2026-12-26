@@ -226,6 +226,15 @@ def test_two_agents_of_one_conversation_keep_their_own_current_tab(driver):
     reset()
 
 
+def test_an_agent_beside_the_conversation_never_moves_its_current_tab(driver, monkeypatch):
+    monkeypatch.setattr(driver, "_dispatch", lambda tab, *_args: {"ok": True, "tab": tab.id})
+    driver._tab(A, "s1")
+    with tabs.apart("s1\nbeside"):
+        driver.run("back", {"tab": B}, "s1", agent="s1")
+        assert driver.current_tab("s1", "s1\nbeside") == B
+    assert driver._tab(None, "s1").id == A
+
+
 def test_an_agent_that_ended_is_forgotten_and_the_others_keep_their_tab(driver, monkeypatch):
     for agent, name in (("s1/exec-a", A), ("s1/exec-b", B)):
         reset = _as(agent)

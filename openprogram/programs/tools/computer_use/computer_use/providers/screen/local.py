@@ -14,8 +14,8 @@ through that display's origin and scale.
 Before each pointer step the application under the point is found, and
 before each key or text step the front application and the focused field,
 and the step is refused by the same rules as ``app``: an application on
-the owner's refused list, OpenProgram's own windows outside Bypass mode,
-password fields when the owner turned them off, and always while secure
+the owner's refused list, OpenProgram's own windows outside Bypass mode and
+Live Control, password fields when the owner turned them off, and always while secure
 keyboard entry is on. Refused applications and OpenProgram's windows are
 left out of every screenshot.
 
@@ -40,8 +40,11 @@ from openprogram.host.machines import Machine
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
 from ... import errors
+from ...actions import vocabulary
 from ...routing import locks
 from ...contract import Approval, Call, Described, Provider, Row, Steps
+from ...desktop.cross_platform.pictures import Picture
+from .. import unchanged
 from .shots import Shot, _scale, _shots, _shots_lock, points_scale
 from .step_arguments import (Policy, _Stopped, _click, _failure_text, _number, _read_policy, _scroll, _seconds, _stopped,
     _text)
@@ -58,6 +61,11 @@ _KEYS = frozenset({"type_text", "press_key", "paste"})
 
 
 HOVER_SECONDS = 0.8
+# After a step: the first look, the looks after it until something changed and it is calm, and when to stop looking,
+# sooner while nothing has changed at all.
+FIRST_LOOK_SECONDS, LOOK_EVERY_SECONDS = 0.15, 0.1
+NOTHING_SECONDS, MOST_SECONDS = 0.6, 1.2
+# A call that takes no screenshot cannot see when the effect shows.
 SETTLE_SECONDS = 0.5
 
 _SHOWN = "computer_use controls the whole screen of this computer"
@@ -135,7 +143,8 @@ class LocalScreen(Provider):
                 "screenshot of one display, every pointer step takes x,y in pixels of the last screenshot of that "
                 "display, and every acting call returns a new one. Without display it is the main display; "
                 "list_displays lists the others. Applications the owner refused and OpenProgram's own windows are "
-                "left out of screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass mode). "
+                "left out of screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass mode "
+                "and in the work Live Control hands over). "
                 "Keys use xdotool names (Return, Escape, Tab, BackSpace, Page_Up, F5); super is "
                 f"{_SUPER_KEY.get(system, 'the Super key')}. " + shortcuts).strip()
 
@@ -245,6 +254,10 @@ class LocalScreen(Provider):
         with _shots_lock:
             return _shots.get((call.agent, display.id))
 
+    @staticmethod
+    def _seen(call: Call, display) -> tuple[str, str]:
+        return call.agent, f"{TARGET} {display.id}"
+
     def _capture(self, call: Call, display, policy: Policy) -> tuple[Shot, bytes | None]:
         """A screenshot of ``display``, which becomes the one later x,y refer to. Without images, only its size."""
         from ...desktop.cross_platform.base import ComputerUseError
@@ -259,6 +272,29 @@ class LocalScreen(Provider):
         with _shots_lock:
             _shots[(call.agent, display.id)] = shot
         return shot, image
+
+    def _settled(self, call: Call, display, policy: Policy, before: Picture | None) -> tuple[Shot, bytes | None]:
+        """The screenshot after a step, once its effect shows and nothing moves any more."""
+        if not call.images:
+            time.sleep(SETTLE_SECONDS)
+            return self._capture(call, display, policy)
+        began, last, changed = time.monotonic(), None, False
+        time.sleep(FIRST_LOOK_SECONDS)
+        while True:
+            looked = time.monotonic()
+            shot, image = self._capture(call, display, policy)
+            now = Picture(image)
+            # Without an earlier screenshot the first look is what later ones are compared with.
+            before = before or now
+            changed = changed or before.differs(now)
+            if changed and last is not None and not last.differs(now):
+                return shot, image
+            last = now
+            end = began + (MOST_SECONDS if changed else min(NOTHING_SECONDS, MOST_SECONDS))
+            following = max(looked + LOOK_EVERY_SECONDS, time.monotonic())
+            if following > end:
+                return shot, image
+            time.sleep(max(0.0, following - time.monotonic()))
 
     def _front_line(self) -> str:
         try:
@@ -282,6 +318,7 @@ class LocalScreen(Provider):
             shot, image = self._capture(call, display, self._policy())
         except _Stopped as exc:
             return _stopped(exc)
+        unchanged.look(self._seen(call, display), [], Picture(image) if image else None)
         return ToolReturn(text=self._state_text(shot, image), images=[image] if image else [])
 
     # -- steps ----------------------------------------------------------------
@@ -418,6 +455,10 @@ class LocalScreen(Provider):
             display = self._display(subject)
         except _Stopped as exc:
             return _stopped(exc)
+        seen = self._seen(call, display)
+        refusal = unchanged.refusal(seen, steps)
+        if refusal is not None:
+            return refusal
         policy = self._policy()
         batch = len(steps) > 1
         done: list[str] = []
@@ -429,6 +470,8 @@ class LocalScreen(Provider):
         for number, (action, step) in enumerate(steps, 1):
             try:
                 call.check()
+                if number > 1 and not call.goes_on(action):
+                    break
             except errors.Timeout:
                 if not done:
                     raise
@@ -476,11 +519,15 @@ class LocalScreen(Provider):
             done.append(f"{label}: {said}" if batch else said)
         if failure:
             failure = (f"step {len(done) + 1} ({steps[len(done)][0]}) failed: " if batch else "") + failure
-        shot_text = ""
+        shot_text = said = ""
         if acted:
-            time.sleep(SETTLE_SECONDS)
             try:
-                shot, image = self._capture(call, display, policy)
+                # A wait, or a read alone, has no effect to look for.
+                if failure or any(action not in vocabulary.READS for action, _ in steps[:len(done)]):
+                    shot, image = self._settled(call, display, policy, unchanged.picture(seen))
+                else:
+                    shot, image = self._capture(call, display, policy)
+                said = unchanged.look(seen, steps[:len(done)], Picture(image) if image else None)
                 if image is not None:
                     images.append(image)
                 shot_text = self._state_text(shot, image)
@@ -493,10 +540,11 @@ class LocalScreen(Provider):
             head = (head + "\n" if head else "") + f"Error: {failure} The steps after it did not run."
         if batch:
             head += f"\n{len(done)} of {len(steps)} steps done."
-        parts = [part for part in (head, *texts, shot_text) if part]
+        parts = [part for part in (head, said, *texts, shot_text) if part]
         return ToolReturn(text="\n".join(parts), images=images, is_error=bool(failure))
 
     def close(self, call: Call) -> None:
+        unchanged.forget(call.agent)
         with _shots_lock:
             for key in [key for key in _shots if key[0] == call.agent]:
                 _shots.pop(key, None)

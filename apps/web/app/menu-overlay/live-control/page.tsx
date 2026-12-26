@@ -1,15 +1,14 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ArrowUpRight, ChevronUp, Mic, MicOff, Play, SendHorizontal, Square, X } from "lucide-react";
+import { ChevronUp, Mic, MicOff, Play, Square, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Input } from "@/components/ui/input";
 import { POPOVER_SURFACE } from "@/components/ui/menu/menu-styles";
-import { SimpleSelect, type SimpleSelectOption } from "@/components/ui/select";
+import { SimpleSelect } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   desktopBridge,
@@ -24,14 +23,11 @@ import {
 } from "@/lib/live-control/duplex-audio";
 import {
   DEFAULT_LIVE_CONTROL_MODE,
-  computeHudHeight,
-  remainingConfirmSeconds,
   resolveInitialLiveControlMode,
   type LiveControlMode,
-  type LiveControlNeedsDrive,
   type LiveControlSnapshot,
 } from "@/lib/live-control/live-control-application";
-import { createLiveConfirmations, noticeForPrompt, scheduleConfirmationExpiry, type ConfirmationNotice } from "@/lib/live-control/confirmations";
+import { liveControlJobText } from "@/lib/live-control/live-control-text";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { recoverOwnerAuth } from "@/lib/net/auth/owner-auth-recovery";
 import { errorDetailText } from "@/lib/net/error-text";
@@ -68,25 +64,6 @@ interface StatusPayload {
   voice_model?: VoiceModelStatus;
 }
 
-interface HandoffCardRecord {
-  handoff_id: string;
-  task: string;
-  target_session_id: string | null;
-  target_project_id: string | null;
-  target_title: string;
-  with_screenshot: boolean;
-  has_screenshot: boolean;
-  status: "draft" | "queued" | "running" | "done" | "failed" | "cancelled";
-  result_preview: string;
-  error: string | null;
-  fallback_notice: string | null;
-}
-
-interface QuickEntryTargetsResponse {
-  projects?: Array<{ id: string; name: string; is_default?: boolean }>;
-  recent_sessions?: Array<{ id: string; title: string; project_name?: string }>;
-}
-
 interface MissingPermission {
   capability: string;
   reason: string;
@@ -99,18 +76,11 @@ interface SseEnvelope {
     session_id?: string;
     type?: string;
     data?: {
-      id?: string;
       control?: NativeControl;
       cue?: NativeActionCue;
-      handoff?: HandoffCardRecord;
-      command?: string;
-      error?: string;
-      at?: number;
     };
   };
 }
-
-const NEW_CONV_TARGET = "__new__";
 
 const REOPEN_SSE_MS = 2000;
 const VOICE_MODEL_SETTING_KEY = "live_control.voice_model";
@@ -141,7 +111,6 @@ function LiveControlHud() {
   const params = useSearchParams();
   const queryMode = params.get("mode");
   const initialTargetApp = params.get("targetApp") || "";
-  const initialOriginSessionId = params.get("sessionId") || "";
 
   const [snapshot, publishSnapshot] = useState<HudSnapshot | null>(null);
   const [voiceModel, setVoiceModel] = useState<VoiceModelStatus>({
@@ -152,18 +121,8 @@ function LiveControlHud() {
   const [inputText, setInputText] = useState("");
   const [micOn, setMicOn] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [expandedSteps, setExpandedSteps] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [notice, setConfirmNotice] = useState<ConfirmationNotice | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [drivePrompt, setDrivePrompt] = useState(false);
-  const [handoffCard, setHandoffCard] = useState<HandoffCardRecord | null>(null);
-  const [handoffTask, setHandoffTask] = useState("");
-  const [handoffTarget, setHandoffTarget] = useState(initialOriginSessionId || NEW_CONV_TARGET);
-  const [handoffScreenshot, setHandoffScreenshot] = useState(true);
-  const [handoffTargets, setHandoffTargets] = useState<QuickEntryTargetsResponse>({});
-  const [handoffSending, setHandoffSending] = useState(false);
-  const [needsDrive, setNeedsDrive] = useState<LiveControlNeedsDrive | null>(null);
   const [missingPermission, setMissingPermission] = useState<MissingPermission | null>(null);
   const [selectPopupOpen, setSelectPopupOpen] = useState(false);
 
@@ -177,37 +136,10 @@ function LiveControlHud() {
   const sseReopenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
 
-  const [confirmations] = useState(createLiveConfirmations<HudSnapshot>);
-  const respondToConfirmation = (id: string, confirmId: string, approved: boolean) => confirmations.respond(id, confirmId, approved, {
-    current: () => mountedRef.current && snapshotRef.current?.id === sessionIdRef.current
-      ? snapshotRef.current : null,
-    publish: (feedback, next) => {
-      if (!mountedRef.current) return;
-      setConfirmNotice(feedback);
-      if (next) {
-        snapshotRef.current = next;
-        publishSnapshot(next);
-      }
-    },
-  });
-  const setSnapshot = useCallback((incoming: HudSnapshot, resolvedId?: string) => {
+  const setSnapshot = useCallback((incoming: HudSnapshot) => {
     if (!mountedRef.current || sessionIdRef.current !== incoming.id) return;
-    const next = confirmations.receive(incoming, snapshotRef.current, resolvedId);
-    snapshotRef.current = next;
-    publishSnapshot(next);
-  }, [confirmations]);
-
-  useEffect(() => scheduleConfirmationExpiry(snapshot, (current) => {
-    if (snapshotRef.current === current) setSnapshot(current);
-  }), [snapshot, setSnapshot]);
-
-  const loadHandoffTargets = useCallback(async () => {
-    try {
-      const data = await jsonFetch<QuickEntryTargetsResponse>("/api/chat/quick-entry/targets", { cache: "no-store" });
-      setHandoffTargets(data || {});
-    } catch {
-      // Keep default new-conversation target when targets cannot be fetched.
-    }
+    snapshotRef.current = incoming;
+    publishSnapshot(incoming);
   }, []);
 
   const stopMic = useCallback(() => {
@@ -275,25 +207,7 @@ function LiveControlHud() {
             return;
           }
           if (parsed.snapshot) {
-            const resolvedId = parsed.event?.type === "confirmation.resolved" ? parsed.event.data?.id : undefined;
-            setSnapshot(parsed.snapshot, resolvedId);
-            if (parsed.snapshot.mode !== "background") {
-              setNeedsDrive(null);
-            } else {
-              setNeedsDrive(parsed.snapshot.needs_drive ?? null);
-            }
-          }
-          if (parsed.event?.type === "mode.needs_drive") {
-            setNeedsDrive({
-              command: String(parsed.event.data?.command || ""),
-              error: String(parsed.event.data?.error || ""),
-              at: parsed.event.data?.at,
-            });
-          } else if (
-            parsed.event?.type === "mode.changed"
-            || parsed.event?.type === "mode.needs_drive_dismissed"
-          ) {
-            setNeedsDrive(null);
+            setSnapshot(parsed.snapshot);
           }
           const ctrl = parsed.event?.data?.control;
           if (ctrl && typeof ctrl.session_id === "string") {
@@ -302,16 +216,6 @@ function LiveControlHud() {
           const cue = parsed.event?.data?.cue;
           if (cue && typeof cue.session_id === "string") {
             desktopBridge()?.nativeActionCue?.(cue);
-          }
-          const incomingHandoff = parsed.event?.data?.handoff;
-          if (incomingHandoff && typeof incomingHandoff.handoff_id === "string") {
-            setHandoffCard(incomingHandoff);
-            if (incomingHandoff.status === "draft") {
-              setHandoffTask(incomingHandoff.task);
-              setHandoffTarget(incomingHandoff.target_session_id || initialOriginSessionId || NEW_CONV_TARGET);
-              setHandoffScreenshot(incomingHandoff.with_screenshot);
-              void loadHandoffTargets();
-            }
           }
           if (isStopped) {
             stopMic();
@@ -344,7 +248,7 @@ function LiveControlHud() {
         }, REOPEN_SSE_MS);
       };
     },
-    [initialOriginSessionId, loadHandoffTargets, setSnapshot, stopMic],
+    [setSnapshot, stopMic],
   );
 
   useEffect(() => {
@@ -366,7 +270,6 @@ function LiveControlHud() {
       if (status.active && status.active.state !== "stopped") {
         sessionIdRef.current = status.active.id;
         setSnapshot(status.active);
-        setNeedsDrive(status.active.needs_drive ?? null);
         return status.active.id;
       }
       const startMode = resolveInitialLiveControlMode(queryMode, status.default_mode);
@@ -379,7 +282,6 @@ function LiveControlHud() {
       });
       sessionIdRef.current = snap.id;
       setSnapshot(snap);
-      setNeedsDrive(snap.needs_drive ?? null);
       return snap.id;
     } catch (err) {
       setErrorMsg(
@@ -455,140 +357,14 @@ function LiveControlHud() {
   }, []);
 
   useEffect(() => {
-    const hasSteps = Boolean(snapshot?.steps.length);
-    const drawerExtra = expandedSteps ? (showGeminiDisclosure ? 80 : 44) : 0;
-    const handoffHeight = handoffCard && handoffCard.status !== "cancelled" ? 132 : 0;
-    const baseHeight = computeHudHeight(
-      snapshot,
-      expandedSteps && hasSteps,
-      Boolean(drivePrompt),
-      Boolean(needsDrive && (snapshot?.mode ?? DEFAULT_LIVE_CONTROL_MODE) === "background"),
-      Boolean(missingPermission),
-    ) + drawerExtra + handoffHeight;
+    const drawerExtra = expanded ? (showGeminiDisclosure ? 80 : 44) : 0;
+    const baseHeight = 76 + (missingPermission ? 74 : 0) + drawerExtra;
     const height = Math.min(
       LIVE_CONTROL_MAX_HEIGHT,
       selectPopupOpen ? LIVE_CONTROL_MAX_HEIGHT : baseHeight,
     );
     desktopBridge()?.liveControl?.resizeBar(height);
-  }, [snapshot, expandedSteps, drivePrompt, handoffCard, needsDrive, missingPermission, showGeminiDisclosure, selectPopupOpen]);
-
-  const openHandoffDraft = useCallback(async () => {
-    const id = sessionIdRef.current ?? (await ensureSession());
-    if (!id) return;
-    const seedTask = inputText.trim() || snapshot?.task?.trim() || "";
-    setErrorMsg("");
-    void loadHandoffTargets();
-    try {
-      const rec = await jsonFetch<HandoffCardRecord>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/handoffs`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            task: seedTask,
-            target_session_id: initialOriginSessionId || null,
-            with_screenshot: true,
-            allow_empty: true,
-          }),
-        },
-      );
-      setHandoffCard(rec);
-      setHandoffTask(rec.task);
-      setHandoffTarget(rec.target_session_id || NEW_CONV_TARGET);
-      setHandoffScreenshot(rec.with_screenshot);
-      if (seedTask) setInputText("");
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : text("Could not prepare handoff.", "准备任务交接失败。"),
-      );
-    }
-  }, [ensureSession, initialOriginSessionId, inputText, loadHandoffTargets, snapshot?.task, text]);
-
-  const submitHandoff = useCallback(async () => {
-    const id = sessionIdRef.current;
-    if (!id || !handoffCard || handoffSending) return;
-    setHandoffSending(true);
-    setErrorMsg("");
-    try {
-      const targetSessionId = handoffTarget === NEW_CONV_TARGET ? null : handoffTarget;
-      const rec = await jsonFetch<HandoffCardRecord>(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/handoffs/${encodeURIComponent(handoffCard.handoff_id)}/submit`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            task: handoffTask,
-            target_session_id: targetSessionId,
-            with_screenshot: handoffScreenshot,
-          }),
-        },
-      );
-      setHandoffCard(rec);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error && err.message
-          ? err.message
-          : text("Please click Send with your mouse to confirm.", "请用鼠标点击发送以确认交接。"),
-      );
-    } finally {
-      setHandoffSending(false);
-    }
-  }, [handoffCard, handoffScreenshot, handoffSending, handoffTarget, handoffTask, text]);
-
-  const cancelHandoff = useCallback(async () => {
-    const id = sessionIdRef.current;
-    if (!id || !handoffCard) {
-      setHandoffCard(null);
-      return;
-    }
-    try {
-      await jsonFetch(
-        `/api/live-control/sessions/${encodeURIComponent(id)}/handoffs/${encodeURIComponent(handoffCard.handoff_id)}/cancel`,
-        { method: "POST" },
-      );
-    } catch {
-      // Ignore cancel errors if already finished.
-    }
-    setHandoffCard(null);
-  }, [handoffCard]);
-
-  const openTargetConversation = useCallback((sessionId: string) => {
-    const bridge = desktopBridge();
-    if (bridge?.liveControl?.openSession) {
-      void bridge.liveControl.openSession(sessionId);
-      return;
-    }
-    window.open(`/chat?open_session=${encodeURIComponent(sessionId)}`, "_blank", "noopener,noreferrer");
-  }, []);
-
-  const handoffTargetOptions = useMemo<SimpleSelectOption[]>(() => {
-    const opts: SimpleSelectOption[] = [
-      { value: NEW_CONV_TARGET, label: text("New conversation (Default)", "新建对话（默认项目）") },
-    ];
-    const recent = handoffTargets.recent_sessions ?? [];
-    for (const s of recent) {
-      opts.push({
-        value: s.id,
-        label: s.title || s.id,
-      });
-    }
-    if (
-      initialOriginSessionId &&
-      !opts.some((o) => o.value === initialOriginSessionId)
-    ) {
-      opts.splice(1, 0, {
-        value: initialOriginSessionId,
-        label: text("Current conversation", "当前对话"),
-      });
-    }
-    return opts;
-  }, [handoffTargets.recent_sessions, initialOriginSessionId, text]);
-
-  useEffect(() => {
-    if (!snapshot?.pending_confirmations.length) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, [snapshot?.pending_confirmations.length]);
+  }, [expanded, missingPermission, showGeminiDisclosure, selectPopupOpen]);
 
   const sendUtterance = useCallback(async (raw: string) => {
     const cleaned = raw.trim();
@@ -598,7 +374,7 @@ function LiveControlHud() {
     try {
       await jsonFetch(`/api/live-control/sessions/${encodeURIComponent(id)}/utterance`, {
         method: "POST",
-        body: JSON.stringify({ text: cleaned, final: true }),
+        body: JSON.stringify({ text: cleaned }),
       });
     } catch (err) {
       setErrorMsg(
@@ -685,6 +461,7 @@ function LiveControlHud() {
           clearOverlayForSession(oldId);
           await jsonFetch(`/api/live-control/sessions/${encodeURIComponent(oldId)}/stop`, {
             method: "POST",
+            body: JSON.stringify({ replaced: true }),
           }).catch(() => {});
         },
         startRealtimeSession: async ({ mode, driveConsent, realtimeModel }) => {
@@ -695,6 +472,7 @@ function LiveControlHud() {
               mode,
               transport: "realtime",
               realtime_model: realtimeModel,
+              continues: replacingSessionIdRef.current ?? undefined,
               ...(driveConsent ? { drive_consent: true } : {}),
               ...(initialTargetApp ? { target_app: initialTargetApp } : {}),
             }),
@@ -777,7 +555,7 @@ function LiveControlHud() {
   // HTTP actions can complete after a newer SSE frame or a session change.
   // Apply replies and errors only to the snapshot on which the action began.
   const postSnapshot = useCallback(async (
-    action: "/mode" | "/needs-drive/dismiss" | "/pause" | "/resume",
+    action: "/mode" | "/pause" | "/resume",
     fallback?: string,
     body?: Record<string, unknown>,
   ): Promise<boolean> => {
@@ -801,31 +579,17 @@ function LiveControlHud() {
     }
   }, [setSnapshot]);
 
-  const switchMode = useCallback(async (mode: LiveControlMode, driveConsent = false) => {
-    if (!sessionIdRef.current) return;
-    if (mode === "drive" && !driveConsent && !snapshot?.drive_consent) {
-      setDrivePrompt(true);
-      return;
-    }
-    setDrivePrompt(false);
+  // Choosing the mode is the consent to it.
+  const switchMode = useCallback(async (mode: LiveControlMode) => {
     if (await postSnapshot("/mode", text("Mode switch failed.", "切换模式失败。"), {
-      mode, ...(driveConsent ? { drive_consent: true } : {}),
-    })) {
-      setNeedsDrive(null);
-      setErrorMsg("");
-    }
-  }, [postSnapshot, snapshot?.drive_consent, text]);
-
-  const dismissNeedsDrive = useCallback(async () => {
-    setNeedsDrive(null);
-    // The next SSE snapshot reconciles a failed dismissal.
-    await postSnapshot("/needs-drive/dismiss");
-  }, [postSnapshot]);
+      mode, ...(mode === "drive" ? { drive_consent: true } : {}),
+    })) setErrorMsg("");
+  }, [postSnapshot, text]);
 
   const togglePause = useCallback(async () => {
     if (!snapshot) return;
     const action = snapshot.state === "paused" ? "/resume" : "/pause";
-    await postSnapshot(action, text("Could not update session state.", "更新会话状态失败。"));
+    await postSnapshot(action, text("Could not update session state.", "更新对话状态失败。"));
   }, [postSnapshot, snapshot, text]);
 
   const stopCurrentRun = useCallback(async () => {
@@ -851,60 +615,37 @@ function LiveControlHud() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || selectPopupOpen) return;
-      if (handoffCard && handoffCard.status !== "cancelled") {
+      if (expanded) {
         event.preventDefault();
-        if (handoffCard.status === "draft" || handoffCard.status === "queued" || handoffCard.status === "failed") {
-          void cancelHandoff();
-        } else {
-          setHandoffCard(null);
-        }
-      } else if (drivePrompt) {
-        event.preventDefault();
-        setDrivePrompt(false);
-      } else if (needsDrive) {
-        event.preventDefault();
-        void dismissNeedsDrive();
-      } else if (expandedSteps) {
-        event.preventDefault();
-        setExpandedSteps(false);
+        setExpanded(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelHandoff, dismissNeedsDrive, drivePrompt, expandedSteps, handoffCard, needsDrive, selectPopupOpen]);
+  }, [expanded, selectPopupOpen]);
 
-  const activeConfirm = snapshot?.pending_confirmations[0] ?? null;
-  const confirmNotice = noticeForPrompt(snapshot, notice);
-  const recentSteps = snapshot?.steps.slice(-3) ?? [];
   const stateKey = micOn && speaking ? "listening" : (snapshot?.state ?? "idle");
   const isActiveRun =
     stateKey === "listening"
-    || stateKey === "thinking"
-    || stateKey === "working"
-    || stateKey === "confirming";
+    || stateKey === "working";
   const isPaused = stateKey === "paused";
   const stateText =
     stateKey === "idle" ? text("Ready", "就绪")
     : stateKey === "listening" ? text("Listening", "聆听中")
-    : stateKey === "thinking" ? text("Thinking", "思考中")
     : stateKey === "working" ? text("Working", "执行中")
-    : stateKey === "confirming" ? text("Confirm", "待确认")
     : stateKey === "paused" ? text("Paused", "已暂停")
     : stateKey === "stopped" ? text("Stopped", "已停止")
     : stateKey === "error" ? text("Error", "出错")
     : stateKey;
   const currentMode = snapshot?.mode ?? DEFAULT_LIVE_CONTROL_MODE;
-  const showNeedsDrive = Boolean(needsDrive && currentMode === "background");
   const missingCapabilityLabel = missingPermission?.capability === "screen_recording"
     ? text("Screen Recording permission required", "缺少“屏幕录制”权限")
     : missingPermission?.capability === "accessibility"
       ? text("Accessibility permission required", "缺少“辅助功能”权限")
       : text("System permission required", "缺少系统权限");
-  const drawerLabel = expandedSteps
+  const drawerLabel = expanded
     ? text("Hide", "收起")
-    : recentSteps.length > 0
-      ? text(`${recentSteps.length} steps`, `${recentSteps.length} 步`)
-      : text("Voice", "语音");
+    : text("Voice", "语音");
   const voiceOptions = [
     {
       value: "auto",
@@ -972,17 +713,6 @@ function LiveControlHud() {
             {micOn ? <Mic size={14} /> : <MicOff size={14} />}
           </Button>
 
-          <Button
-            type="button"
-            variant="elevated"
-            size="icon-sm"
-            onClick={() => void openHandoffDraft()}
-            aria-label={text("Hand off to Agent", "交给对话中的 Agent")}
-            title={text("Hand off to Agent", "交给对话中的 Agent")}
-          >
-            <SendHorizontal size={14} />
-          </Button>
-
           {isPaused ? (
             <Button
               type="button"
@@ -1041,182 +771,6 @@ function LiveControlHud() {
           ) : null}
         </MotionDrawer>
 
-        <MotionDrawer open={showNeedsDrive}>
-          {showNeedsDrive ? (
-            <div data-live-control-card="warn" className={cn(styles.warnCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold truncate">
-                  {text("This step requires taking over the mouse", "这一步需要接管鼠标")}
-                </div>
-                <div className="text-fs-2xs text-text-secondary truncate">
-                  {needsDrive?.command || text("Background delivery could not reach this target.", "后台方式无法触达该目标。")}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <Button type="button" size="sm" variant="elevated" onClick={() => void dismissNeedsDrive()}>
-                  {text("Skip", "跳过")}
-                </Button>
-                <Button type="button" size="sm" onClick={() => void switchMode("drive", true)}>
-                  {text("Drive", "接管")}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </MotionDrawer>
-
-        <MotionDrawer open={drivePrompt}>
-          <div data-live-control-card="warn" className={cn(styles.warnCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold truncate">{text("Allow Drive mode?", "允许接管真实键鼠？")}</div>
-              <div className="text-fs-2xs text-text-secondary">
-                {text(
-                  "Drive moves your real pointer and keyboard. Move mouse or press Esc ×2 to take back.",
-                  "接管模式会操作真实鼠标与键盘；移动鼠标或双击 Esc 可随时取回控制。",
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Button type="button" size="sm" variant="elevated" onClick={() => setDrivePrompt(false)}>
-                {text("Cancel", "取消")}
-              </Button>
-              <Button type="button" size="sm" onClick={() => void switchMode("drive", true)}>
-                {text("Allow", "允许")}
-              </Button>
-            </div>
-          </div>
-        </MotionDrawer>
-
-        <MotionDrawer open={Boolean(handoffCard && handoffCard.status !== "cancelled")}>
-          {handoffCard && handoffCard.status !== "cancelled" ? (
-            <div
-              data-live-control-card="neutral"
-              data-handoff-card=""
-              className={cn(styles.neutralCard, "flex flex-col gap-1.5 px-2.5 py-2 rounded-md text-fs-xs")}
-            >
-              {handoffCard.status === "draft" || handoffCard.status === "failed" ? (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">
-                      {text("Hand off to conversation Agent", "将任务交给对话里的 Agent")}
-                    </span>
-                    <SimpleSelect
-                      size="sm"
-                      value={handoffTarget}
-                      onValueChange={setHandoffTarget}
-                      options={handoffTargetOptions}
-                      aria-label={text("Target conversation", "目标对话")}
-                    />
-                  </div>
-                  <Input
-                    className="h-(--ui-button-h-sm) bg-bg-input text-fs-xs"
-                    value={handoffTask}
-                    onChange={(e) => setHandoffTask(e.target.value)}
-                    placeholder={text("Task for Agent…", "输入交给 Agent 的任务…")}
-                  />
-                  {handoffCard.fallback_notice || handoffCard.error ? (
-                    <div className={cn("text-fs-2xs", handoffCard.error ? "text-destructive" : "text-text-secondary")}>
-                      {handoffCard.error || handoffCard.fallback_notice}
-                    </div>
-                  ) : null}
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-fs-2xs text-text-secondary cursor-pointer">
-                      <Checkbox
-                        checked={handoffScreenshot}
-                        onCheckedChange={(v) => setHandoffScreenshot(v === true)}
-                      />
-                      <span>{text("Attach current screenshot", "附上当前截图")}</span>
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <Button type="button" size="sm" variant="elevated" onClick={() => void cancelHandoff()}>
-                        {text("Cancel", "取消")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={handoffSending || !handoffTask.trim()}
-                        onClick={() => void submitHandoff()}
-                      >
-                        {text("Send", "发送")}
-                      </Button>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold truncate">
-                      {handoffCard.status === "queued"
-                        ? text(`Queued for "${handoffCard.target_title}"…`, `排队中：「${handoffCard.target_title}」…`)
-                        : text(`Handed off to "${handoffCard.target_title}"`, `已交给「${handoffCard.target_title}」`)}
-                    </div>
-                    {handoffCard.result_preview ? (
-                      <div className="text-fs-2xs text-text-secondary truncate">{handoffCard.result_preview}</div>
-                    ) : handoffCard.fallback_notice ? (
-                      <div className="text-fs-2xs text-text-secondary truncate">{handoffCard.fallback_notice}</div>
-                    ) : null}
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {handoffCard.status === "queued" ? (
-                      <Button type="button" size="sm" variant="elevated" onClick={() => void cancelHandoff()}>
-                        {text("Cancel", "取消")}
-                      </Button>
-                    ) : null}
-                    {handoffCard.target_session_id ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="elevated"
-                        onClick={() => openTargetConversation(handoffCard.target_session_id!)}
-                      >
-                        <ArrowUpRight size={12} />
-                        {text("Open", "打开")}
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      onClick={() => setHandoffCard(null)}
-                      aria-label={text("Dismiss handoff", "关闭交接提示")}
-                    >
-                      <X size={12} />
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : null}
-        </MotionDrawer>
-
-        <MotionDrawer open={Boolean(activeConfirm)}>
-          {snapshot && activeConfirm ? (
-            <div data-live-control-card="danger" className={cn(styles.confirmCard, "flex items-center justify-between gap-2 px-2.5 py-2 rounded-md text-fs-xs")}>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="font-mono font-semibold truncate">{activeConfirm.command}</span>
-                  <span className="text-fs-2xs text-text-secondary shrink-0">
-                    · {(activeConfirm as { app?: string }).app || snapshot?.target_app || text("Current app", "当前应用")}
-                  </span>
-                </div>
-                <div className="text-fs-2xs text-text-secondary">
-                  {activeConfirm.reason} · {remainingConfirmSeconds(activeConfirm, nowMs)}s
-                </div>
-                {confirmNotice?.text ? (
-                  <div className="text-fs-2xs text-destructive mt-0.5">{confirmNotice.text}</div>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <Button type="button" size="sm" variant="elevated" disabled={confirmNotice?.pending} onClick={() => void respondToConfirmation(snapshot.id, activeConfirm.id, false)}>
-                  {text("Cancel", "取消")}
-                </Button>
-                <Button type="button" size="sm" disabled={confirmNotice?.pending} onClick={() => void respondToConfirmation(snapshot.id, activeConfirm.id, true)}>
-                  {text("Confirm", "允许")}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </MotionDrawer>
-
         <div className="flex items-center justify-between gap-2 text-fs-2xs text-text-secondary">
           <ToggleGroup
             type="single"
@@ -1240,28 +794,27 @@ function LiveControlHud() {
             </ToggleGroupItem>
           </ToggleGroup>
           <span className={cn("min-w-0 flex-1 truncate", errorMsg ? "text-destructive" : undefined)}>
-            {errorMsg || snapshot?.spoken || text("Esc ×2 stops everything", "双击 Esc 立即终止")}
+            {errorMsg || (snapshot?.job && liveControlJobText(snapshot.job)) || text("Esc ×2 stops everything", "双击 Esc 立即终止")}
           </span>
           <span className="inline-flex items-center gap-2 shrink-0">
-            {snapshot?.last_timing?.total_ms != null ? `${Math.round(snapshot.last_timing.total_ms)} ms` : null}
             <Button
               type="button"
               variant="ghost"
               size="xs"
-              aria-expanded={expandedSteps}
-              onClick={() => setExpandedSteps((v) => !v)}
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
             >
               <MorphLabel text={drawerLabel} />
               <ChevronUp
                 size={12}
                 className="op-disclosure-chev"
-                data-open={expandedSteps ? "true" : "false"}
+                data-open={expanded ? "true" : "false"}
               />
             </Button>
           </span>
         </div>
 
-        <MotionDrawer open={expandedSteps}>
+        <MotionDrawer open={expanded}>
           <div className="flex flex-col gap-2 border-t border-border-light pt-1.5">
             <div className="flex items-center justify-between gap-2 text-fs-2xs text-text-secondary">
               <span className="shrink-0">{text("Voice model", "语音模型")}</span>
@@ -1280,18 +833,6 @@ function LiveControlHud() {
                   "On Google's free tier, audio and screen frames sent to Gemini may be used by Google to improve its products.",
                   "使用 Google 免费额度时，发送给 Gemini 的音频和屏幕画面可能会被 Google 用于改进产品。",
                 )}
-              </div>
-            ) : null}
-            {recentSteps.length > 0 ? (
-              <div className="flex flex-col gap-1 border-t border-border-light pt-1.5">
-                {recentSteps.map((s, idx) => (
-                  <div key={`${s.command}-${idx}`} className="flex items-center justify-between gap-2 text-fs-2xs leading-snug">
-                    <span className="font-mono text-text-primary truncate">
-                      {s.ok ? "✓" : "✕"} {s.command}
-                    </span>
-                    <span className="text-text-secondary shrink-0">{s.via}</span>
-                  </div>
-                ))}
               </div>
             ) : null}
           </div>

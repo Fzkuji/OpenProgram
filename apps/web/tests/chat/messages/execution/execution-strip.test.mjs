@@ -16,7 +16,7 @@ installLoader({
 // The real i18n module answers in English through the stored locale.
 installDom({ pathname: "/chat" });
 const { createElement: h } = await import("react");
-const { ExecutionStrip, notStartedNote, StepRow, SubAgentStep, SubAgentStrip, TreeStep } = await import(
+const { ExecutionStrip, FunctionStep, StepRow, SubAgentStep, SubAgentStrip, TreeStep } = await import(
   "../../../../components/chat/messages/execution/execution-strip.tsx"
 );
 const { useSessionStore } = await import("../../../../lib/session-store/index.ts");
@@ -59,13 +59,15 @@ describe("ExecutionStrip", () => {
   });
 });
 
-describe("notStartedNote", () => {
-  const english = (en) => en;
-  test("a refused call reads as not allowed, a call that could not be used does not", () => {
-    assert.equal(notStartedNote("[blocked by rule] Bash(rm) did not run: a rule denies it.", english), "Not allowed, so not done");
-    for (const result of ["The arguments of this call are not one JSON object, so nothing was run.", null]) {
-      assert.equal(notStartedNote(result, english), "The call was not usable, so nothing was done");
-    }
+describe("FunctionStep", () => {
+  test("a declined call says so with the person's note, without the warning sign", async () => {
+    const step = (state) => h(FunctionStep, { block: { type: "tool", tool: "bash", tool_call_id: "c1", input: '{"command":"rm a"}', result: "[blocked by mode] it did not run", ...state } });
+    view = await render(step({ is_error: true, state: "not_run", reason: "declined", note: "use rg" }));
+    assert.equal($(".tl-step-note").textContent, "Declined: use rg");
+    assert.equal($('[data-glyph="danger-triangle"]'), null);
+    await view.rerender(step({ state: "failed", result: "exit 1" }));
+    assert.equal($(".tl-step-note").textContent, "exit 1");
+    assert.ok($('[data-glyph="danger-triangle"]'));
   });
 });
 

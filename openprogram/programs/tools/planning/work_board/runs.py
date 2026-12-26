@@ -383,32 +383,19 @@ def _new_conversation(project: Any, title: str, agent: str) -> tuple[str, str, s
     return session_id, agent_id, name
 
 
-def _show_conversation(session_id: str) -> None:
-    """The windows list the conversation at once."""
-    from openprogram.runtime import interface_link
-    from openprogram.runtime.context.session_database import default_db
-
-    try:
-        interface_link.broadcast({"type": "session_updated", "data": default_db().get_session(session_id) or {"id": session_id}})
-        # The lists of projects say which conversations each one has.
-        interface_link.broadcast({"type": "projects_changed", "data": {}})
-    except Exception:  # noqa: BLE001 - the list shows it at its next read
-        _log.debug("conversation %s not announced", session_id, exc_info=True)
-
-
 def _begin_turn(project_id: str, board: ProjectWorkBoard, session_id: str, agent_id: str, text: str,
                 note: str | None = None) -> str:
     """Start a turn of the board in a conversation; its execution id. ``note`` goes to the agent beside the text and
     is not shown as part of it."""
-    from openprogram.runtime.conversation.run_control.run_slot import RunSlotBusy
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn
+    from openprogram.runtime.execution.branch_holder import BranchTaken
 
     try:
         execution_id = start_owner_turn(session_id, agent_id, text, name="project-board",
-                                        reason_code="board_turn_failed", automation=AUTOMATION, application_note=note)
-    except RunSlotBusy as exc:
+                                        automation=AUTOMATION, application_note=note)
+    except BranchTaken as exc:
         raise BoardError("busy", "Its conversation is answering now; wait for the reply or stop it first.",
-                         "它的会话正在回复。请等待回复结束，或先停止它。") from exc
+                         "它的对话正在回复。请等待回复结束，或先停止它。") from exc
     _watch_spending(project_id, board, execution_id)
     return execution_id
 
@@ -530,11 +517,12 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
                 raise BoardError("worktree", f"No git worktree could be made for it: {exc}. It can also work in the "
                                              "project folder itself (Edit).",
                                  f"无法为它创建 git worktree：{exc}。也可以让它直接在项目文件夹中工作（编辑）。") from exc
-            from openprogram.host.project_commands import prepare_new
+            from openprogram.host.project_commands import folder_in_worktree, prepare_new
             from openprogram.runtime.execution.run_control import as_conversation
 
             # The prompt of the task's turns says that it runs (``project_commands.standing_note``).
-            as_conversation(session_id, lambda: prepare_new(made.worktree_path))
+            as_conversation(session_id, lambda: prepare_new(
+                folder_in_worktree(made.worktree_path, made.source_repo, project.path)))
         if worktree is not None:
             run["worktree_id"] = worktree.id
             inside = _folder_in(worktree.source_repo, project)
@@ -561,7 +549,6 @@ def _open(project: Any, board: ProjectWorkBoard, item: WorkItem, *, feedback: st
     board.edit_item(item_id, metadata={**old, "run": run})
     board.set_run(item_id, session_id=session_id, execution_id=execution_id)
     _begun(project.id, board, item_id)
-    _show_conversation(session_id)
     settle(project.id, board, board.get_item(item_id))
     tasks.changed(project.id)
     return tasks.item_of(board, item_id)
@@ -851,7 +838,7 @@ def _tell_coordinator(project_id: str, board: ProjectWorkBoard) -> None:
                       "Look at the board and go on: start what is ready within the limits, or say in one short message "
                       "that everything is done or what you need from the person."])
     execution_id = start_owner_turn_when_free(session_id, _agent_of(session_id), text, wait_s=_NOTE_WAIT_S,
-                                              name="project-board", reason_code="board_turn_failed", automation=AUTOMATION)
+                                              name="project-board", automation=AUTOMATION)
     if execution_id is None:
         board.save_settings({"notes": [*notes, *(board.settings().get("notes") or [])][-50:]})
     else:
@@ -884,7 +871,7 @@ def _plan(project: Any, board: ProjectWorkBoard, goal: str, agent: str) -> str:
     if now and conversation_exists(now):
         if Running().sessions.get(now):
             raise BoardError("busy", "The coordinator is answering now; write to it in its conversation or wait.",
-                             "协调 Agent 正在回复。请等待，或在它的会话中写消息。")
+                             "协调 Agent 正在回复。请等待，或在它的对话中写消息。")
     else:
         now = ""
     if now and not agent:
@@ -921,7 +908,6 @@ def _plan(project: Any, board: ProjectWorkBoard, goal: str, agent: str) -> str:
         board.save_settings({"coordinator": now or None})
         default_db().delete_session(session_id)
         raise
-    _show_conversation(session_id)
     tasks.changed(project_id)
     return session_id
 
@@ -952,7 +938,7 @@ def accept(project_id: str, item_id: str, *, merge: bool = True, by_agent: bool 
     if by_agent and not board.settings().get("agent_accepts"):
         raise BoardError("person_accepts", "On this board the person accepts finished tasks.")
     if Running().of(item):
-        raise BoardError("running", "Its conversation is working again; wait for it to finish.", "它的会话又在工作，请等待结束。")
+        raise BoardError("running", "Its conversation is working again; wait for it to finish.", "它的对话又在工作，请等待结束。")
     with lock_of(project_id):
         item = tasks.item_of(board, item.item_id)
         if item.status != "review":

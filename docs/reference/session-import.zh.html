@@ -1,6 +1,6 @@
-<title>会话导入</title>
+<title>对话导入</title>
 <meta name="description" content="把其他应用的对话、MCP 服务器、技能、插件、hook、指令、记忆和设置导入 OpenProgram；可以预览、更新和撤销导入。">
-<h1>会话导入</h1>
+<h1>对话导入</h1>
 
 <figure>
 <svg class="fig-wide" viewBox="0 0 680 120" role="img" aria-label="读取 ~/.claude/projects 里的 Claude Code 对话和 ~/.codex/sessions 里的 Codex 对话，去掉凭据，每个成为 OpenProgram 中的一个对话，放进它运行时所在文件夹的项目。">
@@ -29,18 +29,18 @@
 <p class="note">设置了 <code translate="no">$CLAUDE_CONFIG_DIR</code> 时从那里读 Claude Code，设置了 <code translate="no">$CODEX_HOME</code> 时从那里读 Codex。</p>
 
 <h2 id="acp">ACP Agent 的对话</h2>
-<p>OpenCode、GitHub Copilot CLI、Goose、Grok Build、Pi 和<a href="../models/third-party-harnesses.zh.html">你添加的 Agent </a>自己列出并重放它们的对话；OpenProgram 不读取它们的文件。只有你要求时才启动 Agent，不向模型发送任何内容。</p>
+<p>OpenCode、GitHub Copilot CLI、Goose、Grok Build、Pi 和<a href="../models/third-party-harnesses.zh.html">你添加的 Agent</a>自己列出并重放它们的对话；OpenProgram 不读取它们的文件。只有你要求时才启动 Agent，不向模型发送任何内容。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">Web 界面</th><td><strong>设置</strong> › <strong>导入</strong>：在该 Agent 旁选<strong>查找对话</strong>，再选某一行的<strong>导入</strong>或<strong>导入新对话</strong>。<strong>停止</strong>会结束较长的导入，已导入的保留</td></tr>
-<tr><th scope="row">终端聊天</th><td><code translate="no">/harness import opencode</code>：列出新对话<span class="arg"><code translate="no">/harness import opencode all</code>，或会话 ID：导入它们</span></td></tr>
-<tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import --from opencode</code><span class="arg"><code translate="no">--list</code>、<code translate="no">--dry-run</code>、<code translate="no">--since DAYS</code> 与上面相同</span><span class="arg"><code translate="no">ID ...</code>：只导入该 Agent 的这些会话</span></td></tr>
+<tr><th scope="row">终端聊天</th><td><code translate="no">/harness import opencode</code>：列出新对话<span class="arg"><code translate="no">/harness import opencode all</code>，或对话 ID：导入它们</span></td></tr>
+<tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions import --from opencode</code><span class="arg"><code translate="no">--list</code>、<code translate="no">--dry-run</code>、<code translate="no">--since DAYS</code> 与上面相同</span><span class="arg"><code translate="no">ID ...</code>：只导入该 Agent 的这些对话</span></td></tr>
 <tr><th scope="row">HTTP</th><td><code translate="no">GET /api/harnesses/{id}/sessions</code>、<code translate="no">POST /api/harnesses/{id}/sessions/import</code>，仅限所有者</td></tr>
 <tr><th scope="row">不提供此功能的 Agent</th><td>Agent 需要支持 Agent Client Protocol 的 <code translate="no">session/list</code> 和 <code translate="no">session/load</code>。不支持的 Agent 会在查找时说明</td></tr>
 <tr><th scope="row">时间</th><td>协议不提供每条消息的时间，所以所有消息都显示对话最后活动的时间</td></tr>
 <tr><th scope="row">不提供时间的 Agent</th><td>只有读取后才知道对话是否有新内容。这类对话列为 <code translate="no">unchecked</code>；选<strong>更新</strong>，或在终端执行同一导入命令，会重新读取它并添加新内容</td></tr>
-<tr><th scope="row">从 OpenProgram 启动的会话</th><td>在这里的对话中运行过的会话显示为已导入</td></tr>
+<tr><th scope="row">从 OpenProgram 启动的对话</th><td>在这里的对话中运行过的对话显示为已导入</td></tr>
 </tbody>
 </table>
 
@@ -66,7 +66,7 @@
 <tbody>
 <tr><th scope="row">没有新内容</th><td>跳过，不写入</td></tr>
 <tr><th scope="row">有新消息</th><td>已导入的历史仍匹配时，新消息追加到原对话。上次导入时尚未完成的最后一轮可能会更新。</td></tr>
-<tr><th scope="row">在原 agent 里回退过，或在这里继续过</th><td>两边历史分叉时，新建对话导入。若已导入的历史仍匹配，关联了外部线程或期间仅收到跨会话投递时，仍可追加到原对话。</td></tr>
+<tr><th scope="row">在原 agent 里回退过，或在这里继续过</th><td>两边历史分叉时，新建对话导入。若已导入的历史仍匹配，关联了外部线程或期间仅收到跨对话投递时，仍可追加到原对话。</td></tr>
 <tr><th scope="row">导入的对话在这里被删除</th><td>重新作为新对话导入</td></tr>
 </tbody>
 </table>
@@ -130,4 +130,4 @@
 </tbody>
 </table>
 
-<p class="next"><a href="session-export.zh.html">会话导出</a> · <a href="cli.zh.html">CLI 命令</a></p>
+<p class="next"><a href="session-export.zh.html">对话导出</a> · <a href="cli.zh.html">CLI 命令</a></p>

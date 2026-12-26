@@ -63,7 +63,7 @@ export function usePrivateChatHint(): string {
   const { harness, harnesses, entry } = useHarness();
   const what = text(
     "Not in the list, search, memory, titles, exports or backups. Closing it deletes the conversation and its files.",
-    "不进入会话列表、搜索、记忆、标题、导出和备份。关闭后删除这个会话和它的文件。",
+    "不进入对话列表、搜索、记忆、标题、导出和备份。关闭后删除这个对话和它的文件。",
   );
   const copies = keptCopies(harness, harness && entry ? [entry] : harnesses, text);
   return copies ? text(`${what} ${copies}`, `${what}${copies}`) : what;

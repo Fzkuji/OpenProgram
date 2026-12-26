@@ -227,7 +227,7 @@ def test_a_send_stores_fast_and_not_the_skill_whitelist_or_the_agent(store, monk
     from openprogram.interfaces.server.websocket_actions.chat.turn import _save_run_config
     # The live mirror and the real meta save that runs when the turn ends.
     monkeypatch.setattr(server, "_save_session", _save_session)
-    conv = server._sessions["s"] = {"id": "s", "messages": [{"id": "ab"}]}
+    conv = server._sessions["s"] = {"id": "s"}
     req = chat_request("s", b, tools_flag=["read"], service_tier="priority")
     cfg, _ = _save_run_config(server, req, conv, "skill-turn")
     assert cfg.tools_override == ["read"]

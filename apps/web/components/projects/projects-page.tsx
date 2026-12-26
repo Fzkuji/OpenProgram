@@ -27,7 +27,7 @@ import { HISTORY_PROJECTS_KEY, readHistoryProjects } from "@/lib/projects/histor
 import { forgetProjectLists } from "@/lib/projects/list-projects";
 import { machineNamePrefixes, projectMachineName, projectTitles } from "@/lib/projects/duplicate-names";
 import { projectKeeper } from "@/lib/projects/machine-sections";
-import { orderProjects } from "@/lib/projects/project-groups";
+import { orderProjects, projectFinder } from "@/lib/projects/project-groups";
 import { pinnedProjectIds, useRecentsView } from "@/lib/prefs/recents-view";
 import {
   RailBadge,
@@ -84,9 +84,6 @@ interface Project extends EditableProject {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  session_count: number;
-  unarchived_session_count?: number;
-  session_ids?: string[];
   custom_name?: boolean;
   status: string;
 }
@@ -139,8 +136,7 @@ export function ProjectsPage({
   });
   const [tab, setTab] = useState<ProjectTab>(requestedTab ?? initialTab);
   const conversations = useSessionStore((s) => conversationRows(s.conversations));
-  const archivedLoaded = useSessionStore((s) => s.archivedLoaded);
-  const hasMoreSessions = useSessionStore((s) => s.hasMoreSessions);
+  const chatCounts = useSessionStore((s) => s.counts?.projects);
   const [editing, setEditing] = useState(false);
   // Only the outcome of the person's own change; reads fail quietly.
   const [error, setError] = useState<string | null>(null);
@@ -369,48 +365,21 @@ export function ProjectsPage({
     }
   }, [refresh, text]);
 
-  // A chat belongs to the first bound project that lists it; a chat no
-  // project claims is the home project's, as on the server.
-  const owner = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const project of projects) {
-      if (project.is_default) continue;
-      for (const sessionId of project.session_ids || []) {
-        if (!map.has(sessionId)) map.set(sessionId, project.id);
-      }
-    }
-    return map;
-  }, [projects]);
   const systemId = useMemo(() => projects.find((p) => p.is_default)?.id ?? null, [projects]);
-  const projectOf = useCallback(
-    (conv: ConvSummary) => owner.get(conv.id) ?? systemId, [owner, systemId],
-  );
+  const projectOf = useMemo(() => projectFinder(projects), [projects]);
   const includeSelected = useCallback(
     (conv: ConvSummary) => projectOf(conv) === selectedId, [projectOf, selectedId],
   );
-  const { chatCounts, latestByProject } = useMemo(() => {
-    const counts = new Map<string, number>();
+  const latestByProject = useMemo(() => {
     const latest = new Map<string, number>();
     for (const conv of conversations) {
       const projectId = projectOf(conv);
       if (!projectId) continue;
       const ts = activityTs(conv);
       if (ts > (latest.get(projectId) ?? 0)) latest.set(projectId, ts);
-      if (!conv.archived) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
     }
-    return { chatCounts: counts, latestByProject: latest };
+    return latest;
   }, [conversations, projectOf]);
-
-  // Use the server's `unarchived_session_count` until the full client session
-  // table is hydrated so the Chats tab & rail counts never jump (`53 → 77`).
-  const projectChatCount = useCallback((project: Project): number => {
-    const live = chatCounts.get(project.id) ?? 0;
-    if (archivedLoaded && !hasMoreSessions) return live;
-    if (typeof project.unarchived_session_count === "number") {
-      return Math.max(project.unarchived_session_count, live);
-    }
-    return Math.max(project.session_count ?? 0, live);
-  }, [chatCounts, archivedLoaded, hasMoreSessions]);
 
   // Match the primary sidebar's mental model: Pinned → Active (by recency /
   // shared projectOrder) → Collapsible Hidden projects drawer.
@@ -539,7 +508,7 @@ export function ProjectsPage({
 
   function renderProjectRow(p: Project) {
     const unavailable = locationProblem(p) !== null;
-    const count = projectChatCount(p);
+    const count = chatCounts?.[p.id] ?? 0;
     const disambiguator = duplicateDisambiguators.get(p.id);
     const badge = p.hidden || disambiguator ? (
       <>
@@ -587,7 +556,7 @@ export function ProjectsPage({
   const storedLocation = selected
     ? selectedIsRemote
       ? `${projectMachineName(selected, machines)}: ${selected.path}`
-      : `OpenProgram data dir / projects / ${selected.id}`
+      : text(`OpenProgram data folder / projects / ${selected.id}`, `OpenProgram 数据目录 / projects / ${selected.id}`)
     : "";
 
   const view = (
@@ -734,7 +703,7 @@ export function ProjectsPage({
                 compact
                 icon={<ProjectGlyph size={20} />}
                 title={projects.length ? text("Select a project", "选择一个项目") : text("No projects yet", "还没有项目")}
-                description={text("A project is a folder on a device, and its chats run there. Its chats, default settings and permission rules travel with it.", "项目对应某台设备上的一个文件夹，其会话在那里运行。会话、默认设置和权限规则随项目保存。")}
+                description={text("A project is a folder on a device, and its chats run there. Its chats, default settings and permission rules travel with it.", "项目对应某台设备上的一个文件夹，其对话在那里运行。对话、默认设置和权限规则随项目保存。")}
                 action={projects.length ? undefined : <Button onClick={addProject}><SolarIcon name="add-folder" size={16} motionPreset="none" aria-hidden="true" />{text("Add project folder…", "添加项目文件夹…")}</Button>}
               />
             ) : (
@@ -750,7 +719,7 @@ export function ProjectsPage({
                       </HoverTip>
                       {selected.is_default ? (
                         <span className={styles.detailNote}>
-                          {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的会话，以及每个项目都会读的个人记忆。")}
+                          {text("Chats outside any project, and the personal memory every project reads.", "不属于任何项目的对话，以及每个项目都会读的个人记忆。")}
                         </span>
                       ) : (
                         <HoverTip label={selected.path}>
@@ -825,7 +794,7 @@ export function ProjectsPage({
                       className={SECTION_OPTION}
                     >
                       {tk === "chats"
-                        ? <>{text("Chats", "会话")} <span className={shared.tabCountQuiet}>{projectChatCount(selected)}</span></>
+                        ? <>{text("Chats", "对话")} <span className={shared.tabCountQuiet}>{chatCounts?.[selected.id]}</span></>
                         : tk === "board"
                         ? text("Board", "看板")
                         : tk === "workbenches"
@@ -915,8 +884,8 @@ export function ProjectsPage({
                           {({ active: text("Active", "进行中"), paused: text("Paused", "已暂停"), done: text("Done", "已完成") } as Record<string, string>)[selected.status] ?? selected.status}
                         </span>
                       </SettingsRow>
-                      <SettingsRow label={text("Chats", "会话数")}>
-                        <span className="text-fs-base text-text-muted">{projectChatCount(selected)}</span>
+                      <SettingsRow label={text("Chats", "对话数")}>
+                        <span className="text-fs-base text-text-muted">{chatCounts?.[selected.id]}</span>
                       </SettingsRow>
                       <SettingsRow label="ID">
                         <InfoCode value={selected.id} copyLabel={text("Copy ID", "复制 ID")} />

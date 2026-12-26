@@ -127,7 +127,7 @@ export function MemorySettings() {
       const response = await fetch("/api/memory/embedding/install", { method: "POST" });
       const result = await response.json() as InstallReply;
       if (!response.ok || !result.embedding_available) {
-        throw new Error(errorDetailText(result.error, `embedding install: ${response.status}`));
+        throw new Error(errorDetailText(result.error, `HTTP ${response.status}`));
       }
       setCachedSettings<MemoryStatus>(MEMORY_STATUS_URL, (current) => ({ ...current, embedding_available: true, embedding_packages: true }));
     } catch (error) {

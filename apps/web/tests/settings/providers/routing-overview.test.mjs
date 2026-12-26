@@ -10,7 +10,7 @@ installLoader({
     "@/lib/net/ws/changes": "export const useChanged = () => {};",
     "@/lib/tabs/navigation/open-session": "export const openSession = () => {};",
     "@/lib/session-store": "export const useSessionStore = (sel) => sel({ runningTasks: {} });",
-    "@/lib/clock/use-now": "export const useNow = () => Date.now(); export const whenChanges = () => null;",
+    "@/lib/clock/use-now": "export const useNow = () => Date.now(); export const AGO = () => Infinity; export const whenChanges = () => null;",
     "framer-motion":
       "import { createElement as h } from 'react'; export const motion = new Proxy({}, { get: (_, tag) => ({ children, layoutId, ...rest }) => h(tag, rest, children) });",
   },

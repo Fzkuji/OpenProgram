@@ -59,11 +59,11 @@ test("the section shows the space and the reasons, and deletes only after a yes"
     return new Response(JSON.stringify({ projects, bytes: projects.reduce((sum, one) => sum + one.bytes, 0), mode: "snapshots", limits }));
   };
   invalidateAllSettings();
-  const view = await render(h(ProjectSnapshotsSection, { formatDate: () => "today" }));
+  const view = await render(h(ProjectSnapshotsSection));
   await settle();
   const shown = () => document.body.textContent;
   assert.match(shown(), /Space used.*3(\.0)? MB/);
-  assert.match(shown(), /\/work\/small3(\.0)? MB · changes of 1 turn · last snapshot today · left out, large and ignored by Git: references/);
+  assert.match(shown(), /\/work\/small3(\.0)? MB · changes of 1 turn · last snapshot .*2023.* · left out, large and ignored by Git: references/);
   assert.match(shown(), /\/work\/large.*more than 50,000 files or 2 GB/);
   const deletes = [...document.querySelectorAll("button[aria-label]")];
   assert.deepEqual(deletes.map((one) => one.getAttribute("aria-label")), ["Delete the snapshots of /work/small"]);
@@ -88,7 +88,7 @@ test("the section shows the space and the reasons, and deletes only after a yes"
 test("a list that could not be read says so and can be asked for again", async () => {
   globalThis.fetch = async () => new Response('{"error": "boom"}', { status: 500 });
   getQueryClient().clear();
-  const view = await render(h(ProjectSnapshotsSection, { formatDate: () => "" }));
+  const view = await render(h(ProjectSnapshotsSection));
   try {
     await settle();
     assert.match(document.querySelector('[role="alert"]').textContent, /could not be read\.boom/);

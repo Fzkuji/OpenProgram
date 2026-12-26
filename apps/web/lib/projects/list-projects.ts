@@ -17,6 +17,11 @@ interface Entry {
   freshListeners: Set<() => void>;
 }
 
+/** What the page reads of a project. A chat's row names its project, and the
+ *  counts come with the list of chats, so neither is asked for here. */
+const PROJECT_FIELDS = ["name", "path", "is_default", "machine_id", "machine_name", "path_missing", "path_replaced", "location_state",
+  "location_revision", "status", "hidden", "icon", "logo_url", "logo_version", "description", "source_folders"];
+
 const answers = new Map<string, Entry>();
 
 function entryFor(key: string): Entry {
@@ -121,7 +126,7 @@ export function listSessionProjects<T extends { session_id?: string | null }>(
   const controller = new AbortController();
   const ask = () => wsRequest<T>(
     "list_projects",
-    { session_id: key },
+    { session_id: key, fields: PROJECT_FIELDS },
     "projects_list",
     (data) => (data.session_id || "") === key,
     undefined,

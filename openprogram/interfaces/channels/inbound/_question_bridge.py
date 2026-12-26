@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from openprogram.host._platform.language import speaking, tr
+from openprogram.host._platform.language import read, speaking, tr
 
 _log = logging.getLogger(__name__)
 
@@ -114,9 +114,10 @@ def _render_question(data: dict[str, Any]) -> str:
     the user the exact /answer command to reply with."""
     qid = data.get("id") or "?"
     kind = data.get("kind") or "ask"
-    prompt = (data.get("prompt") or "").strip()
+    prompt = (read(data, "prompt") or "").strip()
+    reason = (read(data, "reason") or "").strip()
     detail = (data.get("detail") or "").strip()
-    options = list(data.get("options") or [])
+    options = list(read(data, "options") or [])
     multi = bool(data.get("multi"))
     schema = data.get("schema") or {}
 
@@ -130,6 +131,8 @@ def _render_question(data: dict[str, Any]) -> str:
     lines.append(f"🤔 {head}" + (f" · {asked_by}" if asked_by else ""))
     if prompt:
         lines.append(prompt)
+    if reason:
+        lines.extend((reason, ""))
     if detail:
         lines.append(detail)
 

@@ -10,7 +10,7 @@
  * Split across:
  *   - types.ts           types + EditorState
  *   - markdown.ts        marked + wikilink expansion
- *   - format.ts          formatSize / formatDate / buildTopicTree
+ *   - format.ts          formatSize / buildTopicTree
  *   - icons.tsx          TYPE_COLORS, TypeBadge, DocIcon, ClockIcon
  *   - parts.tsx          TabButton, TopicTreeFolder, EditorPanel,
  *                        EmptyState, Placeholder
@@ -30,10 +30,11 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
 
 import { renderMarkdown } from "./markdown/markdown";
-import { buildTopicTree, formatDate, formatSize, groupTimelineDays } from "./markdown/format";
+import { buildTopicTree, formatSize, groupTimelineDays } from "./markdown/format";
 import { parseTopicLinkHref, resolveTopicLink } from "./markdown/topic-links";
 import { ClockIcon, TypeBadge } from "./icons";
 import { useTranslation } from "@/lib/i18n";
+import { agoText, countText } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 import {
   ActivityIcon,
@@ -106,7 +107,7 @@ export function MemoryPage({
    *  a `key` per project so its state starts over on a switch. */
   projectId?: string | null;
 } = {}) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const api = useCallback((path: string) => memoryUrl(path, projectId), [projectId]);
   const [tab, setTab] = useState<Tab>("topics");
   // Timeline years / months the user opened or closed; the rest use their
@@ -274,7 +275,7 @@ export function MemoryPage({
   }, [topicPages, trimmedSearch]);
 
   const topicTree = useMemo(() => buildTopicTree(filteredTopics), [filteredTopics]);
-  const allTimelineGroups = useMemo(() => groupTimelineDays(timelineDays, locale), [timelineDays, locale]);
+  const allTimelineGroups = useMemo(() => groupTimelineDays(timelineDays, text), [timelineDays, text]);
 
   const timelineGroups = useMemo(() => {
     if (!trimmedSearch) return allTimelineGroups;
@@ -464,7 +465,7 @@ export function MemoryPage({
                     meta={[
                       selectedTopic.path,
                       formatSize(selectedTopic.size),
-                      text(`Modified ${formatDate(selectedTopic.mtime, locale)}`, `修改于 ${formatDate(selectedTopic.mtime, locale)}`),
+                      text(`Modified ${agoText(text, selectedTopic.mtime)}`, `修改于 ${agoText(text, selectedTopic.mtime)}`),
                     ]}
                     key={selectedTopic.path}
                     path={selectedTopic.path}
@@ -714,7 +715,7 @@ export function MemoryPage({
                       <span className={coreMeta.injectionEnabled ? styles.coreStatusOn : styles.coreStatusOff}>
                         {coreMeta.injectionEnabled ? text("Injection enabled", "注入已开启") : text("Injection disabled", "注入已关闭")}
                       </span>
-                      <span>{coreMeta.injectedTokens.toLocaleString()} / {coreMeta.budgetTokens.toLocaleString()} tokens</span>
+                      <span>{countText(text, coreMeta.injectedTokens)} / {countText(text, coreMeta.budgetTokens)} tokens</span>
                     </div>
                     <div
                       className={styles.coreTokenMeter}
@@ -736,12 +737,12 @@ export function MemoryPage({
                         ? text("No source records yet", "还没有源记录")
                         : coreView === "injected"
                         ? text(
-                          `Preview rebuilt ${formatDate(coreMeta.renderedMtime, locale)}`,
-                          `预览重建于 ${formatDate(coreMeta.renderedMtime, locale)}`,
+                          `Preview rebuilt ${agoText(text, coreMeta.renderedMtime)}`,
+                          `预览重建于 ${agoText(text, coreMeta.renderedMtime)}`,
                         )
                         : text(
-                          `Source ${formatSize(coreMeta.size)} · modified ${formatDate(coreMeta.mtime, locale)}`,
-                          `源记录 ${formatSize(coreMeta.size)} · 修改于 ${formatDate(coreMeta.mtime, locale)}`,
+                          `Source ${formatSize(coreMeta.size)} · modified ${agoText(text, coreMeta.mtime)}`,
+                          `源记录 ${formatSize(coreMeta.size)} · 修改于 ${agoText(text, coreMeta.mtime)}`,
                         )}
                     </div>
                   </div>

@@ -544,7 +544,7 @@ def test_antigravity_activity_tracks_system_wakeups_and_running_tool_steps(tmp_p
     assert live.activity(app.transcript) is None
 
 
-def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_subagents(
+def test_follower_marks_projects_changed_on_relocate_and_watches_subagents(
     tmp_path, store, monkeypatch
 ) -> None:
     from openprogram.state.store.project import project_store as _projects
@@ -568,7 +568,7 @@ def test_follower_marks_projects_changed_on_create_and_relocate_and_watches_suba
         store=store,
     )
     changed, _ = follower.wake(everything=True)
-    assert changed is True and follower.projects_changed is True
+    assert changed is True and follower.projects_changed is False
     assert sub in follower._hot
 
     # Plain append in place without relocation does not trigger projects_changed.

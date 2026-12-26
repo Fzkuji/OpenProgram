@@ -3,9 +3,10 @@
 As in Claude Code, a background command that exits on its own starts a turn
 in its conversation saying so, unless a ``bash`` or ``write_stdin`` reply has
 already shown the agent that exit. A conversation that is mid-turn gets the
-notice once that turn ends, and the notice turn holds the conversation's run
-slot while it runs. The notice turn reuses the conversation's last
-chat request, so it has exactly the permissions the user last gave it.
+notice once that turn ends, all the commands that ended meanwhile in one
+turn, and the notice turn has the conversation's branch while it runs. The
+notice turn continues the conversation's last chat turn, so it has exactly
+the permissions the user last gave it.
 A running Goal has no gap between its turns, so its next turn carries the
 notices instead (:func:`claim_for_turn`).
 
@@ -39,6 +40,8 @@ _READ_TAIL_BYTES = 4 * _OUTPUT_TAIL + 4
 _RESULT_CHARS = 20_000
 #: How many images of a tool call's result its notice carries; the text names all.
 _RESULT_IMAGES = 20
+#: How much text the notices of one turn hold; the rest go into the next turn.
+_TURN_CHARS = 60_000
 _log = logging.getLogger(__name__)
 
 
@@ -129,8 +132,8 @@ def _execution_store():
 def claim_for_turn(session_id: str, processes: ProcessStore | None = None) -> tuple[list[str], str]:
     """Take the conversation's undelivered exit notices into a turn about to start.
 
-    A running Goal registers its next turn before the previous one lets go
-    of the run slot, so the conversation never has the idle gap
+    A running Goal registers its next turn before the previous one gives
+    the branch up, so the conversation never has the idle gap
     :func:`deliver` waits for; the Goal's next turn carries the notices in
     its own message instead (Claude Code puts a finished background task's
     notification into the next turn the same way). Returns the claimed ids,
@@ -170,11 +173,16 @@ def release_claim(ids: list[str], processes: ProcessStore | None = None) -> None
 
 
 def _latest_chat(executions, store):
+    """The conversation's last chat turn; one that ran beside it (a check-in,
+    a scheduled run) only where it has no other."""
+    beside = (None, None)
     for execution in executions:  # newest first
         payload = store.get_agent_turn_input(execution.execution_id)
         if payload and payload.get("kind") == "chat":
-            return execution, payload
-    return None, None
+            if not payload["request"].get("background"):
+                return execution, payload
+            beside = beside if beside[0] else (execution, payload)
+    return beside
 
 
 def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str | None:
@@ -193,91 +201,118 @@ def _branch_of_last_reply(session_id: str, branch_id: str | None, source) -> str
         return branch_id
 
 
-def _delivery_target(record: dict, processes: ProcessStore, store):
-    """Decide whether a notice can be admitted now (``ok``), deferred (``wait``), or dropped (``skip``)."""
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
+def _delivery_target(records: list[dict], processes: ProcessStore, store):
+    """The chat request and input a notice's turn continues; ``None`` when nobody is to be told.
 
-    session_id = record["session_id"]
-    if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
-        return "wait", None, None
-    execution, payload = _latest_chat(store.list_for_session(session_id), store)
+    A record whose own turn was cancelled leaves ``records``: nobody is told of it."""
+    execution, payload = _latest_chat(store.list_for_session(records[0]["session_id"]), store) if records else (None, None)
     source = store.get_execution_input(execution.execution_id) if execution else None
-    if source is None or _is_cancelled_execution(execution) or _owner_cancelled(record, store):
-        # Not a chat conversation, or the turn/owner was cancelled: mark reported and drop.
-        processes.update(record["id"], reported=True)
-        return "skip", None, None
-    return "ok", payload, source
+    unwanted = source is None or _is_cancelled_execution(execution)
+    for record in list(records):
+        if unwanted or _owner_cancelled(record, store):
+            # Not a chat conversation, or the turn/owner was cancelled: mark reported and drop.
+            processes.update(record["id"], reported=True)
+            records.remove(record)
+    return (payload, source) if records else None
 
 
-def deliver(record: dict, processes: ProcessStore) -> bool:
-    """Admit the notice turn; False while the conversation is busy or cannot take one."""
+def _one_turn(records: list[dict], processes: ProcessStore) -> list[tuple[dict, str]]:
+    """The first of these ended commands, as many as one turn holds, each with its notice."""
+    told, size = [], 0
+    for record in records:
+        text = _notice(record, processes)
+        size += len(text)
+        if told and size > _TURN_CHARS:
+            break
+        told.append((record, text))
+    return told
+
+
+def deliver(records: list[dict], processes: ProcessStore) -> bool:
+    """Admit one notice turn for the ended commands of one conversation;
+    False while the conversation is busy or cannot take one, or some of them
+    are left for its next turn."""
     from openprogram.runtime.execution import default_store
 
     store = default_store()
-    return admit_notice(
-        record["session_id"], source_name=_SOURCE, key=f"{_SOURCE}:{record['id']}", store=store,
-        target=lambda: _delivery_target(record, processes, store),
-        text=lambda: _notice(record, processes),
-        attachments=lambda: _notice_images(record),
+    texts = _one_turn(records, processes)
+    told = [record for record, _ in texts]
+
+    def admitted() -> None:
         # Not marked reported, the next sweep delivers it again.
-        admitted=lambda: processes.update(record["id"], reported=True),
+        for record in told:
+            processes.update(record["id"], reported=True)
+
+    done = admit_notice(
+        records[0]["session_id"], source_name=_SOURCE,
+        key=f"{_SOURCE}:{'+'.join(record['id'] for record in told)}", store=store,
+        target=lambda: _delivery_target(told, processes, store),
+        text=lambda: "\n\n".join(text for record, text in texts if record in told),
+        attachments=lambda: [image for record in told for image in _notice_images(record)][:_RESULT_IMAGES],
+        admitted=admitted,
     )
+    return done and len(texts) == len(records)
 
 
 def admit_notice(
-    session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple],
+    session_id: str, *, source_name: str, key: str, store, target: Callable[[], tuple | None],
     text: Callable[[], str], admitted: Callable[[], Any],
     attachments: Callable[[], list[dict]] | None = None,
 ) -> bool:
-    """Start a turn of the runtime's own in ``session_id`` with the settings of
-    its last chat request; False while the conversation cannot take one.
+    """Start a turn of the runtime's own in ``session_id`` that continues its
+    last chat turn; False while the conversation cannot take one.
 
     ``target`` answers as :func:`_delivery_target` and is asked again once the
-    slot is taken. ``admitted`` records that the notice is told; when it raises,
+    branch is taken. ``admitted`` records that the notice is told; when it raises,
     the turn does not run. ``key`` admits a notice once.
 
-    The turn takes its branch's run slot before it is admitted and holds it
-    until it ends, like a message the owner types: clients show the
-    conversation running, a Stop names the turn, and a Goal's next turn
-    waits for it instead of running beside it.
+    The turn takes its branch before it is admitted and has it until it
+    ends, like a message the owner types: clients show the conversation
+    running, a Stop names the turn, and a Goal's next turn waits for it
+    instead of running beside it.
     """
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
+    from openprogram.runtime.execution import branch_holder
+    from openprogram.runtime.execution.recovery.restart import conversation_settling
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
-    status, payload, source = target()
-    if status != "ok":
-        return status == "skip"
+    if is_worker_stopping():
+        return False
+    found = target()
+    if found is None:
+        return True
+    payload, source = found
+    last = payload["request"]
+    branch_id = _branch_of_last_reply(session_id, last.get("branch_id"), source)
+    if branch_holder.taken(store, session_id, branch_id):
+        return False
     message_id = store.admission_execution_id(session_id, key) + "_user"
-    request = dict(payload["request"])
-    request.update(automation=inherited_automation(SimpleNamespace(**request)),
-                   detached=detached_from_window(SimpleNamespace(**request)),
-                   user_text=text(),
-                   source=source_name, user_msg_id=message_id, user_already_persisted=False,
-                   history_override=None, attachments=(attachments() if attachments else None) or None,
-                   spawn_caller=None,
-                   goal_context=None, goal_trigger=False, goal_verification=None,
-                   goal_previous_execution=None, surface_context=None)
-    request.pop("branch_from", None)
-    branch_id = _branch_of_last_reply(session_id, request.get("branch_id"), source)
-    if branch_id:
-        request["branch_id"] = branch_id
+    request = following_request(
+        last, user_text=text(), source=source_name, user_msg_id=message_id, branch_id=branch_id,
+        automation=inherited_automation(SimpleNamespace(**last)),
+        detached=detached_from_window(SimpleNamespace(**last)),
+        attachments=(attachments() if attachments else None) or None,
+    )
     try:
         # Never waits: a busy or locked conversation gets the notice at the next sweep.
-        if not run_slot.reserve(session_id, message_id, lock_wait=0, branch_id=branch_id):
-            return False
+        claim = branch_holder.take(session_id, branch_id, owner=message_id, at_once=True)
+    except branch_holder.BranchTaken:
+        return False
     except SessionLockTimeout:
         # Its files are being written: nothing announces the lock's release,
         # so the loop looks again shortly (``RETRY_SECONDS``).
         _retry.set()
         return False
     try:
-        # A turn may have started or been cancelled before reserve() took the slot.
-        status, _, _ = target()
-        if status != "ok":
-            run_slot.release(session_id, message_id)
-            return status == "skip"
+        # A turn may have started or been cancelled before the branch was taken.
+        gone = target() is None
+        if gone or conversation_settling(store, session_id):
+            claim.release()
+            return gone
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
             session_id=session_id, payload=dict(payload, request=request),
@@ -286,32 +321,17 @@ def admit_notice(
             config_snapshot_ref=source.config_snapshot_ref, admission_key=key,
         )
     except BaseException:
-        run_slot.release(session_id, message_id)
+        claim.release()
         raise
     try:
         admitted()
     except BaseException:
         # The notice counts as not told: this admission must not run as
-        # well, nor keep the slot it reserved.
-        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
-        run_slot.release(session_id, message_id)
+        # well, nor keep the branch it took.
+        adapter.fail_admission(admission)
+        claim.release()
         raise
-
-    def activate():
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:
-            adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
-        finally:
-            run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
-
-    thread = threading.Thread(target=activate, daemon=True, name=f"{source_name.replace('_', '-')}-notice")
-    if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
-                             status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission, reason_code=f"{source_name}_activation_failed")
-        run_slot.release(session_id, message_id)
-        return True
-    thread.start()
+    start_turn(adapter, admission, claim, name=f"{source_name.replace('_', '-')}-notice")
     return True
 
 
@@ -320,14 +340,17 @@ def sweep(store: ProcessStore | None = None) -> bool:
     notice still waits (its conversation is mid-turn)."""
     store = store or ProcessStore()
     waiting = False
+    due: dict[str, list[dict]] = {}
     for record in store.unreported_exits():
+        due.setdefault(record["session_id"], []).append(record)
+    for session_id, records in due.items():
         try:
-            if not deliver(record, store):
+            if not deliver(records, store):
                 waiting = True
         except Exception:
             waiting = True
             _retry.set()
-            _log.warning("process exit notice for %s deferred", record["id"], exc_info=True)
+            _log.warning("process exit notices for %s deferred", session_id, exc_info=True)
     store.prune()
     return waiting
 

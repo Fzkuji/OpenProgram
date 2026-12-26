@@ -21,6 +21,9 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
+from openprogram.runtime.harnesses.failure import agent_failed, stopped
+from openprogram.runtime.permissions import tool_profiles
+from openprogram.runtime.permissions.approvals.card_text import MORE_ACCESS
 
 _log = logging.getLogger(__name__)
 
@@ -93,37 +96,28 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
     return None
 
 
-def _usage_limit_message(info: Any, message: str) -> str:
-    if info == "usageLimitExceeded" or (isinstance(info, dict) and "usageLimitExceeded" in info):
-        return ("Codex has reached its usage limit for your ChatGPT plan. "
-                "It resets later; you can pick another model meanwhile.")
-    return message
+#: What Codex's own name for a failure (``codexErrorInfo``) says; the words of any other are read.
+_REASONS = {
+    "rateLimitExceeded": "rate_limit", "unauthorized": "auth",
+    "contextWindowExceeded": "context", "serverOverloaded": "provider", "internalServerError": "provider",
+    "badRequest": "invalid", "cyberPolicy": "policy", "httpConnectionFailed": "transport",
+    "responseStreamDisconnected": "transport", "responseStreamConnectionFailed": "transport",
+}
 
 
-def _raise_turn_error(error: Optional[dict], model: Optional[str], server: Any = None, machine: Any = None) -> None:
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
+def _turn_error(error: Optional[dict], model: Optional[str], server: Any = None, machine: Any = None):
+    from openprogram.models.providers.failures.errors import ErrorReason
 
     error = error or {}
     info = error.get("codexErrorInfo")
-    message = _usage_limit_message(info, str(error.get("message") or "Codex could not finish this turn."))
+    message, spent = str(error.get("message") or "Codex could not finish this turn."), None
     kind = info if isinstance(info, str) else next(iter(info), "") if isinstance(info, dict) else ""
-    reason = {
-        "usageLimitExceeded": ErrorReason.RATE_LIMIT, "rateLimitExceeded": ErrorReason.RATE_LIMIT,
-        "unauthorized": ErrorReason.AUTHENTICATION, "contextWindowExceeded": ErrorReason.CONTEXT_LENGTH,
-        "serverOverloaded": ErrorReason.PROVIDER_INTERNAL, "internalServerError": ErrorReason.PROVIDER_INTERNAL,
-        "badRequest": ErrorReason.INVALID_REQUEST, "cyberPolicy": ErrorReason.CONTENT_POLICY,
-        "httpConnectionFailed": ErrorReason.TRANSPORT, "responseStreamDisconnected": ErrorReason.TRANSPORT,
-        "responseStreamConnectionFailed": ErrorReason.TRANSPORT,
-    }.get(kind, ErrorReason.UNKNOWN)
-    if reason == ErrorReason.AUTHENTICATION:
-        message = f"Codex: {message}"  # names whose sign-in it is
-        if machine is not None:
-            message += f" Run `{machines.setup(machine, 'codex')['signIn']}` on {machine.name}."
     if kind == "usageLimitExceeded":
-        failure = {**rate_limits.spent_plan(server, str(error.get("message") or "")), "codex_error": kind}
-        raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model, failure=failure)
-    raise LLMError(message=message, reason=reason, provider=PROVIDER, model=model,
-                   failure={"codex_error": kind} if kind else None)
+        spent = rate_limits.spent_plan(server, message)
+        message = ("Codex has reached its usage limit for your ChatGPT plan. "
+                   "It resets later; you can pick another model meanwhile.")
+    return agent_failed("Codex", "codex", PROVIDER, message, model=model, machine=machine, spent=spent,
+                        reason=ErrorReason(_REASONS[kind]) if kind in _REASONS else None)
 
 
 class CodexEngine:
@@ -269,8 +263,8 @@ def _there(machine: Any, model_id: Optional[str], cwd: str) -> dict[str, Any]:
 
 def _invalid(error: Exception, model_id: Optional[str]):
     """The error of a turn whose Codex cannot run on its machine."""
-    from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-    return LLMError(message=str(error), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=model_id)
+    from openprogram.models.providers.failures.errors import ErrorReason
+    return agent_failed("Codex", "codex", PROVIDER, error, model=model_id, reason=ErrorReason.INVALID_REQUEST)
 
 
 def _listed_model_for(req: Any, model_id: Optional[str], machine: Any = None) -> Optional[dict]:
@@ -342,6 +336,7 @@ class CodexTurn:
         self.items: dict[str, dict] = {}
         self.resolved_requests: set[str] = set()  # Codex settled them itself (``serverRequest/resolved``)
         self.open_cards: dict[str, dict] = {}
+        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.streamed: set[str] = set()
         self.text_item: Optional[str] = None
         self.plan_updates = 0
@@ -418,7 +413,15 @@ class CodexTurn:
                 return
             self._start_card(item_id, card)
             block = self.open_cards.pop(item_id)
-        from openprogram.runtime.conversation.event_parsing import shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
+        refused = self.refused.pop(item_id, None)
+        if outcome != "not_started":
+            refused = None  # the command ran, and what was declined is a part of it
+        elif refused is None and not self.cancel_event.is_set():
+            from openprogram.runtime.permissions.refusal import outside_agent
+            refused = outside_agent(block["tool"], json.loads(block["input"]), "AGENT_DENIED")
+        if refused is not None:
+            result = result or refused.text
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": item_id}
@@ -429,8 +432,10 @@ class CodexTurn:
             event.update(provider_executed=True, input=block["input"])
         else:
             if shown != result:
-                from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY
                 event[STORED_RESULT_KEY] = result
+            if refused is not None:
+                from openprogram.runtime.permissions.refusal import details
+                event[STORED_DETAILS_KEY] = details(refused)
             self.tool_calls.append({
                 "id": item_id, "tool_call_id": item_id, "tool": block["tool"], "input": block["input"],
                 "result": shown, "is_error": is_error, "outcome": outcome,
@@ -611,7 +616,7 @@ class CodexTurn:
             })
             thread_id = ((answer or {}).get("thread") or {}).get("id")
             if not thread_id:
-                raise AppServerError("Codex did not start a thread")
+                raise AppServerError("Codex did not start a thread", zh="Codex 没有开始会话")
         if thread_id not in loaded:
             loaded_at[thread_id] = time.time()
         loaded.add(thread_id)
@@ -716,7 +721,7 @@ class CodexTurn:
                     break
                 status = completed.get("status")
                 if status == "failed":
-                    _raise_turn_error(completed.get("error") or self.last_error, self.model_id, server, self.machine)
+                    raise _turn_error(completed.get("error") or self.last_error, self.model_id, server, self.machine)
                 if status == "interrupted" or self.cancel_event.is_set() or not self.followups:
                     break
                 inputs = [entry for followup in self.followups for entry in followup]
@@ -729,11 +734,12 @@ class CodexTurn:
             if self.cancel_event.is_set() and crashed:
                 finished = True  # stopped by ending the process; the reply so far is kept
             else:
+                if not crashed:
+                    raise agent_failed("Codex", "codex", PROVIDER, exc, model=self.model_id,
+                                       machine=self.machine) from exc
                 from openprogram.models.providers.failures.errors import ErrorReason, LLMError
-                tail = server.stderr_tail().splitlines()[-1:] if crashed else []
-                message = str(exc) if not crashed else "Codex stopped unexpectedly" + (f": {tail[0]}" if tail else ".")
-                raise LLMError(message=message, reason=ErrorReason.PROVIDER_INTERNAL if crashed else ErrorReason.UNKNOWN,
-                               provider=PROVIDER, model=self.model_id) from exc
+                raise LLMError(**stopped("Codex", *server.stderr_tail().splitlines()[-1:]),
+                               reason=ErrorReason.PROVIDER_INTERNAL, provider=PROVIDER, model=self.model_id) from exc
         finally:
             unlisten()
             if self.open_cards and server.alive:
@@ -942,7 +948,6 @@ class CodexTurn:
             command = codex_items.shown_command(params.get("command") or started.get("command"))
             tool, arguments = "bash", {"command": command,
                                        **({"workdir": params["cwd"]} if params.get("cwd") else {})}
-            detail = reason
         else:
             changes = started.get("changes") or []
             arguments = {"input": codex_items.patch_envelope(changes)}
@@ -950,27 +955,30 @@ class CodexTurn:
             if paths:
                 arguments["path"] = paths[0]
             tool = "apply_patch"
-            detail = "\n".join(part for part in (reason, f"Write access to {params['grantRoot']}"
-                                                  if params.get("grantRoot") else "") if part)
         from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-        verdict, _why = live_verdict(self.req, tool=tool, arguments=arguments)
-        if verdict != "ask":
+        verdict = live_verdict(self.req, tool=tool, arguments=arguments)
+        if verdict.outcome != "ask":
             # Codex asks when its own reviewer did not take the call, or the mode
             # was changed mid-turn: the mode chosen here answers, not the person.
-            self.server.respond(message["id"], {"decision": "accept" if verdict == "allow" else "decline"})
+            if verdict.refusal is not None:
+                self.refused[item_id] = verdict.refusal
+            self.server.respond(message["id"], {"decision": "accept" if verdict.outcome == "allow" else "decline"})
             return
         decision = ask_live_approval(
-            owner, tool=tool, arguments=arguments, prompt=f"允许执行 {tool}？", detail=detail,
+            owner, tool=tool, arguments=arguments,
             reason=reason, write_root=str(params.get("grantRoot") or "") if tool == "apply_patch" else "",
-            allowed_scopes=("once", "session"), risk_level="high" if tool == "bash" else "medium",
+            allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(message["id"]),
             allowed_now=allowed_now(self.req, tool=tool, arguments=arguments),
+            call=(self.assistant_msg_id, item_id),
         )
         if str(message["id"]) in self.resolved_requests:
             return  # Codex settled it itself
         if decision.allowed:
             answer = "acceptForSession" if decision.scope in ("session", "always") else "accept"
         elif decision.outcome == "deny":
+            from openprogram.runtime.permissions.refusal import declined
+            self.refused[item_id] = declined(tool, arguments, note=decision.note)
             answer = "decline"
         else:
             answer = "cancel"
@@ -1031,10 +1039,11 @@ class CodexTurn:
             self.server.respond(request_id, {"permissions": wanted, "scope": "turn"})
             return
         decision = ask_live_approval(
-            owner, tool="permissions", arguments=wanted, prompt="允许额外权限？",
-            detail=str(params.get("reason") or ""), allowed_scopes=("once", "session"), risk_level="high",
+            owner, tool=MORE_ACCESS, arguments=wanted,
+            reason=str(params.get("reason") or ""), allowed_scopes=("once", "session"),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=allowed_now(self.req, tool="permissions", arguments=wanted),
+            allowed_now=allowed_now(self.req, tool=MORE_ACCESS, arguments=wanted),
+            call=(self.assistant_msg_id, str(params.get("itemId") or "")),
         )
         if str(request_id) in self.resolved_requests:
             return  # Codex settled it itself
@@ -1069,6 +1078,9 @@ class CodexTurn:
                 self.followups.append(entries)
                 self.pending_ids.append(steer.message_id)
 
+
+#: The name on the card of a request for more access than the sandbox gives.
+tool_profiles.register(MORE_ACCESS, tool_profiles.ToolProfile(danger=lambda _args: "access beyond the sandbox"))
 
 #: Codex's requests this engine answers itself; the rest get the client's default answer.
 _ANSWERED_REQUESTS = frozenset({"item/commandExecution/requestApproval", "item/fileChange/requestApproval",
@@ -1348,12 +1360,8 @@ class CodexCompaction:
                 ):
                     cancelled = True
                 elif completed.get("status") == "failed":
-                    err = completed.get("error") or self.last_error or {}
-                    info = err.get("codexErrorInfo")
-                    msg = _usage_limit_message(info, str(err.get("message") or "Codex could not compact this thread."))
-                    if info == "unauthorized":
-                        msg = f"Codex: {msg}"
-                    error_message = msg
+                    error_message = _turn_error(completed.get("error") or self.last_error or {
+                        "message": "Codex could not compact this thread."}, self.model_id, server, machine).message
         except AppServerError as exc:
             crashed = exc.exited or not server.alive
             if self.cancel_event.is_set() and crashed:

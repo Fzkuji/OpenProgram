@@ -32,21 +32,55 @@ const MIN_DESKTOP_VIEWPORT_WIDTH = 780;
 // + input + controls row) so initial mount causes zero height-resize flicker.
 const FLOATING_DEFAULT_HEIGHT = 184;
 const FLOATING_MAX_HEIGHT = 560;
-// Pre-allocated transparent headroom for the 38px + 1px LiveControlStrip so it
-// opens and closes inside the floating BrowserWindow with 0 window resizes.
-const LIVE_STRIP_HEADROOM = 44;
+// Pre-allocated transparent headroom for the 38px + 1px LiveControlStrip, the 88px the
+// conversation adds to the box and the 12px the page keeps free above them, so that
+// both open and close inside the floating BrowserWindow with 0 window resizes.
+const LIVE_STRIP_HEADROOM = 140;
 // Distance from the bottom of the floating BrowserWindow to the bottom edge of
 // `.controlsRow`: `.stage` padding-bottom (12px) + `[data-composer-input-area]`
 // padding-bottom (12px) = 24px CSS px.
 const FLOATING_BOTTOM_INSET = 24;
 const GUTTER = 24;
 const BOTTOM_MARGIN = 18;
-const MORPH_MS = 240;
-const FADE_MS = 160;
+const MORPH_MS = 320;
+const FADE_MS = 200;
+// What a window shows is on screen a few frames after `show()`. A glide that began before would start with a jump.
+const REVEAL_SETTLE_MS = 50;
+// Twice as often as a 60 Hz display draws, so that each picture finds a new position.
+const FRAME_MS = 8;
+// A moment in which the App was busy is not caught up in one leap.
+const LONGEST_FRAME_MS = 24;
 const READY_FALLBACK_MS = 2200;
 
 function easeOutCubic(t) {
   return 1 - Math.pow(1 - t, 3);
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2;
+}
+
+/** Call `draw` with the share of `durationMs` that is over, up to 1, and then `onDone`. */
+function animate(win, durationMs, draw, onDone) {
+  let last = performance.now();
+  let elapsed = 0;
+  const timer = setInterval(() => {
+    if (!win || win.isDestroyed?.()) {
+      clearInterval(timer);
+      onDone?.();
+      return;
+    }
+    const now = performance.now();
+    elapsed += Math.min(LONGEST_FRAME_MS, now - last);
+    last = now;
+    const share = Math.min(1, elapsed / durationMs);
+    draw(share);
+    if (share >= 1) {
+      clearInterval(timer);
+      onDone?.();
+    }
+  }, FRAME_MS);
+  return timer;
 }
 
 function animateWindowOpacity(win, from, to, durationMs, onDone) {
@@ -60,23 +94,9 @@ function animateWindowOpacity(win, from, to, durationMs, onDone) {
     return null;
   }
   win.setOpacity(from);
-  const start = Date.now();
-  const timer = setInterval(() => {
-    if (!win || win.isDestroyed?.()) {
-      clearInterval(timer);
-      onDone?.();
-      return;
-    }
-    const raw = Math.min(1, (Date.now() - start) / durationMs);
-    const p = easeOutCubic(raw);
-    const next = Math.max(0, Math.min(1, from + (to - from) * p));
-    win.setOpacity(next);
-    if (raw >= 1) {
-      clearInterval(timer);
-      onDone?.();
-    }
-  }, 16);
-  return timer;
+  return animate(win, durationMs, (share) => {
+    win.setOpacity(Math.max(0, Math.min(1, from + (to - from) * easeOutCubic(share))));
+  }, onDone);
 }
 
 function animateWindowBounds(win, from, to, durationMs, onDone) {
@@ -98,18 +118,16 @@ function animateWindowBounds(win, from, to, durationMs, onDone) {
   // CoreAnimation slides the existing IOSurface without reallocating the
   // transparent backing store on every frame (eliminates flicker & WindowServer lag).
   const positionOnly = dw < 2 && dh < 2 && typeof win.setPosition === "function";
-  const start = Date.now();
-  const timer = setInterval(() => {
-    if (!win || win.isDestroyed?.()) {
-      clearInterval(timer);
-      onDone?.();
-      return;
-    }
-    const raw = Math.min(1, (Date.now() - start) / durationMs);
-    const p = easeOutCubic(raw);
+  let shownX = null;
+  let shownY = null;
+  return animate(win, durationMs, (share) => {
+    const p = easeInOutCubic(share);
     const nextX = Math.round(from.x + (to.x - from.x) * p);
     const nextY = Math.round(from.y + (to.y - from.y) * p);
     if (positionOnly) {
+      if (nextX === shownX && nextY === shownY) return;
+      shownX = nextX;
+      shownY = nextY;
       win.setPosition(nextX, nextY);
     } else {
       win.setBounds({
@@ -119,12 +137,16 @@ function animateWindowBounds(win, from, to, durationMs, onDone) {
         height: Math.round(from.height + (to.height - from.height) * p),
       });
     }
-    if (raw >= 1) {
-      clearInterval(timer);
-      onDone?.();
-    }
-  }, 16);
-  return timer;
+  }, onDone);
+}
+
+/** Whether the system has already allowed the App the microphone, so that opening it asks nothing. */
+function systemMicrophoneGranted() {
+  try {
+    return require("electron").systemPreferences?.getMediaAccessStatus?.("microphone") === "granted";
+  } catch {
+    return false;
+  }
 }
 
 /** Where Live Control can operate the desktop. */
@@ -148,6 +170,7 @@ function createLiveControlBar({
   app = null,
   globalShortcut = null,
   onShortcutRefused = null,
+  microphoneGranted = systemMicrophoneGranted,
   platform = process.platform,
   morphMs = MORPH_MS,
   fadeMs = FADE_MS,
@@ -164,6 +187,8 @@ function createLiveControlBar({
   let restoringMainWin = null;
   let homeComposerBounds = null;
   let homeExitNotified = false;
+  // The home window is on screen again behind the bar, because a page in it is shown.
+  let homeShown = false;
   // Other windows whose page started Live Control while the bar was open: they are told of its end too.
   const waitingPages = new Set();
   let activeMorphTimer = null;
@@ -236,6 +261,7 @@ function createLiveControlBar({
     if (typeof floatingHandoff.draftText === "string") {
       out.draftText = floatingHandoff.draftText;
     }
+    if (floatingHandoff.reason) out.reason = floatingHandoff.reason;
     return Object.keys(out).length > 0 ? out : undefined;
   }
 
@@ -360,6 +386,7 @@ function createLiveControlBar({
     floatingMode = true;
     floatingRevealed = false;
     homeExitNotified = false;
+    homeShown = false;
     restoringMainWin = null;
     pendingResizeHeight = null;
 
@@ -430,6 +457,8 @@ function createLiveControlBar({
       composerSettings: options?.composerSettings && typeof options.composerSettings === "object"
         ? options.composerSettings
         : null,
+      // The App window it was started from: pages open there.
+      windowId: typeof options?.windowId === "string" ? options.windowId : "",
       minHeight: currentHeight,
     };
 
@@ -489,34 +518,37 @@ function createLiveControlBar({
       win.setOpacity?.(1);
       if (typeof win.show === "function") win.show();
       else win.showInactive?.();
-      // Tell the floating Composer it is now live on screen directly over the
-      // main window's Composer so LiveControlStrip smoothly expands into the
-      // pre-allocated headroom with 0 window resizes.
-      win.webContents?.send?.("live-control:floating-revealed");
+      const glide = () => {
+        // Smoothly fade out the main window underneath while the floating
+        // Composer stays 100% continuous & opaque in place, then hide it and
+        // restore opacity=1 for future re-entry.
+        const mainToFade = homeMainWin;
+        if (mainToFade && !mainToFade.isDestroyed?.()) {
+          clearFadeTimer();
+          activeFadeTimer = animateWindowOpacity(mainToFade, 1, 0, fadeMs, () => {
+            activeFadeTimer = null;
+            if (homeMainWin === mainToFade && !mainToFade.isDestroyed?.() && !exitingFloating) {
+              mainToFade.hide?.();
+              mainToFade.setOpacity?.(1);
+            }
+          });
+        }
 
-      // Smoothly fade out the main window underneath while the floating
-      // Composer stays 100% continuous & opaque in place, then hide it and
-      // restore opacity=1 for future re-entry.
-      const mainToFade = homeMainWin;
-      if (mainToFade && !mainToFade.isDestroyed?.()) {
-        clearFadeTimer();
-        activeFadeTimer = animateWindowOpacity(mainToFade, 1, 0, fadeMs, () => {
-          activeFadeTimer = null;
-          if (homeMainWin === mainToFade && !mainToFade.isDestroyed?.() && !exitingFloating) {
-            mainToFade.hide?.();
-            mainToFade.setOpacity?.(1);
+        activeMorphTimer = animateWindowBounds(win, startBounds, targetBounds, morphMs, () => {
+          activeMorphTimer = null;
+          // LiveControlStrip expands into the pre-allocated headroom, with no window resize: the page draws one thing
+          // while the window stands still.
+          if (!win.isDestroyed?.()) win.webContents?.send?.("live-control:floating-revealed");
+          if (pendingResizeHeight !== null) {
+            const deferred = pendingResizeHeight;
+            pendingResizeHeight = null;
+            resize(deferred);
           }
         });
-      }
-
-      activeMorphTimer = animateWindowBounds(win, startBounds, targetBounds, morphMs, () => {
-        activeMorphTimer = null;
-        if (pendingResizeHeight !== null) {
-          const deferred = pendingResizeHeight;
-          pendingResizeHeight = null;
-          resize(deferred);
-        }
-      });
+      };
+      // Until then it lies on the main window's Composer and looks the same.
+      if (morphMs > 0) activeMorphTimer = setTimeout(glide, REVEAL_SETTLE_MS);
+      else glide();
     };
     pendingReveal = revealFloatingWindow;
 
@@ -562,6 +594,7 @@ function createLiveControlBar({
         ...(floatingHandoff || {}),
         ...(typeof payload.draftKey === "string" && payload.draftKey ? { draftKey: payload.draftKey } : {}),
         ...(typeof payload.draftText === "string" ? { draftText: payload.draftText } : {}),
+        ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
       };
     }
     if (!isOpen()) {
@@ -613,41 +646,47 @@ function createLiveControlBar({
         }
       : from;
 
+    const winToRestore = homeMainWin && !homeMainWin.isDestroyed?.() ? homeMainWin : null;
+    homeMainWin = null;
+    homeComposerBounds = null;
+    let waits = winToRestore ? 2 : 1;
+    const oneIsOver = () => {
+      waits -= 1;
+      if (waits > 0) return;
+      restoringMainWin = null;
+      if (winToRestore && !winToRestore.isDestroyed?.()) {
+        winToRestore.setOpacity?.(1);
+        winToRestore.focus?.();
+      }
+      if (bar === win) bar = null;
+      if (win && !win.isDestroyed?.()) {
+        closingBar = win;
+        win.close();
+      }
+    };
+
+    if (winToRestore) {
+      restoringMainWin = winToRestore;
+      // The main window comes back underneath the floating one (`alwaysOnTop: "floating"`) at opacity 0, so that it is
+      // drawn by the time it fades in, in the second half of the glide. The floating Composer stays on top and never
+      // blinks. A window already shown for a page, or not yet faded out, goes on from what it shows.
+      const shown = homeShown ? 1 : winToRestore.isVisible?.() ? winToRestore.getOpacity?.() ?? 0 : 0;
+      winToRestore.setOpacity?.(shown);
+      if (winToRestore.isMinimized?.()) winToRestore.restore();
+      if (typeof winToRestore.showInactive === "function") winToRestore.showInactive();
+      else winToRestore.show?.();
+      const fadeIn = () => {
+        activeFadeTimer = animateWindowOpacity(winToRestore, shown, 1, fadeMs, () => {
+          activeFadeTimer = null;
+          oneIsOver();
+        });
+      };
+      if (morphMs > 0) activeFadeTimer = setTimeout(fadeIn, morphMs / 2);
+      else fadeIn();
+    }
     activeMorphTimer = animateWindowBounds(win, from, to, morphMs, () => {
       activeMorphTimer = null;
-      const winToRestore = homeMainWin;
-      homeMainWin = null;
-      homeComposerBounds = null;
-
-      const finishClose = () => {
-        restoringMainWin = null;
-        if (winToRestore && !winToRestore.isDestroyed?.()) {
-          winToRestore.setOpacity?.(1);
-          winToRestore.focus?.();
-        }
-        if (bar === win) bar = null;
-        if (win && !win.isDestroyed?.()) {
-          closingBar = win;
-          win.close();
-        }
-      };
-
-      if (winToRestore && !winToRestore.isDestroyed?.()) {
-        restoringMainWin = winToRestore;
-        // Restore main window underneath the floating window (`alwaysOnTop: "floating"`)
-        // at opacity 0, fade it smoothly 0 -> 1 while the floating Composer stays
-        // painted on top so the Composer NEVER blinks, then close the floating window.
-        winToRestore.setOpacity?.(0);
-        if (winToRestore.isMinimized?.()) winToRestore.restore();
-        if (typeof winToRestore.showInactive === "function") winToRestore.showInactive();
-        else winToRestore.show?.();
-        activeFadeTimer = animateWindowOpacity(winToRestore, 0, 1, fadeMs, () => {
-          activeFadeTimer = null;
-          finishClose();
-        });
-      } else {
-        finishClose();
-      }
+      oneIsOver();
     });
     return true;
   }
@@ -755,6 +794,21 @@ function createLiveControlBar({
     return false;
   }
 
+  /** Show the window whose page Live Control opened, behind the bar; the keyboard stays where it is. */
+  function showPage(event) {
+    if (!isOpen() || exitingFloating) return false;
+    const win = BrowserWindow.fromWebContents?.(event.sender);
+    if (!win || win.isDestroyed?.()) return false;
+    if (win === homeMainWin) {
+      clearFadeTimer();
+      win.setOpacity?.(1);
+      homeShown = true;
+    }
+    if (win.isMinimized?.()) win.restore();
+    win.showInactive?.();
+    return true;
+  }
+
   const fromBar = (event) => Boolean(isOpen() && event?.sender === bar.webContents);
   const ownsSender = (event) => Boolean(
     fromBar(event)
@@ -775,7 +829,7 @@ function createLiveControlBar({
   });
   ipcMain.handle("live-control:get-handoff", (event) => {
     if (!fromBar(event)) return null;
-    return floatingHandoff ? { ...floatingHandoff } : null;
+    return floatingHandoff ? { ...floatingHandoff, microphoneGranted: microphoneGranted() } : null;
   });
   ipcMain.handle("live-control:toggle", (event, options) => {
     if (!ownsPage(event)) return false;
@@ -788,6 +842,10 @@ function createLiveControlBar({
   ipcMain.handle("live-control:open-session", (event, sessionId) => {
     if (!ownsPage(event) && !fromBar(event)) return false;
     return openSession(sessionId);
+  });
+  ipcMain.handle("live-control:show-page", (event) => {
+    if (!ownsPage(event) || fromBar(event)) return false;
+    return showPage(event);
   });
   ipcMain.on("live-control:floating-ready", (event) => {
     if (!fromBar(event)) return;

@@ -129,8 +129,8 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
 
     pen = terminal.style(sys.stderr)
     many = len(found.rows)
-    message = (tr(f'"{found.typed}" matches {many} conversations. Use an id:', f"“{found.typed}”匹配 {many} 个会话。请使用 ID：") if many
-               else tr(f'No conversation has the id or title "{found.typed}".', f"没有 ID 或标题为“{found.typed}”的会话。"))
+    message = (tr(f'"{found.typed}" matches {many} conversations. Use an id:', f"“{found.typed}”匹配 {many} 个对话。请使用 ID：") if many
+               else tr(f'No conversation has the id or title "{found.typed}".', f"没有 ID 或标题为“{found.typed}”的对话。"))
     if as_json:
         ids = ", ".join(str(row["id"]) for row in found.rows[:8])
         return emit_error(message.removesuffix(" Use an id:") + (f" Use an id: {ids}" if ids else ""),
@@ -151,7 +151,7 @@ def refuse(found: Found, *, as_json: bool = False) -> int:
     if many > len(shown):
         lines.append(pen.dim(tr(f"  {many - len(shown)} more", f"  还有 {many - len(shown)} 个")))
     if not many:
-        lines.append(f"  {pen.dim(tr('All of them:', '所有会话：'))} {pen.bold('openprogram sessions list')}")
+        lines.append(f"  {pen.dim(tr('All of them:', '所有对话：'))} {pen.bold('openprogram sessions list')}")
     print("\n".join(lines), file=sys.stderr)
     return 2 if many else 1
 

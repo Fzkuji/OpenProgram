@@ -26,7 +26,7 @@ try:
             'project_id':project.id,'path':'a.docx','recorded_root':project.path,
             'directory_identity':project.directory_identity,'location_revision':project.location_revision})
         path.write_bytes(b'after\xff')
-        journal.commit_after_edit('turn',str(path))
+        journal.commit_after_edit('turn',str(path), after=path.read_bytes())
         print(json.dumps({'project':project.id}))
     else:
         history=DocumentHistory()

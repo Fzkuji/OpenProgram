@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from openprogram.runtime.permissions.approvals.card_text import card_fields
 from tests.integration.mobile.test_ios_send import (  # noqa: F401
     Phone,
     Worker,
@@ -30,8 +31,8 @@ class Asked:
             "id": "w", "session_id": "c", "kind": "ask", "execution_id": "e", "wait_generation": 1,
             "expected_version": 1, "prompt": "", "options": [], "multi": False, "allow_custom": True, "detail": "",
             "schema": {}, "questions": [], "allowed_scopes": ["once"], "created_at": 5.0, "expires_at": 0, **fields}}
-        # Two fields of a request for system access the definition does not name.
-        named = {name: value for name, value in frame["data"].items() if name not in ("required_capabilities", "target_app")}
+        # Two fields of a request for system access the definition does not name, and one a computer from before sends.
+        named = {name: value for name, value in frame["data"].items() if name not in ("required_capabilities", "target_app", "write_root")}
         assert check_frame({**frame, "data": named})
         self.server.push(frame)
         assert wait_until(lambda: self.message)
@@ -75,18 +76,18 @@ class Asked:
 def test_an_approval_shows_what_it_allows_as_it_is(connect):  # noqa: F811
     command = "echo '**kept**' `id` <b>" + "x" * 20000
     wait = Asked(connect, kind="approval", tool="bash", detail="Runs `rm` *here*", args={"command": command},
-                 allowed_scopes=["once", "always_path"])
+                 allowed_scopes=["once", "always"])
     assert "Runs `rm` *here*" in wait.text and "echo '**kept**' `id` <b>" in wait.text
-    assert wait.buttons == ["Show more", "Allow Once", "Always Allow This Path", "Decline"]
+    assert wait.buttons == ["Show more", "Allow Once", "Always Allow", "Decline"]
     assert "x" * 15000 in wait.text and command not in wait.text and "more characters are not shown" in wait.text
 
     assert wait.press("Show more") == ""
     assert command in wait.text and "Show more" not in wait.buttons and "are not shown" not in wait.text
     wait.nothing_sent()
 
-    assert wait.press("Always Allow This Path") == ""
-    assert wait.sent()["answer"] == {"answer": "approve", "scope": "always_path"}
-    assert "✓ Always Allow This Path" in wait.text
+    assert wait.press("Always Allow") == ""
+    assert wait.sent()["answer"] == {"answer": "approve", "scope": "always"}
+    assert "✓ Always Allow" in wait.text
 
 
 def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811
@@ -123,6 +124,37 @@ def test_the_arguments_of_an_approval_are_shown_once(connect):  # noqa: F811
 def test_an_approval_reads_as_lines_and_not_as_json(connect, fields, said):  # noqa: F811
     wait = Asked(connect, kind="approval", **fields)
     assert wait.text == "\n".join(said)
+
+
+def _card(**facts) -> dict:
+    """What a frame carries of an approval that keeps ``facts``."""
+    fields = {**facts, **card_fields(facts)}
+    return {"kind": "approval", "allowed_scopes": ["once", "session", "always"], "tool": fields["tool"],
+            "args": fields.pop("shown_args", fields.get("args")),
+            **{name: fields[name] for name in ("prompt", "prompt_zh", "options", "options_zh", "detail", "reason", "reason_zh") if fields[name]}}
+
+
+@pytest.mark.parametrize(("facts", "said", "chinese"), [
+    # Why, once, and what a longer yes covers; then the call, whole and once.
+    ({"tool": "bash:sandbox-escalation", "kept_rules": ["bash(curl *)"], "asked_sites": [["pay.example", "ask"]],
+      "args": {"command": "curl x", "sandbox_permissions": "require_escalated", "justification": "Needs the network"}},
+     ["Running a command outside the sandbox", "Needs the network", "",
+      "Your website rules ask first: pay.example (set to ask).", "",
+      "Allowed for this conversation or always, this is what is no longer asked about:", "bash(curl *)", "curl x"],
+     ["\u5728\u6c99\u7bb1\u5916\u8fd0\u884c\u547d\u4ee4", "Needs the network", "",
+      "\u7f51\u7ad9\u89c4\u5219\u8981\u6c42\u5148\u8be2\u95ee\uff1apay.example\uff08\u8bbe\u4e3a\u8be2\u95ee\uff09\u3002", "",
+      "\u9009\u62e9\u201c\u5141\u8bb8\u6b64\u5bf9\u8bdd\u201d\u6216\u201c\u59cb\u7ec8\u5141\u8bb8\u201d\u540e\uff0c\u4e0d\u518d\u8be2\u95ee\u7684\u662f\uff1a", "bash(curl *)", "curl x"]),
+    # A long call, whose middle the computer's detail leaves out.
+    ({"tool": "write", "args": {"file_path": "/w/a.txt", "content": "z" * 3000}},
+     ["Editing a.txt", "Path: /w/a.txt", "Content:", "z" * 3000],
+     ["\u4fee\u6539 a.txt", "\u8def\u5f84\uff1a/w/a.txt", "\u5185\u5bb9\uff1a", "z" * 3000]),
+    # A plan is its text and not an argument.
+    ({"tool": "exit_plan_mode", "args": {"plan": "1. Read\n2. Write"}},
+     ["Planning", "1. Read\n2. Write"], ["\u6574\u7406\u65b9\u6848", "1. Read\n2. Write"]),
+])
+def test_an_approval_the_computer_words_is_read_in_the_language_of_the_phone(connect, facts, said, chinese):  # noqa: F811
+    assert Asked(connect, **_card(**facts)).text == "\n".join(said)
+    assert Asked(lambda answer: connect(answer, language="zh-Hans"), **_card(**facts)).text == "\n".join(chinese)
 
 
 def test_an_approval_in_chinese(connect):  # noqa: F811

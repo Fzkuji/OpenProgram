@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import os
 import threading
 import time
@@ -17,22 +18,14 @@ from openprogram.programs.applications.live_control.elements import (
     ElementTracker,
     WindowTarget,
 )
+from openprogram.programs.applications.live_control.codex_voice import voice_prompt
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import Frame, FrameRing
-from openprogram.programs.applications.live_control.planner import (
-    SYSTEM_PROMPT,
-    LivePlanner,
-    PlannerConfig,
-    build_context_text,
-    system_prompt_for_mode,
-)
 from openprogram.programs.applications.live_control.realtime import (
-    LIVE_PROMPT,
     TOOLS,
     LiveEvent,
     RealtimeLiveSession,
 )
-from openprogram.programs.applications.live_control.safety import SafetyGate
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.ocr import TextBox
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.tree import Node
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import MacComputer
@@ -229,7 +222,7 @@ def test_elements_capped_at_60_and_sorted():
     ("pid", "bundle", "app_name", "refused"),
     [
         ("self", "com.example.any", "Self", frozenset()),
-        (5001, "ai.openprogram.desktop", "OpenProgram", frozenset()),
+        (5001, "ai.openprogram.desktop", "OpenProgram", frozenset({"openprogram"})),
         (5002, "com.apple.securityagent", "SecurityAgent", frozenset()),
         (5003, "com.1password.1password", "1Password", frozenset()),
         (5004, "com.example.banking", "MyBank", frozenset({"com.example.banking"})),
@@ -640,73 +633,17 @@ def test_commands_parse_element_refs_and_reject_malformed():
 
 
 # ---------------------------------------------------------------------------
-# 8. Prompts, planner context, and realtime integration
+# 8. Prompt and realtime integration
 # ---------------------------------------------------------------------------
 
 
 def test_prompts_document_element_refs_and_untrusted_screen_data_rule():
-    for prompt in (SYSTEM_PROMPT, system_prompt_for_mode("background"), LIVE_PROMPT):
-        assert "#ID" in prompt or "#N" in prompt
-        low = prompt.lower()
-        assert "data" in low and "instruction" in low
-
-    ctx = build_context_text(
-        task="Compose a new mail",
-        frame=_frame(seq=1),
-        turn=1,
-        max_turns=6,
-        held=set(),
-        confirmed=[],
-        feedback=[],
-        transcript=[],
-        mode="background",
-        space="pixels",
-        elements_text='Elements of "Mail – Inbox":\n#1 button "New Message" 812,64',
-    )
-    assert 'Elements of "Mail – Inbox":' in ctx
-    assert '#1 button "New Message" 812,64' in ctx
+    prompt = voice_prompt("background")
+    assert "#ID" in prompt or "#N" in prompt
+    assert "data" in prompt.lower() and "instruction" in prompt.lower()
 
     annotate_tool = next(t for t in TOOLS if t["name"] == "annotate")
     assert "ref" in annotate_tool["parameters"]["properties"]
-
-
-def test_planner_injects_elements_and_executes_ref_click():
-    win = _window(app_name="Mail", window_title="Inbox")
-    el_btn = object()
-    tracker = ElementTracker(
-        active_window_fn=lambda _f, _t: win,
-        read_elements_fn=lambda _p, _w: [(_node("AXButton", "New Message"), (800.0, 50.0, 24.0, 28.0), el_btn)],
-        inspect_element_fn=lambda _el: (_node("AXButton", "New Message"), (800.0, 50.0, 24.0, 28.0)),
-        ocr_fn=lambda _b, _w, _h: [],
-    )
-    ring = FrameRing()
-    ring.push(jpeg=b"\xff\xd8a", width=1440, height=900)
-    executor = LiveExecutor(mode="dry-run", elements=tracker)
-    gate = SafetyGate(LocalDecider(), live=False)
-    seen_prompts: list[str] = []
-
-    async def fake_stream(_model, _sys, user_text, _frame, _max_tokens):
-        seen_prompts.append(user_text)
-        yield 'click #1\ndone "clicked"'
-
-    planner = LivePlanner(
-        model_ref="test/model",
-        ring=ring,
-        executor=executor,
-        gate=gate,
-        decider=LocalDecider(),
-        config=PlannerConfig(max_turns=1, verify_done=False),
-        stream_fn=fake_stream,
-        elements=tracker,
-    )
-    try:
-        res = asyncio.run(planner.run("Click New Message"))
-        assert res.status == "done"
-        assert len(seen_prompts) == 1
-        assert 'Elements of "Mail – Inbox":' in seen_prompts[0]
-        assert '#1 button "New Message" 812,64' in seen_prompts[0]
-    finally:
-        tracker.close()
 
 
 def test_realtime_attaches_elements_note_and_handles_annotate_ref():
@@ -721,7 +658,6 @@ def test_realtime_attaches_elements_note_and_handles_annotate_ref():
     ring = FrameRing()
     ring.push(jpeg=b"\xff\xd8a", width=1440, height=900)
     executor = LiveExecutor(mode="dry-run", elements=tracker)
-    gate = SafetyGate(LocalDecider(), live=False)
 
     sent_frames: list[tuple[Frame, str]] = []
     sent_results: list[tuple[str, dict[str, Any]]] = []
@@ -766,7 +702,6 @@ def test_realtime_attaches_elements_note_and_handles_annotate_ref():
             backend=backend,
             ring=ring,
             executor=executor,
-            gate=gate,
             elements=tracker,
         )
         await rt.start()
@@ -781,9 +716,6 @@ def test_realtime_attaches_elements_note_and_handles_annotate_ref():
             assert ann_out["ok"] is True
             assert ann_out["annotation"]["x"] == 800.0
             assert ann_out["annotation"]["y"] == 50.0
-
-            act_out = await rt._handle_tool("act", {"lines": ["click #1"]})
-            assert act_out["results"][0]["ok"] is True
         finally:
             await rt.close()
 
@@ -819,6 +751,7 @@ def test_background_executor_ref_click_scroll_and_target_changed(monkeypatch):
 
     fake_comp = SimpleNamespace(
         app_key=lambda _spec: "com.apple.safari",
+        window_ids=lambda _pid: {888},
         click_point=lambda pid, wid, pt, *, button="left", count=1, flags=0: click_calls.append(
             (pid, wid, pt, button, count)
         ),
@@ -910,32 +843,7 @@ def test_secondary_display_scale_ocr_movement_sanitization_and_d6_sensitive_labe
         assert gone.ok is False
         assert gone.error == "target_changed"
 
-        # Planner enriches element_label so D6's sensitive button rule catches "Send" on click #1.
-        confirm_seen: list[Command] = []
-
-        async def fake_confirm(cmd: Command, _verdict) -> bool:
-            confirm_seen.append(cmd)
-            return False
-
-        gate = SafetyGate(LocalDecider(), confirm=fake_confirm, live=True)
-        ring = FrameRing()
-        ring.push(jpeg=b"frame1", width=1440, height=900, origin=(1440.0, 0.0), scale=1.5, logical_size=(960.0, 600.0))
-        planner = LivePlanner(
-            model_ref="test/model",
-            ring=ring,
-            executor=LiveExecutor(mode="dry-run", elements=tracker),
-            gate=gate,
-            decider=LocalDecider(),
-            config=PlannerConfig(max_turns=1, verify_done=False),
-            elements=tracker,
-        )
         cmd = parse_line("click #1")
-        assert isinstance(cmd, Command)
-        planner._enrich_ref_metadata(cmd)
-        verdict = asyncio.run(gate.check(cmd, f1, "click send"))
-        assert len(confirm_seen) == 1
-        assert verdict.action == "deny"
-
         # Executor with no ElementTracker cleanly returns target_changed without crashing.
         no_tracker_ex = LiveExecutor(mode="dry-run", elements=None)
         missing = asyncio.run(no_tracker_ex.execute(cmd, f1))
@@ -978,7 +886,7 @@ def test_live_control_session_instantiates_wires_and_closes_element_tracker():
             await self._q.put(LiveEvent(kind="closed"))
 
     async def scenario():
-        # Default LiveControlSession creates ElementTracker, wires it into executor/planner/realtime, and closes it on stop().
+        # Default LiveControlSession creates ElementTracker, wires it into executor/realtime, and closes it on stop().
         sess = LiveControlSession(
             mode="dry-run",
             transport="realtime",
@@ -990,7 +898,6 @@ def test_live_control_session_instantiates_wires_and_closes_element_tracker():
         assert isinstance(sess.elements, ElementTracker)
         assert sess.elements.target_app == "Mail"
         assert sess.executor.elements is sess.elements
-        assert sess.planner.elements is sess.elements
         assert sess.elements._closed is False
 
         await sess.start()
@@ -1246,5 +1153,90 @@ def test_resolve_ref_fails_closed_when_inspect_element_raises():
         ann_res = asyncio.run(ex.execute(ann_cmd, frame))
         assert ann_res.ok is False
         assert ann_res.error == "target_changed"
+    finally:
+        tracker.close()
+
+
+# -- the numbers, and the window they belong to -----------------------------------------------------------------
+
+
+class _Stepped:
+    """The executor in the background: the steps go to ``target``, whatever is in front."""
+
+    follows_windows = True
+
+    def __init__(self, target: WindowTarget) -> None:
+        self.target: WindowTarget | None = target
+        self.shown = {target.key: target}
+
+    def target_window(self, frame: Frame | None = None) -> WindowTarget | None:
+        return frame.window if frame is not None and frame.window is not None else self.target
+
+    def window_now(self, window: WindowTarget) -> WindowTarget | None:
+        return self.shown.get(window.key)
+
+
+def _following(contents: dict[int, list[tuple[str, float]]], windows: _Stepped, texts: list[TextBox] | None = None):
+    """A tracker that follows ``windows``; ``contents`` are the buttons of each, by window id, with their left edge."""
+    def read(_pid, window_id):
+        return [(_node("AXButton", label), (left, 10.0, 40.0, 20.0), (label, left)) for label, left in contents[window_id]]
+
+    tracker = ElementTracker(read_elements_fn=read, ocr_fn=lambda _b, _w, _h: texts or [], refused=frozenset(),
+                             inspect_element_fn=lambda el: (_node("AXButton", el[0]), (el[1], 10.0, 40.0, 20.0)))
+    tracker.follow(windows)
+    return tracker
+
+
+def test_a_number_is_never_given_to_another_control_and_is_pressed_in_its_own_window():
+    mail, notes = _window(window_id=1), _window(pid=5, window_id=2, app_name="Notes", window_title="List")
+    windows = _Stepped(mail)
+    windows.shown[notes.key] = notes
+    contents = {1: [("Send", 10.0), ("Save", 100.0)], 2: [("Delete", 10.0)]}
+    tracker = _following(contents, windows)
+    try:
+        assert '#1 button "Send"' in (tracker.get_prompt_elements(_frame(1)) or "")
+        windows.target = notes
+        assert '#3 button "Delete"' in (tracker.get_prompt_elements(_frame(2)) or "")
+        # The first list was read before the work moved on: its numbers still mean its window.
+        first = tracker.resolve_ref("#1", _frame(2))
+        assert first.ok and (first.pid, first.window_id, first.label) == (4242, 1, "Send")
+        assert tracker.peek_window("#1") == mail and tracker.peek_window("#3") == notes
+        # A button that becomes another one gets another number, and the old one names nothing.
+        windows.target, contents[1] = mail, [("Send", 10.0), ("Discard", 100.0)]
+        assert '#4 button "Discard"' in (tracker.get_prompt_elements(_frame(3)) or "")
+        assert tracker.resolve_ref("#2", _frame(3)).error == "target_changed" and tracker.resolve_ref("#1", _frame(3)).ok
+        del windows.shown[mail.key]
+        assert tracker.resolve_ref("#1", _frame(3)).error == "target_changed", "its window is closed"
+    finally:
+        tracker.close()
+
+
+def test_a_text_keeps_its_number_and_is_only_clicked_where_the_picture_shows_it():
+    window = _window(window_id=1)
+    windows, texts = _Stepped(window), [TextBox("Reply", 100, 100, 40, 20)]
+    tracker = _following({1: []}, windows, texts)
+    try:
+        assert 'T1 text "Reply"' in (tracker.get_prompt_elements(_frame(1)) or "")
+        texts[:] = [TextBox("Archive", 100, 60, 40, 20), TextBox("Reply", 100, 110, 40, 20)]
+        prompt = tracker.get_prompt_elements(_frame(2)) or ""
+        assert 'T2 text "Archive"' in prompt and 'T1 text "Reply"' in prompt
+        texts[:] = [TextBox("Reply", 100, 700, 40, 20)]
+        assert 'T3 text "Reply"' in (tracker.get_prompt_elements(_frame(3)) or ""), "another one of the same name"
+        assert tracker.resolve_ref("T3", _frame(3)).ok
+
+        covered = replace(window, covered=True, group=(1,), area=window.bounds)
+        windows.shown[window.key] = covered
+        assert tracker.resolve_ref("T3", _frame(3)).error == "target_changed"
+        assert tracker.resolve_ref("T3", replace(_frame(3), window=covered)).ok
+    finally:
+        tracker.close()
+
+
+def test_the_list_of_a_picture_of_one_window_says_what_it_shows():
+    window = _window(window_id=1)
+    tracker = _following({1: [("Send", 10.0)]}, _Stepped(window))
+    try:
+        prompt = tracker.get_prompt_elements(replace(_frame(1), window=window)) or ""
+        assert prompt.startswith('The picture shows only the window "Mail – Inbox"') and '#1 button "Send"' in prompt
     finally:
         tracker.close()

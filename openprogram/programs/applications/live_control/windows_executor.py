@@ -46,7 +46,7 @@ class _Aim:
 
     hwnd: int
     owner: Any
-    covered: bool = False   # a window of OpenProgram lies over the point
+    covered: bool = False   # the bar or a hint lies over the point
     forward: bool = False   # it does not have the keyboard yet
 
 
@@ -65,6 +65,9 @@ def _computer():
 
 class WindowsExecutor(LiveExecutor):
     """:class:`LiveExecutor` for Windows; the commands, modes and results are the same."""
+
+    # The list and the pictures are of the window in front, and posted steps go to it.
+    follows_windows = False
 
     def _open_screen(self) -> None:
         from .windows_input import HeldScreen
@@ -87,11 +90,11 @@ class WindowsExecutor(LiveExecutor):
         driver = desktop.screen()
         if window and cursor is not None:
             above = driver.window_at(cursor)
-            return _Aim(window, driver.owner_of(window), covered=desktop.own_window(driver, above),
+            return _Aim(window, driver.owner_of(window), covered=desktop.own_panel(driver, above),
                         forward=above != window)
         if cursor is not None:
             hwnd = driver.window_at(cursor)
-            covered = desktop.own_window(driver, hwnd)
+            covered = desktop.own_panel(driver, hwnd)
             if covered:
                 hwnd = desktop.window_below(cursor)
             if not hwnd:
@@ -120,12 +123,12 @@ class WindowsExecutor(LiveExecutor):
                                        or _computer().focus_is_password(aim.hwnd)):
             raise _Refused("refused: a password field has the keyboard", "password", owner.label)
         if self.programs is not None and not self.programs.allowed(self._program(owner)):
-            raise _Refused(f"refused: the user has not allowed operating {owner.label}", "", owner.label)
+            raise _Refused(f"refused: a permission rule of the user does not allow operating {owner.label}", "", owner.label)
 
     @staticmethod
     def _refuse_covered(aim: _Aim) -> None:
         if aim.covered:
-            raise _Refused("covered: OpenProgram lies over this point; scroll, use the keyboard, or ask the user to "
+            raise _Refused("covered: the Live Control bar lies over this point; scroll, use the keyboard, or ask the user to "
                            "move it aside", "covered", aim.owner.label)
 
     @staticmethod
@@ -140,11 +143,17 @@ class WindowsExecutor(LiveExecutor):
         return Program(owner.pid, owner.label, str(owner.pid), names)
 
     def _program_for(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> Program | None:
-        """The program a step would operate, for the question asked before the first one; None to let the step
+        """The program a step would operate, for the rules of the user; None to let the step
         itself say why it is refused."""
         try:
+            if cmd.verb == "open":
+                info = _computer().app_info(str(cmd.args["app"]))
+                if not (info["installed"] or info["running"]) or info["refused"] or desktop.hidden_on_windows(
+                        info["name"], info["bundle_id"], refused=self.refused):
+                    return None
+                return Program(0, info["name"], str(cmd.args["app"]), (info["bundle_id"],))
             if "ref" in cmd.args:
-                window = self.elements.peek_window() if self.elements is not None else None
+                window = self.elements.peek_window(str(cmd.args["ref"])) if self.elements is not None else None
                 if window is None:
                     return None
                 owner = desktop.screen().owner_of(window.window_id)
@@ -186,6 +195,42 @@ class WindowsExecutor(LiveExecutor):
         self._last_cursor = found.screen_point
         self._emit_cue(self.target_app or "Desktop", found.screen_point, cmd.verb)
         return found.screen_point, found
+
+    def _exec_open(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
+        epoch, mode = self._epoch, self.mode
+        return self._run(cmd, frame, cursor, "input" if mode == "drive" else "window",
+                         lambda: self._open(str(cmd.args["app"]), epoch, mode))
+
+    def _open(self, name: str, epoch: int, mode: Any) -> ExecResult:
+        """Open an app, or its window; the keys that follow go to it."""
+        from openprogram.runtime.permissions.refusal import Refused
+        computer, machine = _computer(), locks.machine_key("local")
+        with self._held_lock_guard:
+            already_held = self._held_stack is not None
+        own = ExitStack()
+        if not already_held:
+            own.enter_context(self._hold(locks.Locks(exclusive=(machine,)) if mode == "drive" else locks.Locks(
+                shared=(machine,), exclusive=(locks.application_key("local", computer.app_key(name) or name.lower()),)),
+                epoch=epoch, mode=mode))
+        with own:
+            info = computer.app_info(name)
+            if info["refused"] or desktop.hidden_on_windows(info["name"], info["bundle_id"], refused=self.refused):
+                raise _Refused("protected_target_window", "protected", info["name"])
+            self._check_named(name, info)
+            try:
+                app = computer.resolve_app(name, launch=True)
+            except Refused as exc:
+                raise _Refused(exc.text, "protected", info["name"]) from exc
+            computer._do_show_window(app, None, {})
+            hwnd = computer._pick(app).hwnd
+            aim = _Aim(hwnd, desktop.screen().owner_of(hwnd))
+            self._check(Command("open", {}, name), aim)
+            if self._should_stop() or self._epoch != epoch or self.mode != mode:
+                raise _Stopped()
+            if mode == "drive":
+                desktop.screen().bring_forward(hwnd)
+            self._clicked = (hwnd, desktop.active_window(self.target_app))
+            return ExecResult(ok=True, via="input" if mode == "drive" else "window", observed={"pid": aim.owner.pid})
 
     def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
         if cmd.verb == "release" and str(cmd.args["key"]) == "all":
@@ -289,7 +334,7 @@ class WindowsExecutor(LiveExecutor):
             if ended():
                 raise _Stopped()
             if time.monotonic() >= deadline:
-                # The session offers the real pointer and keyboard, which give way when the user takes them.
+                # A session that meets this again uses the real pointer and keyboard, which give way to the user.
                 raise _Refused("refused: the user is using the mouse or the keyboard, which this window needs for "
                                "the step; nothing was sent", needs_drive=True)
             time.sleep(0.05)

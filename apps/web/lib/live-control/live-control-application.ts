@@ -11,12 +11,6 @@ export type LiveControlMode = "dry-run" | "background" | "drive";
 
 export const DEFAULT_LIVE_CONTROL_MODE: LiveControlMode = "background";
 
-export interface LiveControlNeedsDrive {
-  command: string;
-  error?: string;
-  at?: number;
-}
-
 /** Resolve the initial Live Control mode on HUD open.
  * Remembers `background` or `dry-run` (Guide); never remembers or auto-starts `drive`.
  */
@@ -36,82 +30,67 @@ export interface LiveControlNotice {
   at: number;
 }
 
-export interface LiveControlStep {
-  command: string;
-  verb: string;
-  via: string;
-  ok: boolean;
-  error?: string | null;
-  needs_drive?: boolean;
-  spoken?: string | null;
-  timing?: { total_ms?: number } | null;
-  at?: number;
+/** The task an Agent does in the conversation, or did last. */
+export interface LiveControlJob {
+  id: string;
+  /** `done`: it gave its answer; `asking`: the answer is a question. */
+  status: "queued" | "running" | "done" | "asking" | "failed" | "stopped";
+  /** What it does now, as a short command (live-control-text.ts). */
+  doing: string;
+  /** Its question, its last words or the reason, shortened; only while it is `asking` or `failed`. */
+  text?: string;
+  conversation: string;
+  /** The name of the model that does it in place of the one picked for the conversation. */
+  stand_in?: string;
 }
 
-export interface LiveControlConfirmation {
-  id: string;
-  command: string;
-  reason: string;
-  risk?: number | null;
-  /** Why a single step is asked about (live-control-text.ts), and the button or the keys it is about. */
-  code?: string;
-  detail?: string;
-  /** "program": whether Live Control may operate `app` at all, asked before its first step there. */
-  kind?: "program";
-  app?: string;
-  /** Whether a permission rule can keep the answer for later sessions. */
-  can_always?: boolean;
-  deadline_at: number;
-  timeout_s: number;
+/** Whether the task is still being worked on. */
+export function liveControlJobRuns(job: LiveControlJob | null | undefined): boolean {
+  return job?.status === "queued" || job?.status === "running";
+}
+
+/** One entry of the conversation with Live Control, oldest first. */
+export interface LiveControlTalkEntry {
+  /** The same for as long as its text grows. */
+  id: number | string;
+  role: "user" | "assistant" | "step";
+  /** What was said; of a step, its command line. */
+  text: string;
+  ok?: boolean;
+  /** How many steps in a row it stands for. */
+  count?: number;
+  /** The name of the control the step was for. */
+  label?: string;
 }
 
 export interface LiveControlSnapshot {
   id: string;
-  state: "idle" | "listening" | "thinking" | "working" | "confirming" | "paused" | "stopped" | "error";
+  state: "connecting" | "idle" | "listening" | "working" | "paused" | "stopped" | "error";
   mode: LiveControlMode;
   transport?: "cascaded" | "realtime";
   ambient_filter?: boolean;
   drive_consent: boolean;
   target_app?: string | null;
   display_id?: number | null;
+  /** The model that does the work. */
   planner_model: string;
   decider_model: string;
-  task: string;
-  spoken?: string;
+  /** What was said and done, at most the newest 30. */
+  talk: LiveControlTalkEntry[];
+  /** The conversation all of it is kept in; empty until something was said, where none was open. */
+  conversation: string;
+  /** The newest one; null when there was none. */
+  job: LiveControlJob | null;
+  /** A sentence, or a code (live-control-text.ts). */
   error?: string | null;
-  steps: LiveControlStep[];
-  pending_confirmations: LiveControlConfirmation[];
-  needs_drive?: LiveControlNeedsDrive | null;
+  /** The live voice connection has failed for good. */
+  reconnectable?: boolean;
+  /** What paused it; empty while it is not paused. */
+  paused_by?: "user" | "voice_command" | "escape" | "";
   notice?: LiveControlNotice | null;
-  last_timing?: { total_ms?: number } | null;
-  frames_captured?: number;
 }
 
 /** Whether the listed built-in applications have live_control enabled. */
 export function liveControlEnabled(builtin: readonly BuiltinApplication[]): boolean {
   return builtin.some((application) => application.id === LIVE_CONTROL_APPLICATION && application.enabled);
-}
-
-/** Remaining whole seconds (0..timeout) for an active confirmation pill. */
-export function remainingConfirmSeconds(confirmation: Pick<LiveControlConfirmation, "deadline_at">, nowMs = Date.now()): number {
-  const remaining = Math.ceil(confirmation.deadline_at - nowMs / 1000);
-  return Math.max(0, remaining);
-}
-
-/** Compute the floating HUD height (excluding outer shadow gutter) for its current sections. */
-export function computeHudHeight(
-  snapshot: Pick<LiveControlSnapshot, "pending_confirmations" | "steps"> | null,
-  expandedSteps: boolean,
-  drivePrompt = false,
-  needsDrivePrompt = false,
-  missingPermission = false,
-): number {
-  const base = 76;
-  const driveHeight = drivePrompt ? 74 : 0;
-  const needsDriveHeight = needsDrivePrompt ? 74 : 0;
-  const permHeight = missingPermission ? 74 : 0;
-  const confirmHeight = snapshot && snapshot.pending_confirmations.length > 0 ? 74 : 0;
-  const stepCount = expandedSteps && snapshot && snapshot.steps.length > 0 ? Math.min(3, snapshot.steps.length) : 0;
-  const stepsHeight = stepCount > 0 ? 28 + stepCount * 24 : 0;
-  return Math.min(360, base + driveHeight + needsDriveHeight + permHeight + confirmHeight + stepsHeight);
 }

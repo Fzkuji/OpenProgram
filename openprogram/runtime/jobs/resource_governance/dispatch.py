@@ -85,7 +85,7 @@ class DispatchOperations:
         excluded_sessions: set[str] | None = None,
         only_job_id: str | None = None,
     ) -> DispatchClaim | None:
-        """Claim the globally oldest queued job whose session is eligible."""
+        """Claim the globally oldest queued job whose session is eligible and whose branch no other turn holds."""
         if not self._owner_holds_worker_lock(owner_instance_id):
             return None
         excluded_sessions = excluded_sessions or set()
@@ -116,6 +116,8 @@ class DispatchOperations:
                 capacity = self._capacity(tables, candidate["session_id"], resolved)
                 live = capacity["session_live"]
                 if live["limit"] is not None and live["used"] >= live["limit"]:
+                    continue
+                if self._branch_held(tables, candidate["job_id"]):
                     continue
                 now = time.time()
                 changed = tables.update(
@@ -366,14 +368,6 @@ class DispatchOperations:
             )
             for row in rows
         ]
-
-
-    def dispatch_published(self, job_id: str) -> bool:
-        """Whether a deferred Job has already been handed to the dispatcher."""
-        row = self._admission(self._read(), job_id)
-        if row is None or row["state"] == "preparing":
-            return False
-        return not (row["state"] == "queued" and not row["dispatch_ready"])
 
 
     def deferred_dispatches(self) -> list[tuple[str, str]]:

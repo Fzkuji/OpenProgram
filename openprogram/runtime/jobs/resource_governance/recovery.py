@@ -20,9 +20,14 @@ class RecoveryOperations:
         write_terminal: Callable[[str, str, dict[str, Any]], Any] | None = None,
         mark_worker_lost: Callable[[str, str], Any],
         owner_is_alive: Callable[[str], bool],
+        never_started: Callable[[str], bool] = lambda _job_id: False,
         now: float | None = None,
     ) -> ReconcileResult:
-        """Reconcile durable admissions without spanning job-store I/O."""
+        """Reconcile durable admissions without spanning job-store I/O.
+
+        A Job claimed by a Worker that died goes back to the queue, in its old
+        place, when it had ``never_started``; it is lost otherwise.
+        """
         current_time = time.time() if now is None else now
         pending = self._read().rows("job_finalizations", state="pending", order="created_at")
         pending_job_ids = {str(row["job_id"]) for row in pending}
@@ -79,7 +84,7 @@ class RecoveryOperations:
         rows = self._read().rows(
             "job_admissions", where=lambda row: row["state"] != "released", order="admitted_seq",
         )
-        finalized = rolled_back = released_missing = released_lost = 0
+        finalized = rolled_back = released_missing = released_lost = requeued = 0
         worker_lost: list[tuple[str, str]] = []
         for row in rows:
             if row["job_id"] in pending_job_ids:
@@ -151,6 +156,23 @@ class RecoveryOperations:
                 )
             if fenced != 1:
                 continue
+            # A stop asked for before the Worker died still ends the Job, and a
+            # borrowed one goes with the claim of the Job it runs in.
+            asked_to_stop = state == "stopping" and row["reason_code"] != "error.worker_lost"
+            if (not asked_to_stop and row["borrowed_parent_job_id"] is None
+                    and job is not None and not is_terminal(job.status) and never_started(row["job_id"])):
+                with self._write() as tables:
+                    requeued += tables.update(
+                        "job_admissions",
+                        {
+                            "state": "queued", "queue_state": "queued", "reason_code": None,
+                            "started_at": None, "last_activity_at": None,
+                        },
+                        admission_id=row["admission_id"], state="stopping",
+                        owner_instance_id=None, lease_generation=row["lease_generation"] + 1,
+                        reason_code="error.worker_lost",
+                    )
+                continue
             try:
                 mark_worker_lost(row["session_id"], row["job_id"])
             except Exception:
@@ -175,6 +197,7 @@ class RecoveryOperations:
             rolled_back_preparing=rolled_back,
             released_missing=released_missing,
             released_worker_lost=released_lost,
+            requeued_unstarted=requeued,
             finalization_conflicts=finalization_conflicts,
             completed_pending=tuple(completed_pending),
             worker_lost=tuple(worker_lost),

@@ -1,3 +1,4 @@
+import { HISTORY_PROTOCOL } from "@/lib/chat/history/session-history";
 import { getSocket } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 
@@ -7,8 +8,27 @@ import { useSessionStore } from "@/lib/session-store";
 export const SESSION_LIST_FIELDS = [
   "id", "title", "created_at", "updated_at", "sort_at", "sort_since", "channel", "harness", "model", "account_id",
   "peer", "peer_display", "source", "origin", "agent_id", "preview", "pinned", "archived", "group", "status", "unread",
-  "project", "machine_id", "not_converted", "app_activity",
+  "project", "project_id", "machine_id", "not_converted", "app_activity",
 ] as const;
+/** Up to where the last page 1 told what changed in the list; empty before the first. In memory only: the rows kept
+ *  for the next start are replaced by its first answer. */
+let listStamp = "";
+export function noteListStamp(stamp: string): void {
+  listStamp = stamp;
+}
+
+/** Asks for page 1, and for what else changed since the last one: on each connection, and when the Worker says that
+ *  much changed. */
+export function requestFirstPage(connection: { send(request: Record<string, unknown>): void }): void {
+  connection.send({
+    action: "list_sessions",
+    history_version: HISTORY_PROTOCOL,
+    fields: SESSION_LIST_FIELDS,
+    include_archived: false,
+    limit: 150,
+    since: listStamp,
+  });
+}
 
 /** Request the next page of sessions (Telegram-style cursor pagination) or load archived rows on demand. */
 export function requestMoreSessions(opts?: {

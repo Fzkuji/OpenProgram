@@ -53,8 +53,8 @@ export class TranscriptServer {
         && (tool_call_id ? block.tool_call_id === tool_call_id : block.tool === tool && block.result === undefined));
       if (type === 'tool_use') {
         index = reply.blocks.length;
-        reply.blocks.push({ id: `tool:${index}`, type: 'tool', tool, input, tool_call_id });
-      } else if (index >= 0) Object.assign(reply.blocks[index]!, { result: result ?? '', is_error, full_output });
+        reply.blocks.push({ id: `tool:${index}`, type: 'tool', tool, input, tool_call_id, state: 'running' });
+      } else if (index >= 0) Object.assign(reply.blocks[index]!, { result: result ?? '', is_error, full_output, state: is_error ? 'failed' : 'done' });
       return [...frames, this.update(view, data.session_id, [{
         kind: 'item_upsert', turnId: reply.turnId, rowId: reply.rowId, list: 'blocks', index, item: { ...reply.blocks[index] },
       }])];

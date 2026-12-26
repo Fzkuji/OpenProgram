@@ -167,6 +167,8 @@ export interface FloatingComposerBounds {
 export interface FloatingComposerDraftPayload {
   draftKey?: string;
   draftText?: string;
+  /** Why the server ended the session, when it was not the user's own stop. */
+  reason?: string;
 }
 
 export interface FloatingComposerHandoff {
@@ -175,7 +177,11 @@ export interface FloatingComposerHandoff {
   draftText?: string;
   pendingProjectId?: string | null;
   composerSettings?: Record<string, unknown> | null;
+  /** The App window Live Control was started from. */
+  windowId?: string;
   minHeight?: number;
+  /** Whether the system has already allowed the App the microphone. Absent in older shells. */
+  microphoneGranted?: boolean;
 }
 
 export interface DesktopLiveControlApi {
@@ -186,6 +192,7 @@ export interface DesktopLiveControlApi {
     draftText?: string;
     pendingProjectId?: string | null;
     composerSettings?: Record<string, unknown> | null;
+    windowId?: string;
     composerBounds?: FloatingComposerBounds;
   }): Promise<boolean>;
   exitFloating?(payload?: FloatingComposerDraftPayload): Promise<boolean>;
@@ -197,6 +204,8 @@ export interface DesktopLiveControlApi {
   resizeBar(height: number): void;
   isOpen(): Promise<boolean>;
   openSession?(sessionId: string): Promise<boolean>;
+  /** Show this window again behind the bar, without the keyboard; false when no bar is open. */
+  showPage?(): Promise<boolean>;
   onOpenSession?(cb: (payload: { sessionId: string }) => void): () => void;
   onToggleInline?(cb: () => void): () => void;
   onFloatingRevealed?(cb: () => void): () => void;

@@ -7,18 +7,10 @@ export interface ProjectGroupSource {
   icon?: string;
   logo_url?: string;
   logo_version?: string;
-  session_ids?: readonly string[];
   /** The machine its folder is on; none for this computer. */
   machine_id?: string | null;
   /** What the server calls that machine, where Settings does not list it. */
   machine_name?: string | null;
-  /** How many of its chats are not archived, those not read yet included. */
-  unarchived_session_count?: number;
-}
-
-/** How many chats a project has, when the page has read ``loaded`` of them. */
-export function projectChatCount(project: ProjectGroupSource | undefined, loaded: number): number {
-  return Math.max(loaded, project?.unarchived_session_count ?? 0);
 }
 
 export type ProjectSort = "recency" | "oldest" | "name" | "manual";
@@ -26,6 +18,7 @@ export type ProjectSort = "recency" | "oldest" | "name" | "manual";
 export interface ProjectGroupItem {
   archived?: boolean;
   id: string;
+  project_id?: string | null;
   updated_at?: number;
   created_at?: number;
 }
@@ -37,16 +30,14 @@ export interface ProjectGroup<T extends ProjectGroupItem> {
   items: T[];
 }
 
-/** The project of each session the registry lists; the first one that
- *  lists it owns it. Any other session is the default project's. */
-export function projectOwners(projects: readonly ProjectGroupSource[]): Map<string, string> {
-  const owners = new Map<string, string>();
-  for (const project of projects) {
-    for (const sessionId of project.session_ids || []) {
-      if (!owners.has(sessionId)) owners.set(sessionId, project.id);
-    }
-  }
-  return owners;
+/** The project of a session: the one its row names, or the default project's
+ *  when it names none or one that is not among `projects`; null before they are known. */
+export function projectFinder(
+  projects: readonly { id: string; is_default?: boolean }[],
+): (row: { project_id?: string | null }) => string | null {
+  const ids = new Set(projects.map((project) => project.id));
+  const home = projects.find((project) => project.is_default)?.id ?? null;
+  return ({ project_id }) => project_id && ids.has(project_id) ? project_id : home;
 }
 
 export interface ProjectOrder {
@@ -88,12 +79,11 @@ export function projectGroups<T extends ProjectGroupItem>(
   order: readonly string[] = [],
   options: { sort?: ProjectSort; pinned?: readonly string[]; includeEmpty?: boolean; includeHidden?: boolean } = {},
 ): ProjectGroup<T>[] {
-  const owner = projectOwners(projects);
-  const defaultId = projects.find((project) => project.is_default)?.id ?? null;
+  const projectOf = projectFinder(projects);
   const byProject = new Map<string, T[]>();
   const activity = new Map<string, number>();
   for (const item of items) {
-    const projectId = owner.get(item.id) ?? defaultId;
+    const projectId = projectOf(item);
     if (!projectId) continue;
     const timestamp = item.updated_at || item.created_at || 0;
     activity.set(projectId, Math.max(activity.get(projectId) ?? 0, Number.isFinite(timestamp) ? timestamp : 0));
@@ -130,8 +120,8 @@ export function isProjectRegistryId(value: string): boolean {
 /** Whether a session is in the project `selection` names. Registry ids keep
  *  a filter stable after renames; an older preference holds the name. */
 export function inProject(
-  projects: readonly ProjectGroupSource[], owners: ReadonlyMap<string, string>, selection: string,
-): (item: { id: string; project?: string | null }) => boolean {
+  projects: readonly ProjectGroupSource[], selection: string,
+): (item: { project_id?: string | null; project?: string | null }) => boolean {
   if (!selection || selection === "all") return () => true;
   // Before the project registry hydrates (empty `projects`), never compare
   // display names (`item.project`) against an unhydrated project ID/UUID and
@@ -147,6 +137,6 @@ export function inProject(
     if (isProjectRegistryId(selection)) return () => true;
     return item => item.project === selection;
   }
-  const fallback = projects.find(p => p.is_default)?.id;
-  return item => (owners.get(item.id) ?? fallback) === project.id;
+  const projectOf = projectFinder(projects);
+  return item => projectOf(item) === project.id;
 }

@@ -2,11 +2,12 @@
  *  (openprogram/interfaces/server/routes/catalog/knowledge.py), and the words for their states. */
 import { jsonFetch } from "@/lib/net/fetch-client";
 import type { Place } from "@/lib/files/file-place";
+import { countText, type Text } from "@/lib/i18n/format";
 import { KNOWLEDGE_KEY } from "./conversation-use";
 
 export * from "./conversation-use";
 
-export type Text = (en: string, zh: string) => string;
+export type { Text };
 export type SourceKind = "file" | "folder" | "page" | "note";
 export type CollectionStatus = "empty" | "updating" | "interrupted" | "failed" | "attention" | "ready";
 
@@ -28,6 +29,7 @@ export interface KnowledgeSource {
   title: string;
   state: "waiting" | "ready" | "missing" | "failed";
   reason: string;
+  reason_zh: string;
   checked_at: number;
   /** Files of a folder whose kind is not read. */
   left_out: number;
@@ -47,7 +49,7 @@ export interface Collection {
   agents: string[];
   status: CollectionStatus;
   running: Progress | null;
-  error: { code: string; message: string } | null;
+  error: { code: string; message: string; message_zh: string } | null;
   /** The person ended the last update: it does not go on by itself. */
   stopped?: boolean;
   documents: number;
@@ -69,7 +71,7 @@ export interface KnowledgeList {
 }
 
 export interface KnowledgeDocument {
-  id: number; source: string; path: string; title: string; state: string; reason: string; size: number; passages: number;
+  id: number; source: string; path: string; title: string; state: string; reason: string; reason_zh: string; size: number; passages: number;
 }
 export interface Passage { number: number; place: Place; heading: string; content: string }
 export interface Hit {
@@ -133,64 +135,11 @@ export function progressText(now: Progress, text: Text): string {
 }
 
 export const documentCount = (count: number, text: Text) =>
-  text(`${count.toLocaleString("en")} ${count === 1 ? "document" : "documents"}`, `${count.toLocaleString("en")} 个文档`);
+  text(`${countText(text, count)} ${count === 1 ? "document" : "documents"}`, `${countText(text, count)} 个文档`);
 
-/** Why pictures give no text (openprogram/programs/tools/knowledge/collections/pictures.py). */
-function recognizer(reason: string): string {
-  if (reason.startsWith("Windows has no")) return "Windows 没有其语言的文字识别组件，请在 Windows 设置中添加带文字识别的语言";
-  if (reason.startsWith("the text recognition of macOS")) return "无法使用 macOS 的文字识别";
-  if (reason.startsWith("text recognition needs tesseract")) return "文字识别需要 tesseract，此电脑没有安装";
-  if (reason.startsWith("they are stored")) return "图片的存储格式无法解码";
-  const most = /^the text of (\d+) (pages|pictures)/.exec(reason);
-  return most ? `最多识别 ${most[1]} ${most[2] === "pages" ? "页" : "张图片"}的文字` : reason;
-}
-
-/** Reasons the Worker gives in English, in the person's language. An unknown one stays as it is. */
-export function reasonText(reason: string, text: Text): string {
-  const known: [RegExp, (found: RegExpExecArray) => string][] = [
-    [/^the (file|folder) is not there; it was moved or deleted, or its drive is not connected$/, (f) => `找不到此${f[1] === "file" ? "文件" : "文件夹"}：它已被移动或删除，或所在的磁盘没有连接`],
-    [/^the system refuses to open (it|the file|the folder)$/, () => "系统拒绝打开"],
-    [/^it holds no text$/, () => "没有文字内容"],
-    [/^only its first (\d+) passages are searched$/, (f) => `只搜索前 ${f[1]} 个段落`],
-    [/^the folder is empty; its drive may not be connected\. Update takes its documents out$/, () => "文件夹是空的，所在的磁盘可能没有连接。点击“更新”会移除其中的文档"],
-    [/^(\d+) of its (\d+) pages are pictures without text: (.*)$/, (f) => `${f[2]} 页中有 ${f[1]} 页是没有文字的图片：${recognizer(f[3]!)}`],
-    [/^the text in (\d+) of its (\d+) pictures is not searched: (.*)$/, (f) => `${f[2]} 张图片中有 ${f[1]} 张的文字不会被搜索：${recognizer(f[3]!)}`],
-    [/^it is a picture: (.*)$/, (f) => `这是图片：${recognizer(f[1]!)}`],
-    [/^it is no picture, or it is damaged$/, () => "不是图片，或文件已损坏"],
-    [/^it is not an Office file, or it is damaged$/, () => "不是 Office 文件，或文件已损坏"],
-    [/^its XML is damaged/, () => "文件内部的 XML 已损坏"],
-    [/^it is larger than (\d+) MiB$/, (f) => `大于 ${f[1]} MiB`],
-    [/^its part .* is larger than (\d+) MiB$/, (f) => `文件内有一部分大于 ${f[1]} MiB`],
-    [/^it (is a ZIP archive without|has no) (a )?(document|presentation|workbook)/, () => "文件中没有文档、演示文稿或工作簿内容"],
-    [/^it has no sheet with cells$/, () => "工作簿中没有包含单元格的工作表"],
-    [/^it has ([\d,]+) files; the first ([\d,]+) are read$/, (f) => `共有 ${f[1]} 个文件，只读取前 ${f[2]} 个`],
-    [/^it is larger than (\d+) MB$/, (f) => `大于 ${f[1]} MB`],
-    [/^it is a text larger than (\d+) MB$/, (f) => `文本大于 ${f[1]} MB`],
-    [/^it is not a kind of file whose text can be read$/, () => "无法读取此类文件的文字"],
-    [/^it is not a PDF file, or it is damaged/, () => "不是 PDF 文件，或文件已损坏"],
-    [/^its content is in the cloud only; /, () => "内容只在云端：请先打开一次，或将文件夹保留在此电脑上"],
-    [/^reading it ended the reader twice: /, () => "读取它两次导致读取进程结束：文件已损坏，或需要超过 2 GB 内存"],
-    [/^the server does not answer in time$/, () => "服务器没有及时响应"],
-    [/^the server answers (.+)$/, (f) => `服务器返回 ${f[1]}`],
-    [/^the server cannot be reached/, () => "无法连接服务器"],
-    [/^the page holds no text/, () => "网页没有文字内容，可能由浏览器中的脚本生成"],
-    [/^the address may not be fetched/, () => "不允许访问此地址"],
-    [/password/i, () => "文件有密码保护"],
-    [/LibreOffice/, () => "此格式需要电脑上装有 LibreOffice 或 Microsoft Office 才能读取"],
-    [/^it is not an EPUB book, or it is damaged$/, () => "不是 EPUB 电子书，或文件已损坏"],
-    [/^it is a PDF larger than 5 MB; /, () => "网上的 PDF 大于 5 MB：请下载后以文件添加"],
-    [/^it is no page with text \((.*)\)$/, (f) => `不是含文字的网页（${f[1]}）`],
-    [/^it was deleted while the collection was updated$/, () => "更新期间文件被删除"],
-    [/^it cannot be read \((.*)\)$/, (f) => `无法读取（${f[1]}）`],
-    [/^the (file|folder) cannot be reached \((.*)\)$/, (f) => `无法访问此${f[1] === "file" ? "文件" : "文件夹"}（${f[2]}）`],
-  ];
-  if (text("en", "zh") === "en") return reason ? reason[0].toUpperCase() + reason.slice(1) : reason;
-  for (const [pattern, words] of known) {
-    const found = pattern.exec(reason);
-    if (found) return words(found);
-  }
-  return reason;
-}
+/** Why something was not read, or not completely. */
+export const reasonText = ({ reason, reason_zh }: { reason: string; reason_zh: string }, text: Text) =>
+  text(reason.charAt(0).toUpperCase() + reason.slice(1), reason_zh);
 
 /** Why a request about a collection was refused, for the codes the Worker sends. */
 export function refusalText(error: unknown, text: Text): string {
@@ -201,7 +150,7 @@ export function refusalText(error: unknown, text: Text): string {
     name_taken: ["There is already a collection with this name.", "已有同名的知识库。"],
     not_found: ["This collection is no longer there.", "此知识库已不存在。"],
     document_not_found: ["This document is no longer there, or was read again. Open it again.", "此文档已不存在或已重新读取，请重新打开。"],
-    conversation_not_found: ["This conversation is not stored yet.", "此会话尚未保存。"],
+    conversation_not_found: ["This conversation is not stored yet.", "此对话尚未保存。"],
     branch_not_found: ["This branch is no longer there.", "此分支已不存在。"],
     source_not_found: ["This source is no longer in the collection.", "知识库中已没有此来源。"],
     target_missing: ["Enter a path or a web address.", "请输入路径或网址。"],

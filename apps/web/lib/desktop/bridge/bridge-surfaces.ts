@@ -1,3 +1,4 @@
+// one language in this file: its errors are read by an agent
 // Desktop bridge surfaces responsibilities.
 import { agentCanAccessWebTab } from "../../browser/web-tab/web-page-management";
 /**

@@ -57,7 +57,7 @@ installLoader({
 installDom();
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { UserBubble, canGroupUserMessages } = await import(
+const { UserBubble, canGroupUserMessages, goesOnFrom } = await import(
   "../../../../components/chat/messages/bubbles/user-bubble.tsx"
 );
 
@@ -245,4 +245,20 @@ test("attachment-only and attachment+text user messages separate media from text
     delete globalThis.__mockParseAttachments;
     await view.close();
   }
+});
+
+test("a reply the end of a background command started goes on from the reply before it", () => {
+  const rows = {
+    u1: { id: "u1", role: "user", rowKind: "user" },
+    a1: { id: "a1", role: "assistant", rowKind: "assistant", calledBy: "u1" },
+    n: { id: "n", role: "user", rowKind: "silent", source: "process_exit" },
+    a2: { id: "a2", role: "assistant", rowKind: "assistant", calledBy: "n" },
+    u2: { id: "u2", role: "user", rowKind: "user" },
+    a3: { id: "a3", role: "assistant", rowKind: "assistant", calledBy: "u2" },
+  };
+  const order = Object.keys(rows);
+  const sides = (id) => [goesOnFrom(order, rows, id, -1), goesOnFrom(order, rows, id, 1)];
+  assert.deepEqual(sides("a1"), [false, true]);
+  assert.deepEqual(sides("a2"), [true, false]);
+  assert.deepEqual(sides("a3"), [false, false]);
 });

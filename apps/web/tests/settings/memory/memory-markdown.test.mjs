@@ -158,16 +158,17 @@ test("Memory preview distinguishes container code from list continuation", () =>
 });
 
 const { groupTimelineDays } = await import("../../../components/memory/markdown/format.ts");
+const en = (english) => english;
 
 test("the timeline groups days by year then month, newest first", () => {
   const grouped = groupTimelineDays([
     { date: "2026-08-07", size: 20, mtime: 2 },
     { date: "2025-12-31", size: 10, mtime: 1 },
     { date: "2026-08-15", size: 30, mtime: 3 },
-  ], "en");
+  ], en);
   assert.deepEqual(
-    grouped.map((year) => [year.year, year.entryCount, year.months.map((month) => [month.label, month.days.map((day) => day.dayLabel)])]),
-    [["2026", 2, [["August", ["15", "07"]]]], ["2025", 1, [["December", ["31"]]]]],
+    grouped.map((year) => [year.year, year.entryCount, year.months.map((month) => [month.label, month.days.map((day) => `${day.weekday} ${day.dayLabel}`)])]),
+    [["2026", 2, [["August", ["Saturday 15", "Friday 07"]]]], ["2025", 1, [["December", ["Wednesday 31"]]]]],
   );
 });
 
@@ -176,7 +177,7 @@ test("the timeline drops impossible dates", () => {
     { date: "2026-13-01", size: 1, mtime: 1 },
     { date: "2026-02-31", size: 1, mtime: 1 },
     { date: "not-a-date", size: 1, mtime: 1 },
-  ]), []);
+  ], en), []);
 });
 
 test("year and month overview files sit on their year and month, and early years keep four digits", () => {
@@ -184,7 +185,7 @@ test("year and month overview files sit on their year and month, and early years
     { date: "2026", size: 1, mtime: 1 },
     { date: "2026-08", size: 1, mtime: 1 },
     { date: "0099-01-01", size: 1, mtime: 1 },
-  ], "en");
+  ], en);
   assert.deepEqual(
     grouped.map((year) => [year.year, year.entryCount, year.entries.map((entry) => entry.label), year.months.map((month) => [month.label, month.entries.map((entry) => entry.label), month.days.map((day) => day.dayLabel)])]),
     [["2026", 2, ["Year overview"], [["August", ["Month overview"], []]]], ["0099", 1, [], [["January", [], ["01"]]]]],

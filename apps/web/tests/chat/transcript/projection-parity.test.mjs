@@ -26,9 +26,10 @@ const ADDED = new Set([
   "finishedAt", // when a reply ended, which a stopped task block counts its time up to
   "modelRef", // the model that wrote a reply, which its action bar names
 ]);
-/** Fields only the mapper had: a card named what it covered, which coveredBy now says on each row. */
-const RETIRED = new Set(["coversIds"]);
-const ADDED_IN_BLOCKS = new Set(["id", "index"]);
+/** Fields only the mapper had: a card named what it covered, which coveredBy now says on each row, and a reply listed
+ *  its calls a second time, which the client no longer reads beside the blocks. */
+const RETIRED = new Set(["coversIds", "tools"]);
+const ADDED_IN_BLOCKS = new Set(["id", "index", "state"]);
 /** How long a sub-agent ran, on its result's usage line: "0 s" on an idle machine and "1 s" on a loaded one. */
 const AGENT_RAN_FOR = /(?<=\busage: )\d+(?:\.\d+)? (?:s|min|h)\b/g;
 

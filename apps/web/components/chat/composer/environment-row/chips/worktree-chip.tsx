@@ -75,7 +75,7 @@ export function WorktreeChip() {
     ? text(`${own.worktree_path}\nBranch ${own.branch_name} of ${own.source_repo}. The checkout is untouched until you merge.`,
            `${own.worktree_path}\n${own.source_repo} 的分支 ${own.branch_name}。合并前工作目录保持不动。`)
     : text(`This branch works in ${sourceRepo ?? "the conversation's folder"}. Click to give it a worktree of its own.`,
-           `这个分支直接在 ${sourceRepo ?? "会话目录"} 里工作。点击可以给它一个独立 worktree。`);
+           `这个分支直接在 ${sourceRepo ?? "对话目录"} 里工作。点击可以给它一个独立 worktree。`);
 
   function onOpenChange(next: boolean) {
     if (next) {
@@ -177,7 +177,7 @@ export function WorktreeChip() {
             {subs.length ? (
               <>
                 <div className={MENU_SEPARATOR} />
-                <div className={GROUP_LABEL}>{text("Sub-agent worktrees", "子代理的 worktree")}</div>
+                <div className={GROUP_LABEL}>{text("Sub-agent worktrees", "子 Agent 的 worktree")}</div>
                 {subs.map((row) => (
                   <div key={row.id}>
                     <div className={cn(itemCls(false), "cursor-default")}>

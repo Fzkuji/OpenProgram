@@ -149,7 +149,7 @@ def _read(server: Any, candidate: Any) -> Any:
     from openprogram.state.store.project.folder_trust import refused_elsewhere
 
     if candidate.cwd and (why := refused_elsewhere(candidate.cwd, f"{candidate.agent}-harness", server.label)):
-        raise PermissionError(why)    # it starts what the folder names as it opens the conversation
+        raise PermissionError(why["message"])    # it starts what the folder names as it opens the conversation
     updates: list[dict] = []
     came = threading.Event()
 

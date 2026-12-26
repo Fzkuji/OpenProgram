@@ -27,11 +27,13 @@ _POLL_SECONDS = 0.05
 
 
 def _typed(req: Any) -> bool:
-    """Whether a person wrote the message."""
+    """Whether a person wrote the message, or said it to Live Control."""
     from openprogram.runtime.conversation.turn_runtime.preparation import is_runtime_prompt
+    from openprogram.runtime.permissions.identity import LIVE_CONTROL
 
     return (getattr(req, "speaker_kind", None) in ("owner", "human")
-            and not getattr(req, "automation", None) and not getattr(req, "spawned_from_session", None)
+            and getattr(req, "automation", None) in (None, "", LIVE_CONTROL)
+            and not getattr(req, "spawned_from_session", None)
             and not getattr(req, "background", False) and not getattr(req, "goal_verification", None)
             and not is_runtime_prompt(req))
 

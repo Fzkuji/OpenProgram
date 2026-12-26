@@ -1,5 +1,5 @@
 <title>实时控制</title>
-<meta name="description" content="一边说话或输入，一边让 Agent 查看并操作屏幕：开始与停止、屏幕上的提示、会询问什么、绝不操作什么。">
+<meta name="description" content="一边说话或输入，一边让 Agent 查看并操作屏幕：开始与停止、屏幕上的提示、它自己决定什么、绝不操作什么。">
 <meta name="covers" content="openprogram/programs/applications/live_control/ apps/desktop/main/windows/live-control-bar.js apps/desktop/main/worker/display-overlays.js apps/web/components/chat/composer/live-control/ apps/web/components/settings/sections/live-control-section.tsx openprogram/interfaces/cli/commands/capabilities/live_control.py">
 <h1>实时控制</h1>
 <p>一边说话或输入，一边让 Agent 查看并操作屏幕，操作到一半也可以改主意。它在 macOS 和 Windows 10 2004 及以上版本的桌面 App 中运行，需要先连接一个能识别图片的模型。</p>
@@ -7,37 +7,53 @@
 <thead class="sr"><tr><th scope="col">要做的事</th><th scope="col">方法</th></tr></thead>
 <tbody>
 <tr><th scope="row">开始</th><td>在输入框的 <strong>+</strong> 菜单或托盘图标的菜单里选择<strong>实时控制</strong>。要在任何程序中用快捷键开始，在<strong>设置 → 快捷键</strong>里设置<strong>开始或结束实时控制</strong></td></tr>
-<tr><th scope="row">下达指令</th><td>输入框会悬浮在其他程序上方。在里面输入，或按下麦克风说话。按住它的手柄可以拖到一边</td></tr>
-<tr><th scope="row">改变方向</th><td>直接说出或输入接下来要做的事。正在执行的一步会先完成</td></tr>
-<tr><th scope="row">暂停</th><td>按控制条上的暂停按钮。边框变为警告色，恢复之前不发送任何操作</td></tr>
+<tr><th scope="row">下达指令</th><td>输入框会悬浮在其他程序上方。直接说话即可：系统已允许 OpenProgram 使用麦克风时，麦克风一开始就打开；否则请先按下麦克风。麦克风打开时，输入框的位置显示你和实时控制的对话，最下面一行是它正在做的事。要打字，请关闭麦克风。按住输入框的手柄可以拖到一边</td></tr>
+<tr><th scope="row">改变方向</th><td>直接说出或输入接下来要做的事，它会交给正在进行的工作。说“停”结束这项工作，实时控制继续听你说话；说“继续”接着做</td></tr>
+<tr><th scope="row">暂停</th><td>按控制条上的暂停按钮。边框变为警告色，屏幕上的工作停止；在你恢复或输入新的指令之前，它听不到你说话。恢复后接着做</td></tr>
 <tr><th scope="row">停止</th><td>在任何程序中连按两次 <kbd>Esc</kbd>（Windows 上以管理员身份运行的程序除外）、关闭控制条、再次使用快捷键或托盘图标，或运行 <code translate="no">openprogram live-control stop</code>。按住的按键和鼠标键会被释放</td></tr>
-<tr><th scope="row">按住的按键</th><td>它为任务按住的按键或鼠标键，会在任务结束时、最后一步之后 30 秒、最迟 5 分钟后释放，控制条会说明。OpenProgram 意外结束时也会释放</td></tr>
+<tr><th scope="row">按住的按键</th><td>它按住的按键或鼠标键在工作或会话结束时释放，OpenProgram 意外结束时也会释放</td></tr>
 </tbody>
 </table>
 <p>在 Windows 上，实时控制开启期间，正在操作的显示器四周会显示边框，暂停时也不消失。边框和提示不接收点击，也不会出现在截图和录屏里。</p>
+
+<h2 id="how-it-works">谁来做事</h2>
+<p>语音模型听你说话、看屏幕、回答你。复杂任务会以你的原话交给这个对话的 Agent，由它用<a href="computer-use.zh.html">电脑操作</a>、文件和命令从头做到尾。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">部分</th><th scope="col">发生什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">对话</th><td>启动实时控制的那个对话；没有时，在你说出第一句话时新建一个。你和实时控制说的话、每一步和它的画面、最后的结果都保存在里面。打开它可以查看全部内容，也可以在那里接着做</td></tr>
+<tr><th scope="row">工作期间</th><td>控制条显示正在做的一步，语音会告诉你进展</td></tr>
+<tr><th scope="row">是否做完</th><td>Agent 自己查看结果并回答，语音立即转告，对话中也会保留</td></tr>
+<tr><th scope="row">直接操作</th><td>实时语音模型可以打开程序、滚动、点击已识别的控件和在内置浏览器中翻页。转写模式下由对话中的 Agent 执行</td></tr>
+<tr><th scope="row">Mac 上的后台并行操作</th><td>使用实时语音和后台模式时，可以说“同时查看备忘录和日历，告诉我各自打开了什么，不要切到前台”。一次最多四项，不同应用可并行，同一应用依次执行。可读取已运行应用的窗口、按按钮和填写空白文本框。应用需要通过辅助功能提供控件，部分应用可能自行切换焦点。说“停”可取消尚未发出的操作，已执行的操作不会撤销</td></tr>
+</tbody>
+</table>
 
 <h2 id="how-it-operates">怎样操作程序</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方式</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">不占用你的鼠标指针</th><td>默认方式。你的鼠标指针和正在使用的窗口保持不变。在 Windows 上，浏览器等部分程序只接受真实输入：等你有片刻没有使用鼠标和键盘时，这样的窗口会短暂切换到前台，随后焦点恢复原处</td></tr>
-<tr><th scope="row">使用真实的鼠标和键盘</th><td>某一步没有其他办法时才会询问你是否采用，只对本次会话有效。移动鼠标或按下按键，它就会暂停。点击控制条上的<strong>收回鼠标</strong>可回到默认方式</td></tr>
-<tr><th scope="row">只显示提示</th><td>只标出要点击的位置，不操作。提示由桌面 App 绘制。在<strong>设置 → 语音 → 实时控制 → 在屏幕上</strong>里选择</td></tr>
+<tr><th scope="row">不占用你的鼠标指针</th><td>它在后台操作窗口，你的鼠标指针和正在使用的窗口保持不变。在 Windows 上，浏览器等部分程序只接受真实输入：这样的窗口会短暂切换到前台，随后焦点恢复原处</td></tr>
+<tr><th scope="row">打开程序</th><td>直接说出名称，例如“打开备忘录”。它在你正在使用的窗口后面打开。在 Windows 上，刚启动的程序可能切换到前台</td></tr>
+<tr><th scope="row">内置浏览器</th><td>直接读取网页内容，按网页中的元素点击和输入，不经过屏幕画面，因此网页不在屏幕上时也能操作。直接说“在内置浏览器里打开……”即可</td></tr>
+<tr><th scope="row">使用真实的鼠标和键盘</th><td>只有你打开了 <code translate="no">computer_use.whole_screen</code> 才会使用，用于单个窗口以外的内容，例如桌面或系统对话框</td></tr>
+<tr><th scope="row">只显示提示</th><td>引导模式只标出要点击的位置并说明怎么做，不操作任何东西，需要实时语音模型。提示由桌面 App 绘制。在<strong>设置 → 语音 → 实时控制 → 在屏幕上</strong>里选择</td></tr>
 </tbody>
 </table>
 
-<h2 id="what-it-asks">会询问什么，绝不操作什么</h2>
+<h2 id="what-it-asks">不需要你点击，也有绝不操作的</h2>
+<p>实时控制不会让你点按钮来同意什么。需要你决定的事，它开口问，你回答一句就行。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">发生什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">第一次操作某个程序</th><td>询问是否允许操作该程序。<strong>允许</strong>在本次实时控制结束前有效；<strong>始终允许</strong>会添加一条<a href="permissions.zh.html">权限规则</a>，<a href="computer-use.zh.html">电脑操作</a>也遵循这条规则。可在<strong>设置 → 权限</strong>里删除。默认权限模式为完全访问时不询问</td></tr>
-<tr><th scope="row">删除、发送、关闭、粘贴</th><td>只针对这一步再次询问，且只有真实的点击或按键才算回答。15 秒内没有回答视为不允许</td></tr>
-<tr><th scope="row">密码管理器和密码框</th><td>绝不操作。在发给模型的画面里，密码管理器的窗口是黑色的</td></tr>
-<tr><th scope="row">以管理员身份运行的程序（Windows）</th><td>Windows 会丢弃其他程序的输入，因此不发送操作，控制条会提示这一步需要你自己完成</td></tr>
+<tr><th scope="row">操作程序</th><td>不询问，直接操作。不希望它碰的程序，在<strong>设置 → 权限</strong>里添加拒绝的<a href="permissions.zh.html">权限规则</a>。对话自己的规则同样有效；在对话中会显示审批卡片的一步会被拒绝，Agent 会另找办法</td></tr>
+<tr><th scope="row">删除、发送、购买、发布</th><td>你要求了就直接执行。你没有明确要求时，它以一个问题结束，你说出或输入回答即可</td></tr>
+<tr><th scope="row">密码</th><td>绝不操作系统的密码提示和系统自带的密码库。在发给语音模型的画面里，密码管理器也是黑色的。不希望 Agent 碰你的密码管理器，请为它添加拒绝规则；打开 <code translate="no">computer_use.refuse_password_fields</code> 后，它不会在密码框里输入</td></tr>
+<tr><th scope="row">以管理员身份运行的程序（Windows）</th><td>Windows 会丢弃其他程序的输入，因此不发送操作，实时控制会说明这一步需要你自己完成</td></tr>
 <tr><th scope="row">锁屏、用户帐户控制</th><td>任何程序都无法读取或操作它们。控制条会请你解锁屏幕或答复该窗口</td></tr>
-<tr><th scope="row">要点击的位置被控制条挡住</th><td>不发送操作，控制条会请你把它拖开</td></tr>
-<tr><th scope="row">浏览器中的 OpenProgram 页面</th><td>绝不操作。如果它挡住了要点击的位置，或输入焦点在其中，请把它移开，或点击要操作的窗口。页面按地址识别；只有浏览器不提供地址时，才按窗口标题判断</td></tr>
-<tr><th scope="row">把内容拖到另一个程序</th><td>两个程序都会询问</td></tr>
+<tr><th scope="row">要点击的位置被控制条挡住</th><td>照常点到控制条下面的程序</td></tr>
+<tr><th scope="row">OpenProgram 自己的窗口</th><td>和其他程序一样操作，控制条除外</td></tr>
+<tr><th scope="row">浏览器中的 OpenProgram 页面</th><td>和其他网页一样操作</td></tr>
 </tbody>
 </table>
 
@@ -45,12 +61,13 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">答案</th></tr></thead>
 <tbody>
-<tr><th scope="row">模型看到什么</th><td>你正在使用的窗口所在显示器的画面，有变化时重新截取。画面只保留在内存里，不写入磁盘</td></tr>
-<tr><th scope="row">使用哪个模型</th><td>控制条上显示的模型，点击名称可以更换。由谁听你说话在<strong>设置 → 语音 → 实时控制</strong>里设置</td></tr>
+<tr><th scope="row">模型看到什么</th><td>语音模型看到你正在使用的窗口所在显示器的画面，有变化时重新截取，这些画面只保留在内存里。Agent 每一步的画面保存在对话里，与其他对话一样</td></tr>
+<tr><th scope="row">使用哪个模型</th><td>控制条上显示做事的模型，点击名称可以更换。使用实时语音模型时也会显示它的名称。由谁听你说话在<strong>设置 → 语音 → 实时控制</strong>里设置</td></tr>
 <tr><th scope="row">没有麦克风</th><td>控制条会说明，仍然可以输入文字</td></tr>
-<tr><th scope="row">实时语音连接失败</th><td>控制条会说明原因，你说的话改为转写成文字后发送，仍然可以输入文字</td></tr>
-<tr><th scope="row">OpenProgram 重启</th><td>任务结束。控制条会重新开始，并请你重新下达指令</td></tr>
-<tr><th scope="row">App 或控制条被关闭</th><td>不再发送任何操作，会话最迟在 20 秒后结束</td></tr>
+<tr><th scope="row">实时语音连接失败</th><td>控制条会说明原因，你说的话改为转写成文字后发送，仍然可以输入文字。之后如果连接断开，它会在约一分钟内自动重连，工作在此期间照常进行</td></tr>
+<tr><th scope="row">OpenProgram 重启</th><td>工作结束。控制条会重新开始，并请你重新下达指令</td></tr>
+<tr><th scope="row">App 或控制条被关闭</th><td>屏幕上的工作最迟在 20 秒后停止。文件和命令方面的工作在对话里继续</td></tr>
+<tr><th scope="row">打开或关闭麦克风</th><td>工作和对话都照常继续</td></tr>
 </tbody>
 </table>
 
@@ -58,8 +75,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">提供什么</th></tr></thead>
 <tbody>
-<tr><th scope="row">同一台电脑上的浏览器</th><td>在页面内使用实时控制，没有悬浮控制条。边框和提示由 App 绘制，App 同时打开时也会显示。回答询问时请让该页面处于最前</td></tr>
-<tr><th scope="row">命令行</th><td><code translate="no">openprogram live-control status</code> 和 <code translate="no">stop</code>。没有 <code translate="no">start</code>：终端里既看不到边框，也看不到询问</td></tr>
+<tr><th scope="row">同一台电脑上的浏览器</th><td>在页面内使用实时控制，没有悬浮控制条。边框和提示由 App 绘制，App 同时打开时也会显示</td></tr>
+<tr><th scope="row">命令行</th><td><code translate="no">openprogram live-control status</code> 和 <code translate="no">stop</code>，<code translate="no">status</code> 还会显示它正在做什么。没有 <code translate="no">start</code>：终端里看不到边框，也不能接着说话</td></tr>
 <tr><th scope="row">手机、终端界面</th><td>不提供。只有在屏幕前的人才能观察并接管，因此只能从这台电脑开始。在手机上可以让对话使用<a href="computer-use.zh.html">电脑操作</a>，询问会显示在手机上</td></tr>
 <tr><th scope="row">Linux</th><td>不提供。在 Wayland 下，程序既不能读取也不能操作其他程序的窗口；在 X11 下，可以在对话中使用<a href="computer-use.zh.html">电脑操作</a></td></tr>
 </tbody>

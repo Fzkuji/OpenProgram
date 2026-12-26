@@ -86,7 +86,7 @@
 <thead><tr><th scope="col">部分</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">行</th><td>agent 的形象和名字、状态徽标、任务的第一行，然后是用时和花费：运行中从卡片时间起算，花费取 Job 的子树花费；结束后取 <code translate="no">attach.usage</code>。价格未知的花费不显示。整行是按钮，Enter 或空格展开。</td></tr>
-<tr><th scope="row">状态</th><td>它的执行有未回答的问题时是“等你授权”或“等你回答”（先于“正在运行”），排队时是“等待中”，此外有正在运行、正在取消、失败、已停止、已完成；没人运行过的引用是“已附加”。Activity 名单里也有的状态用同一个徽章和同样的词，花费的写法也相同。审批和失败在折叠的行上就能看到。</td></tr>
+<tr><th scope="row">状态</th><td>它的执行有未回答的问题时是“等待审批”或“等待回答”（先于“正在运行”），排队时是“等待中”，此外有正在运行、正在取消、失败、已停止、已完成；没人运行过的引用是“已附加”。Activity 名单里也有的状态用同一个徽章和同样的词，花费的写法也相同。审批和失败在折叠的行上就能看到。</td></tr>
 <tr><th scope="row">悬停提示</th><td>引用的种类（已创建子任务、已附加、导入自）和来源，被限制或人停止的原因，tokens 和工具调用次数</td></tr>
 <tr><th scope="row">展开后</th><td>最终回复、改动的文件和所在分支（<code translate="no">attach.files</code>，只有自带 worktree 的 agent 才有）、自动 follow-up，然后是操作：<strong>切换</strong>（检出该 agent 的分支；别的对话是<strong>打开</strong>，已在该分支时显示“当前”）、运行中的<strong>取消运行</strong>，以及时间。</td></tr>
 <tr><th scope="row">实时</th><td>卡片原地更新：agent 结束时，已展开的卡片保持展开</td></tr>

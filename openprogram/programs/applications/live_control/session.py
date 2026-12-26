@@ -1,48 +1,51 @@
-"""Live Control session lifecycle, confirmation queue, overlays, and SSE events."""
+"""Live Control session lifecycle, overlays, and SSE events.
+
+A session listens, shows and answers. What the user asks for, by voice or
+typed, one Agent turn in their conversation does (``jobs.py``); the session
+tells the voice and the bar how that goes. It never waits for a click.
+"""
 from __future__ import annotations
 
 import asyncio
 import atexit
-from collections import deque
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from collections.abc import Coroutine
 import itertools
 import logging
 import threading
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 import uuid
+
+from openprogram.host._platform import language
 
 _log = logging.getLogger(__name__)
 
-from . import host
-from .commands import Command
+from . import codex_voice, history, host, jobs, recall
 from .decider import Decider, is_for_me as is_for_me_question, resolve_decider
 from .elements import ElementTracker
 from .executor import InputMode
 from .frames import Frame, FrameRing
 from .killswitch import KillSwitch, PhysicalInputMonitor, SYNTHETIC_EVENT_TAGS
 from .macos_capture import ScreenStream
-from .planner import LivePlanner, PlanResult, PlannerConfig
-from .programs import Program, ProgramApprovals
-from .gemini_live import GeminiLiveBackend, is_gemini_realtime_model
-from .realtime import GatewayRealtimeBackend, RealtimeBackend, RealtimeLiveSession
-from .safety import SafetyGate, Verdict
+from .pages import Pages
+from .programs import ProgramRules
+from .talk import Talk
 from .voice_commands import match_voice_command
 
+if TYPE_CHECKING:
+    from .realtime import RealtimeBackend, RealtimeLiveSession
+
 TOPIC = "live_control"
-SessionState = Literal["idle", "connecting", "listening", "thinking", "working", "confirming", "paused", "stopped", "error"]
+SessionState = Literal["idle", "connecting", "listening", "working", "paused", "stopped", "error"]
 TransportMode = Literal["cascaded", "realtime"]
-DEFAULT_CONFIRM_TIMEOUT_S = 15.0
-# The question about a program is read and thought about; a single step's confirmation is expected.
-PROGRAM_CONFIRM_TIMEOUT_S = 60.0
 # How long a session goes on without the window that shows it. A page that reloads is back within a few seconds.
 UNWATCHED_SECONDS = 20.0
-# The hand that has just pressed Allow, Resume or Send is still on the mouse: its last movement takes nothing over.
-HAND_LEAVES_SECONDS = 1.0
 ANNOTATION_TTL_S = 8.0
 MAX_RETAINED_STOPPED_SESSIONS = 5
+# Why a session ends that another one takes the place of (its microphone was switched on or off): the work goes on.
+REPLACED = "replaced"
+_GO_ON = ("The user has ended the pause that stopped this work. Look at the screen and do what is left of their last "
+          "request; do not repeat what is done.")
 
 
 _NO_INPUT_MONITOR = ("OpenProgram cannot hear the mouse and the keyboard on this computer, so it could not give way "
@@ -67,33 +70,6 @@ class LiveControlError(RuntimeError):
         self.status_code = status_code
 
 
-@dataclass(slots=True)
-class _ConfirmationDecision:
-    """The session lock protects the decision. Only its owner loop touches the event."""
-
-    owner: asyncio.Task[Any]
-    expires_at: float
-    ready: asyncio.Event = field(default_factory=asyncio.Event)
-    checking: bool = False
-    approved: bool = False
-
-    def active(self) -> bool:
-        loop = self.owner.get_loop()
-        return (
-            loop.is_running() and not self.owner.done() and not self.owner.cancelling()
-            and loop.time() < self.expires_at
-        )
-
-    def finish(self, approved: bool) -> bool:
-        self.approved = approved
-        try:
-            self.owner.get_loop().call_soon_threadsafe(self.ready.set)
-        except RuntimeError:
-            self.approved = False
-            return False
-        return True
-
-
 class LiveControlSession:
     """Owns one active voice-and-screen Live Control loop."""
 
@@ -110,14 +86,16 @@ class LiveControlSession:
         realtime_model: str | None = None,
         ambient_filter: bool = False,
         conversation: str = "",
-        confirm_timeout_s: float = DEFAULT_CONFIRM_TIMEOUT_S,
+        draft_id: str = "",
+        project_id: str = "",
+        private: bool = False,
         capture_fn=None,
-        stream_fn=None,
         decider: Decider | None = None,
         realtime_backend: RealtimeBackend | None = None,
         elements: ElementTracker | None = None,
         start_capture: bool = True,
         start_input_tap: bool = True,
+        window_id: str = "",
     ) -> None:
         if mode == "drive" and not drive_consent:
             raise LiveControlError(
@@ -145,7 +123,11 @@ class LiveControlSession:
             "realtime" if (transport == "realtime" or realtime_backend is not None or self.realtime_model) else "cascaded"
         )
         self.ambient_filter = bool(ambient_filter)
-        self.confirm_timeout_s = max(1.0, confirm_timeout_s)
+        # Empty until something is said, where Live Control was started outside of any; the draft that was open becomes it.
+        self.conversation = conversation
+        self.draft_id = draft_id
+        self.project_id = project_id
+        self.private = private
 
         self.ring = FrameRing(maxlen=8)
         self.killswitch = KillSwitch()
@@ -153,27 +135,41 @@ class LiveControlSession:
         self.decider = decider or resolve_decider(self.decider_model)
 
         self._lock = threading.RLock()
-        self._utterance_lock = asyncio.Lock()
         self._stop_lock = asyncio.Lock()
+        # Requests reach the work in the order they were made, and one conversation is made.
+        self._order = asyncio.Lock()
         self._cue_seq = itertools.count(1)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._annotation_timer: asyncio.TimerHandle | None = None
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
-        self._pending_confirms: dict[str, dict[str, Any]] = {}
-        self._confirmation_epoch = 0
-        self._steps: deque[dict[str, Any]] = deque(maxlen=40)
         self._annotations: list[dict[str, Any]] = []
-        self._spoken: str = ""
         self._error: str | None = None
-        self._task: asyncio.Task[PlanResult] | None = None
+        self.talk = Talk(on_settled=self._on_settled)
+        # The newest work. The call of the voice model that each job answers, by the id of the job.
+        self.job: jobs.Job | None = None
+        self._calls: dict[str, str] = {}
+        # Requests on their way to a job, and how often the user has said to stop: one made before that is dropped.
+        self._giving = 0
+        self._halts = 0
+        # Set while no work goes on.
+        self._work_over = asyncio.Event()
+        # The work that ran when the pause began: what the pause stops of it goes on when it ends.
+        self._paused_job: jobs.Job | None = None
+        self._later_tasks: set[asyncio.Task[None]] = set()
         self._realtime: RealtimeLiveSession | None = None
+        # What was said in the session this one takes the place of.
+        self.earlier: list[dict[str, str]] = []
+        # What no voice has told yet: the next one does. One list for the sessions that take each other's place.
+        self._untold: list[str] = []
+        self._took_over = False
+        self._reconnect_lock = asyncio.Lock()
         self._overlay_active = False
         self._teardown_done = True
         self._stop_in_progress = False
         self._stopped_emitted = False
         self._executing_cmd = False
         self._pending_mode_switch: tuple[InputMode, bool | None] | None = None
-        self._needs_drive: dict[str, Any] | None = None
+        self._paused_by = ""
         self._notice: dict[str, Any] | None = None
         self._control: dict[str, Any] | None = None
         self._unwatched_timer: asyncio.TimerHandle | None = None
@@ -183,7 +179,6 @@ class LiveControlSession:
         # On Windows a border marks the display for as long as the session is on.
         self._border = host.windows()
         self._first_frame: list[float] | None = None
-        self._takeover_from = 0.0
         self._ending: asyncio.Task[None] | None = None
 
         self.elements = elements if elements is not None else ElementTracker(target_app=self.target_app)
@@ -196,32 +191,11 @@ class LiveControlSession:
             should_stop=lambda: self.killswitch.tripped or self.state in ("paused", "stopped"),
             elements=self.elements,
         )
-        self.programs = ProgramApprovals(conversation)
+        self.programs = ProgramRules(conversation)
         self.executor.programs = self.programs
-        self.executor.ask_program = self._ask_program
+        self.executor.pages = Pages(conversation, window_id)
         self.executor.on_notice = self._on_notice
         self.executor.watched = self._watched.wait
-        self.gate = SafetyGate(
-            self.decider,
-            confirm=self._request_confirmation,
-            live=(mode != "dry-run"),
-        )
-        self.gate.elements = self.elements
-        self.executor.on_holds_ended = self.gate.held.clear
-        self.planner = LivePlanner(
-            model_ref=self.planner_model,
-            ring=self.ring,
-            executor=self.executor,
-            gate=self.gate,
-            decider=self.decider,
-            killswitch=self.killswitch,
-            config=PlannerConfig(),
-            stream_fn=stream_fn,
-            on_event=self._on_planner_event,
-            elements=self.elements,
-            overlay_context_fn=self._format_overlay_context,
-            live_session_id=self.id,
-        )
         self.capture = (
             ScreenStream(
                 self.ring,
@@ -230,6 +204,7 @@ class LiveControlSession:
                 capture_fn=capture_fn,
                 on_frame=self._on_captured_frame,
                 should_capture=self._should_background_capture,
+                target_window=self.executor.target_window,
             )
             if (start_capture or capture_fn is not None)
             else None
@@ -237,12 +212,11 @@ class LiveControlSession:
         self.input_monitor = PhysicalInputMonitor(
             self.killswitch,
             on_takeover=self._on_takeover,
-            # Not while a question is open: nothing is sent then, and the mouse is needed to answer it.
-            watch_takeover=lambda: (self.mode == "drive" and self.state in ("thinking", "working")
-                                    and time.monotonic() >= self._takeover_from),
+            watch_takeover=lambda: self.mode == "drive" and self.state == "working",
             is_synthetic=lambda tag: tag in SYNTHETIC_EVENT_TAGS,
         )
         self.executor.quiet_seconds = self.input_monitor.quiet_seconds
+        self.executor.acted_seconds = self.input_monitor.acted_seconds
         self._start_input_tap = start_input_tap
         self._realtime_backend = realtime_backend
 
@@ -332,17 +306,8 @@ class LiveControlSession:
             frame = first_frame
         else:
             newest = self.ring.newest()
-            if newest is not None and newest.logical_size is not None:
-                lw, lh = newest.logical_size
-                w, h = int(round(lw)), int(round(lh))
-            elif newest is not None:
-                scale = newest.scale if newest.scale > 0 else 1.0
-                w = int(round(newest.width / scale))
-                h = int(round(newest.height / scale))
-            else:
-                w, h = 1280, 800
-            ox, oy = newest.origin if newest else (0.0, 0.0)
-            frame = [ox, oy, float(w), float(h)]
+            ox, oy, w, h = newest.screen_area if newest is not None else (0.0, 0.0, 1280.0, 800.0)
+            frame = [ox, oy, float(round(w)), float(round(h))]
         control_data = {
             "session_id": self.id,
             "window_id": 0,
@@ -390,56 +355,19 @@ class LiveControlSession:
         self._signal("overlay.cue", cue=cue_data)
 
     def _should_background_capture(self) -> bool:
-        """Avoid burning ~600ms ScreenCaptureKit + AX/OCR passes while idle/paused.
-
-        Captures one initial warm frame on start, continuously while actively
-        executing or streaming realtime video, and sleeps quietly while idle in
-        cascaded mode (waking immediately via ``mark_active()`` on utterance).
-        """
+        """The live voice sees the screen all the time. For the rest a picture is taken when one is needed."""
         if self.state in ("stopped", "paused"):
             return False
-        if self.ring.seq == 0:
-            return True
-        if self.transport == "realtime":
-            return True
-        return self.state in ("thinking", "working", "confirming")
+        return self.transport == "realtime" or self.ring.seq == 0
 
     def _on_captured_frame(self, frame: Frame) -> None:
         if self.state == "stopped":
             return
         self.elements.request_refresh(frame)
         shown = (self._control or {}).get("frame")
-        if self._border and (shown is None or tuple(shown[:2]) != tuple(frame.origin)):
+        if self._border and (shown is None or tuple(shown[:2]) != tuple(frame.screen_area[:2])):
             # The first picture, or the work moved to another display: the border goes with it.
             self._broadcast_overlay()
-
-    def _format_overlay_context(self, frame: Frame) -> str | None:
-        items = self._prune_annotations()
-        if not items:
-            return None
-        ox, oy = frame.origin
-        scale = frame.scale if frame.scale > 0 else 1.0
-        parts: list[str] = []
-        for item in items[-16:]:
-            oid = str(item.get("id") or "")
-            kind = str(item.get("kind") or "pin")
-            fx = int(round((float(item.get("x", 0)) - ox) * scale))
-            fy = int(round((float(item.get("y", 0)) - oy) * scale))
-            desc = f'id="{oid}" kind={kind} x={fx} y={fy}'
-            w = float(item.get("width", 0))
-            h = float(item.get("height", 0))
-            if w > 0 or h > 0:
-                desc += f" w={int(round(w * scale))} h={int(round(h * scale))}"
-            if "fontSize" in item and item["fontSize"]:
-                desc += f" size={int(item['fontSize'])}"
-            if item.get("color"):
-                desc += f" color={item['color']}"
-            if item.get("text"):
-                desc += f' text={str(item["text"])[:80]!r}'
-            elif item.get("label"):
-                desc += f' label={str(item["label"])[:80]!r}'
-            parts.append(desc)
-        return "Active screen overlay items (use `overlay update ID ...` to transform in place):\n  - " + "\n  - ".join(parts)
 
     def set_planner_model(self, model_ref: str) -> str:
         cleaned = str(model_ref or "").strip()
@@ -449,7 +377,6 @@ class LiveControlSession:
             if self.state == "stopped":
                 raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
             self.planner_model = cleaned
-            self.planner.model_ref = cleaned
         self._signal("model.changed", planner_model=cleaned)
         return cleaned
 
@@ -558,23 +485,10 @@ class LiveControlSession:
 
     # ------------------------------------------------------------------ callbacks
 
-    def _can_confirm(self) -> bool:
-        return not (self._stop_in_progress or self.killswitch.tripped or self.state in ("paused", "stopped"))
-
-    def _cancel_pending_confirmations(self) -> None:
-        with self._lock:
-            # Invalidate decisions already dispatched but not yet consumed by their owners.
-            self._confirmation_epoch += 1
-            for entry in self._pending_confirms.values():
-                entry["decision"].finish(False)
-            self._pending_confirms.clear()
-
     def needs_teardown(self) -> bool:
         """Return True if this session still has live resources or pending stop cleanup."""
         with self._lock:
             if not self._teardown_done:
-                return True
-            if self._task is not None and not self._task.done():
                 return True
             if self._realtime is not None:
                 return True
@@ -586,10 +500,11 @@ class LiveControlSession:
 
     def _on_killswitch(self, reason: str) -> None:
         self.executor.release_all()
-        self.gate.reset(clear_held=True)
+        if reason != REPLACED:
+            self._halts += 1
+            jobs.manager().session_ended(self.id)
         emit_stopped = False
         with self._lock:
-            self._cancel_pending_confirmations()
             self._annotations.clear()
             self._overlay_active = False
             self.state = "stopped"
@@ -599,21 +514,13 @@ class LiveControlSession:
                 emit_stopped = True
             schedule_stop = not self._stop_in_progress
             loop = self._loop
-        on_loop = False
-        if loop is not None and not loop.is_closed():
-            try:
-                on_loop = asyncio.get_running_loop() is loop
-            except RuntimeError:
-                on_loop = False
-        if loop is None or loop.is_closed() or on_loop:
-            self.planner.stop()
+        if loop is None or loop.is_closed():
             self._cancel_annotation_timer()
         else:
             try:
-                loop.call_soon_threadsafe(self.planner.stop)
                 loop.call_soon_threadsafe(self._cancel_annotation_timer)
             except RuntimeError:
-                _log.debug("failed to schedule planner stop on loop", exc_info=True)
+                _log.debug("the loop of a live control session has ended", exc_info=True)
         clear_active(self.id)
         if emit_stopped:
             self._signal("session.stopped", reason=reason)
@@ -625,11 +532,12 @@ class LiveControlSession:
                 _log.debug("failed to schedule stop after killswitch", exc_info=True)
 
     def _on_takeover(self, reason: str) -> None:
-        if self.state in ("stopped", "paused"):
-            return
-        self.pause(reason=reason)
+        """The user uses the mouse or the keyboard while it has them too. It gives way and goes on when they rest:
+        the session, the microphone and the task stay as they are. Pause and Esc twice are for stopping."""
+        if self.state not in ("stopped", "paused") and self.executor.give_way():
+            _log.info("live control gave way to the user (%s)", reason)
 
-    def _on_planner_event(self, kind: str, data: dict[str, Any]) -> None:
+    def _on_voice_event(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "audio":
             self._signal("audio", **data)
             return
@@ -638,97 +546,101 @@ class LiveControlSession:
             pending: tuple[InputMode, bool | None] | None = None
             with self._lock:
                 self._executing_cmd = active
+                # A step that runs is work from its beginning: with the real mouse the user can take over at once.
+                begun = active and self.state in ("idle", "listening", "connecting", "error")
+                if begun:
+                    self.state = "working"
                 if not active and self._pending_mode_switch is not None and self.state != "stopped":
                     pending = self._pending_mode_switch
                     self._pending_mode_switch = None
+            if begun:
+                self._broadcast_overlay()
             if pending is not None:
                 self._apply_mode_switch(pending[0], drive_consent=pending[1])
             return
-        if kind == "mode.needs_drive":
-            prompt = {
-                "command": str(data.get("command") or ""),
-                "error": str(data.get("error") or ""),
-                "at": time.time(),
-            }
-            with self._lock:
-                self._needs_drive = prompt
-            self._signal(kind, **prompt)
-            return
         if kind == "command.executed":
-            needs_drive = bool(data.get("needs_drive"))
-            step = {
-                "command": data.get("command", ""),
-                "verb": data.get("verb", ""),
-                "via": data.get("via", ""),
-                "ok": bool(data.get("ok", True)),
-                "error": data.get("error"),
-                "needs_drive": needs_drive,
-                "spoken": data.get("spoken"),
-                "timing": data.get("timing"),
-                "at": time.time(),
-            }
+            ok, error = bool(data.get("ok", True)), str(data.get("error") or "")
+            if error.startswith("screen_busy"):
+                self._on_notice("busy", "")
             with self._lock:
-                self._steps.append(step)
-                if needs_drive and self._needs_drive is None:
-                    self._needs_drive = {
-                        "command": step["command"],
-                        "error": str(step["error"] or ""),
-                        "at": step["at"],
-                    }
-                if data.get("spoken"):
-                    self._spoken = str(data["spoken"])
+                if ok:
+                    self._error = None
                 if self.state not in ("paused", "stopped"):
                     self.state = "working"
+            shown = self.ring.newest() if data.get("verb") not in ("annotate", "overlay", "window_steps") else None
+            self.talk.step(str(data.get("command") or ""), ok=ok, result=error, jpeg=shown.jpeg if shown is not None else None)
             if self.capture is not None:
                 self.capture.mark_active()
-            self._signal(kind, **step)
-        elif kind == "command.blocked":
-            step = {
-                "command": data.get("command", ""),
-                "verb": "blocked",
-                "via": "safety",
-                "ok": False,
-                "error": data.get("reason", "blocked"),
-                "at": time.time(),
-            }
-            with self._lock:
-                self._steps.append(step)
-            self._signal(kind, **data)
         elif kind == "realtime.barge_in":
-            # User spoke while awaiting confirmation -> treat as denial.
-            self._cancel_pending_confirmations()
-            self._signal(kind, **data)
-        elif kind == "realtime.reconnecting":
+            if "item_id" in data:  # the user speaks, and nothing is done on the screen before their words are known
+                self.talk.speech_begins(str(data["item_id"] or ""))
+                if (job := self._running_job()) is not None:
+                    job.hold()
+        elif kind == "realtime.transcript":
+            role = str(data.get("role") or "")
+            self.talk.said(role, str(data.get("text") or ""), str(data.get("item_id") or ""))
+            if role != "user":
+                with self._lock:
+                    # An answer after all.
+                    self._error = None
+                    if self.state == "error":
+                        self.state = "listening"
+        elif kind == "realtime.dealt_with":
+            # What the user said was not for the work.
+            if (job := self._running_job()) is not None:
+                job.release(steered=False)
+        elif kind == "realtime.late_stop":
+            # Said before what is being said now, which stays: no other request is dropped with the work.
+            if (job := self._running_job()) is not None:
+                job.stop()
+        elif kind == "realtime.answered":
+            self.talk.settle()
+        elif kind == "realtime.silent":
+            self.talk.left_unanswered()
+        elif kind == "realtime.error":
             with self._lock:
-                if self.state != "stopped":
-                    self.state = "connecting"
-            self._signal(kind, **data)
+                self._error = str(data.get("error") or "not_finished")
+        elif kind == "realtime.idle":
+            with self._lock:
+                if self.state != "working":
+                    return
+                self.state = "listening"
+            self._broadcast_overlay()
+        elif kind == "realtime.reconnecting":
+            self._show_link("connecting")
             self._broadcast_overlay()
         elif kind == "realtime.reconnected":
-            with self._lock:
-                if self.state != "stopped":
-                    paused = self._realtime is not None and not self._realtime.paused.is_set()
-                    self.state = "paused" if paused else "listening"
-                    self._error = None
-            self._signal(kind, **data)
+            self._show_link("listening")
             self._broadcast_overlay()
         elif kind == "realtime.failed":
             err = str(data.get("error") or "Realtime connection failed")
             with self._lock:
+                self._show_link("error")
                 if self.state != "stopped":
-                    self.state = "error"
                     self._error = err
                     self._overlay_active = False
-            self._signal(kind, **data)
+            if self._realtime is not None:
+                self._untold += self._realtime.waiting_notes()
+                self._show_untold()
             self._signal("session.error", error=err, reconnectable=True)
             self._broadcast_overlay()
-        else:
-            self._signal(kind, **data)
+        self._signal(kind, **data)
+
+    @property
+    def busy(self) -> bool:
+        """Whether a request is being carried out, typed or spoken."""
+        return self.state == "working" or self._at_work()
+
+    def _show_link(self, state: SessionState) -> None:
+        """Let the state tell of the voice connection. A pause and a step keep theirs, whatever becomes of it."""
+        with self._lock:
+            if self.state not in ("paused", "stopped") and not self._executing_cmd:
+                self.state = state
 
     def _on_realtime_voice_command(self, action: str, text: str) -> None:
         self._signal("voice.command", action=action, text=text)
         if action == "pause":
-            self.pause(reason="voice_command")
+            self.halt(spoken=True)
         elif action == "resume":
             self.resume()
         elif action == "stop":
@@ -736,133 +648,33 @@ class LiveControlSession:
             if loop is not None and not loop.is_closed():
                 loop.create_task(self.stop(reason="voice_command"))
 
-    def _hand_leaves(self) -> None:
-        self._takeover_from = time.monotonic() + HAND_LEAVES_SECONDS
+    def halt(self, *, spoken: bool = False) -> None:
+        """The user said to stop: drop what is being done and go on listening. "Go on", or anything else they say
+        next, needs no button. ``spoken``: the voice session heard it and has stopped its own answer."""
+        if self.state in ("stopped", "paused"):
+            return
+        self._halts += 1
+        if self._realtime is not None and not spoken:
+            self._realtime.halt()
+        self.executor.release_all()
+        if (job := self._running_job()) is not None:
+            job.stop()
+        with self._lock:
+            self._overlay_active = False
+            self.state = self._rest_state()
+        self._broadcast_overlay()
 
     def _on_notice(self, code: str, app: str) -> None:
-        """A step the user has to know about: what was not done, and why."""
+        """A step the user has to know about: what was not done, and why. No code: it is over."""
+        if not code:
+            with self._lock:
+                self._notice = None
+            self._signal("notice.closed")
+            return
         notice = {"code": code, "app": app, "at": time.time()}
         with self._lock:
             self._notice = notice
         self._signal("notice", **notice)
-
-    async def _ask_program(self, program: Program) -> bool:
-        """Ask the user before the first step in a program."""
-        allowed = await self._request_confirmation(
-            Command("open", {}, program.name),
-            Verdict("confirm", f"Let Live Control operate {program.name}?"),
-            program=program,
-        )
-        if not allowed and self._can_confirm():
-            self.programs.answer(program, False)
-        return allowed
-
-    def _confirm_target_app(self) -> str:
-        if self.target_app:
-            return self.target_app
-        newest = self.ring.newest()
-        if newest is not None and newest.app_name:
-            return str(newest.app_name)
-        return "Current application"
-
-    def _is_own_window_at(self, point: tuple[float, float]) -> bool:
-        try:
-            return host.own_window_at(point)
-        except Exception:
-            _log.debug("owner_at check failed during confirmation", exc_info=True)
-            return False
-
-    def _is_hud_focused(self) -> bool:
-        try:
-            return host.own_window_in_front()
-        except Exception:
-            _log.debug("front app check failed during confirmation", exc_info=True)
-            return False
-
-    def verify_physical_approval(self, *, shown_at: float) -> None:
-        """Verify and consume one physical user click (or focused Return/Space) for a confirmation."""
-        ok, code, message = self.input_monitor.consume_physical_approval(
-            shown_at=shown_at,
-            is_own_point=self._is_own_window_at,
-            is_hud_focused=self._is_hud_focused,
-        )
-        if not ok:
-            raise LiveControlError(message, code=code, status_code=403)
-
-    async def _request_confirmation(self, cmd: Command, verdict: Verdict, *, program: Program | None = None) -> bool:
-        confirm_id = "cfm_" + uuid.uuid4().hex[:10]
-        loop = asyncio.get_running_loop()
-        owner = asyncio.current_task()
-        if owner is None:
-            return False
-        timeout_s = self.confirm_timeout_s if program is None else PROGRAM_CONFIRM_TIMEOUT_S
-        decision = _ConfirmationDecision(owner, loop.time() + timeout_s)
-        deadline = time.time() + timeout_s
-        shown_at = self.input_monitor._clock()
-        app_name = self._confirm_target_app() if program is None else program.name
-        about = {"code": verdict.code, "detail": verdict.detail[:120]} if program is None else {
-            "kind": "program",
-            "can_always": bool(await asyncio.to_thread(self.programs.rule, program)),
-        }
-        entry = {
-            "id": confirm_id,
-            "command": cmd.raw,
-            "app": app_name,
-            "reason": verdict.reason,
-            "risk": verdict.risk,
-            "shown_at": shown_at,
-            "deadline_at": deadline,
-            "timeout_s": timeout_s,
-            "decision": decision,
-            "about": about,
-            "program": program,
-        }
-        with self._lock:
-            if not self._can_confirm() or not decision.active():
-                return False
-            epoch = self._confirmation_epoch
-            self._pending_confirms[confirm_id] = entry
-            prev_state = self.state
-            self.state = "confirming"
-        approved = False
-        try:
-            self._signal(
-                "confirmation.requested",
-                id=confirm_id,
-                command=cmd.raw,
-                app=app_name,
-                reason=verdict.reason,
-                risk=verdict.risk,
-                timeout_s=timeout_s,
-                deadline_at=deadline,
-                **about,
-            )
-            self._broadcast_overlay()
-            try:
-                async with asyncio.timeout_at(decision.expires_at):
-                    await decision.ready.wait()
-            except TimeoutError:
-                # A cross-loop decision may have arrived before the deadline but
-                # its wakeup may still be queued. Read the committed result below.
-                pass
-            with self._lock:
-                approved = decision.approved and epoch == self._confirmation_epoch and self._can_confirm()
-            if approved:
-                self._hand_leaves()
-            if approved and program is not None:
-                if entry.get("always"):
-                    await asyncio.to_thread(self.programs.always_allow, program)
-                else:
-                    self.programs.answer(program, True)
-        finally:
-            with self._lock:
-                if self._pending_confirms.get(confirm_id) is entry:
-                    del self._pending_confirms[confirm_id]
-                if self.state == "confirming" and not self._pending_confirms:
-                    self.state = prev_state if prev_state not in ("stopped", "confirming") else "working"
-            self._signal("confirmation.resolved", id=confirm_id, approved=approved)
-            self._broadcast_overlay()
-        return approved
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -872,9 +684,6 @@ class LiveControlSession:
             self._teardown_done = False
             self._stopped_emitted = False
         self.killswitch.reset()
-        if self.capture is not None and self._realtime_backend is None:
-            # Note: capture starts only when start_capture was enabled; tests with start_capture=False keep it manual.
-            pass
         if self.capture is not None and self._start_capture_loop:
             self.capture.start()
         # A Worker that ends in the middle of a step leaves no key or button pressed.
@@ -883,38 +692,56 @@ class LiveControlSession:
             self._first_frame = await asyncio.to_thread(self._display_frame)
         if self._start_input_tap and not self.input_monitor.start() and host.windows():
             if self.mode == "drive":
-                await self.stop("input_monitor_unavailable")
+                await self.stop(REPLACED if self._took_over else "input_monitor_unavailable")
                 raise LiveControlError(_NO_INPUT_MONITOR, code="input_monitor_unavailable")
             # Esc twice is not heard either; the bar still stops it.
             self._on_notice("no_input_monitor", "")
         if self.transport == "realtime" or self._realtime_backend is not None or self.realtime_model:
-            rt_model = self.realtime_model or self.planner_model
-            if self._realtime_backend is not None:
-                backend: RealtimeBackend = self._realtime_backend
-            elif is_gemini_realtime_model(rt_model):
-                backend = GeminiLiveBackend(rt_model, mode_provider=lambda: self.mode)
-            else:
-                backend = GatewayRealtimeBackend(rt_model)
-            self._realtime = RealtimeLiveSession(
-                backend=backend,
-                ring=self.ring,
-                executor=self.executor,
-                gate=self.gate,
-                decider=self.decider,
-                killswitch=self.killswitch,
-                on_event=self._on_planner_event,
-                on_voice_command=self._on_realtime_voice_command,
-                elements=self.elements,
-                live_session_id=self.id,
-            )
-            await self._realtime.start()
+            voice = self._realtime = self._voice_session(self._voice_backend())
+            voice.remember(self.earlier)
+            await voice.start()
+            if self.killswitch.tripped or self.state == "stopped":
+                await voice.close()
+                raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
             self.state = "listening"
+            self._tell_untold(voice)
         else:
             self.state = "idle"
+            self._show_untold()
+            self._untold.clear()
         self._signal("session.started", mode=self.mode, transport=self.transport)
         self._broadcast_overlay(active=False)
         # The window that asked for the session can have closed before it could follow it.
         self._watch_for_return()
+
+    def _voice_backend(self) -> RealtimeBackend:
+        if self._realtime_backend is not None:
+            return self._realtime_backend
+        from .gemini_live import GeminiLiveBackend, is_gemini_realtime_model
+        from .realtime import GatewayRealtimeBackend
+
+        model = self.realtime_model or self.planner_model
+        if is_gemini_realtime_model(model):
+            return GeminiLiveBackend(model, mode_provider=lambda: self.mode)
+        return GatewayRealtimeBackend(model)
+
+    def _voice_session(self, backend: RealtimeBackend) -> RealtimeLiveSession:
+        from .realtime import RealtimeLiveSession
+
+        return RealtimeLiveSession(
+            backend=backend,
+            ring=self.ring,
+            executor=self.executor,
+            killswitch=self.killswitch,
+            on_event=self._on_voice_event,
+            on_voice_command=self._on_realtime_voice_command,
+            elements=self.elements,
+            look=self.look if self.capture is not None else None,
+            on_request=self._on_request,
+            job_running=self._at_work,
+            background=lambda: recall.startup_context(self.conversation),
+            on_recall=lambda query: recall.recall(self.conversation, query),
+        )
 
     @property
     def _start_capture_loop(self) -> bool:
@@ -935,179 +762,223 @@ class LiveControlSession:
         except Exception:
             return True, None
 
-    async def submit_utterance(self, text: str, *, final: bool = True) -> dict[str, Any]:
+    # ------------------------------------------------------------------ the work, and what is said
+
+    def look(self) -> Frame | None:
+        """A picture taken after this call."""
+        return self.capture.capture_now() if self.capture is not None else None
+
+    def newest(self) -> Frame | None:
+        return self.ring.newest()
+
+    def job_changed(self, job: jobs.Job) -> None:
+        if job.model and job.model != self.planner_model and self.state != "stopped":
+            # Another one was picked in the chat, or the first one broke off.
+            self.set_planner_model(job.model)
+        self._signal("job.changed", job=job.to_dict())
+
+    def job_said(self, job: jobs.Job, text: str) -> None:
+        if (voice := self._voice()) is not None:
+            voice.progress(text)
+
+    def job_ended(self, job: jobs.Job) -> None:
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._job_over, job)
+
+    def _job_over(self, job: jobs.Job) -> None:
+        call_id = self._calls.pop(job.id, "")
+        self._tell_result(call_id, job.status, job.result)
+        if self._voice() is None and job.status != "stopped":
+            self.talk.line("assistant", job.result)
+            self.talk.settle()
+            if self.transport == "realtime":  # its voice is being connected, or has failed
+                self._untold.append(codex_voice.result_note(job.status, job.result))
+        self._work_over.set()
+        self._signal("job.ended", job=job.to_dict())
+
+    async def work_ended(self) -> str:
+        """Wait for the end of the work, or of the session, and say how it ended."""
+        await self._work_over.wait()
+        return self.job.status if self.job is not None else ""
+
+    def _tell_result(self, call_id: str, status: str, text: str) -> None:
+        if (voice := self._voice()) is not None:
+            voice.finish_call(call_id, status, text)
+
+    def _tell_untold(self, voice: RealtimeLiveSession) -> None:
+        for note in self._untold:
+            voice.notify_when_idle(note)
+        self._untold.clear()
+
+    def _show_untold(self) -> None:
+        """Without a voice the talk shows the result that waited to be told."""
+        result = self.job.result.strip() if self.job is not None else ""
+        if result and any(result[:80] in note for note in self._untold) \
+                and result[:80] not in (entry["text"][:80] for entry in self.talk.entries()):
+            self.talk.line("assistant", result)
+            self.talk.settle()
+
+    def _voice(self) -> RealtimeLiveSession | None:
+        """The live voice, while it hears and speaks."""
+        return self._realtime if self._realtime is not None and not self._realtime._failed else None
+
+    def _running_job(self) -> jobs.Job | None:
+        return jobs.manager().running(self.id)
+
+    def _at_work(self) -> bool:
+        job = self._running_job()
+        return self._giving > 0 or job is not None and not job._stopping
+
+    def _later(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
+        self._later_tasks.add(task)
+        task.add_done_callback(self._later_tasks.discard)
+
+    def _on_settled(self, entries: list[history.Entry]) -> None:
+        if self._loop is not None:
+            self._later(self._keep(entries))
+
+    async def _keep(self, entries: list[history.Entry]) -> None:
+        """Write what was said and done without a job into the conversation."""
+        words = next((entry["text"] for entry in entries if entry["role"] == "user"), entries[0]["text"])
+        try:
+            async with self._order:
+                history.write_exchange(await self._in_conversation(words), entries, self.id)
+        except Exception:
+            _log.warning("live control: what was said was not kept", exc_info=True)
+
+    async def _in_conversation(self, first_words: str) -> str:
+        """The conversation of this session, made now where there is none. One at a time (``_order``)."""
+        conversation = await asyncio.to_thread(
+            history.ensure_conversation, self.conversation, first_words, draft_id=self.draft_id, project_id=self.project_id,
+            private=self.private)
+        if conversation != self.conversation:
+            self.conversation = conversation
+            self.programs = self.executor.programs = ProgramRules(conversation)
+            self.executor.pages.conversation = conversation
+            self._signal("conversation.changed", conversation=conversation)
+        return conversation
+
+    def _on_request(self, prompt: str, call_id: str) -> tuple[str, str]:
+        """What the voice model passes on, in the user's own words where they are written down."""
+        words = self._realtime.request_words() or prompt
+        note = codex_voice.delegation(prompt, self._realtime.take_transcript())
+        self.talk.take_request()
+        steers = self._at_work()
+        self._later(self._give(words, note, "" if steers else call_id))
+        return ("steered" if steers else "started"), ""
+
+    async def _give(self, words: str, note: str, call_id: str = "") -> str:
+        """Give the words to the work that goes on, or start it: "steered", "started", or "stopped" when the user has
+        said to stop meanwhile, or "failed"."""
+        halts = self._halts
+        self._giving += 1
+        try:
+            async with self._order:
+                conversation = await self._in_conversation(words)
+                if self.transport != "realtime" and self.capture is not None and self._running_job() is None:
+                    await asyncio.to_thread(self.look)
+                if self._halts != halts:
+                    self._tell_result(call_id, "stopped", "")
+                    return "stopped"
+                job = self._running_job()
+                if job is not None and job.steer(words):
+                    job.release(steered=True)
+                    return "steered"
+                self.job = jobs.manager().submit(text=words, note=note, live=self, conversation=conversation)
+                self._calls[self.job.id] = call_id
+                self._work_over.clear()
+                return "started"
+        except Exception as exc:
+            _log.warning("live control: a request was not started", exc_info=True)
+            self._error = str(exc)
+            self._tell_result(call_id, "failed", str(exc))
+            return "failed"
+        finally:
+            self._giving -= 1
+
+    def said(self) -> list[dict[str, str]]:
+        """The talk so far, for a session that takes the place of this one."""
+        return self._realtime.said() if self._realtime is not None else list(self.earlier)
+
+    def take_over(self, before: LiveControlSession) -> None:
+        """Go on with the talk and the work of a session whose microphone was switched. On the loop, before ``start``:
+        the work can end while the voice is being connected."""
+        self._loop, self._took_over = asyncio.get_running_loop(), True
+        self.earlier = before.said()
+        self.talk, self.talk.on_settled = before.talk, self._on_settled
+        self.job, self._untold = before.job, before._untold
+        self.private = self.private or before.private
+        jobs.manager().adopt(before.id, self.id)
+
+    def give_back(self, before: LiveControlSession) -> None:
+        """This one did not start: the work waits for another that takes the place of ``before``."""
+        jobs.manager().adopt(self.id, before.id)
+        self._end_work_later(before.id)
+
+    @staticmethod
+    def _end_work_later(live_id: str) -> None:
+        """Unless a session goes on with it."""
+        asyncio.get_running_loop().call_later(UNWATCHED_SECONDS, jobs.manager().session_ended, live_id)
+
+    async def submit_utterance(self, text: str, *, spoken: bool = False) -> dict[str, Any]:
+        """Take an instruction. Typed text ends a pause; overheard speech (``spoken``) does not."""
         cleaned = (text or "").strip()
         if not cleaned:
             return {"accepted": False, "reason": "empty"}
         if self.state == "stopped":
             raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
 
-        if final:
-            voice_cmd = match_voice_command(cleaned)
-            if voice_cmd == "pause":
-                self.pause(reason="voice_command")
-                self._signal("voice.command", action="pause", text=cleaned)
-                return {"accepted": True, "action": "paused", "voice_command": "pause"}
-            if voice_cmd == "resume":
-                self.resume()
-                self._signal("voice.command", action="resume", text=cleaned)
-                return {"accepted": True, "action": "resumed", "voice_command": "resume"}
-            if voice_cmd == "stop":
-                self._signal("voice.command", action="stop", text=cleaned)
-                await self.stop(reason="voice_command")
-                return {"accepted": True, "action": "stopped", "voice_command": "stop"}
+        voice_cmd = match_voice_command(cleaned)
+        if voice_cmd == "pause":
+            self.halt()
+            self._signal("voice.command", action="pause", text=cleaned)
+            return {"accepted": True, "action": "halted", "voice_command": "pause"}
+        if voice_cmd == "resume" and self.state == "paused":
+            self._signal("voice.command", action="resume", text=cleaned)
+            self.resume()
+            return {"accepted": True, "action": "resumed", "voice_command": "resume"}
+        if voice_cmd == "stop":
+            self._signal("voice.command", action="stop", text=cleaned)
+            await self.stop(reason="voice_command")
+            return {"accepted": True, "action": "stopped", "voice_command": "stop"}
+        if self.state == "paused" and spoken:
+            return {"accepted": False, "reason": "paused"}
 
         for_me, prob = await self._passes_ambient_filter(cleaned)
         if not for_me:
             return {"accepted": False, "reason": "not_for_me", "probability": prob}
-
         held = await asyncio.to_thread(host.screen_held)
         if held:
             raise LiveControlError(held, code="screen_held", status_code=409)
-        if self.capture is not None:
-            self.capture.mark_active()
-            latest = self.ring.newest()
-            if latest is None or (time.monotonic() - latest.ts) > 1.5:
-                try:
-                    await asyncio.to_thread(self.capture.step_once)
-                except Exception as exc:
-                    _log.debug("the picture for an instruction could not be taken", exc_info=True)
-                    raise LiveControlError(
-                        f"The screen could not be read: {exc}", code="screen_unreadable", status_code=409,
-                    ) from exc
-        self._hand_leaves()
-        self.programs.forget_declined()
+        voice = self._voice()
+        if self.mode == "dry-run" and voice is None:
+            raise LiveControlError("Guide mode answers by live voice, which is not connected.", code="guide_needs_voice")
+        if self.state == "paused":
+            if spoken:
+                return {"accepted": False, "reason": "paused"}  # the user paused it meanwhile
+            self.resume(tell=False)
         with self._lock:
             self._notice = None
             self._error = None
-        # The offer was about a step of the instruction before.
-        self.dismiss_needs_drive()
-
-        async with self._utterance_lock:
-            with self._lock:
-                if self.state == "stopped":
-                    raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
-                task_running = self._task is not None and not self._task.done()
-                cur_state = self.state
-
-            if task_running:
-                if final and cur_state in ("thinking", "working", "confirming"):
-                    self.planner.steer(cleaned)
-                    self._cancel_pending_confirmations()
-                    return {"accepted": True, "action": "steered", "task": cleaned}
-                self.planner.upgrade_utterance(cleaned)
-                return {"accepted": True, "action": "upgraded" if final else "steered"}
-
-            with self._lock:
-                self.state = "thinking"
-                self._overlay_active = True
-            self._signal("task.started", task=cleaned, partial=not final)
-            self._broadcast_overlay(active=True)
-
-            async def _run_plan() -> PlanResult:
-                try:
-                    res = await self.planner.run(cleaned, partial=not final)
-                    if self.mode == "drive" and self.executor.held:
-                        # A key of the real keyboard that the task left down would change what the user types next.
-                        self.executor.release_all()
-                        self.gate.held.clear()
-                    self.executor.let_go = ""  # the next task has not held anything
-                    with self._lock:
-                        self._overlay_active = False
-                        if self.state != "stopped":
-                            self.state = "idle" if res.status in ("done", "max_turns", "timeout") else (
-                                "stopped" if res.status == "stopped" else "error"
-                            )
-                            if res.error:
-                                self._error = res.error
-                            if res.summary:
-                                self._spoken = res.summary
-                    self._signal("task.finished", **asdict(res))
-                    self._broadcast_overlay()
-                    return res
-                except asyncio.CancelledError:
-                    with self._lock:
-                        self._overlay_active = False
-                    self._broadcast_overlay()
-                    raise
-                except Exception as exc:
-                    with self._lock:
-                        self._overlay_active = False
-                        self.state = "error"
-                        self._error = str(exc)
-                    self._signal("task.finished", status="error", error=str(exc))
-                    self._broadcast_overlay()
-                    return PlanResult("error", error=str(exc))
-
-            self.planner.clear_pending_steer()
-            self._task = asyncio.create_task(_run_plan())
-            return {"accepted": True, "action": "started", "partial": not final}
+        if voice is not None:
+            voice.accept()
+        self.talk.line("user", cleaned)
+        if self.mode == "dry-run":
+            voice.notify_when_idle(cleaned)
+            return {"accepted": True, "action": "answered"}
+        self.talk.take_request()
+        if voice is not None:
+            voice.tell(codex_voice.backend_text(f"The user typed this, and it is being worked on: {cleaned}"))
+        action = await self._give(cleaned, "")
+        if action == "failed":
+            raise LiveControlError(self._error or "The request could not be started.", code="not_started", status_code=500)
+        return {"accepted": True, "action": action}
 
     def feed_realtime_audio(self, pcm: bytes) -> None:
         if self._realtime is not None and not self.killswitch.tripped and self.state != "stopped":
             self._realtime.feed_audio(pcm)
-
-    def _live_confirmation_locked(self, confirm_id: str) -> dict[str, Any] | None:
-        entry = self._pending_confirms.get(confirm_id)
-        if entry is not None and (not self._can_confirm() or not entry["decision"].active()):
-            del self._pending_confirms[confirm_id]
-            entry["decision"].finish(False)
-            return None
-        return entry
-
-    @contextmanager
-    def _checking_approval(self, confirm_id: str) -> Iterator[dict[str, Any] | None]:
-        """Reserve the physical check only. A denial may still consume the request."""
-        with self._lock:
-            entry = self._live_confirmation_locked(confirm_id)
-            if entry is not None:
-                decision: _ConfirmationDecision = entry["decision"]
-                if decision.checking:
-                    raise LiveControlError(
-                        "A physical approval check is already in progress.",
-                        code="confirmation_in_progress",
-                    )
-                decision.checking = True
-        try:
-            yield entry
-        finally:
-            if entry is not None:
-                with self._lock:
-                    decision.checking = False
-
-    def _commit_confirmation(self, confirm_id: str, *, verified: dict[str, Any] | None, always: bool = False) -> bool:
-        """Only a verified, still-current entry can grant approval. None means decline."""
-        with self._lock:
-            entry = self._live_confirmation_locked(confirm_id)
-            if entry is None or (verified is not None and entry is not verified):
-                return False
-            del self._pending_confirms[confirm_id]
-            entry["always"] = always
-            return entry["decision"].finish(verified is not None)
-
-    def resolve_confirmation(self, confirm_id: str, approved: bool) -> bool:
-        if not approved:
-            return self._commit_confirmation(confirm_id, verified=None)
-        with self._checking_approval(confirm_id) as entry:
-            if entry is None:
-                return False
-            self.verify_physical_approval(shown_at=entry["shown_at"])
-            return self._commit_confirmation(confirm_id, verified=entry)
-
-    async def resolve_confirmation_async(self, confirm_id: str, approved: bool, *, always: bool = False) -> bool:
-        """Keep physical window checks off the request loop and the decision on it.
-
-        ``always`` keeps the answer about a program for later sessions too.
-        """
-        if not approved:
-            return self._commit_confirmation(confirm_id, verified=None)
-        with self._checking_approval(confirm_id) as entry:
-            if entry is None:
-                return False
-            # A cancelled request can leave the native lookup running, but
-            # the lookup has no authority to approve the command on its own.
-            await asyncio.to_thread(self.verify_physical_approval, shown_at=entry["shown_at"])
-            return self._commit_confirmation(confirm_id, verified=entry, always=always)
 
     def _apply_mode_switch(self, mode: InputMode, *, drive_consent: bool | None = None) -> None:
         try:
@@ -1117,14 +988,11 @@ class LiveControlSession:
         self.mode = mode
         if drive_consent is not None:
             self.drive_consent = drive_consent
-        with self._lock:
-            self._needs_drive = None
         if mode in ("dry-run", "background"):
             from .service import remember_mode
             remember_mode(mode)
-        self.gate.reset(clear_held=True)
-        self.gate.live = (mode != "dry-run")
-        self._hand_leaves()
+        if mode == "dry-run" and (job := self._running_job()) is not None:
+            job.stop()  # Guide mode operates nothing
         self._signal("mode.changed", mode=mode, drive_consent=self.drive_consent)
         self._broadcast_overlay()
 
@@ -1150,25 +1018,20 @@ class LiveControlSession:
             self._pending_mode_switch = None
         self._apply_mode_switch(mode, drive_consent=drive_consent)
 
-    def dismiss_needs_drive(self) -> bool:
-        with self._lock:
-            had = self._needs_drive is not None
-            self._needs_drive = None
-        if had:
-            self._signal("mode.needs_drive_dismissed")
-        return had
-
     def pause(self, reason: str = "user") -> None:
         if self.state == "stopped":
             return
         with self._lock:
             self.state = "paused"
-            self._cancel_pending_confirmations()
+            self._paused_by = reason
+        self._halts += 1
         self.executor.release_all()
-        self.gate.held.clear()
-        self.planner.pause(reason=reason)
         if self._realtime is not None:
             self._realtime.pause()
+        if (job := self._running_job()) is not None:
+            if not job._stopping:
+                self._paused_job = job
+            jobs.manager().session_ended(self.id)
         self._broadcast_overlay()
 
     async def reconnect(self) -> dict[str, Any]:
@@ -1177,60 +1040,71 @@ class LiveControlSession:
             raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
         if self.transport != "realtime":
             raise LiveControlError("Only realtime sessions can reconnect.", code="invalid_transport", status_code=400)
-        old = self._realtime
+        joined = self._reconnect_lock.locked()
+        async with self._reconnect_lock:
+            if joined and self._realtime is not None and not self.voice_failed:
+                return self.snapshot()  # another caller has just done it
+            return await self._replace_realtime(self._realtime)
+
+    async def _replace_realtime(self, old: RealtimeLiveSession | None) -> dict[str, Any]:
         self._realtime = None
         if old is not None:
+            self._untold += old.waiting_notes()
             await old.close()
         with self._lock:
-            self.state = "connecting"
+            self._show_link("connecting")
             self._error = None
         self._broadcast_overlay()
-        rt_model = self.realtime_model or self.planner_model
+        backend = old.backend if old is not None else self._voice_backend()
+        rt = self._voice_session(backend)
         if old is not None:
-            backend: RealtimeBackend = old.backend
-        elif self._realtime_backend is not None:
-            backend = self._realtime_backend
-        elif is_gemini_realtime_model(rt_model):
-            backend = GeminiLiveBackend(rt_model, mode_provider=lambda: self.mode)
-        else:
-            backend = GatewayRealtimeBackend(rt_model)
-        rt = RealtimeLiveSession(
-            backend=backend,
-            ring=self.ring,
-            executor=self.executor,
-            gate=self.gate,
-            decider=self.decider,
-            killswitch=self.killswitch,
-            on_event=self._on_planner_event,
-            on_voice_command=self._on_realtime_voice_command,
-            elements=self.elements,
-        )
+            rt.remember(old.said())
         try:
             await rt.start()
         except Exception as exc:
+            rt._failed = True
             with self._lock:
-                self.state = "error"
-                self._error = str(exc)
+                if self.state != "stopped":
+                    self._realtime = rt
+                    self._show_link("error")
+                    self._error = str(exc)
             self._broadcast_overlay()
             raise
-        self._realtime = rt
         with self._lock:
-            self.state = "listening"
-            self._error = None
+            stopped = self.state == "stopped" or self.killswitch.tripped
+            paused = self.state == "paused"
+            if not stopped:
+                self._realtime = rt
+                self._show_link("listening")
+        if stopped:
+            await rt.close()
+            raise LiveControlError("Session has stopped.", code="session_stopped", status_code=409)
+        if paused:
+            rt.pause()
+        self._tell_untold(rt)
         self._signal("realtime.reconnected", attempt=0)
         self._broadcast_overlay()
         return self.snapshot()
 
-    def resume(self) -> None:
+    def _rest_state(self) -> SessionState:
+        """The state while no task runs; a voice connection that has failed hears nothing."""
+        return "listening" if self._realtime is not None and not self._realtime._failed else "idle"
+
+    def resume(self, *, tell: bool = True) -> None:
+        """End a pause. The work that it stopped goes on, except where an instruction follows (``tell``)."""
         if self.state == "stopped":
             return
         with self._lock:
-            task_running = self._task is not None and not self._task.done()
-            self.state = "working" if task_running else ("listening" if self._realtime else "idle")
-        self._hand_leaves()
-        self.planner.resume()
+            self.state = self._rest_state()
+            self._paused_by = ""
+        job, self._paused_job = self._paused_job, None
+        cut_off = tell and job is not None and job._stopping and self.mode != "dry-run"
+        jobs.manager().session_returned(self.id)
         if self._realtime is not None:
-            self._realtime.resume()
+            self._realtime.resume(tell=tell and not self._at_work())
+        if cut_off and self._voice() is None and self._loop is not None:
+            with language.speaking(language.of_text(job.text)):
+                self._later(self._give(language.tr("Go on.", "继续。"), _GO_ON))
         self._broadcast_overlay()
 
     async def stop(self, reason: str = "stopped") -> None:
@@ -1241,26 +1115,28 @@ class LiveControlSession:
             try:
                 self.killswitch.trip(reason)
                 self.executor.release_all()
-                self.gate.reset(clear_held=True)
-                self.planner.stop()
                 self._cancel_annotation_timer()
                 self._cancel_unwatched_timer()
                 self._watched.set()
-                self._cancel_pending_confirmations()
-                task = self._task
-                if task is not None and not task.done():
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-                self._task = None
                 if self._realtime is not None:
                     rt = self._realtime
+                    self.earlier = rt.said()
+                    self._untold += rt.waiting_notes()
                     self._realtime = None
                     await rt.close()
+                self._work_over.set()
+                self.talk.settle(final=True)
+                # The session that takes the place of this one goes on in the conversation they make.
+                await asyncio.gather(*self._later_tasks, return_exceptions=True)
+                if reason == REPLACED:
+                    self._end_work_later(self.id)
                 if self.capture is not None:
                     self.capture.stop()
                 self.input_monitor.stop()
                 atexit.unregister(self.executor.release_all)
                 self.elements.close()
+                if self.executor.pages is not None:
+                    self.executor.pages.close()
                 self.ring.clear()
                 with self._lock:
                     self._annotations.clear()
@@ -1282,10 +1158,7 @@ class LiveControlSession:
         """Best-effort synchronous cleanup (e.g. when the application is disabled)."""
         self.killswitch.trip(reason)
         self.executor.release_all()
-        self.gate.reset(clear_held=True)
-        self.planner.stop()
         self._cancel_annotation_timer()
-        self._cancel_pending_confirmations()
         if self._loop is not None and not self._loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(self.stop(reason), self._loop)
@@ -1301,7 +1174,7 @@ class LiveControlSession:
             self._annotations.clear()
             self._overlay_active = False
             self.state = "stopped"
-            self._teardown_done = self._realtime is None and (self._task is None or self._task.done())
+            self._teardown_done = self._realtime is None
         clear_active(self.id)
 
     def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
@@ -1350,24 +1223,15 @@ class LiveControlSession:
         """What the overlay shows now, for a window that has just connected; None while it shows nothing."""
         return self._control
 
+    @property
+    def voice_failed(self) -> bool:
+        """The live voice connection has ended for good; ``reconnect`` opens another."""
+        rt = self._realtime
+        return self.state != "stopped" and rt is not None and rt._failed
+
     def snapshot(self) -> dict[str, Any]:
         anns = self._prune_annotations()
         with self._lock:
-            confirms = [
-                {
-                    "id": c["id"],
-                    "command": c["command"],
-                    "app": c.get("app") or self.target_app or "Current application",
-                    "reason": c["reason"],
-                    "risk": c["risk"],
-                    "deadline_at": c["deadline_at"],
-                    "timeout_s": c["timeout_s"],
-                    **c.get("about", {}),
-                }
-                for c in self._pending_confirms.values()
-            ]
-            steps = list(self._steps)
-            last_timing = asdict(self.planner.timings[-1]) if self.planner.timings else None
             return {
                 "id": self.id,
                 "state": self.state,
@@ -1380,16 +1244,14 @@ class LiveControlSession:
                 "planner_model": self.planner_model,
                 "decider_model": self.decider_model,
                 "realtime_model": self.realtime_model,
-                "task": self.planner.task,
-                "spoken": self._spoken,
+                "talk": self.talk.entries(),
+                "conversation": self.conversation,
+                "job": self.job.to_dict() if self.job is not None else None,
                 "error": self._error,
-                "reconnectable": bool(self.transport == "realtime" and self.state == "error"),
-                "steps": steps,
+                "reconnectable": self.voice_failed,
                 "annotations": anns,
-                "pending_confirmations": confirms,
-                "needs_drive": dict(self._needs_drive) if self._needs_drive is not None else None,
+                "paused_by": self._paused_by,
                 "notice": dict(self._notice) if self._notice is not None else None,
-                "last_timing": last_timing,
                 "frames_captured": self.ring.seq,
                 "created_at": self.created_at,
             }

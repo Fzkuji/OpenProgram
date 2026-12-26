@@ -6,15 +6,16 @@
 
 | | 稳定版 | 开发版 |
 | --- | --- | --- |
-| 代码 | GitHub 上最新的正式 Release | `dev` 上部署过去的提交 |
+| 代码 | 正式 Release，或之后从 `dev` 直接装进来的提交 | `dev` 上部署过去的提交 |
 | 运行 | `/Applications/OpenProgram.app`，端口 `18100` | `/Applications/OpenProgram Dev.app`，端口 `18200`，运行时在 `~/.openprogram-dev/runtime` |
 | 数据 | `~/.openprogram` | `~/.openprogram-dev`（`dev` profile） |
-| 怎么更新 | 只靠 App 自己的更新：后台下载，侧边栏出现 NEW，点“重启以更新” | 提交后运行 `.venv/bin/openprogram dev deploy` |
+| 怎么更新 | 提交后运行 `scripts/local-instances/update-stable.py`；正式 Release 仍由 App 自己更新 | 提交后运行 `.venv/bin/openprogram dev deploy` |
 
-- 稳定版就是用户拿到的那个正式版：从 Release 的 DMG 装一次，之后只在 App 里更新。本地不构建、不安装、不改动它，也不在它的对话里改代码去“升级”它。
-- 一个功能完成并提交后运行 `scripts/local-instances/refresh-dev-instance.sh`（或 `.venv/bin/openprogram dev deploy`），只更新开发版（运行时和 `OpenProgram Dev.app`）；可以在稳定版的对话里运行。改动做完就停在开发版，不再往稳定版推。部署只重启有变化的部分：只改网页或文档不重启，改 Python 代码或依赖重启一次 Worker，改 `apps/desktop` 才重启 App，只改测试什么都不装；最后一行写明重启了什么。
+- 改动直接装进稳定版：一个功能完成、合进 `dev` 后运行 `scripts/local-instances/update-stable.py`，它把 `dev` 当前的内容装进 `/Applications/OpenProgram.app` 用的版本库。流程和正式更新一样：先构建，用数据的副本试跑，再切换，切换后观察两分钟，不正常自动退回上一个版本。它不改 App 外壳和签名，不用证书和钥匙串。
+- 切换会重启 Worker，可能让 App 重新打开一次：先看有没有任务在跑，有就等它跑完。不要用别的办法改 `~/.openprogram/runtime`。
+- 开发版不再是必经的一步，只在改动可能损坏数据、需要先隔离试验时用：`.venv/bin/openprogram dev deploy`（或 `scripts/local-instances/refresh-dev-instance.sh`）只更新开发版。部署只重启有变化的部分：只改网页或文档不重启，改 Python 代码或依赖重启一次 Worker，改 `apps/desktop` 才重启 App，只改测试什么都不装；最后一行写明重启了什么。
 - 调试 Web UI 样式或前端交互时，可先运行 `.venv/bin/openprogram dev live start` 开启开发版热更新代理：`127.0.0.1:18200` 与 `OpenProgram Dev.app` 会直接透传 `apps/web/` 的 Next.js HMR，改动毫秒级生效且无需打包或重启 Worker；完成后运行 `.venv/bin/openprogram dev live stop` 切回静态包，并仍按常规提交后执行 `.venv/bin/openprogram dev deploy`。
-- 用户可见的 App 只有 `/Applications/OpenProgram.app`（稳定版）和 `/Applications/OpenProgram Dev.app`（开发版，由开发版部署安装，见 `scripts/local-instances/install-dev-app.sh`）；日常测试和可视验收用开发版 App 或浏览器（`.venv/bin/openprogram --profile dev web auth-url --base-url http://127.0.0.1:18200` 取登录链接），不占用稳定版。禁止运行 `node_modules/electron`、`npm run dev --workspace apps/desktop` 或临时 E2E Electron 作为用户可见 App。
+- 用户可见的 App 只有 `/Applications/OpenProgram.app`（稳定版）和 `/Applications/OpenProgram Dev.app`（开发版，由开发版部署安装，见 `scripts/local-instances/install-dev-app.sh`）；要隔离试验时用开发版 App 或浏览器（`.venv/bin/openprogram --profile dev web auth-url --base-url http://127.0.0.1:18200` 取登录链接）。禁止运行 `node_modules/electron`、`npm run dev --workspace apps/desktop` 或临时 E2E Electron 作为用户可见 App。
 - 禁止在 `post-commit` 中自动刷新开发版；禁止从旧 worktree 或旧环境单独执行 `openprogram worker restart`。
 - 本地只保留这两份可见 App；更新时覆盖现有内容，不创建按 commit 命名的 App 副本。
 - CLI 的 profile 功能属于产品能力；本仓库的本地运行只用默认 profile（稳定版）和 `dev` profile（开发版），不再起其他 profile 或端口。

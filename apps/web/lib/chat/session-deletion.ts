@@ -33,7 +33,7 @@ export async function requestSessionDeletion(sessionId: string, commit: () => vo
   if (pending.has(sessionId)) return;
   const owner = getSocket();
   if (!owner || owner.readyState !== WebSocket.OPEN) {
-    showToast(translateText("Connect before deleting this conversation.", "请先连接，再删除会话。"),
+    showToast(translateText("Connect before deleting this conversation.", "请先连接，再删除对话。"),
       { tone: "error", sessionId });
     return;
   }
@@ -50,15 +50,15 @@ export async function requestSessionDeletion(sessionId: string, commit: () => vo
   if (!result || owner !== getSocket() || (result.status === "error" && result.error_code !== "forbidden")) {
     showToast(translateText(
       "Deletion not confirmed. Check the conversation list after reconnecting.",
-      "未确认是否已删除。重新连接后请查看会话列表。",
+      "未确认是否已删除。重新连接后请查看对话列表。",
     ), { tone: "warn", sessionId });
   } else {
     showToast(result.error_code === "forbidden"
-      ? translateText("You do not have permission to delete this conversation.", "你没有删除该会话的权限。")
+      ? translateText("You do not have permission to delete this conversation.", "你没有删除该对话的权限。")
       : result.error_code === "disk_full"
       ? translateText("The disk is full and this conversation is in use, so it was not deleted. Clear something in Settings, Storage, then try again.",
-        "磁盘已满，且该会话正在使用，因此没有删除。请先在“设置”的“存储”里清理一些内容，再试一次。")
-      : translateText("Could not delete this conversation.", "会话删除失败。"),
+        "磁盘已满，且该对话正在使用，因此没有删除。请先在“设置”的“存储”里清理一些内容，再试一次。")
+      : translateText("Could not delete this conversation.", "对话删除失败。"),
     { tone: "error", sessionId });
   }
 }

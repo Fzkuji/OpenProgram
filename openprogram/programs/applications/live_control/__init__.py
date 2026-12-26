@@ -1,10 +1,10 @@
 """Live Control, as a built-in OpenProgram application.
 
-Streams change-gated screen frames and user voice/text instructions to any
-configured OpenProgram model, executes line-by-line commands as they stream,
-overlaps fast decision-model risk/completion checks, renders on-screen
-annotations through the desktop overlay, and keeps the user in charge via
-dry-run/background/drive modes and an Esc x2 / physical-input killswitch.
+A voice model hears the user and sees the screen, answers, and points at
+things on it. What is to be done, spoken or typed, one Agent turn in the
+user's conversation does with ``computer_use``; when it says that it has
+finished, a look at the screen decides whether that is so. Esc twice, "stop"
+and a pause end or halt it.
 
 Core server routes and host probes look up the ``live_control`` service via
 ``openprogram.programs._host.services.lookup("live_control")`` and never import

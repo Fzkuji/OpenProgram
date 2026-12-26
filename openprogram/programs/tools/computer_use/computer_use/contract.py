@@ -65,6 +65,13 @@ class Call:
     images: bool = True
     # The owner's rules per website, checked against each page a step touches; None when no rule is set.
     sites: Gate | None = None
+    # Whether the next step may go out now, asked by its action (``routing.dispatch.set_hold``).
+    hold: Callable[[str], bool] | None = None
+
+    def goes_on(self, action: str) -> bool:
+        """Whether the next step may go out; a provider asks before each one after the first and, on False, ends
+        there with what it has done."""
+        return self.hold is None or self.hold(action)
 
     def check(self) -> None:
         """Raise when the call was cancelled, or ``TIMEOUT:`` once its deadline has passed."""

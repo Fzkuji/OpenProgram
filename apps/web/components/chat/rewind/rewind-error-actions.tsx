@@ -11,13 +11,6 @@ import { openRewindPicker, rewindAndRetry } from "@/lib/chat/rewind/rewind-actio
 import { disabledReason, isLastPrompt, retryHelps, rewindHelps } from "@/lib/chat/rewind/rewind-logic";
 import { useRewindAllowed, useRewindDisabled } from "@/lib/chat/rewind/use-rewind-disabled";
 
-/** Whether this failed reply's card offers Rewind right now. */
-export function useRewindOffered(sessionId: string | null | undefined, reason: string | null | undefined): boolean {
-  const cause = useRewindDisabled(sessionId);
-  const allowed = useRewindAllowed(sessionId);
-  return Boolean(sessionId) && allowed && !cause && rewindHelps(reason);
-}
-
 export function RewindErrorActions({ msg, sessionId }: { msg: ChatMsg; sessionId: string | null | undefined }) {
   const { text } = useTranslation();
   const cause = useRewindDisabled(sessionId);

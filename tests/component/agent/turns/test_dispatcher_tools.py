@@ -256,7 +256,7 @@ def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         },
         policy_snapshot={
             "version": 1, "kind": "approval",
-            "allowed_scopes": ["once", "always", "always_path"],
+            "allowed_scopes": ["once", "always"],
         },
         expires_at=time.time() + 60,
     )
@@ -871,7 +871,7 @@ def test_self_update_prepare_forces_one_shot_approval_in_bypass(
     )
     persisted: list[tuple] = []
     monkeypatch.setattr(
-        _approval, "_persist_always_allow_rule",
+        _approval, "save_allow_rules",
         lambda *args: persisted.append(args) or True,
     )
 

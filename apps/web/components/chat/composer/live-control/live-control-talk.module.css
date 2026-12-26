@@ -1,0 +1,83 @@
+/* The conversation over the place of the input box. It covers the box below the strip (38px and its line);
+   the text row under it keeps its height, so nothing jumps when the one fades into the other. */
+.talk {
+  position: absolute;
+  inset: 39px 0 0;
+  display: flex;
+  flex-direction: column;
+  /* The input text's column: clear of the microphone on the left. */
+  padding: 0 14px 0 calc(var(--composer-action-inset) + var(--composer-action-size) + 8px);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 150ms ease, visibility 0s linear 150ms;
+}
+.talk[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 32px);
+}
+.view::-webkit-scrollbar { display: none; }
+/* The chat's looks: the user's words in a bubble on the right, the answer flat on the left. */
+.line {
+  margin: 0;
+  color: var(--text-bright);
+  font-size: var(--fs-chat);
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  opacity: 0.5;
+  transition: opacity 280ms ease;
+}
+.line:last-child { opacity: 1; }
+.line[data-role="user"] {
+  align-self: flex-end;
+  width: fit-content;
+  max-width: 75%;
+  padding: 2px 12px;
+  border-radius: var(--radius-xl);
+  background: var(--bg-hover);
+}
+.hint {
+  margin: auto 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-chat);
+  line-height: 22px;
+}
+/* On the text line of the box, between the microphone and its level meter. */
+.doing {
+  flex: none;
+  margin: 0;
+  padding-right: calc(118px + var(--composer-action-gap));
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: var(--composer-line-h);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.doing > * {
+  max-width: 100%;
+  overflow: inherit;
+  text-overflow: inherit;
+  white-space: inherit;
+}
+/* What went wrong is written out; the lines above make room. */
+.doing[data-problem] {
+  padding-bottom: 7px;
+  line-height: 18px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .talk, .line { transition: none; }
+}

@@ -40,9 +40,10 @@ interface MachinesState {
 // Until the worker answers: this computer, which always runs commands.
 const LOCAL: MachineInfo = {
   id: LOCAL_ID,
-  name: "This computer",
+  name: "This computer", // one language: the page names this computer by its id (machine-icon.tsx)
   enabled: true,
   status: { state: "connected" },
+  // one language: as above
   connection: { kind: "local", label: "This computer", where: "", known: true },
   shell: { remote_files: false, instance_scope: "machine" },
 };

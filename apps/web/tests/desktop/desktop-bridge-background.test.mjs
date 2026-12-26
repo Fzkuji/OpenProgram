@@ -840,6 +840,36 @@ test("visible route failure rolls back only an agent-created Page", async () => 
 });
 
 
+test("a page the person asked to see comes to the front, and its window behind the bar", async () => {
+  useCenterTabs.setState({
+    tabs: [
+      { id: "s:origin", kind: "session", title: "Origin", sessionId: "origin" },
+      { id: "w:page", kind: "web", title: "Page", url: "https://page.test/", agentOpened: true, agentSessionId: "origin" },
+    ],
+    activeId: "s:origin", groups: [], splitWebTabId: null,
+  });
+  const sent = [];
+  let shown = 0;
+  setSocket(acceptWebTabSocket(sent));
+  window.openprogramDesktop.liveControl = { showPage: async () => { shown += 1; return true; } };
+  const show = async (extra) => {
+    listeners.get("op:ws-message")({ detail: { type: "webtab.command",
+      data: { op: "show", req_id: "show", tab_id: "w:page", window_id: "main", session_id: "origin", ...extra } } });
+    await new Promise((resolve) => setImmediate(resolve));
+    return sent.at(-1).ok;
+  };
+  assert.equal(await show({ window_id: "other" }), false);
+  assert.equal(await show({ session_id: "stranger" }), false);
+  assert.equal(shown, 0);
+  assert.equal(useCenterTabs.getState().activeId, "s:origin");
+  assert.equal(await show({}), true);
+  assert.equal(shown, 1);
+  assert.equal(useCenterTabs.getState().activeId, "w:page");
+  assert.equal(useCenterTabs.getState().tabs.find((tab) => tab.id === "w:page").webPinned, true);
+  delete window.openprogramDesktop.liveControl;
+});
+
+
 test("visible geometry suppresses duplicate IPC while preserving move and hide updates", async () => {
   const calls = [];
   const bridge = { windowId: "geometry-test", webTab: { syncVisible: items => calls.push(items) } };

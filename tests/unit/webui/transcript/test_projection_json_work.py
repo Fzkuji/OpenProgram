@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from openprogram.interfaces.server.persistence import aggregate_tool_messages
 from openprogram.interfaces.server.websocket_actions.session import tool_output
@@ -115,7 +116,7 @@ def test_the_view_of_a_conversation_parses_no_stored_extra(monkeypatch):
 
     class Store:
         def transcript_since(self, _session_id, _stamp):
-            return None
+            return SimpleNamespace(head_id="reply", token="", stamp=0, last=0)
 
         def transcript_shape(self, _session_id):
             return TranscriptOutline([dict(row) for row in rows], {}, {row["id"]: at for at, row in enumerate(rows)})
@@ -127,6 +128,6 @@ def test_the_view_of_a_conversation_parses_no_stored_extra(monkeypatch):
             return [row["id"] for row in rows if row["role"] != "tool"]
 
     parses = _counted(monkeypatch, parts, "loads")
-    view = turn_index.build_view(Store(), "session-1", "reply")
+    view = turn_index.build_view(Store(), "session-1")
     assert [turn.row_ids for turn in view.turns] == [("prompt", "reply")]
     assert parses == []

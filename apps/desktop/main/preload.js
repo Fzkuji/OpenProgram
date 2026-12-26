@@ -182,6 +182,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
     resizeBar: (height) => ipcRenderer.send("live-control:resize-bar", height),
     isOpen: () => ipcRenderer.invoke("live-control:is-open"),
     openSession: (sessionId) => ipcRenderer.invoke("live-control:open-session", sessionId),
+    showPage: () => ipcRenderer.invoke("live-control:show-page"),
     onOpenSession: (cb) => fanOut("live-control:open-session", cb),
     onToggleInline: (cb) => fanOut("live-control:toggle-inline", cb),
     onFloatingRevealed: (cb) => fanOut("live-control:floating-revealed", cb),

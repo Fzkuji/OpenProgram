@@ -32,7 +32,8 @@ installDom();
 
 const { createElement: h } = await import("react");
 const { ProvidersSection } = await import("../../../components/settings/providers/index.tsx");
-const m = await import("../../../components/settings/providers/status/model.ts");
+const { untilText } = await import("../../../lib/i18n/format.ts");
+const until = (at, short) => untilText((en) => en, at, NOW, short);
 const { invalidateAllSettings } = await import("../../../lib/prefs/settings-cache.ts");
 console.warn = () => {};
 
@@ -70,7 +71,7 @@ describe("cards", () => {
     const row = (id) => card(view, id).querySelector("[data-cred-row]");
     // Windowed: a ring per window, shortest first, each over when it resets.
     const rings = (id) => [...row(id).querySelectorAll("[data-limit]")].map((r) => [r.dataset.limit, r.textContent]);
-    assert.deepEqual(rings("openai-codex"), [["5h", `5h${m.fmtReset(NOW + 4 * 3600, NOW)}`], ["week", `Week${m.fmtReset(NOW + 3 * 86400, NOW)}`]]);
+    assert.deepEqual(rings("openai-codex"), [["5h", `5h${until(NOW + 4 * 3600, true)}`], ["week", `Week${until(NOW + 3 * 86400, true)}`]]);
     assert.match(row("openai-codex").textContent, /Subscription/);
     assert.match(card(view, "openai-codex").textContent, /gpt-5\.5/);
     assert.equal(end(row("openai-codex")).textContent, "", "an included plan holds no amount");
@@ -81,7 +82,7 @@ describe("cards", () => {
     assert.deepEqual(rings("groq"), [["rpm", "Req/mof 50"]]);
     // Limited: amber, with when it comes back; its key limit ring in danger.
     assert.equal(end(row("openrouter")).dataset.tone, "warning");
-    assert.equal(end(row("openrouter")).textContent, `Limited${m.fmtReset(NOW + 1800, NOW)}`);
+    assert.equal(end(row("openrouter")).textContent, `Limited${until(NOW + 1800)}`);
     assert.deepEqual(rings("openrouter"), [["key_limit", "Limitof $20"]]);
     // Signed out: red, clickable, the row dimmed with when its numbers were read on hover.
     assert.equal(end(row("google")).dataset.tone, "danger");
@@ -133,8 +134,8 @@ describe("cards", () => {
     const rows = rowsOf(card(view, "openrouter"));
     assert.deepEqual(rows.map((r) => [r.querySelector("span span").textContent, end(r).textContent, end(r).dataset.tone]), [
       ["Personal", "$4.2030 days", "normal"],
-      ["Work", `Cooling${m.fmtReset(NOW + 60, NOW)}`, "warning"],
-      ["····a1b2", "Invalid10 m ago", "danger"],
+      ["Work", `Cooling${until(NOW + 60)}`, "warning"],
+      ["····a1b2", "Invalid10 min ago", "danger"],
       ["$OPENROUTER_API_KEY", "Off", "muted"],
     ]);
     assert.ok(rows[0].querySelector('[aria-label="In use"]'));
@@ -293,7 +294,7 @@ describe("rows", () => {
     const rows = [...view.container.querySelectorAll("tr[data-provider]")];
     assert.equal(rows.length, 8);
     const row = (id) => view.container.querySelector(`tr[data-provider="${id}"]`);
-    assert.match(row("openai-codex").textContent, /62% 5h · \d\d:\d\d · 15% Week/);
+    assert.match(row("openai-codex").textContent, /62% 5h · \d\d:\d\d( [AP]M)? · 15% Week/);
     assert.match(row("openai-codex").textContent, /Included/);
     assert.match(row("deepseek").textContent, /\$18\.42 balance · ≈ 26 wk/);
     assert.match(row("deepseek").textContent, /\$6\.30/);
@@ -339,7 +340,7 @@ describe("rows fit the pane", () => {
     await view.act(() => button(view.container, "Rows").click());
     const row = view.container.querySelector('tr[data-provider="long-one"]');
     const cells = [...row.querySelectorAll("td")];
-    assert.match(cells[1].querySelector("[data-tip]").dataset.tip, /^Rate limited · \d\d:\d\d$/, "the status chip's whole text on hover");
+    assert.match(cells[1].querySelector("[data-tip]").dataset.tip, /^Rate limited · \d\d:\d\d( [AP]M)?$/, "the status chip's whole text on hover");
     const quota = row.querySelector("[data-form] .qvalue");
     assert.equal(quota.closest("[data-tip]").dataset.tip, quota.textContent, "the whole quota line on hover");
     assert.ok(!row.querySelector("[data-form]").className.includes("min-w-[2"), "the quota cell has no minimum width to push the table");

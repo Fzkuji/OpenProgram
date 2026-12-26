@@ -13,26 +13,9 @@ from typing import Any
 
 from openprogram.models.providers.types import ToolCall
 from openprogram.runtime.permissions import refusal
+from openprogram.runtime.permissions.tool_profiles import READ_ONLY_TOOLS
 
 _log = logging.getLogger(__name__)
-
-#: Tools that only read, whatever their arguments, unless their profile says otherwise.
-READ_ONLY_TOOLS = frozenset({
-    "read",
-    "glob",
-    "grep",
-    "list",
-    "repo_code_graph",
-    "repo_index",
-    "lsp_definition",
-    "lsp_diagnostics",
-    "lsp_references",
-    "lsp_hover",
-    "lsp_symbols",
-    "lsp_call_hierarchy",
-    "dependency_docs",
-    "search_knowledge",
-})
 
 
 def reads_only(tool: Any, args: Any) -> bool:

@@ -1,14 +1,14 @@
 <title>项目看板</title>
-<meta name="description" content="把较大的工作拆成任务，在各自的会话中同时运行，并逐个验收结果。">
+<meta name="description" content="把较大的工作拆成任务，在各自的对话中同时运行，并逐个验收结果。">
 <meta name="covers" content="openprogram/programs/tools/planning/work_board openprogram/state/store/project/work_board.py openprogram/interfaces/server/routes/project_board.py openprogram/interfaces/cli/commands/conversations/board.py apps/web/components/projects/board apps/cli/src/screens/repl/panels/BoardPanel.tsx">
 <h1>项目看板</h1>
-<p>每个项目有一个看板，用来安排一段会话做不完的工作。每个任务在自己的会话中运行，结果由你验收。</p>
+<p>每个项目有一个看板，用来安排一段对话做不完的工作。每个任务在自己的对话中运行，结果由你验收。</p>
 
 <h2 id="open">打开看板</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">位置</th><th scope="col">方法</th></tr></thead>
 <tbody>
-<tr><th scope="row">应用、浏览器或手机</th><td><strong>项目</strong> → 选择项目 → <strong>看板</strong>；侧边栏中项目菜单的<strong>打开看板</strong>；命令面板中的<strong>项目看板</strong>。iPhone 应用显示任务的会话，不显示看板；请在手机浏览器中打开看板</td></tr>
+<tr><th scope="row">应用、浏览器或手机</th><td><strong>项目</strong> → 选择项目 → <strong>看板</strong>；侧边栏中项目菜单的<strong>打开看板</strong>；命令面板中的<strong>项目看板</strong>。iPhone 应用显示任务的对话，不显示看板；请在手机浏览器中打开看板</td></tr>
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/board</code> 列出任务以及每个任务可做的操作。<code translate="no">/board add 标题</code>、<code translate="no">/board plan 目标</code>、<code translate="no">/board back 任务 说明</code>、<code translate="no">/board limit 美元金额</code></td></tr>
 <tr><th scope="row">命令行</th><td>在项目文件夹中运行 <code translate="no">openprogram board</code>，或加 <code translate="no">--project</code></td></tr>
 </tbody>
@@ -19,22 +19,22 @@
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">含义</th></tr></thead>
 <tbody>
 <tr><th scope="row">标题、说明</th><td>交给 Agent 的内容。请写明如何检查结果</td></tr>
-<tr><th scope="row">Agent</th><td>一个<a href="agents.zh.html"> Agent</a>，或已安装的外部 Agent，例如 Codex 或 Claude Code。默认：你的默认 Agent</td></tr>
+<tr><th scope="row">Agent</th><td>一个<a href="agents.zh.html">Agent</a>，或已安装的外部 Agent，例如 Codex 或 Claude Code。默认：你的默认 Agent</td></tr>
 <tr><th scope="row">等待的任务</th><td>必须先验收的任务。Agent 会得到它们的结果。任务之间不能循环等待</td></tr>
-<tr><th scope="row">Git worktree</th><td>在 Git 项目中，任务在独立的 Git worktree 中工作，任务之间以及与你的文件夹互不影响。关闭后在项目文件夹中工作。没有 Git、还没有提交，或位于其他计算机上的项目始终使用项目文件夹</td></tr>
+<tr><th scope="row">Git worktree</th><td>在 Git 项目中，任务在独立的 Git worktree中工作，任务之间以及与你的文件夹互不影响。关闭后在项目文件夹中工作。没有 Git、还没有提交，或位于其他计算机上的项目始终使用项目文件夹</td></tr>
 </tbody>
 </table>
 <ul>
 <li><strong>顺序</strong>：拖动<strong>待办</strong>中的卡片，或使用<strong>上移</strong>和<strong>下移</strong>。顺序决定下一个启动的任务。</li>
 <li><strong>拆分</strong>：每行一个部分。各部分继承原任务等待的任务；全部完成后原任务即完成。</li>
 <li><strong>标记为已完成</strong>：用于你自己完成的工作，运行失败后也可以使用。</li>
-<li><strong>移除</strong>可以撤销，之后也能在<strong>已移除</strong>中恢复。只有那里的<strong>永久删除</strong>不可恢复。两种情况下会话都保留。</li>
+<li><strong>移除</strong>可以撤销，之后也能在<strong>已移除</strong>中恢复。只有那里的<strong>永久删除</strong>不可恢复。两种情况下对话都保留。</li>
 </ul>
 
 <h2 id="run">运行与验收</h2>
 <ol>
-<li><strong>开始</strong>会打开一段包含该任务的会话，使用你平时的<a href="permissions.zh.html">权限模式</a>。运行中的任务已达上限时，任务会排队。</li>
-<li>你可以随时在该会话中发消息，与其他会话相同。Agent 提出问题时，卡片移到<strong>需要你处理</strong>。</li>
+<li><strong>开始</strong>会打开一段包含该任务的对话，使用你平时的<a href="permissions.zh.html">权限模式</a>。运行中的任务已达上限时，任务会排队。</li>
+<li>你可以随时在该对话中发消息，与其他对话相同。Agent 提出问题时，卡片移到<strong>需要你处理</strong>。</li>
 <li>一轮结束后，卡片显示报告和改动的文件。然后选择：</li>
 </ol>
 <table class="grid">
@@ -42,7 +42,7 @@
 <tbody>
 <tr><th scope="row">验收并合并</th><td>提交worktree中的内容，并把它的分支合并到项目当前检出的分支。等待该任务的任务可以开始。Git 忽略的文件（例如实验结果）不会合并：它们移到<a href="permissions.zh.html#deleted-files">回收站</a>，任务中会列出它们</td></tr>
 <tr><th scope="row">验收但不合并</th><td>任务完成，改动保留在它的分支上</td></tr>
-<tr><th scope="row">退回</th><td>你的说明在同一会话、同一 worktree 中继续</td></tr>
+<tr><th scope="row">退回</th><td>你的说明在同一对话、同一 worktree 中继续</td></tr>
 </tbody>
 </table>
 <p class="note">改动与项目冲突时不会合并任何内容，项目保持原样。看板会提供让该任务的 Agent 解决冲突的选项。如果你自己已开始一次合并，需要先完成或中止它。已完成的任务及其 worktree 会一直等待你处理，没有时限。</p>
@@ -51,18 +51,18 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">处理方法</th></tr></thead>
 <tbody>
-<tr><th scope="row">已停止、已中断、失败</th><td><strong>继续</strong>在同一会话中进行；<strong>重新开始</strong>打开新会话。重启 OpenProgram 会中断运行中的任务；重启后自动继续的轮次会让卡片回到<strong>进行中</strong></td></tr>
+<tr><th scope="row">已停止、已中断、失败</th><td><strong>继续</strong>在同一对话中进行；<strong>重新开始</strong>打开新对话。重启 OpenProgram 会中断运行中的任务；重启后自动继续的轮次会让卡片回到<strong>进行中</strong></td></tr>
 <tr><th scope="row">未能启动</th><td>卡片说明原因，例如所选 Agent 没有安装。修改任务后重新开始</td></tr>
-<tr><th scope="row">会话已删除</th><td>任务和最近一次结果保留。重新开始即可</td></tr>
+<tr><th scope="row">对话已删除</th><td>任务和最近一次结果保留。重新开始即可</td></tr>
 <tr><th scope="row">已达费用上限</th><td>提高上限，然后继续</td></tr>
 </tbody>
 </table>
 <p>看板的任务结束时，或打开看板时，队列会继续。所有窗口显示相同的状态；对同一任务的第二次点击会被拒绝并说明原因。</p>
 
 <h2 id="plan">让 Agent 规划</h2>
-<p><strong>让 Agent 规划</strong>会询问目标。Agent 打开自己的会话，把目标拆成任务，启动可以开始的任务，并收到每个结果。你验收后如有新的任务可以开始，它会收到通知。</p>
+<p><strong>让 Agent 规划</strong>会询问目标。Agent 打开自己的对话，把目标拆成任务，启动可以开始的任务，并收到每个结果。你验收后如有新的任务可以开始，它会收到通知。</p>
 <p>它的任务作为子 Agent 运行，使用它的权限，也受<a href="permissions.zh.html">子 Agent 限制</a>约束。外部 Agent 不能协调看板，但可以接受任务。</p>
-<p>也可以在项目的任何会话中提出要求：Agent 能读取看板，添加、排序和拆分任务，启动任务，或自己完成一个任务。</p>
+<p>也可以在项目的任何对话中提出要求：Agent 能读取看板，添加、排序和拆分任务，启动任务，或自己完成一个任务。</p>
 
 <h2 id="limits">限制</h2>
 <p><strong>看板选项 → 限制</strong>，或 <code translate="no">openprogram board settings</code>。只对当前看板有效。</p>

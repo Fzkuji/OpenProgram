@@ -343,6 +343,11 @@ class GitHub:
                         return "other"
         return "unknown"
 
+    def _release_runs(self, path: str) -> list[dict]:
+        found = self.api(path, missing_ok=True)
+        runs = found.get("workflow_runs") if isinstance(found, dict) else None
+        return [run for run in runs or [] if isinstance(run, dict)]
+
     def installer_release_problem(self, commit: str, tag: str) -> str | None:
         """Return why an installer release must not be announced yet, or ``None``."""
         found = self.published_release(tag)
@@ -359,30 +364,22 @@ class GitHub:
         ):
             if marker in body:
                 return f"{tag} is a partial release ({marker.lstrip(': ')}); refusing to announce it"
-        runs = self.api(
-            f"repos/{OWNER}/{REPO}/actions/workflows/release.yml/runs?head_sha={commit}&per_page=20",
-            missing_ok=True,
-        )
-        workflow_runs = (runs or {}).get("workflow_runs") if isinstance(runs, dict) else None
-        if workflow_runs:
-            chosen: dict | None = None
-            fallback: dict | None = None
-            for run in workflow_runs:
-                if not isinstance(run, dict):
-                    continue
-                kind = self._classify_release_run(run, tag)
-                if kind == "match":
-                    chosen = run
-                    break
-                if kind == "unknown" and fallback is None:
-                    fallback = run
-            target_run = chosen or fallback
-            if target_run is not None:
-                status = target_run.get("status")
-                conclusion = target_run.get("conclusion")
-                if status != "completed" or conclusion != "success":
-                    return (f"{tag} Release workflow run {target_run.get('id')} ended with "
-                            f"status={status}, conclusion={conclusion}; waiting for a passing run")
+        # The run that built this release: the newest one named after its tag. It may have been
+        # started from a later commit of main than the tag's (a check mended after the tag was made).
+        listed = f"repos/{OWNER}/{REPO}/actions/workflows/release.yml/runs"
+        recent = self._release_runs(f"{listed}?per_page=50")
+        target_run = next((run for run in recent if run.get("display_title") == f"Release {tag}"), None)
+        if target_run is None:
+            of_commit = [(self._classify_release_run(run, tag), run)
+                         for run in self._release_runs(f"{listed}?head_sha={commit}&per_page=20")]
+            target_run = next((run for kind, run in of_commit if kind == "match"), None) or next(
+                (run for kind, run in of_commit if kind == "unknown"), None)
+        if target_run is not None:
+            status = target_run.get("status")
+            conclusion = target_run.get("conclusion")
+            if status != "completed" or conclusion != "success":
+                return (f"{tag} Release workflow run {target_run.get('id')} ended with "
+                        f"status={status}, conclusion={conclusion}; waiting for a passing run")
         return None
 
     def delete(self, release: dict, name: str) -> None:

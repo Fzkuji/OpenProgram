@@ -1,6 +1,7 @@
 "use strict";
 // The taskbar button: progress, the count of waiting chats and the flash.
 const assert = require("node:assert/strict");
+const { createAppLanguage } = require("../../main/app-language");
 const { BADGE_SIZE, badgeBitmap, badgeText, createTaskbar } = require("../../main/windows/taskbar");
 
 function window_(focused = false) {
@@ -23,8 +24,7 @@ assert.equal(createTaskbar({ nativeImage, appWindows: () => [], platform: "linux
 
 const main = window_();
 const helper = window_();
-let chinese = false;
-const taskbar = createTaskbar({ nativeImage, appWindows: () => [main], chinese: () => chinese, platform: "win32" });
+const taskbar = createTaskbar({ nativeImage, appWindows: () => [main], platform: "win32" });
 taskbar.adopt(main);
 taskbar.adopt(helper);
 helper.emit("show");
@@ -40,7 +40,7 @@ const badge = main.calls.find(([name]) => name === "badge");
 assert.equal(badge[1].bytes, BADGE_SIZE * BADGE_SIZE * 4);
 assert.equal(badge[2], "3 waiting for you");
 main.calls.length = 0;
-chinese = true;
+createAppLanguage({ filePath: "", systemLocale: "zh" });
 main.emit("show");
 assert.deepEqual(main.calls.map(([name]) => name), ["progress", "badge"], "a window shown later gets the state");
 assert.equal(main.calls[1][2], "3 个对话需要处理");

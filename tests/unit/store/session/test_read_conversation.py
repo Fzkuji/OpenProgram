@@ -77,7 +77,7 @@ def test_headers_label_roles(db, session):
 
 def test_includes_calls_with_name_args_and_result(db, session):
     out = render_session_transcript(session, store=db)
-    assert "[call] bash -> ok" in out
+    assert "[call] bash -> done" in out
     assert "ls *.py | wc -l" in out
     assert "42" in out
 
@@ -90,13 +90,13 @@ def test_what_ran_inside_a_call_is_not_listed_beside_it(db, session):
         "extra": json.dumps({"tool_use": {"name": "report", "arguments": {}}}),
     })
     out = render_session_transcript(session, store=db)
-    assert "[call] bash -> ok" in out
+    assert "[call] bash -> done" in out
     assert "report" not in out and "inner text" not in out
 
 
 def test_marks_failed_calls(db, session):
     out = render_session_transcript(session, store=db)
-    assert "[call] bash -> FAILED" in out
+    assert "[call] bash -> failed" in out
     assert "Permission denied" in out
 
 

@@ -97,17 +97,17 @@ def _missing_grants(system: str) -> list[str]:
     global _grants
     if system != "Darwin" or platform.system() != "Darwin":
         return []
+    # One reader at a time: turns that begin together say the same, and two that load the frameworks at once can fail.
     with _grants_lock:
         read_at, missing = _grants
         if time.monotonic() - read_at < _GRANTS_SECONDS:
             return list(missing)
-    try:
-        from ...desktop.macos import frameworks as macos
-        said = macos.missing_permissions()
-        missing = [name for name, text in (("accessibility", macos.ACCESSIBILITY_MISSING),
-                                           ("screen_recording", macos.SCREEN_RECORDING_MISSING)) if text in said]
-    except Exception:
-        missing = []
-    with _grants_lock:
+        try:
+            from ...desktop.macos import frameworks as macos
+            said = macos.missing_permissions()
+            missing = [name for name, text in (("accessibility", macos.ACCESSIBILITY_MISSING),
+                                               ("screen_recording", macos.SCREEN_RECORDING_MISSING)) if text in said]
+        except Exception:
+            missing = []
         _grants = (time.monotonic(), list(missing))
-    return list(missing)
+        return list(missing)

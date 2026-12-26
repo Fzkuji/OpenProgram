@@ -7,6 +7,7 @@ import local from "./usage.module.css";
 import { useSettingsData } from "@/lib/prefs/settings-cache";
 import { usageUrls } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
+import { lastDays, type Text } from "@/lib/i18n/format";
 import { ChartNoAxesColumn, Download } from "lucide-react";
 import { ManageEmptyState, ManageSubnav } from "@/components/ui/manage-page";
 import { Button } from "@/components/ui/button";
@@ -95,7 +96,7 @@ type Summary = {
 };
 
 /** A name for each source: the rows' own, and the chart's series'. */
-function sourceNames(summary: Summary | undefined, text: (en: string, zh: string) => string): Record<string, string> {
+function sourceNames(summary: Summary | undefined, text: Text): Record<string, string> {
   const named = [...Object.entries(summary?.kind_names ?? {}), ...(summary?.by_kind ?? []).map((r) => [r.kind, r.name] as const)];
   return Object.fromEntries(named.flatMap(([kind, name]) => (name ? [[kind, text(name.en, name.zh)]] : [])));
 }
@@ -135,13 +136,11 @@ export function resolveCategoryIndex(name: string, categories: readonly string[]
 
 // ── formatters ──────────────────────────────────────────────────────────────
 
-const WHOLE = new Intl.NumberFormat("en-US");
-
 export function fmtNum(n: number): string {
   if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(1) + "B";
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + "M";
   if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
-  return WHOLE.format(n);
+  return String(n);
 }
 
 export function fmtCost(c: number | null): string {
@@ -154,7 +153,7 @@ export function fmtCost(c: number | null): string {
 /** A source or function row's cost as it is billed: "Included" when a
  *  subscription covers every call, else the billed sum (with unpriced calls),
  *  the list price of the covered calls on hover. Older Workers: the raw sum. */
-function CostCell({ row, text }: { row: CostSplit & { cost: number }; text: (en: string, zh: string) => string }) {
+function CostCell({ row, text }: { row: CostSplit & { cost: number }; text: Text }) {
   if (row.billed_cost == null) return <>{fmtCost(row.cost)}</>;
   const included = row.included_cost ?? 0;
   const unpriced = row.unpriced_events ?? 0;
@@ -236,7 +235,7 @@ type Card = { label: string; value: string; note?: string; tip?: string };
  *  have no price, and (in a tooltip) what subscriptions cover at list price.
  *  One unpriced call never hides the total. Older Workers send only
  *  `cost` / `cost_known`; then an unknown cost still reads "Unknown". */
-function costCard(totals: Summary["totals"], label: string, text: (en: string, zh: string) => string): Card {
+function costCard(totals: Summary["totals"], label: string, text: Text): Card {
   if (totals.billed_cost == null) {
     return { label, value: totals.cost_known ? fmtCost(totals.cost) : text("Unknown", "未知") };
   }
@@ -415,7 +414,7 @@ export function TokenUsageSection() {
           <>
             {/* stat cards */}
             <div className={local.section}>
-              <h3 className={local.sectionTitle}>{text(`Last ${days} days`, `最近 ${days} 天`)}</h3>
+              <h3 className={local.sectionTitle}>{lastDays(text, days)}</h3>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
                 {cards.map((c: Card) => (
                   <div key={c.label} className={local.card}>

@@ -10,6 +10,7 @@
 import { getSocket } from "@/lib/net/ws/socket";
 import { onChanged } from "@/lib/net/ws/change-bus";
 import { onSocketFrame, type WsFrame } from "@/lib/net/ws/history-fragments";
+import { translateText } from "@/lib/i18n";
 
 /** The Worker's `changed` topic for durable write receipts: its keys are
  *  the idempotency keys whose receipt was written or became final
@@ -321,7 +322,7 @@ export function wsMutationRequest<T>(
           ...(result as Record<string, unknown>),
           status: "recovery_required",
           error_code: "RECOVERY_REQUIRED",
-          error: "The file operation did not reach a terminal receipt before the deadline.",
+          error: translateText("The file operation did not reach a terminal receipt before the deadline.", "文件操作没有在期限内确认完成。"),
         } as T;
       }
     }
@@ -579,7 +580,7 @@ const CORRELATED_ACTIONS = new Set([
     "project_file_info", "project_folder_size",
   "project_file_operation_status",
   "turn_operation_status",
-  "project_file_write", "project_file_create", "project_file_rename",
+  "project_file_create", "project_file_rename",
   "project_file_copy", "project_file_delete", "project_file_reveal",
   "review_scope", "review_file_diff",
   "turn_history_state", "revert_turn", "reapply_turn",

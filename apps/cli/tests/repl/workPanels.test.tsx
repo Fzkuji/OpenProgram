@@ -29,7 +29,7 @@ describe('/running', () => {
       expect(screen(view)).toContain('2 running');
       await sendText('/running');
       await view.settle();
-      expect(screen(view)).toMatch(/npm test.*20s · 3 passed.*Search \(github\).*MCP · 1m.*Part of the running turn.*bash/);
+      expect(screen(view)).toMatch(/npm test.*20s · 3 passed.*Search \(github\).*MCP · 1m 0s.*Part of the running turn.*bash/);
       await view.type(KEYS.enter);
       await view.type(KEYS.enter);
       await view.settle();
@@ -205,7 +205,8 @@ it('/backup shows how far one is, cancels it, and says why the last one failed',
     for (const key of [KEYS.down, KEYS.enter]) await view.type(key);
     expect(worker.of('POST /api/backups/cancel')).toHaveLength(1);
     await view.settle();
-    expect(screen(view)).toMatch(/The last backup was not made.*automatic: The disk is full/);
+    // The line ends where the window does; the note below has all of it.
+    expect(screen(view)).toMatch(/The last backup was not made.*automatic: The disk/);
     for (const key of [KEYS.down, KEYS.down, KEYS.enter]) await view.type(key);
     expect(screen(view)).toContain('esc close');
     expect(screen(view)).toContain('The disk is full: /b');

@@ -64,27 +64,6 @@ def _client(app) -> TestClient:
     return TestClient(app, base_url="http://127.0.0.1:18100", client=("127.0.0.1", 4000))
 
 
-def test_the_page_answers_about_a_program_for_good(app, monkeypatch):
-    kept = []
-    monkeypatch.setattr(programs.ProgramApprovals, "rule", staticmethod(lambda program: f"computer_use(window {program.name})"))
-    monkeypatch.setattr(programs.ProgramApprovals, "always_allow", lambda self, program: kept.append((self._conversation, program.name)))
-    with _client(app) as client:
-        sid = client.post("/api/live-control/sessions", json={"origin_session_id": "chat_7"}).json()["id"]
-        session = sessions.get(sid)
-        monkeypatch.setattr(session, "verify_physical_approval", lambda *, shown_at: None)
-        import asyncio
-        asked = asyncio.run_coroutine_threadsafe(session._ask_program(Program(1, "Notepad", "1")), session._loop)
-        deadline = time.monotonic() + 5
-        while not (waiting := client.get(f"/api/live-control/sessions/{sid}").json()["pending_confirmations"]):
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
-        assert waiting[0]["kind"] == "program" and waiting[0]["app"] == "Notepad" and waiting[0]["can_always"] is True
-        reply = client.post(f"/api/live-control/sessions/{sid}/confirm/{waiting[0]['id']}", json={"approved": True, "always": True})
-        assert reply.json() == {"ok": True, "approved": True}
-        assert asked.result(timeout=5) is True
-        assert kept == [("chat_7", "Notepad")]
-
-
 def test_a_window_that_connects_late_is_told_of_the_border(app):
     with _client(app) as client:
         sid = client.post("/api/live-control/sessions", json={}).json()["id"]

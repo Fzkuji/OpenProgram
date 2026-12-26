@@ -64,9 +64,14 @@ SENSITIVE_BUNDLES = CREDENTIAL_BUNDLES | frozenset({
 
 def hidden_from_capture(bundle: str, name: str = "", *, refused: frozenset[str] = frozenset()) -> bool:
     """Whether an application's windows stay out of a picture that is kept or sent to a model."""
+    return (bundle or "").strip().lower().startswith(OWN_PREFIX) or holds_secrets(bundle, name, refused=refused)
+
+
+def holds_secrets(bundle: str, name: str = "", *, refused: frozenset[str] = frozenset()) -> bool:
+    """Whether an application is a password store or a security window, or one the owner refuses."""
     key = (bundle or "").strip().lower()
     names = {candidate for candidate in (key, (name or "").strip().lower()) if candidate}
-    return key.startswith(OWN_PREFIX) or key in SENSITIVE_BUNDLES or bool(names & refused)
+    return key in SENSITIVE_BUNDLES and not key.startswith(OWN_PREFIX) or bool(names & refused)
 
 
 def hidden_on_windows(*names: str, refused: frozenset[str] = frozenset()) -> bool:
@@ -76,4 +81,4 @@ def hidden_on_windows(*names: str, refused: frozenset[str] = frozenset()) -> boo
 
 
 __all__ = ["CREDENTIAL_BUNDLES", "OWN_PREFIX", "SENSITIVE_BUNDLES", "WINDOWS_CREDENTIAL_PROGRAMS",
-           "WINDOWS_PASSWORD_PROGRAMS", "hidden_from_capture", "hidden_on_windows"]
+           "WINDOWS_PASSWORD_PROGRAMS", "hidden_from_capture", "hidden_on_windows", "holds_secrets"]

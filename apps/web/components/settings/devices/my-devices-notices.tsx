@@ -13,11 +13,11 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import {
   deviceName, nameList, newsText, useMyDevices, type MyDevicesEdit, type MyDevicesQuestion,
 } from "@/lib/my-devices/store";
 import { cn } from "@/lib/utils";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 
 /** True when it was done. */
 type Edit = (edit: MyDevicesEdit) => Promise<boolean>;
@@ -25,7 +25,7 @@ type Edit = (edit: MyDevicesEdit) => Promise<boolean>;
 const TONES = {
   plain: "border-border",
   question: "border-accent-blue/30 bg-accent-blue/10",
-  warning: "border-accent-yellow/30 bg-accent-yellow/10",
+  warn: "border-accent-yellow/30 bg-accent-yellow/10",
 };
 
 /** The notice of the Permissions page: the sentence, then its answers. */
@@ -53,7 +53,7 @@ interface Asked {
 
 /** "Are these yours?", for the devices paired before there was a list, or paired just now without a word. */
 function Mine({ question, edit, can }: Asked) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const asked = question.devices ?? [];
   const [ticked, setTicked] = useState(() => asked.filter((device) => device.ticked).map((device) => device.key));
   const answer = (keys: string[]) => void edit({ do: "yes", of: question.of, keys });
@@ -93,8 +93,8 @@ function Mine({ question, edit, can }: Asked) {
           <span className="truncate text-text-muted">
             {device.kind === "phone" ? text("Phone", "手机") : text("Computer", "电脑")}
             {device.last_used_at ? text(
-              ` · used ${formatRelativeTime(device.last_used_at, "en")}`,
-              ` · ${formatRelativeTime(device.last_used_at, locale === "zh" ? "zh" : "en")}使用过`,
+              ` · used ${agoText(text, device.last_used_at)}`,
+              ` · ${agoText(text, device.last_used_at)}使用过`,
             ) : null}
           </span>
         </label>
@@ -179,7 +179,7 @@ export function MyDevicesNotices({ edit, can }: { edit: Edit; can: boolean }) {
     <div className="flex flex-col gap-3">
       {removedBy ? (
         <Notice
-          tone="warning"
+          tone="warn"
           actions={can ? (
             <>
               <Answer

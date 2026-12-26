@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the phone app for the simulator, unsigned, and print the .app:
+# Build the phone app for the simulator and print the .app:
 #
 #   simulator-build.sh [<option for xcodebuild> ...]
 #
@@ -40,4 +40,13 @@ if ! nice -n 10 xcodebuild build -project OpenProgram.xcodeproj -scheme OpenProg
   echo "the build failed; all of its output: $kept/build.log" >&2
   exit 1
 fi
-echo "$kept/products/Build/Products/Debug-iphonesimulator/OpenProgram.app"
+# Telegram keeps its data in the app's group and shows a white page without it.
+# The simulator takes the group from a signature that needs no certificate.
+app="$kept/products/Build/Products/Debug-iphonesimulator/OpenProgram.app"
+cat >"$kept/group.entitlements" <<'END'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.application-groups</key><array><string>group.ai.openprogram.mobile</string></array></dict></plist>
+END
+codesign --force --sign - --timestamp=none --deep --entitlements "$kept/group.entitlements" "$app" >&2
+echo "$app"

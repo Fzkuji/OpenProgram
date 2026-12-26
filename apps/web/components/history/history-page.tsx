@@ -69,7 +69,7 @@ export function HistoryPage() {
   const searchPlaceholder = phoneProjectListMode
     ? text("Search projects...", "搜索项目...")
     : activeTab === "chats"
-      ? text("Search chats...", "搜索会话...")
+      ? text("Search chats...", "搜索对话...")
       : activeTab === "board"
         ? text("Search tasks...", "搜索任务...")
       : activeTab === "workbenches"
@@ -85,7 +85,7 @@ export function HistoryPage() {
     }
     if (activeTab === "chats") {
       return [
-        { label: text("New chat", "新会话"), onClick: startNewChatInProject, icon: PlusIcon },
+        { label: text("New chat", "新对话"), onClick: startNewChatInProject, icon: PlusIcon },
       ];
     }
     return [];

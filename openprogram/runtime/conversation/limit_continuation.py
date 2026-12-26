@@ -12,8 +12,8 @@ keyed by the failed reply, so a Worker that starts again goes on with them.
 The person can cancel one, ask for one that is not waiting, and turn all of
 them off (setting ``limits.auto_continue``).
 
-The continuation is a turn of the same branch admitted from the failed
-turn's own request, so it has the model, tools and permissions that turn had,
+The continuation is a turn of the same branch that continues the failed
+turn (``following_request``), so it has the model, tools and permissions that turn had,
 except for a model, effort, Fast, Sandbox or permission mode the person chose
 for the branch meanwhile (``branch_config.changed_choices``). A Goal goes on
 through its own next turn instead (the ``limit_reset`` turn moment): its
@@ -23,8 +23,9 @@ turn on the branch, the message sent again, or a rewind past the reply.
 
 A run of a scheduled task is run again the same way, on the task's branch,
 unless the task was run, switched off or deleted meanwhile. A sub-agent, an
-always-on Agent's check-in and a single run of the command line are not
-continued (:data:`NOT_CONTINUED`): the reply says who goes on instead.
+always-on Agent's check-in and a single answer asked for by a program (the
+command line, the API, MCP, A2A) or by a paired computer are not continued (:data:`NOT_CONTINUED`):
+the reply says who goes on instead.
 """
 from __future__ import annotations
 
@@ -65,8 +66,10 @@ WAITING, CANCELLED, OFF, STOPPED, EXPIRED, FAILED = (
     "waiting", "cancelled", "off", "stopped", "expired", "failed")
 #: Something else goes on with it; the record's ``why`` says what: the agent
 #: that started a sub-agent (``helper``), the next check-in (``check_in``), or
-#: whoever ran the command (``one_shot``).
+#: whoever asked for this one answer (``one_shot``).
 NOT_CONTINUED = "not_continued"
+#: Callers that wait for one answer and are gone when the limit resets.
+_ONE_ANSWER = frozenset({"cli", "api", "mcp", "a2a", "mesh"})
 
 PROMPT = (
     "The usage limit that ended the previous turn has reset. Continue from where it stopped, using the saved "
@@ -149,10 +152,10 @@ def enabled() -> bool:
 # ── a turn ended ───────────────────────────────────────────────────────
 
 def _own_turn(request: dict) -> bool:
-    """A turn of a conversation someone reads: not a check-in, a scheduled run, a sub-agent or
-    one model of a comparison, which says that it could not answer."""
-    from openprogram.runtime.execution.projections.foreground import FOREGROUND_SOURCES
-    return not request.get("background") and not request.get("compare") and request.get("source") in FOREGROUND_SOURCES | {"process_exit"}
+    """A turn of a conversation someone reads: not a check-in, a scheduled run, a sub-agent, an
+    answer to a program or one model of a comparison, which says that it could not answer."""
+    return bool(request) and not (request.get("background") or request.get("compare") or _left_to(request)
+                                  or request.get("source") == "scheduler")
 
 
 def _task(request: dict) -> str | None:
@@ -167,7 +170,7 @@ def _left_to(request: dict) -> str | None:
         return "helper"
     if request.get("speaker_id") == "runtime/always_on":
         return "check_in"
-    return "one_shot" if request.get("source") == "cli" else None
+    return "one_shot" if request.get("source") in _ONE_ANSWER else None
 
 
 def _count_so_far(request: dict) -> int:
@@ -403,12 +406,14 @@ def superseded(store: Any, record: dict, reply_id: str) -> bool:
 def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     """Admit the continuation and run it on a thread; False while the conversation is busy.
 
-    The turn takes its branch's run slot before it is admitted and holds it
-    until it ends, like a message the person types."""
+    The turn takes its branch before it is admitted and has it until it
+    ends, like a message the person types."""
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.conversation.session_settings.branch_config import with_choices
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
+    from openprogram.runtime.execution.branch_holder import BranchTaken, take
     from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
     from openprogram.state.store.session.files.session_lock import SessionLockTimeout
 
@@ -417,33 +422,25 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
     source = store.get_execution_input(record["execution_id"])
     key = f"limit_reset:{record['execution_id']}"
     message_id = store.admission_execution_id(session_id, key) + "_user"
-    request = dict(payload["request"])
-    request = with_choices(request, _changed(record, request, source))
-    if _task(request):
+    failed = payload["request"]
+    asked: dict[str, Any] = {"user_text": PROMPT}
+    if _task(failed):
         # A run starts clean, so it is the whole task again and not "continue".
-        notes = [note for note in (request.get("run_note"), TASK_NOTE) if note]
-        request["run_note"] = "\n\n".join(dict.fromkeys(notes))
-    else:
-        request.update(user_text=PROMPT, history_override=None, attachments=None)
-    request.update(
-        user_msg_id=message_id, user_already_persisted=False,
-        spawn_caller=None, surface_context=None, goal_context=None, goal_trigger=False,
-        goal_verification=None, goal_previous_execution=None, notice=None, starts_goal=False, restart_resume=False,
-        auto_choice=None, model_switch=None,
-        limit_continuation={"message_id": message_id, "count": int(record.get("count") or 0) + 1},
-    )
-    if request.get("source") in CHANNEL_SOURCES:
+        asked = {name: failed[name] for name in ("user_text", "history_override", "quiet_finish") if name in failed}
+        # Once, however often the run is made again.
+        asked["run_note"] = "\n\n".join(dict.fromkeys(note for note in (failed.get("run_note"), TASK_NOTE) if note))
+    if failed.get("source") in CHANNEL_SOURCES:
         # The receiving thread of that message has ended: the chat's bound
         # channel gets the reply (``bound_reply.delivered_here``).
-        request["source"] = "web"
-    request.pop("branch_from", None)
-    branch_id = _branch(session_id, request, source)
-    if branch_id:
-        request["branch_id"] = branch_id
+        asked["source"] = "web"
+    branch_id = _branch(session_id, failed, source)
+    request = following_request(
+        with_choices(failed, _changed(record, failed, source)), **asked, user_msg_id=message_id, branch_id=branch_id,
+        limit_continuation={"message_id": message_id, "count": int(record.get("count") or 0) + 1},
+    )
     try:
-        if not run_slot.reserve(session_id, message_id, lock_wait=0, branch_id=branch_id):
-            return False
-    except SessionLockTimeout:
+        claim = take(session_id, branch_id, owner=message_id, at_once=True)
+    except (BranchTaken, SessionLockTimeout):
         return False
     adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
     try:
@@ -453,31 +450,16 @@ def _start_turn(store: Any, record: dict, reply_id: str) -> bool:
             config_snapshot_ref=source.config_snapshot_ref, admission_key=key,
         )
     except BaseException:
-        run_slot.release(session_id, message_id)
+        claim.release()
         raise
-
-    def activate() -> None:
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:  # noqa: BLE001 - the turn's own failure is on its reply
-            adapter.fail_admission(admission, reason_code="limit_continuation_activation_failed")
-        finally:
-            run_slot.finish(session_id, message_id, execution_id=admission.execution_id)
-
-    thread = threading.Thread(target=activate, daemon=True, name="limit-continuation")
-    if not run_slot.activate(session_id, message_id, execution_id=admission.execution_id,
-                             status_version=getattr(admission, "status_version", 0), runner=thread):
-        adapter.fail_admission(admission, reason_code="limit_continuation_activation_failed")
-        run_slot.release(session_id, message_id)
-        return True
-    thread.start()
+    start_turn(adapter, admission, claim, name="limit-continuation")
     return True
 
 
 def _continue(record: dict, reply_id: str, now: float) -> dict | None:
     """What the due record becomes: None once it started or was dropped."""
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
-    from openprogram.runtime.execution import default_store
+    from openprogram.runtime.conversation.run_control import is_worker_stopping
+    from openprogram.runtime.execution import branch_holder, default_store
 
     store = default_store()
     session_id = record["session_id"]
@@ -491,13 +473,14 @@ def _continue(record: dict, reply_id: str, now: float) -> dict | None:
     if is_worker_stopping():
         return record
     later = {**record, "continues_at": now + BUSY_RETRY_SECONDS}
-    if is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
+    failed = record["execution_id"]
+    request = (store.get_agent_turn_input(failed) or {}).get("request") or {}
+    source = store.get_execution_input(failed)
+    if branch_holder.taken(store, session_id, _branch(session_id, request, source)):
         return later
     if record.get("goal"):
         # A Goal that cannot go on (paused, ended or spent meanwhile) says so itself.
-        failed = record["execution_id"]
-        request = (store.get_agent_turn_input(failed) or {}).get("request") or {}
-        _goal("resume", session_id, failed, _changed(record, request, store.get_execution_input(failed)))
+        _goal("resume", session_id, failed, _changed(record, request, source))
         return None
     return None if _start_turn(store, record, reply_id) else later
 

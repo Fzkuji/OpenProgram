@@ -171,6 +171,11 @@ def test_a_paired_computer_and_a_key_read_no_file_outside_the_projects(mesh_docu
             assert status_of(call_route, app, method, route, authority=owner, query=query, body=body) == 200, (route, path)
         for route in ("/api/file-raw", "/api/file-read"):
             assert status_of(call_route, app, "GET", route, authority=key, query=query) == expected, (route, path)
+    # A project or folder that the route itself does not look at vouches for no file; the canvas is read by any path.
+    for path in (salary, opened):
+        for route in ("/api/file-raw", "/api/file-read", "/api/file-thumbnail", "/api/canvas"):
+            named = (("path", path), ("project_id", "p1"), ("root", str(root)))
+            assert status_of(call_route, app, "GET", route, authority=key, query=named) == 403, (route, path)
     at_home = (("project_id", "default"), ("path", "Documents/salary.docx"))
     for route in ("/api/documents/content", "/api/documents/office-preview", "/files/raw", "/api/file-page"):
         assert status_of(call_route, app, "GET", route, authority=key, query=at_home) == 403, route

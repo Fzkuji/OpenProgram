@@ -2,6 +2,7 @@
 from __future__ import annotations
 from concurrent.futures import Future
 from openprogram.host._platform import background_passes
+from openprogram.runtime.execution.attempts import BranchBusy
 from openprogram.runtime.jobs.runner import shared
 
 
@@ -47,6 +48,8 @@ class DispatchOperations:
             abort_unbound = False
             self._execution_control._bind_driver(binding)
             return active, running, binding
+        except BranchBusy:
+            raise
         except Exception:
             if abort_unbound and binding is not None:
                 aborted = getattr(binding.driver, "activation_aborted", None)
@@ -127,6 +130,8 @@ class DispatchOperations:
             if attempt is None:
                 return None
             return attempt, dispatch.execution, binding
+        except BranchBusy:
+            raise
         except Exception:
             shared._log.exception(
                 "failed to activate claimed Job command %s for %s",
@@ -336,13 +341,26 @@ class DispatchOperations:
             claim.job_id, claim.session_id, claim.lease_generation, claimed_monotonic, time_limits,
         )
         cancel_ev, ctx = entry["event"], entry["context"]
-        canonical_claim = (
-            self._activate_claimed_job_command(
-                claim, resume_command_id, cancel_ev,
+        try:
+            canonical_claim = (
+                self._activate_claimed_job_command(
+                    claim, resume_command_id, cancel_ev,
+                )
+                if claimed_resume and resume_command_id is not None
+                else self._activate_canonical_claim(claim, cancel_ev)
             )
-            if claimed_resume and resume_command_id is not None
-            else self._activate_canonical_claim(claim, cancel_ev)
-        )
+        except BranchBusy as busy:
+            # Another turn took the branch since the claim: the Job goes back
+            # to the queue, and who waits for it goes on waiting.
+            shared._log.info("%s; the Job waits", busy)
+            with self._lock:
+                entry.pop("started_monotonic", None)
+                entry["lease_generation"] = None
+            self._governor.requeue_job(
+                claim.job_id, owner_instance_id=self._instance_id,
+                lease_generation=claim.lease_generation,
+            )
+            return None
         if canonical_claim is None:
             from openprogram.runtime.execution import ExecutionStatus
 

@@ -276,10 +276,12 @@ def commit_turn_to_shadow_git(
 
 
 def _person_talked(req: Any) -> bool:
-    """The conversation's own turn, and somebody typed it."""
+    """The conversation's own turn, and somebody typed it or said it to Live Control."""
+    from openprogram.runtime.permissions.identity import LIVE_CONTROL
+
     return bool(req.advance_head and getattr(req, "speaker_kind", None) in ("owner", "human")
                 and not getattr(req, "quiet_finish", False)
-                and not getattr(req, "automation", None)
+                and getattr(req, "automation", None) in (None, "", LIVE_CONTROL)
                 # A process-exit notice keeps the speaker of the chat before it.
                 and not is_runtime_prompt(req))
 

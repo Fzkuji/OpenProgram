@@ -1,10 +1,9 @@
-"""Allow rules read a PowerShell command only where a POSIX reading is safe.
+"""Permission rules for commands that run in PowerShell.
 
-Prefix rules tokenize a command as POSIX shell. PowerShell gives ``{}``
-(script blocks, hash tables) and ``,`` (arrays) meanings that reading does
-not see, so where commands run in PowerShell an allow rule never matches a
-command that uses them; deny and ask rules still do. "Always allow" saves
-the command's exact text, which matches that text only.
+An allow rule covers a command only when the whole text is understood as
+PowerShell reads it. ``{}`` (script blocks, hash tables) and ``,`` (arrays)
+are not, so there "Always allow" keeps the exact text, which matches that text
+only. Deny and ask rules read such a command as usual.
 """
 from __future__ import annotations
 
@@ -15,7 +14,10 @@ import pytest
 
 from openprogram.host._platform import command_shell
 from openprogram.host._platform.command_shell import ShellProfile
-from openprogram.runtime.permissions.rule import exact_rule_for_call, parse_command, pattern_matches
+from openprogram.runtime.permissions import command_acts, command_text
+from openprogram.runtime.permissions.modes import PermissionRules
+from openprogram.runtime.permissions.policy import kept_rules, match_rule
+from openprogram.runtime.permissions.rule import PermissionRuleValue, holds_for, parse_rule, rule_to_string
 
 POWERSHELL = ShellProfile("powershell51", "powershell.exe", "path", edition="5.1")
 BASH = ShellProfile("bash", "/bin/bash", "system")
@@ -26,11 +28,17 @@ def use_shell(monkeypatch, profile):
 
 
 def allowed(pattern: str, command: str) -> bool:
-    return pattern_matches(pattern, parse_command("bash", {"command": command}), allow=True)
+    rules = PermissionRules(allow=[rule_to_string(PermissionRuleValue("bash", pattern))])
+    return match_rule(rules, "bash", {"command": command})[0] == "allow"
+
+
+def kept(command: str) -> str:
+    rule, = kept_rules("bash", {"command": command})
+    return parse_rule(rule).pattern
 
 
 def denied(pattern: str, command: str) -> bool:
-    return pattern_matches(pattern, parse_command("bash", {"command": command}), allow=False)
+    return holds_for(pattern, {"command": command}) is True
 
 
 @pytest.mark.parametrize("command", [
@@ -53,21 +61,20 @@ def test_always_allow_keeps_its_exact_rule_for_that_very_command(monkeypatch, co
     # The approval card offers "Always allow" for this command; the rule it
     # saves is the command's own text and matches nothing else.
     use_shell(monkeypatch, POWERSHELL)
-    rule = exact_rule_for_call("bash", {"command": command})
-    assert rule is not None and rule.pattern == command
-    assert allowed(rule.pattern, command) is True
-    assert allowed(rule.pattern, command + "; Remove-Item x") is False
-    assert allowed(rule.pattern, command + " x") is False
-    assert allowed(rule.pattern, "'" + command + "'") is False
+    assert kept(command) == command
+    assert allowed(command, command) is True
+    assert allowed(command, command + "; Remove-Item x") is False
+    assert allowed(command, command + " x") is False
+    assert allowed(command, "'" + command + "'") is False
 
 
 def test_an_exact_rule_does_not_match_a_differently_quoted_command(monkeypatch):
     # POSIX reads both as the same words; PowerShell does not ('a,b' is one
     # string, a,b an array), so only the identical text is allowed.
     use_shell(monkeypatch, POWERSHELL)
-    rule = exact_rule_for_call("bash", {"command": "git log 'a,b'"})
-    assert allowed(rule.pattern, "git log 'a,b'") is True
-    assert allowed(rule.pattern, "git log a,b") is False
+    rule = kept("make 'a,b'")
+    assert allowed(rule, "make 'a,b'") is True
+    assert allowed(rule, "make a,b") is False
 
 
 @pytest.mark.parametrize("command", ["& (Remove-Item x)", "git status; Remove-Item x", "git status | Out-Null"])
@@ -78,8 +85,8 @@ def test_powershell_operators_stay_unmatched(monkeypatch, command):
 
 def test_a_plain_powershell_command_is_still_allowed(monkeypatch):
     use_shell(monkeypatch, POWERSHELL)
-    assert allowed("git:*", "git status --short") is True
-    assert exact_rule_for_call("bash", {"command": "git status --short"}) is not None
+    assert allowed("git:*", "git push --tags") is True
+    assert kept("git push --tags") == "git push --tags"
 
 
 def test_deny_rules_still_match_in_powershell(monkeypatch):
@@ -100,11 +107,6 @@ def test_bash_keeps_reading_braces_and_commas(monkeypatch):
 
 
 # -- deny rules written for bash also read PowerShell's delete, move and copy
-
-from openprogram.runtime.permissions import powershell_words  # noqa: E402
-from openprogram.runtime.permissions.modes import PermissionRules  # noqa: E402
-from openprogram.runtime.permissions.policy import match_rule  # noqa: E402
-
 
 def decide(command: str, *, deny=(), ask=(), allow=()):
     rules = PermissionRules(allow=list(allow), deny=list(deny), ask=list(ask))
@@ -141,7 +143,6 @@ def test_move_and_copy_read_as_mv_and_cp(monkeypatch):
 
 def test_an_unreadable_delete_is_asked_about_when_a_delete_rule_exists(monkeypatch):
     use_shell(monkeypatch, POWERSHELL)
-    assert powershell_words.lower("& (gcm Remove-Item) x") is None
     assert decide("& (gcm Remove-Item) x", deny=["bash(rm -rf *)"]) == ("ask", "bash(rm -rf *)")
     assert decide("iex $cmd", deny=["bash(rm:*)"]) == ("ask", "bash(rm:*)")
 
@@ -161,8 +162,7 @@ def test_a_real_deny_still_wins_over_the_ask(monkeypatch):
 def test_allow_rules_do_not_read_the_lowered_command(monkeypatch):
     use_shell(monkeypatch, POWERSHELL)
     assert allowed("rm:*", "Remove-Item x") is False
-    rule = exact_rule_for_call("bash", {"command": "Remove-Item -Recurse x"})
-    assert rule.pattern == "Remove-Item -Recurse x"
+    assert kept("Remove-Item -Recurse x") == "Remove-Item -Recurse x"
 
 
 def test_bash_hosts_read_commands_as_before(monkeypatch):
@@ -171,19 +171,18 @@ def test_bash_hosts_read_commands_as_before(monkeypatch):
     assert decide("& (gcm Remove-Item) x", deny=["bash(rm -rf *)"]) == (None, None)
 
 
-@pytest.mark.parametrize("script", [
-    "Remove-Item $path", "Remove-Item (Get-Item x)", "Get-ChildItem | % { Remove-Item $_ }",
-    "Remove-Item a,b", "Remove-Item x > log.txt", "Remove-Item “x”", "Remove-Item `x",
-    ". ./clean.ps1", "Remove-Item \"$HOME\\x\"", "Remove-Item @args",
+def posix_words(script: str, shell: str = "powershell") -> list[list[str]]:
+    return [words for command in command_text.every_command(script, (shell,)) if (words := command_acts.posix_words(command))]
+
+
+@pytest.mark.parametrize("script,words", [
+    ("Remove-Item 'it''s here' -Force | Out-Null; git status", ["rm", "-f", "it's here"]),
+    ('del "a b" -Recurse', ["rm", "-r", "a b"]), ("Remove-Item a,b", ["rm", "a", "b"]), ("Remove-Item `x", ["rm", "x"]),
+    ("Remove-Item \u201cx\u201d > log.txt", ["rm", "x"]), ("Get-ChildItem | % { Remove-Item $_ }", ["rm", "$_"]),
+    ("Remove-Item (Join-Path a b) -Recurse", ["rm", "-r", "(Join-Path a b)"]), ("$x = ri -r -fo -Filter *.tmp a", ["rm", "-rf", "a"]),
 ])
-def test_lowering_refuses_what_it_cannot_read_for_certain(script):
-    assert powershell_words.lower(script) is None
-
-
-def test_lowering_reads_literal_strings_and_pipelines():
-    assert powershell_words.lower("Remove-Item 'it''s here' -Force | Out-Null; git status") == [
-        ["Remove-Item", "it's here", "-Force"], ["Out-Null"], ["git", "status"]]
-    assert powershell_words.posix_readings('del "a b" -Recurse') == [["rm", "-r", "a b"]]
+def test_a_powershell_delete_is_read_as_rm_spells_it(script, words):
+    assert posix_words(script) == [words]
 
 
 # -- a backslash quotes nothing in PowerShell and cmd.exe
@@ -202,9 +201,12 @@ def outside(tool: str, command: str, mode: str = "ask", kind: str = "", **rules)
     from types import SimpleNamespace
 
     from openprogram.runtime.harnesses.permissions import evaluate_harness_permission
+    from openprogram.runtime.permissions.authority import local_owner_authority
 
-    request = SimpleNamespace(permission_mode=mode, permission_rules=PermissionRules(**rules), session_id="s")
-    return evaluate_harness_permission(request, tool=tool, arguments={"command": command}, kind=kind)
+    request = SimpleNamespace(**local_owner_authority(), permission_mode=mode, permission_rules=PermissionRules(**rules),
+                              session_id="s", source="cli", agent_id="main")
+    found = evaluate_harness_permission(request, tool=tool, arguments={"command": command}, kind=kind)
+    return found.outcome, found.code
 
 
 @pytest.mark.parametrize("tool", ["PowerShell", "pwsh", "cmd"])
@@ -216,7 +218,8 @@ def test_an_outside_agents_shell_is_read_as_that_shell_on_a_bash_host(monkeypatc
     assert outside(tool, "echo hi", allow=[f"{tool}(echo:*)"])[0] == "allow"
     for command in ("Remove-Item -Recurse -Force x", "rm -r -fo x", "rd -Recurse -Force x"):
         assert outside(tool, command, "bypass", deny=["bash(rm -rf *)"]) == ("deny", "RULE_DENY"), command
-    assert outside(tool, "iex $x", "bypass", deny=["bash(rm -rf *)"]) == ("ask", "RULE_ASK")
+    # ``cmd`` has no such command.
+    assert outside(tool, "iex $x", "bypass", deny=["bash(rm -rf *)"])[0] == ("allow" if tool == "cmd" else "ask")
     assert outside(tool, "Get-Date", "bypass", deny=["bash(rm -rf *)"])[0] == "allow"
     # The agent's own bash tool keeps the reading of the host shell.
     assert outside("bash", "echo a,b", allow=["bash(echo:*)"])[0] == "allow"
@@ -303,26 +306,39 @@ def test_an_escaped_separator_before_a_number_sign_hides_no_command(monkeypatch,
     assert decide(command.replace("rm -rf", "ls"), deny=["bash(rm:*)"]) == (None, None)
 
 
-def test_nested_comments_are_read_in_reasonable_time():
-    from openprogram.runtime.permissions.rule import _shell_deny_candidates
+@pytest.mark.parametrize("command", [
+    "rm$v -rf x", "$() rm -rf x", "{rm,-rf,x}", "echo ${v:-`rm -rf x`}", "echo $'\\'' ; rm -rf x #'",
+    "echo $((1 << 2))\nrm -rf x", "v=$(case a in a) rm -rf x;; esac)", "cat <<A\nA\r\ncat <<'B'\nA\nrm -rf x\nB\n",
+    "cat <<A\n$(rm -rf x)\nA", "bash <<'A'\nrm -rf x\nA", "echo 'rm -rf x' | sh", "c='rm -rf x'; $c", "find . -name a -exec rm -rf x \\;",
+    "uv run bash -c 'rm -rf x'", "ssh host 'rm -rf x'", "env -S 'rm -rf x'", "f() { rm -rf x; }; f", "sudo -u a -- rm -r -f x",
+])
+def test_a_delete_rule_holds_wherever_bash_runs_the_command(monkeypatch, command):
+    use_shell(monkeypatch, BASH)
+    assert decide(command, deny=["bash(rm -rf *)"])[0] == "deny"
+    assert decide(command.replace("rm", "ls"), deny=["bash(rm:*)"]) == (None, None)
 
+
+def test_what_no_shell_runs_is_not_a_command(monkeypatch):
+    use_shell(monkeypatch, BASH)
+    for command in ("echo a # rm -rf x", "cat > a <<'A'\nrm -rf x\nA", "echo rm -rf x", "git commit -m 'a; rm -rf x'", "docker rm -rf x"):
+        assert decide(command, deny=["bash(rm:*)"]) == (None, None), command
+
+
+def test_nested_comments_are_read_in_reasonable_time():
     began = time.monotonic()
-    _shell_deny_candidates("$(# '\n' " * 60 + "ls" + ")" * 60)
+    command_text.every_command("$(# '\n' " * 60 + "ls" + ")" * 60, ("posix",))
     assert time.monotonic() - began < 5
 
 
 @pytest.mark.parametrize("shell", ["powershell", "cmd"])
 def test_an_escaped_quote_hides_no_command(shell):
-    from openprogram.runtime.permissions.rule import _canonical_shell, pattern_matches
-
     commands = {
         "powershell": ["echo `' ; git push ; echo `'", 'echo `" ; git push ; echo `"', "echo a`;#'\n'; git push '"],
         "cmd": ['echo ^" & git push & rem "', 'echo ^^^" & git push & rem ^"', 'echo "a^" & git push'],
     }[shell]
     for command in commands:
-        value = _canonical_shell(command, shell)
-        assert pattern_matches("git push:*", value), command
-        assert not pattern_matches("git pull:*", value), command
+        assert holds_for("git push:*", {"command": command}, shell), command
+        assert not holds_for("git pull:*", {"command": command}, shell), command
 
 
 @pytest.mark.parametrize("tool,kind", [("run_command", ""), ("List the folder", "execute")])

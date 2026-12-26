@@ -65,6 +65,9 @@ export type { PermissionMode };
 export const PERMISSION_MODES: PermissionMode[] =
   ['bypass', 'auto', 'ask', 'plan'];
 
+/** The product's default, shown until the Worker names the mode that applies. */
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
+
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   get bypass() { return tr('Bypass permissions', '跳过权限确认'); },
   get auto() { return tr('Auto', '自动'); },
@@ -143,11 +146,11 @@ export interface PendingDecision {
   /** approval-only: the gated tool + its args, for the danger summary. */
   tool?: string;
   args?: Record<string, unknown>;
-  /** approval-only: how far an answer may allow (`once`, `session`, `always`, `always_path`).
+  /** approval-only: how far an answer may allow (`once`, `session`, `always`).
    *  The Worker refuses any other. */
   scopes?: string[];
-  /** approval-only: a folder the tool may also write to once it is allowed for the conversation. */
-  writeRoot?: string;
+  /** approval-only: why it is asked, and what allowing it for longer covers. */
+  reason?: string;
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
   /** form-only: flat-object field schema (field name → field def). The

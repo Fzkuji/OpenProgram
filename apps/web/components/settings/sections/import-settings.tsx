@@ -18,9 +18,9 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { harnessQueryKey, listHarnesses } from "@/lib/models/harness-listing";
 import { countResults, type ImportResult } from "@/lib/settings/session-import";
 import { ReadFailed } from "../read-failed";
@@ -32,12 +32,12 @@ import { ImportSetupSection } from "./import-setup-section";
 type Agent = "claude-code" | "codex";
 
 const AGENTS: { id: Agent; label: string }[] = [
-  { id: "claude-code", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
+  { id: "claude-code", label: "Claude Code" }, // one language: a product's name
+  { id: "codex", label: "Codex" }, // one language: a product's name
 ];
 
 export function ImportSettings() {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   // Kept across visits: a revisit shows the last scan at once and scans again
   // behind it; a scan that fails keeps the last list and is retried quietly.
   const rows = useSettingsData<{ candidates?: Candidate[] }>(IMPORT_CANDIDATES_URL)?.candidates;
@@ -142,7 +142,7 @@ export function ImportSettings() {
                       key={c.path}
                       row={c}
                       busy={busy.has(c.path)}
-                      when={formatRelativeTime(c.updated_at, locale)}
+                      when={agoText(text, c.updated_at)}
                       onImport={() => void runImport([c.path])}
                     />
                   ))}

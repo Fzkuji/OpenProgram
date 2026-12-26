@@ -227,10 +227,9 @@ EVENTS: dict[str, EventSpec] = {
     ),
     "approval.escalated": EventSpec(
         kind="notify",
-        payload_doc="{action: 'escalated'|'timed_out', wait_id, execution_id, "
-                    "session_id, ...} — an approval nobody answered moved to "
-                    "its next escalation tier (tool, risk_level, tier, channel, "
-                    "elapsed_seconds) or timed out and was denied (decision)",
+        payload_doc="{action: 'escalated', wait_id, execution_id, session_id, "
+                    "tool, risk_level, tier, channel, elapsed_seconds} — a "
+                    "reminder of an approval nobody has answered yet",
     ),
     "audit.entry": EventSpec(
         kind="notify",

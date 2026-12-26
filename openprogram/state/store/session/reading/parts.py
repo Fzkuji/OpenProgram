@@ -21,7 +21,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from openprogram.state.messages.call_state import state_of_block, state_of_call
 from openprogram.state.store.session.nodes import MODEL_CALL, ROLE_CODE, call_as_read
+from openprogram.state.store.session.record_form import state_of
 from openprogram.state.store.session.unread import UNREAD, UnreadDict
 
 
@@ -41,7 +43,7 @@ class CallView:
     output: Any                   # nothing while it runs
     seen_input: Any
     seen_output: Any
-    status: str                   # running (not over: also a paused one), done, failed, stopped or interrupted
+    status: str                   # its state (``state/messages/call_state.py``)
     error: bool                   # what the model read was an error
 
 
@@ -97,9 +99,9 @@ def _recorded(node: Any) -> Any:
     source = getattr(node, "_source", None)
     if source is None or node.role == ROLE_CODE:
         return None
-    metadata = node.metadata
-    raw = metadata.raw_fields() if isinstance(metadata, UnreadDict) else metadata
-    changed = any(key in raw and raw[key] is not UNREAD for key in ("extra", "blocks"))
+    # ``dict.get`` reads neither: it gives ``UNREAD`` for a value the record still has.
+    held = node.metadata
+    changed = dict.get(held, "extra", UNREAD) is not UNREAD or dict.get(held, "blocks", UNREAD) is not UNREAD
     return None if changed and node.role != "user" else source
 
 
@@ -170,20 +172,21 @@ def parts_of(node: Any) -> list[Part]:
     """
     blocks = blocks_of(node)
     marked = bool(blocks and blocks[0].get("round_start"))
+    states = call_states_of(node)
     parts: list[Part] = []
     for at, block in enumerate(blocks):
         if marked and at and block.get("round_start"):
             _end_round(parts)
-        parts.append(_part(block))
+        parts.append(_part(block, states[at] if at < len(states) else None))
     if marked:
         _end_round(parts)
     return parts
 
 
-def _part(block: Mapping[str, Any]) -> Part:
+def _part(block: Mapping[str, Any], state: Mapping[str, str] | None) -> Part:
     kind = block.get("type")
     if kind == "tool":
-        return Part("call", None, _recorded_call(block), {key: value for key, value in block.items() if key not in _CALL_KEYS})
+        return Part("call", None, _recorded_call(block, state), {key: value for key, value in block.items() if key not in _CALL_KEYS})
     return Part("steer" if kind == "steering" else kind, block.get("text"), None,
                 {key: value for key, value in block.items() if key not in _TEXT_KEYS})
 
@@ -238,6 +241,13 @@ def blocks_of(node: Any) -> list[dict[str, Any]]:
     return [block for block in _stored(node, "blocks") if isinstance(block, dict)]
 
 
+def call_states_of(node: Any) -> list[dict[str, str] | None]:
+    """For each of :func:`blocks_of` the state of its call as the record tells it (``call_state.state_of_call``).
+    Empty for a reply of which only the blocks are known."""
+    source = _recorded(node)
+    return source.call_states() if source is not None else _holder(node).get("call_states") or []
+
+
 def written_form(row: Mapping[str, Any]) -> dict[str, Any]:
     """What a message records beside its text, as it is written. A finished Goal
     keeps a digest of it, which still has to match years later, and the mesh
@@ -253,24 +263,11 @@ def run_blocks_of(node: Any) -> list[dict[str, Any]] | None:
 
 # Calls
 
-_STATUS = {**dict.fromkeys(("queued", "pending", "running", "streaming", "pausing", "paused", "cancelling",
-                            "reconciliation_required"), "running"),
-           "completed": "done", "done": "done",
-           "failed": "failed", "error": "failed", "cancelled": "stopped", "stopped": "stopped",
-           "interrupted": "interrupted"}
-_OUTCOME = {"cancelled": "stopped", "not_started": "stopped", "interrupted": "interrupted", "unknown": "interrupted"}
-
-
-def _recorded_call(block: Mapping[str, Any]) -> CallView:
+def _recorded_call(block: Mapping[str, Any], state: Mapping[str, str] | None = None) -> CallView:
     """A call as its reply recorded it, which is what the model saw of it."""
-    sent, read, error = block.get("input"), block.get("result"), bool(block.get("is_error"))
-    outcome = block.get("outcome")
-    status = _OUTCOME.get(outcome) if isinstance(outcome, str) else None
-    if status is None:
-        # A search the provider ran can come back with no result of its own.
-        at_work = read is None and outcome is None and block.get("provider_executed") is not True
-        status = "failed" if error else "running" if at_work else "done"
-    return CallView(block.get("tool_call_id"), block.get("tool"), sent, read, sent, read, status, error)
+    sent, read = block.get("input"), block.get("result")
+    return CallView(block.get("tool_call_id"), block.get("tool"), sent, read, sent, read,
+                    (state or state_of_block(block))["state"], bool(block.get("is_error")))
 
 
 def _is_call(node: Any) -> bool:
@@ -284,7 +281,7 @@ def calls_of(node: Any) -> list[CallView]:
         return calls or [_recorded_call(call) for call in _stored(node, "tool_calls") if isinstance(call, Mapping)]
     facts = _holder(node)
     error = bool(facts.get("is_error"))
-    status = _STATUS.get(facts.get("status") or "") or ("failed" if error else "done")
+    status = state_of_call(state_of(facts.get("status")), facts.get("outcome"), error)["state"]
     if isinstance(node, Mapping):
         # The row is the call as the model made it and read it.
         use = _tool_use(node)
@@ -368,7 +365,7 @@ def attach_of(node: Any) -> dict[str, Any] | None:
 
 
 __all__ = [
-    "CallView", "Part", "arguments_of", "attach_of", "block_of", "blocks_of", "call_id_of", "call_of", "caller_of", "calls_of",
+    "CallView", "Part", "arguments_of", "attach_of", "block_of", "blocks_of", "call_id_of", "call_of", "call_states_of", "caller_of", "calls_of",
     "extra_of", "extra_text", "fact_of", "input_text", "parsed_once", "parts_of", "responses_of", "run_blocks_of",
     "written_form",
 ]

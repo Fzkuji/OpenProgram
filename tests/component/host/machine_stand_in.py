@@ -5,11 +5,13 @@ runs with the real shell, so what is tested is the command and its answer. Nothi
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from openprogram.host import machines
 from openprogram.host.backend import ssh, wsl
@@ -79,3 +81,15 @@ def set_up(kind: str, tmp_path: Path, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(projects, "project_for_session", lambda session_id: project)
     return SimpleNamespace(method=kind, home=home, folder=folder, tmp=tmp_path, state=state, project=project,
                            machine=lambda: machines.get_machine("box"))
+
+
+def use_tool(fs, name: str, *sections: str, **arguments) -> str:
+    """What a tool that changes files answers in a conversation whose files ``fs`` reaches. ``sections`` are those of a patch."""
+    from openprogram.programs._host.runtime import get
+    from openprogram.programs.tools.files import _remote
+
+    if sections:
+        arguments["patch"] = "\n".join(["*** Begin Patch", *sections, "*** End Patch"])
+    with mock.patch.object(_remote, "remote_target", lambda: fs):
+        result = asyncio.run(get(name).execute("call", arguments, None, None))
+    return "".join(getattr(part, "text", "") for part in result.content)

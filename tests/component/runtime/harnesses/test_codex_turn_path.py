@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from openprogram.runtime.execution.model import ExecutionStatus
+from openprogram.state.store.session.reading.parts import call_states_of
 from tests.component.agent.execution.test_agent_continuation_real import (  # noqa: F401 - fixture
     _chat, _pending_question, _question_action, _wait, real_agent_chat,
 )
@@ -69,6 +70,13 @@ def _on_codex(harness, tmp_path, monkeypatch, turn):
         pool.close_all()
 
 
+def _call_state(harness):
+    """The state of the one call of the reply, as its row says it."""
+    reply = harness.sessions.get_branch(harness.session_id)[-1]
+    [state] = [state for state in call_states_of(reply) if state is not None]
+    return state
+
+
 def _completed(harness):
     _wait(lambda: harness.store.get_execution(harness.execution_id).status is ExecutionStatus.COMPLETED,
           detail=lambda: harness.store.get_execution(harness.execution_id).to_dict())
@@ -82,7 +90,8 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
         execution = _chat(harness, permission_mode="ask")
         assert execution.capabilities.names() == frozenset({"steer"})
         question = _pending_question(harness, kind="approval")
-        assert question.prompt == "允许执行 bash？"
+        assert question.prompt == "Run this command?"
+        assert _call_state(harness) == {"state": "waiting", "reason": "approval"}
         _question_action(harness, "question_reply", question.id, answer="allow")
         reply = _completed(harness)
 
@@ -91,10 +100,31 @@ def test_a_codex_conversation_turn_asks_and_stores_its_reply(real_agent_chat, tm
     assert answer["result"] == {"decision": "accept"}
     assert harness.provider.call_count == 0
     assert reply.get("content") == "Made x."
+    assert _call_state(harness) == {"state": "done"}
     extra = reply.get("extra")
     blocks = json.loads(extra)["blocks"] if isinstance(extra, str) else (extra or {}).get("blocks")
     assert [block["type"] for block in blocks] == ["tool", "text"]
     assert blocks[0]["tool"] == "bash" and json.loads(blocks[0]["input"])["command"] == "touch x"
+
+
+def test_a_command_the_person_declines_did_not_run(real_agent_chat, tmp_path, monkeypatch):  # noqa: F811
+    refused = {"send": {"method": "item/completed", "params": {"item": {
+        "type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'touch x'", "cwd": "/w",
+        "exitCode": -1, "status": "declined"}}}}
+    own = [{"send": {"method": method, "params": {"item": {
+        "type": "commandExecution", "id": "c2", "command": "curl x.test", "status": status}}}}
+        for method, status in (("item/started", "inProgress"), ("item/completed", "declined"))]
+    harness = real_agent_chat
+    with _on_codex(harness, tmp_path, monkeypatch, [*TURN[:2], refused, *own, TURN[3]]):
+        _chat(harness, permission_mode="ask")
+        question = _pending_question(harness, kind="approval")
+        _question_action(harness, "question_reject", question.id, reason="write y instead")
+        reply = _completed(harness)
+    assert [state for state in call_states_of(reply) if state is not None] == [
+        {"state": "not_run", "reason": "declined", "note": "write y instead"},
+        {"state": "not_run", "reason": "blocked"}]      # Codex refused it itself
+    blocks = json.loads(reply["extra"])["blocks"]
+    assert "you declined it" in blocks[0]["result"] and "Exit code" not in blocks[0]["result"]
 
 
 def test_the_reply_lists_the_files_codex_changed(real_agent_chat, tmp_path, monkeypatch):  # noqa: F811

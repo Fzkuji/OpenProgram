@@ -43,7 +43,7 @@ TOOLS_SETTING = "compare.tools"
 REPLY_TOKENS = 1_000
 FIRST_PROMPT_TOKENS = 3_000
 
-#: Reads that are not in ``tool_calls.limits.READ_ONLY_TOOLS`` because they reach the network.
+#: Reads that are not in ``permissions.tool_profiles.READ_ONLY_TOOLS`` because they reach the network.
 _WEB_READS = ("web_search", "web_fetch")
 
 
@@ -187,7 +187,7 @@ def tools_override(tools: str, agent_id: Optional[str] = None) -> dict[str, Any]
     if tools != TOOLS_READ:
         return {"mode": "none", "web_search": False, "web": False}
     from openprogram.runtime.agent_registry.manager import DEFAULT_AGENT_ID, get
-    from openprogram.runtime.tool_calls.limits import READ_ONLY_TOOLS
+    from openprogram.runtime.permissions.tool_profiles import READ_ONLY_TOOLS
 
     spec = get(agent_id or DEFAULT_AGENT_ID)
     policy = getattr(spec, "tools", None)
@@ -335,6 +335,7 @@ def state(db: Any, session_id: str, message_id: str, *, texts: bool = False,
     ``started_at``, ``finished_at``, ``tokens``, ``cost_usd`` (None while no
     price is known), ``included`` for a plan's model, ``selected`` for the
     column the conversation shows now, and with ``texts`` the reply so far.
+    A ``failed`` one says why in ``error`` and ``error_zh``.
     ``taken`` is the place of the column taken over. A column about to start
     is ``running``; without ``starting_too`` it is what it was before. Reads
     only the messages and runs of these columns.
@@ -399,6 +400,8 @@ def _starting_column(entry: dict) -> dict[str, Any]:
 
 def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: dict, answers: dict,
                   texts: bool) -> dict[str, Any]:
+    from openprogram.state.messages.failure_text import words_of
+
     msg_id = entry.get("msg_id")
     message = rows.get(msg_id) if msg_id else None
     said: dict[str, Any] = {**_described(entry), "msg_id": msg_id,
@@ -438,7 +441,7 @@ def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: di
     elif status is not None or reply is not None:
         said["status"] = _EXECUTION_STATUS.get(status, "done")
     if said["status"] == "failed":
-        said["error"] = _failure(reply, record)
+        said["error"], said["error_zh"] = words_of({**(reply or {}), "status": "failed"}, "")
         if (reply or {}).get("error_reason"):
             said["error_reason"] = reply["error_reason"]
     if texts and reply is not None and said["status"] != "failed":
@@ -452,16 +455,11 @@ def _goes_on(record: Any) -> bool:
     if record.status.value not in ("interrupted", "reconciliation_required", "paused"):
         return False
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.projections.foreground import WAITING_PAUSE_REASONS
+    from openprogram.runtime.execution.branch_holder import WAITING_PAUSE_REASONS
     from openprogram.runtime.execution.recovery.restart import undecided
 
     return (record.status.value == "paused" and record.reason_code in WAITING_PAUSE_REASONS
             or undecided(default_store(), record))
-
-
-def _failure(reply: Optional[dict], record: Any) -> str:
-    detail = (reply or {}).get("error_detail") or getattr(record, "failure_text", None) or ""
-    return str(detail).removeprefix("[error] ").strip() or "The model gave no answer."
 
 
 def _usage(execution_ids: list[str]) -> dict[str, Any]:

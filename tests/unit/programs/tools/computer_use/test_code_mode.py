@@ -17,7 +17,7 @@ import pytest
 
 from openprogram.runtime.agent.tool_execution import ToolReturn
 from openprogram.programs.tools.computer_use.computer_use.code_mode import calls as code_mode
-from openprogram.programs.tools.computer_use.computer_use.routing import locks
+from openprogram.programs.tools.computer_use.computer_use.routing import dispatch, locks
 from openprogram.programs.tools.computer_use.computer_use import tool
 from openprogram.programs.tools.computer_use.computer_use.contract import Approval
 from openprogram.programs.tools.computer_use.computer_use.routing.locks import Busy, Locks
@@ -686,3 +686,16 @@ def test_allow_any_app_lets_cu_use_switch_to_ordinary_app_but_refuses_keychain_a
         assert dispatched == []
     finally:
         turn_request.reset_turn_request(tok)
+
+
+def test_a_held_step_stops_the_code_and_the_steps_after_it(interpreter, targets):
+    answers = iter([None, "Not sent: read what the user added.", None])
+    conversation = cu_context._session_id()
+    dispatch.set_hold(conversation, lambda: next(answers))
+    try:
+        result = _run("window", "await cu.click(element=1)\ntry:\n    await cu.click(element=2)\n"
+                                "except Exception:\n    pass\nawait cu.click(element=3)", app="Numbers")
+    finally:
+        dispatch.set_hold(conversation, None)
+    assert result.is_error and "read what the user added" in result.text
+    assert [call[2] for call in targets.app.calls] == [[("click", {"element": 1})]]

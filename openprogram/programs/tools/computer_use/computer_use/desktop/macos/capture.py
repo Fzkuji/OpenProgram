@@ -57,9 +57,14 @@ def display_image(
     hidden: Callable[[Owner], bool],
     region: tuple[float, float, float, float] | None = None,
     cursor: bool = False,
+    kept: Callable[[Any], bool] | None = None,
+    only: Callable[[Any], bool] | None = None,
     _content: Any = None,
 ) -> Any:
-    """CGImage of one display without the applications ``hidden`` names."""
+    """CGImage of one display without the applications ``hidden`` names, but with those of their windows ``kept`` does.
+
+    ``only`` leaves out every window it does not name, so that a window others cover is shown whole.
+    """
     _, _, _, sc = _Frameworks.get()
     content = shareable_content() if _content is None else _content
     match = next((item for item in content.displays() if int(item.displayID()) == int(display_id)), None)
@@ -73,9 +78,18 @@ def display_image(
     config.setWidth_(max(1, int(round(rw * scale))))
     config.setHeight_(max(1, int(round(rh * scale))))
     config.setShowsCursor_(bool(cursor))
-    content_filter = sc.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
-        match, excluded, []
-    )
+    windows = content.windows() or () if only is not None or kept is not None else ()
+    if only is not None:
+        gone = {int(app.processID()) for app in excluded}
+        shown = [window for window in windows if only(window) and window.owningApplication() is not None
+                 and int(window.owningApplication().processID()) not in gone]
+        if not shown:
+            raise NotDispatched("the window is no longer on screen")
+        content_filter = sc.SCContentFilter.alloc().initWithDisplay_includingWindows_(match, shown)
+    else:
+        content_filter = sc.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
+            match, excluded, [window for window in windows if kept(window)] if kept is not None else []
+        )
     return _await(
         lambda cb: sc.SCScreenshotManager
         .captureImageWithFilter_configuration_completionHandler_(content_filter, config, cb)

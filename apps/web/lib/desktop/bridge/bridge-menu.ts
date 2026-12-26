@@ -1,10 +1,11 @@
+// one language in this file: its errors are read by an agent
 // Desktop bridge menu responsibilities.
 import { subscribeScreenshots } from "./bridge-screenshot";
 import { subscribeOpenPath } from "./bridge-open-path";
 import { subscribeQuickEntry } from "./bridge-quick-entry";
 import { forgetLostWindows } from "../window-storage";
 import { openChatLink } from "@/lib/chat/chat-link/open-chat-link";
-import { agentCanAccessWebTab } from "../../browser/web-tab/web-page-management";
+import { agentCanAccessWebTab, revealExistingWebTab } from "../../browser/web-tab/web-page-management";
 /**
  * Desktop bridge — typed accessor for the Electron preload API
  * (`window.openprogramDesktop`) plus the renderer-side bookkeeping the
@@ -129,7 +130,7 @@ export function installDesktopMenuHandlers(): void {
     const d = detail.data as
       | { op?: string; scope?: string; url?: string; session_id?: string; execution_id?: string; branch_id?: string; window_id?: string; tab_id?: string; req_id?: string; background?: boolean; nonce?: string; expected_geometry_revision?: number }
       | undefined;
-    if (!d?.req_id || !["open", "active", "activate", "preview", "screenshot", "list", "resolve", "close", "self_update_capture", "record_panes", "record_start", "record_stop"].includes(d.op || "")) return;
+    if (!d?.req_id || !["open", "active", "activate", "preview", "screenshot", "list", "resolve", "show", "close", "self_update_capture", "record_panes", "record_start", "record_stop"].includes(d.op || "")) return;
     const ws = getSocket();
     if (ws?.readyState !== WebSocket.OPEN) return;
     // Pane video recording, asked for by an Agent (lib/desktop/recording).
@@ -192,6 +193,19 @@ export function installDesktopMenuHandlers(): void {
         ...(closed.ok
           ? { tab_id: d.tab_id }
           : { error: closed.reason, reason_code: closed.reason }),
+      }));
+      return;
+    }
+
+    if (d.op === "show") {
+      // A page the person asked to see: it becomes the tab in front, and a
+      // window Live Control has out of the way returns behind the bar.
+      const here = !!d.tab_id && (!d.window_id || d.window_id === bridge.windowId);
+      const shown = here && revealExistingWebTab(d.tab_id!, useCenterTabs.getState()) && showCenterSurface();
+      if (shown) void bridge.liveControl?.showPage?.().catch(() => {});
+      guardedSocket.send(JSON.stringify({
+        action: "webtab_result", req_id: d.req_id, ok: shown,
+        ...(shown ? { tab_id: d.tab_id } : { error: "requested web tab cannot be shown" }),
       }));
       return;
     }

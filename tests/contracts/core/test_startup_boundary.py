@@ -91,7 +91,7 @@ ROLES = {
         ),
         ours=frozenset({
             "extensions", "extensions.lower_layers", "extensions.mcp", "host", "host._platform",
-            "host.backend", "host.cancellation", "host.errors", "host.runtime_facts",
+            "host.backend", "host.cancellation", "host.errors", "host.file_changes", "host.runtime_facts",
             "host.sandbox", "host.security", "host.worker", "interfaces", "interfaces.a2a",
             "interfaces.channels", "interfaces.cli", "interfaces.mcp_server",
             "interfaces.server", "interfaces.speech", "models", "models.auth", "models.auto_ref",
@@ -108,7 +108,7 @@ ROLES = {
             "state.api_batches", "state.api_files", "state.attachments", "state.audit_chain",
             "state.authority", "state.backend_adapter", "state.event_sink", "state.facts",
             "state.files", "state.forge_connections", "state.identity_header",
-            "state.live_events", "state.memory", "state.mesh_state", "state.mesh_use", "state.object_store",
+            "state.live_events", "state.memory", "state.mesh_state", "state.messages", "state.mesh_use", "state.object_store",
             "state.org_hierarchy", "state.paths", "state.playbook_store", "state.protocols",
             "state.provider_pools", "state.relational", "state.safeguards", "state.sandbox",
             "state.secrets", "state.session_collab", "state.speculative_runs",

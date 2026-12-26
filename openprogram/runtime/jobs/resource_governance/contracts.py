@@ -85,6 +85,7 @@ class ReconcileResult:
     rolled_back_preparing: int = 0
     released_missing: int = 0
     released_worker_lost: int = 0
+    requeued_unstarted: int = 0
     finalization_conflicts: int = 0
     completed_pending: tuple[tuple[str, str], ...] = ()
     worker_lost: tuple[tuple[str, str], ...] = ()

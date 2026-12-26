@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { createOpenPaths, describeOpenPath, parseOpenPathArg } = require("../../main/windows/open-path");
 const { LOGIN_ITEM_NAME, createWindowPins, registerWindowShellIpc } = require("../../main/windows/window-shell");
-const { createAppLanguage } = require("../../main/app-language");
+const { createAppLanguage, text } = require("../../main/app-language");
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "op-app-shell-"));
 process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -140,7 +140,8 @@ function keepsTheLanguage() {
   assert.equal(first.set("zh"), false);
   assert.equal(first.set("fr"), false);
   assert.deepEqual(heard, ["zh"]);
-  assert.equal(createAppLanguage({ filePath, systemLocale: "en-US" }).chinese(), true, "the next start knows it");
+  createAppLanguage({ filePath, systemLocale: "en-US" });
+  assert.equal(text("Close Tab", "关闭标签页"), "关闭标签页", "the next start knows it");
   assert.equal(createAppLanguage({ filePath: path.join(scratch, "none.json"), systemLocale: "zh-CN" }).get(), "zh");
 }
 
@@ -157,11 +158,10 @@ function mainWiresThem() {
     appLanguage.set(chosen);
     const errorPageUrl = vm.runInNewContext(`${source}; errorPageUrl`, {
       themeChrome: require("../../main/windows/theme-chrome"), currentChrome: undefined, WORKER_COMMAND: "", WEB_PORT: 1,
-      portHeldBy: null, WEB_PORT_CHOICE: {}, appLanguage, app: { getLocale: () => (chosen === "zh" ? "en-US" : "zh-CN") }, Boolean,
+      portHeldBy: null, WEB_PORT_CHOICE: {},
     });
     assert.ok(decodeURIComponent(errorPageUrl("restoring")).includes(title), `the wait page in ${chosen}`);
   }
-  assert.match(main, /createScreenshot\(\{[\s\S]*?chinese: \(\) => Boolean\(appLanguage\?\.chinese\(\)\)/);
   const installer = fs.readFileSync(path.join(__dirname, "..", "..", "build", "installer.nsh"), "utf8");
   assert.ok(installer.includes(`CurrentVersion\\Run" "${LOGIN_ITEM_NAME}"`), "the uninstaller knows the value's name");
 }

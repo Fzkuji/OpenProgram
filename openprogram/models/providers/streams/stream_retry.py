@@ -43,16 +43,10 @@ import asyncio
 import math
 import os
 import random
-import re
 import time
 from typing import Any, Awaitable, Callable, Optional
 
-from openprogram.models.providers.failures.errors import (
-    ExecInterrupt,
-    # One shared rule, so the retry layer and the reason classifier can
-    # never disagree about what a spent quota looks like.
-    is_quota_spent,
-)
+from openprogram.models.providers.failures.errors import ErrorReason, ExecInterrupt, read_failure
 from openprogram.models.providers.http_transport.deadline import expired as _dl_expired, remaining as _dl_remaining
 import logging
 
@@ -80,50 +74,6 @@ _BACKOFF_BASE_S: float = float(
 # this is still honored (we never sleep *less* than the server asked).
 _BACKOFF_MAX_S: float = float(
     os.environ.get("OPENPROGRAM_PROVIDER_STREAM_BACKOFF_MAX_S", "30.0"),
-)
-
-
-# Exception class names we treat as "transport hiccup": when the
-# provider hasn't streamed real content yet, they're retryable.
-# Kept as names (not isinstance) so we don't import httpx at module
-# load — providers that never use httpx (CLI runtimes) shouldn't
-# pay for it. Includes both httpx exception names and the Python
-# builtin ``ConnectionError`` family.
-_TRANSPORT_EXC_NAMES = frozenset({
-    # httpx
-    "ConnectError",
-    "ConnectTimeout",
-    "ReadTimeout",
-    "WriteTimeout",
-    "PoolTimeout",
-    "RemoteProtocolError",
-    "ProtocolError",
-    "NetworkError",
-    "ReadError",
-    "WriteError",
-    # SSE-layer
-    "StreamIdleTimeout",
-    "StreamTotalTimeout",
-    "StreamTruncated",
-    # Python builtins
-    "ConnectionError",
-    "ConnectionResetError",
-    "ConnectionAbortedError",
-    "ConnectionRefusedError",
-    "TimeoutError",
-    "BrokenPipeError",
-    # asyncio low-level
-    "IncompleteReadError",
-})
-# CancelledError deliberately NOT included: it means upstream
-# cancellation, retrying would defeat the cancel intent.
-
-
-_RETRYABLE_BODY_PATTERN = re.compile(
-    r"rate.?limit|overloaded|service.?unavailable|"
-    r"upstream.?connect|connection.?refused|connection.?reset|"
-    r"temporarily.?unavailable",
-    re.IGNORECASE,
 )
 
 
@@ -192,7 +142,7 @@ class StreamTruncated(ProviderStreamError):
 
     A proxy or gateway that closes the response cleanly mid-reply raises
     nothing by itself, so without this the part received would be taken for
-    the whole answer. Its name is in the transport lists here and in
+    the whole answer. Its name is in the transport list of
     ``failures/errors.py``: the same request is sent again
     (``streaming/resend.py``).
     """
@@ -217,28 +167,8 @@ class ReportedStreamError(ProviderStreamError, RuntimeError):
 
 
 def is_retryable_status(status: int, error_text: str = "") -> bool:
-    """True for HTTP status codes and message patterns we should retry.
-
-    Retryable statuses: 429 (rate limit), 500/502/503/504 (provider
-    internal). Retryable body patterns: rate-limit / overload /
-    upstream-connect / connection-reset language that providers
-    sometimes return with a 4xx but mean transient.
-
-    A spent quota is the exception: it arrives as 429 but resets hours or
-    days out, so it is terminal no matter what the status says. Checked
-    first — the body wins over the status code.
-
-    Used by every HTTP provider when they receive a non-2xx response
-    inside an attempt — pass the status and decoded body, get a
-    boolean to feed ``ProviderStreamError(retryable=...)``.
-    """
-    if error_text and is_quota_spent(error_text):
-        return False
-    if status in (429, 500, 502, 503, 504, 529):
-        return True
-    if error_text and _RETRYABLE_BODY_PATTERN.search(error_text):
-        return True
-    return False
+    """Whether a refusal with this status and body is one that passes by itself."""
+    return read_failure(Exception(error_text), http_status=status).retryable
 
 
 def stream_backoff_seconds(
@@ -328,21 +258,6 @@ async def _sleep_unless_aborted(sleep_s: float, abort_check: Callable[[], bool] 
         await asyncio.sleep(min(0.05, remaining))
 
 
-# Connection failures that mean the endpoint is unreachable from here (no
-# network, DNS down, local proxy stopped), as opposed to a server that
-# answered badly. Only these wait for the network to come back.
-_UNREACHABLE_EXC_NAMES = frozenset({
-    "ConnectError",
-    "ConnectTimeout",
-    "ConnectionRefusedError",
-    "gaierror",
-})
-_UNREACHABLE_TEXT = re.compile(
-    r"^(?:ConnectError|ConnectTimeout|ConnectionRefusedError)\b|"
-    r"network is unreachable|no route to host|name or service not known|"
-    r"nodename nor servname|temporary failure in name resolution",
-    re.IGNORECASE,
-)
 # How long one request waits for the network after its transport retries
 # are spent on unreachable failures. 0 disables the wait.
 NETWORK_WAIT_MAX_S: float = float(
@@ -352,19 +267,11 @@ _NETWORK_PROBE_MIN_S = 5.0
 _NETWORK_PROBE_MAX_S = 30.0
 
 
-def is_network_unreachable(exc: BaseException | None) -> bool:
-    """True when ``exc`` says the endpoint could not be reached at all."""
-    seen = 0
-    while exc is not None and seen < 4:
-        if getattr(exc, "network_unreachable", False):
-            return True
-        if type(exc).__name__ in _UNREACHABLE_EXC_NAMES:
-            return True
-        if _UNREACHABLE_TEXT.search(str(exc) or ""):
-            return True
-        exc = exc.__cause__ or exc.__context__
-        seen += 1
-    return False
+def is_network_unreachable(exc: BaseException) -> bool:
+    """Whether the endpoint could not be reached at all (no network, DNS down, a
+    local proxy stopped), as opposed to a server that answered badly. Only this
+    waits for the network to come back."""
+    return read_failure(exc).name == "unreachable"
 
 
 def _now() -> float:
@@ -434,32 +341,24 @@ def _notify(on_retry: RetryNotice | None, **event: Any) -> None:
 
 
 def _wrap_failure(exc: Exception, provider: Optional[str], committed: bool) -> ProviderStreamError:
+    entry = read_failure(exc)
     if isinstance(exc, ProviderStreamError):
         if exc.provider is None:
             exc.provider = provider
-        status = exc.http_status
         if committed:
             return ProviderStreamError.block_replay(exc)
         # An adapter may optimistically mark every broken stream transient.
-        # A permanent response from the server overrides that hint.
-        if is_quota_spent(exc.error_text or str(exc)) or (
-            status is not None and 400 <= status < 500 and status not in (408, 409, 425)
-            and not is_retryable_status(status, exc.error_text)
-        ):
+        # A permanent answer of the server overrides that hint.
+        if entry.name != "unknown" and not entry.retryable:
             exc.retryable = False
         return exc
     # Wrap arbitrary transport / SSE errors so the upstream layer always
     # sees the same exception shape with the retryable / retry_after
     # metadata it needs.
-    exc_name = type(exc).__name__
-    transport_like = exc_name in _TRANSPORT_EXC_NAMES
     wrapped = ProviderStreamError(
-        f"{exc_name}: {exc}",
-        retryable=transport_like and not committed,
+        f"{type(exc).__name__}: {exc}",
+        retryable=entry.reason is ErrorReason.TRANSPORT and not committed,
         provider=provider,
-    )
-    wrapped.network_unreachable = (  # type: ignore[attr-defined]
-        transport_like and is_network_unreachable(exc)
     )
     wrapped.__cause__ = exc
     return wrapped
@@ -644,9 +543,6 @@ async def _retry_attempts(
                     f"deadline exceeded before {label} attempt {attempt + 1}",
                     retryable=False, provider=provider,
                 )
-            # The deadline is spent: never wait for the network after it.
-            if isinstance(last_exc, ProviderStreamError):
-                last_exc.network_unreachable = False  # type: ignore[attr-defined]
             raise _mark_exhausted(last_exc)
         try:
             await attempt_fn()
@@ -686,7 +582,6 @@ async def _retry_attempts(
         if rem is not None and rem <= sleep_s:
             _refund_transport(1)
             transport_reserved = max(0, transport_reserved - 1)
-            last_exc.network_unreachable = False  # type: ignore[attr-defined]
             raise _mark_exhausted(last_exc)
         _log.info(
             "%s stream retry: attempt %s/%s after %.1fs — %s",

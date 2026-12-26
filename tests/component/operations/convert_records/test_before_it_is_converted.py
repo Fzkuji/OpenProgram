@@ -63,7 +63,8 @@ def test_one_that_is_opened_is_converted_and_no_other(store: SessionStore, state
 
 def test_a_message_to_one_that_waits_goes_into_it(store: SessionStore) -> None:
     held = server._get_or_create_session("rewound")
-    assert held["head_id"] and held["head_id"] == store.get_session("rewound")["head_id"]
+    assert held["id"] == "rewound" and not _waits(store, "rewound")
+    assert store.get_session("rewound")["head_id"] and store.get_messages("rewound")
     assert _waits(store, "everything")
 
 

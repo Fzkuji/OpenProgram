@@ -1,8 +1,7 @@
 """Look at or stop a Live Control session from the command line.
 
 There is no ``start``: what a session does on the screen is shown by the
-desktop App, which draws the border and the hints and asks before a program
-is operated for the first time.
+desktop App, which draws the border and the hints.
 """
 from __future__ import annotations
 
@@ -10,9 +9,13 @@ from openprogram.interfaces.cli import worker_client
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 _STATES = {
-    "idle": "waiting for an instruction", "listening": "listening", "thinking": "looking at the screen",
-    "working": "operating", "confirming": "waiting for your answer", "paused": "paused", "connecting": "connecting",
-    "error": "stopped at an error",
+    "idle": "waiting for an instruction", "listening": "listening", "working": "operating", "paused": "paused",
+    "connecting": "connecting", "error": "stopped at an error",
+}
+_JOBS = {
+    "queued": "starting", "running": "working", "checking": "checking the screen", "done": "done",
+    "missing": "not finished", "asking": "waiting for your answer", "open": "ended, not checked", "failed": "failed",
+    "stopped": "stopped",
 }
 _MODES = {
     "background": "without your pointer", "dry-run": "shows where, operates nothing",
@@ -47,8 +50,9 @@ def dispatch_live_control(args, parser) -> int:
         print(f"Live Control: on, {_STATES.get(session.get('state'), session.get('state'))}")
         print(f"Mode:         {_MODES.get(session.get('mode'), session.get('mode'))}")
         print(f"Model:        {session.get('planner_model') or '-'}")
-        if session.get("task"):
-            print(f"Instruction:  {session['task']}")
+        if job := session.get("job"):
+            detail = job.get("doing") or job.get("missing")
+            print(f"Work:         {_JOBS.get(job.get('status'), job.get('status'))}{f' ({detail})' if detail else ''}")
         print("Stop it with: openprogram live-control stop")
     elif payload.get("available"):
         print("Live Control: off. Start it in the App: the + menu of the message box, the tray icon, or its shortcut.")

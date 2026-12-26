@@ -20,6 +20,7 @@ import uuid
 from openprogram.host.backend.base import Backend, RunResult, running_on, spawned_on
 from openprogram.host.backend.mesh_transfer import MARKER, PIECE, Transfer
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
+from openprogram.state.files.text_encoding import UNKNOWN
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store
 from openprogram.state.paths import get_state_dir
 from openprogram.state.trace_context import current_traceparent
@@ -529,8 +530,8 @@ class MeshExecutionBackend(Backend):
             body["pattern"] = pattern
         if max_bytes is not None:
             body["max_bytes"] = int(max_bytes)
-        if options:
-            body["options"] = dict(options)
+        if options := {key: value for key, value in (options or {}).items() if value is not None}:
+            body["options"] = options
         path = f"/api/mesh/nodes/{quote(self.node_id, safe='')}/files/{quote(action, safe='')}"
         status, data = self._request_json("POST", path, body)
         if status == 403:
@@ -550,13 +551,15 @@ class MeshExecutionBackend(Backend):
         res = self.read_file_result(rel_path, max_bytes=max_bytes)
         return str(res.get("content") or "")
 
-    def write_file(self, rel_path: str, content: str, *, fencing_token: int | None = None) -> dict[str, Any]:
-        opts = {"fencing_token": int(fencing_token)} if fencing_token is not None else None
-        return self._file_op("write", rel_path, content=content, options=opts)
+    def write_file(self, rel_path: str, content: str, *, expected: str | None = None,
+                   fencing_token: int | None = None) -> dict[str, Any]:
+        """Give the file ``content`` as its text; the peer keeps its encoding and mode. ``expected`` is the
+        SHA-256 of the text in UTF-8 that is replaced, or ``absent``: the peer refuses another one."""
+        return self._file_op("write", rel_path, content=content,
+                             options={"expected": expected, "fencing_token": fencing_token})
 
-    def delete_file(self, rel_path: str, *, fencing_token: int | None = None) -> dict[str, Any]:
-        opts = {"fencing_token": int(fencing_token)} if fencing_token is not None else None
-        return self._file_op("delete", rel_path, options=opts)
+    def delete_file(self, rel_path: str, *, expected: str | None = None, fencing_token: int | None = None) -> dict[str, Any]:
+        return self._file_op("delete", rel_path, options={"expected": expected, "fencing_token": fencing_token})
 
     def list_files(self, rel_path: str = "") -> list[dict[str, Any]]:
         res = self._file_op("list", rel_path)
@@ -667,6 +670,24 @@ class MeshExecutionBackend(Backend):
         return data
 
 
+def text_there(answer: dict[str, Any]) -> tuple[str, str]:
+    """The text in a peer's answer to a read, and why it is not all of the file's text, or ``""``.
+
+    ``bytes`` is the size of the text in UTF-8 before the peer masked anything. A peer of version 1.16.1
+    names no encoding and puts U+FFFD for what is not UTF-8.
+    """
+    text = str(answer.get("content") or "")
+    size = answer.get("bytes")
+    missing = ""
+    if answer.get("truncated"):
+        missing = "it is larger than one read may be, and only its start was sent"
+    elif (answer.get("encoding") or (UNKNOWN if "\ufffd" in text else "")) == UNKNOWN:
+        missing = "no encoding is known for it on that computer"
+    elif isinstance(size, int) and size != len(text.encode("utf-8", "replace")):
+        missing = "that computer masked a part of it as sensitive"
+    return text, missing
+
+
 def _checkpoint_inspect_mesh(uri: str) -> dict[str, Any]:
     target = parse_mesh_uri(uri)
     if not target.rel_path:
@@ -680,16 +701,10 @@ def _checkpoint_inspect_mesh(uri: str) -> dict[str, Any]:
         return {"kind": "mesh_absent"}
     if st.get("is_dir"):
         return {"kind": "unavailable"}
-    res = backend.read_file_result(target.rel_path)
-    if bool(res.get("truncated")):
+    text, missing = text_there(backend.read_file_result(target.rel_path))
+    if missing:
         return {"kind": "unavailable"}
-    content_str = str(res.get("content") or "")
-    raw_bytes = content_str.encode("utf-8")
-    expected_bytes = res.get("bytes")
-    if (
-        isinstance(expected_bytes, int) and expected_bytes != len(raw_bytes)
-    ) or ("\ufffd" in content_str and expected_bytes is not None):
-        return {"kind": "unavailable"}
+    raw_bytes = text.encode("utf-8")
     digest = hashlib.sha256(raw_bytes).hexdigest()
     return {
         "kind": "mesh_file",
@@ -707,7 +722,7 @@ def _checkpoint_apply_mesh(uri: str, payload: bytes | None) -> None:
     if payload is None:
         backend.delete_file(target.rel_path)
         return
-    backend.write_file(target.rel_path, payload.decode("utf-8", errors="replace"))
+    backend.write_file(target.rel_path, payload.decode("utf-8"))
 
 
 def _install_checkpoint_mesh_io() -> None:
@@ -735,4 +750,5 @@ __all__ = [
     "register_mesh_relay_rpc_hook",
     "register_mesh_subagent_runner",
     "register_mesh_sync_trigger",
+    "text_there",
 ]

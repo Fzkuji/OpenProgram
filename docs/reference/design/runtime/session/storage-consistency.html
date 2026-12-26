@@ -20,10 +20,10 @@
 </table>
 
 <h3 id="registry-processes">Several processes, one list</h3>
-<p>Every process writes the rows of its own writes into the one catalog, so a list is current for all of them. A process also tells its clients what others changed:</p>
+<p>Every process writes the rows of its own writes into the one catalog, so a list is current for all of them. The server's one sender (<a href="../../ui/sidebar/session-list-scale.html#change">what one change costs</a>) reads the catalog's change log, which names the changes of every process, and tells the clients. A process also has to index again what others changed:</p>
 <ol>
 <li><code translate="no">list_sessions()</code> asks the catalog for the rows changed since this process last looked, and leaves out those it wrote itself.</li>
-<li>The rest is signalled as <code translate="no">session_rows</code>. The server sends each as <code translate="no">session_updated</code>, a removed one as <code translate="no">session_deleted</code>, and search indexes them again.</li>
+<li>The rest is signalled as <code translate="no">session_rows</code>, which makes the sender look, and search indexes them again.</li>
 </ol>
 
 <h3 id="registry-sweep">After a process that was killed</h3>
@@ -186,18 +186,18 @@
 <tr><th scope="row">Execution controls</th><td><code translate="no">submit_execution_control</code> (Stop, pause, continue, step, steer, answers) reads and writes the execution's records in a worker thread, step by step in the order the command always had, under the same command id; only the owner's signal, an activation and a steer's attachments are awaited on the loop. A Stop reaches a running owner as soon as its command is written, and only once. The Agent driver's activation reads and starts its owner thread in a worker thread too.</td></tr>
 <tr><th scope="row">Many waiters</th><td>A lane is at most <code translate="no">LANE_WIDTH</code> (2) threads of a pool the lanes share (<code translate="no">POOL_SIZE</code>, 64), not the loop's default pool. Requests beyond it wait on the loop, holding no thread, in arrival order, so one held conversation never takes the threads of the others, and work waiting in <code translate="no">asyncio.to_thread</code> elsewhere never holds up a lane. A thread that already holds a conversation's lock runs the work in place.</td></tr>
 <tr><th scope="row">Context counts</th><td>Counting what a conversation's context holds takes seconds in a long one, and nothing waits to see it. It runs in a second lane of the conversation (<code translate="no">run_beside_conversation</code>): the count after a first read and the context routes. In the conversation's own lane two counts filled it, and opening the conversation or paging through it waited for one to end.</td></tr>
-<tr><th scope="row">Function runs</th><td><code translate="no">POST /api/function/{name}</code>, the Retry of a function run and a typed local command call <code translate="no">run_agent_method_call</code> (session, run slot, execution record, code node) in a worker thread.</td></tr>
+<tr><th scope="row">Function runs</th><td><code translate="no">POST /api/function/{name}</code>, the Retry of a function run and a typed local command call <code translate="no">run_agent_method_call</code> (session, claim of the branch, execution record, code node) in a worker thread.</td></tr>
 <tr><th scope="row">A site that is missed</th><td>The server hands its loop down to the lock (<code translate="no">watch_event_loop</code>; the store never imports the server). A lock taken on that loop logs a warning, once per call site with its stack (<code translate="no">_note_event_loop_acquisition</code>), so the site is found and moved.</td></tr>
 </tbody>
 </table>
-<p>Taking a run slot waits for the lock with the store's own budget (<code translate="no">admission_lock_wait</code>, 60 s), not a quarter of a second: a holder does file work only, and on a slow disk that can take longer.</p>
-<p>A lock still not had then is answered <code translate="no">conversation_locked</code> (retryable, nothing started, the text kept for the next send); only a slot that is held is <code translate="no">run_active</code>, which a client answers by queueing the message behind a turn.</p>
-<p>A turn nobody typed takes the slot through <code translate="no">run_slot.reserve</code>, whose <code translate="no">lock_wait</code> bounds the wait (<code translate="no">0</code>: none at all). Each caller answers a lock not had in its own way:</p>
+<p>Taking a branch waits for the lock with the store's own budget (<code translate="no">session_lock.DEFAULT_WAIT</code>, 60 s), not a quarter of a second: a holder does file work only, and on a slow disk that can take longer.</p>
+<p>A lock still not had then is answered <code translate="no">conversation_locked</code> (retryable, nothing started, the text kept for the next send); only a branch that somebody has is <code translate="no">run_active</code>, which a client answers by queueing the message behind a turn.</p>
+<p>Every request takes its branch through <code translate="no">branch_holder.take</code>. Its <code translate="no">wait</code> bounds the wait for the lock as well, and <code translate="no">at_once</code> waits for nothing. A lock not had raises <code translate="no">SessionLockTimeout</code>, not "somebody has the branch". Each caller answers it in its own way:</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Caller</th><th scope="col">A lock not had</th></tr></thead>
 <tbody>
-<tr><th scope="row">Room event (ambient)</th><td>Waits for nothing: neither the conversation's lock, nor a finishing turn, nor a channel turn running in the conversation. It is skipped, as when the slot is held.</td></tr>
-<tr><th scope="row">Channel message</th><td>Waits for the lock within the slot's 30 s; past it the sender is told the message was not delivered and can be sent again.</td></tr>
+<tr><th scope="row">Room event (ambient)</th><td>Waits for nothing: neither the conversation's lock, nor an ending turn, nor a channel turn running in the conversation. It is skipped, as when the branch is held.</td></tr>
+<tr><th scope="row">Channel message</th><td>Waits for the lock within the 30 s it waits for the branch; past it the sender is told the message was not delivered and can be sent again.</td></tr>
 <tr><th scope="row">Reminder wake, handed-over message</th><td>Counts as busy: <code translate="no">start_owner_turn_when_free</code> tries again until its wait ends.</td></tr>
 <tr><th scope="row">OpenAI-compatible API</th><td>503 <code translate="no">conversation_locked</code>; a running turn stays 409 <code translate="no">conversation_busy</code>.</td></tr>
 </tbody>
@@ -205,7 +205,7 @@
 <details>
 <summary>Why, and acceptance</summary>
 <p>Page loads, run-state probes, branch switches, renames and settings read a conversation inside <code translate="no">async def</code> handlers. A turn holding the conversation, or another process writing it, froze every connection for up to the lock's 60 s wait.</p>
-<p>Slot admission waited only 0.25 s and read a timeout as a running turn, so a send to a conversation held that long was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
+<p>Taking a branch waited only 0.25 s and read a timeout as a running turn, so a send to a conversation held that long was refused <code translate="no">run_active</code> and re-queued behind a turn that did not exist.</p>
 <p>Codex keeps one writer lock file per thread (<code translate="no">~/.codex/thread-writer-locks</code>) and serves its clients from an async runtime; a request waiting for a thread's writer waits in its own task. The same rule here: the loop never waits for a conversation.</p>
 <table class="stack fixed">
 <caption>With the conversation held on another thread</caption>
@@ -218,8 +218,8 @@
 <tr><th scope="row">Five copies of one Stop to a running owner</th><td>One command, delivered once, in under a second, also when the owner takes 50 ms to answer</td></tr>
 <tr><th scope="row">Forty requests waiting on one held conversation</th><td>Another conversation's run state answered in under half a second; with the loop's default pool it times out</td></tr>
 <tr><th scope="row">A room event; a channel message</th><td>The room event takes no wait on a locked conversation or a busy channel turn; a channel message whose conversation stays locked is answered as not delivered</td></tr>
-<tr><th scope="row">A slot request while the lock is held for 0.6 s</th><td>Admitted once it is free</td></tr>
-<tr><th scope="row">Past the wait: a send, a branch send, an operation, a multi-branch operation</th><td>Each answers <code translate="no">conversation_locked</code> and takes nothing; a held slot is still <code translate="no">run_active</code></td></tr>
+<tr><th scope="row">A request for a branch while the lock is held for 0.6 s</th><td>Admitted once it is free</td></tr>
+<tr><th scope="row">Past the wait: a send, a branch send, an operation, a multi-branch operation</th><td>Each answers <code translate="no">conversation_locked</code> and takes nothing; a held branch is still <code translate="no">run_active</code></td></tr>
 </tbody>
 </table>
 </details>

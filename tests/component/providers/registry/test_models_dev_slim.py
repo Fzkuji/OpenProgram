@@ -21,7 +21,7 @@ def _catalogue():
 
 
 def test_every_reader_gets_the_same_answer_from_the_slim_catalogue():
-    whole, slim = _catalogue(), models_dev._slim(_catalogue())
+    whole, slim = _catalogue(), models_dev._slim(_catalogue().items())
     for provider in whole:
         assert (models_dev._normalise_provider(provider, slim[provider])
                 == models_dev._normalise_provider(provider, whole[provider]))
@@ -30,6 +30,6 @@ def test_every_reader_gets_the_same_answer_from_the_slim_catalogue():
 
 
 def test_unread_fields_are_dropped_and_equal_values_are_one_object():
-    slim = models_dev._slim(_catalogue())
+    slim = models_dev._slim(_catalogue().items())
     assert "description" not in slim["a"]["models"]["m1"]
     assert slim["a"]["models"]["m1"]["limit"] is slim["b"]["models"]["m1"]["limit"]

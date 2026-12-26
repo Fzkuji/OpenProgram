@@ -164,6 +164,7 @@ class FakeLinuxSystem:
 def _quick(monkeypatch, request):
     if "live" not in request.node.name:
         monkeypatch.setattr(local_screen, "SETTLE_SECONDS", 0)
+        monkeypatch.setattr(local_screen, "MOST_SECONDS", 0)
         monkeypatch.setattr(time, "sleep", lambda _s: None)
     screen_shots._shots.clear()
     yield

@@ -284,19 +284,21 @@ def test_the_clients_are_told(root, ours, other, monkeypatch):
     frames: list[dict] = []
     monkeypatch.setattr(server, "_broadcast", lambda frame: frames.append(json.loads(frame)))
     monkeypatch.setattr(session_database, "default_db", lambda: ours)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda _sid: "Home")
-    # A test that served a list before, in this process, left its subscription: every frame would come twice.
-    monkeypatch.setattr(changes, "_callbacks", {})
-    monkeypatch.setattr(listing, "_registry_followed", False)
-    for _list in range(2):  # each list asks for it, and the first one subscribes
-        listing._follow_registry()
+    monkeypatch.setattr(listing, "after_deletion", lambda _ids: None)
+    sender = listing.ListSender()
+    sender.tell()
     other.update_session("shared", title="second title")
-    assert _soon(lambda: (ours.list_sessions(), frames)[1])
+    sender.tell()       # the log names it, and nobody had to list
+    ours.list_sessions()
     assert [(frame["type"], frame["data"]["title"]) for frame in frames] == [("session_updated", "second title")]
     frames.clear()
     other.delete_session("shared")
-    assert _soon(lambda: (ours.list_sessions(), frames)[1])
-    assert frames == [{"type": "session_deleted", "session_id": "shared"}]
+    sender.tell()
+    sender.close()
+    assert frames == [
+        {"type": "session_deleted", "session_id": "shared"},
+        {"type": "session_counts", "data": {"active": 0, "archived": 0, "projects": {"default": 0}}},
+    ]
 
 
 def test_the_sweep_waits_for_the_first_list_and_runs_once_a_minute(monkeypatch):

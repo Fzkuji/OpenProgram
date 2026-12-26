@@ -31,7 +31,7 @@ tests/unit/test_loop.py:31:11    monkeypatch.setattr(loop, "dispatch", fake)</co
 <h2 id="how-servers-run">How servers run</h2>
 <ul>
 <li>One server per language per workspace. The workspace is the nearest ancestor holding <code translate="no">pyproject.toml</code>, <code translate="no">setup.py</code>, <code translate="no">package.json</code>, <code translate="no">tsconfig.json</code> or <code translate="no">.git</code>.</li>
-<li>Starts on first use, stays cached for the process, shuts down when OpenProgram exits.</li>
+<li>Starts on first use and stops 15 minutes after the last one, sooner when more than four run or the computer is short of memory. The next use starts it again.</li>
 <li>The configured <a href="../reference/design/runtime/security/sandbox-architecture.html">sandbox</a> applies. <code translate="no">sandbox.mode</code> defaults to <code translate="no">off</code>, so a server is unconfined unless a conversation turns Sandbox on. Under <code translate="no">workspace-write</code>, it reads the workspace and writes nothing outside it.</li>
 </ul>
 <h2 id="compared-to-grep-and-codegraph">Compared to grep and CodeGraph</h2>

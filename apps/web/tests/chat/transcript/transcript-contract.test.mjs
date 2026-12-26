@@ -27,6 +27,7 @@ const NOT_ROW_STATUS = new Set([
   "lib/chat/transcript/model/row-status.ts", // the table itself
   "components/chat/messages/execution/gui-tool-view.ts", // a GUI run's execution status
   "lib/chat/send/steer-message.ts", // an execution snapshot's status
+  "lib/chat/transcript/model/call-state.ts", // the words for the state of a tool call
 ]);
 
 test("no transcript row status list lives outside the status table", () => {

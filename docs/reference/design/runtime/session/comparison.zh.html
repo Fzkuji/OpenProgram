@@ -94,7 +94,7 @@
 <tr><th scope="row">入口</th><td>1 个：创建 JSONL 文件</td><td>3 个：<code translate="no">Create</code>（普通）/ <code translate="no">CreateTitleSession</code>（标题子 session）/ <code translate="no">CreateTaskSession</code>（task 子 session）</td><td>1 个：<code translate="no">updateSessionStore</code> 里往 store 加 key</td><td>3 个：<code translate="no">dispatcher.process_user_turn</code> / channel handler / <code translate="no">session_context</code></td></tr>
 <tr><th scope="row">ID 生成</th><td>UUID 文件名</td><td>UUID / <code translate="no">"title-" + parentId</code> / toolCallID</td><td>sessionKey</td><td><code translate="no">"local_" + uuid</code>；<code translate="no">session_context</code> 生成 <code translate="no">session_&lt;id&gt;</code></td></tr>
 <tr><th scope="row">注册</th><td>无需注册（扫目录发现）</td><td>数据库 INSERT 后自动可查</td><td>写入 sessions.json</td><td>写入记录之后，在 <code translate="no">catalog.sqlite</code> 中写一行</td></tr>
-<tr><th scope="row">事件通知</th><td>无</td><td>pubsub <code translate="no">CreatedEvent</code></td><td>无</td><td>无（创建不广播，前端通过 <code translate="no">list_sessions</code> 发现）</td></tr>
+<tr><th scope="row">事件通知</th><td>无</td><td>pubsub <code translate="no">CreatedEvent</code></td><td>无</td><td>有标题或消息后，WebSocket <code translate="no">session_updated</code>，带整行</td></tr>
 <tr><th scope="row">原子性</th><td>文件创建本身原子</td><td><code translate="no">INSERT ... RETURNING</code> 数据库事务</td><td>文件锁内 read-modify-write</td><td>dispatcher 和 channel 创建后立即追加首条消息；<code translate="no">session_context</code> 进入时创建</td></tr>
 <tr><th scope="row">空壳防护</th><td>无（session = 文件，创建即有内容）</td><td>无（INSERT 时必须有 title）</td><td>无</td><td>部分：立即追加首条消息；草稿不在任何列表中</td></tr>
 </tbody>
@@ -194,7 +194,7 @@
 <tr><th scope="row">后处理</th><td>JSON schema structured output</td><td>去 <code translate="no">&lt;think&gt;</code> 标签、取首非空行、截断 100 字符</td><td>—</td><td>JSON schema 结构化输出；Unicode 修剪；80 码点上限</td></tr>
 <tr><th scope="row">幂等标记</th><td>无（靠是否已有 <code translate="no">ai-title</code> 条目判断）</td><td>靠 <code translate="no">isDefaultTitle</code> 正则判断</td><td>—</td><td><code translate="no">_auto_titled</code> 布尔值；<code translate="no">_user_titled</code> 锁</td></tr>
 <tr><th scope="row">竞态保护</th><td>无</td><td>无</td><td>—</td><td>后台线程写入前检查 title 是否仍是截取值</td></tr>
-<tr><th scope="row">标题广播</th><td>无（前端重读 JSONL）</td><td>无（TUI 直接读数据库）</td><td>—</td><td>WebSocket <code translate="no">session_updated {id, title}</code></td></tr>
+<tr><th scope="row">标题广播</th><td>无（前端重读 JSONL）</td><td>无（TUI 直接读数据库）</td><td>—</td><td>WebSocket <code translate="no">session_updated</code>，带整行</td></tr>
 </tbody>
 </table>
 </details>

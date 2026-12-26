@@ -533,6 +533,9 @@ class Choice:
             *(unit.rpartition(".")[2].partition("#")[0] for unit in change.units), *change.names,
             *(member for _owner, member in change.members))}
         since: dict[str, set[str]] = {}
+        # This is only a name match. A common word in hundreds of old files is
+        # one possible dependency, not hundreds of different changed functions.
+        possible: dict[str, set[str]] = {}
         for content, path, blob in self.db.execute(
                 "select content.id, path.name, content.blob from content join path on path.id = content.path").fetchall():
             if not path.endswith(".py") or self.parent.blobs.get(path, "") == blob:
@@ -543,13 +546,19 @@ class Choice:
                 source is None or name[1:] not in source.units or source.units[name[1:]].digest != text)]
             if not stale:
                 continue
-            named = source is not None and any(words & _words("\n".join(
-                source.lines[source.units[name].first - 1:source.units[name].last])) for name in stale if name in source.units)
+            named: set[str] = set()
+            if source is not None:
+                for name in stale:
+                    if unit := source.units.get(name):
+                        named.update(words & _words("\n".join(source.lines[unit.first - 1:unit.last])))
             for run, in self.db.execute("select run from ran where content = ?", (content,)):
                 owner = self.runs[run][0] if run in self.runs else ""
                 since.setdefault(owner, set()).update(f"{path}:{name}" for name in stale)
-                if named and owner and "\t" not in owner:
-                    self._touch(result, {owner}, f"executed code of {path} that changed since and uses this change")
+                if owner and "\t" not in owner:
+                    for word in named:
+                        possible.setdefault(word, set()).add(owner)
+        for word, owners in sorted(possible.items()):
+            self._touch(result, owners, f"executed code that changed since recording and mentions {word}")
         self.unsure = {owner for owner, stale in since.items() if len(stale) > OUTDATED}
 
     def close(self) -> None:

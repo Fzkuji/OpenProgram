@@ -23,6 +23,7 @@ import { create } from "zustand";
 import { applicationRequest } from "@/lib/net/applications";
 import { chosenMicrophone } from "@/lib/voice/microphone-choice";
 import { encodeWav } from "@/lib/voice/segmenter";
+import { translateText } from "@/lib/i18n";
 
 /** Chunk length each track is recorded in (the page's microphone, the worker's computer sound). */
 export const CHUNK_MS = 30_000;
@@ -240,7 +241,7 @@ export const useAudioRecorder = create<AudioRecorderState>((set, get) => {
 
     async start(instanceId, options) {
       if (microphone(instanceId).phase !== "idle") {
-        return { ok: false, error: { kind: "server", message: "This application is already recording." } };
+        return { ok: false, error: { kind: "server", message: translateText("This application is already recording.", "此应用已在录音。") } };
       }
       const tracks = (options.tracks?.length ? options.tracks : ["mic", "system"]) as AudioTrack[];
       setMicrophone(instanceId, { ...IDLE, phase: "starting" });

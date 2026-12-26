@@ -14,7 +14,7 @@ from openprogram.state.store.record import reading
 
 from .._message_adapter import _node_to_outline
 from ..nodes import ROLE_LLM
-from ..record_form import block_from, facts_beside
+from ..record_form import block_from, facts_beside, state_of_part
 from ..unread import UNREAD
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ class Piece(NamedTuple):
     type: str
     ref: int | None
     open: bool
-    block: dict[str, Any]
+    block: dict[str, Any]           # with the state of its call
 
 
 class Growth(NamedTuple):
@@ -114,7 +114,8 @@ def growth(conversation: "Conversation", id: str, stamp: int, start: int, places
     row = {key: value for key, value in dict.items(_node_to_outline(node, conversation.session_id, askable=False))
            if value is not UNREAD and key != "blocks"}
     pieces = [Piece(part.idx, part.type, part.node.n if part.node is not None else None, part.open,
-                    {} if part.type in UNSHOWN else block_from(part)) for part in sorted(parts, key=lambda part: part.idx)]
+                    {} if part.type in UNSHOWN else {**block_from(part), **(state_of_part(part) or {})})
+              for part in sorted(parts, key=lambda part: part.idx)]
     return Growth(now, {**row, **facts_beside(attrs, parts)}, count, pieces, beside, frame)
 
 

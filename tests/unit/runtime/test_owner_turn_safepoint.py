@@ -6,15 +6,14 @@ from types import SimpleNamespace
 
 from openprogram.runtime.conversation.turn_admission import owner_turn
 from openprogram.runtime.execution.model import ExecutionStatus
+from tests.support.claims import stand_in
 
 
 def _run_owner_turn(monkeypatch, *, result, execution_status=None, notify_on_pause=False):
     from openprogram.runtime.conversation import production_driver
-    from openprogram.runtime.conversation.run_control import run_slot
     from openprogram.runtime.conversation.turn_admission import turn_input
     from openprogram.runtime.permissions import authority
 
-    finished = threading.Event()
     called: list[object] = []
 
     class FakeStore:
@@ -30,26 +29,16 @@ def _run_owner_turn(monkeypatch, *, result, execution_status=None, notify_on_pau
         def admit(self, request, **_kw):
             return SimpleNamespace(execution_id="exec-1", status_version=1)
 
-        async def activate(self, admission):
+        async def activate(self, admission, *, on_activated=None):
             return (SimpleNamespace(), result)
 
         def fail_admission(self, admission, **_kw):
             return True
 
-    orig_finish = run_slot.finish
-
-    def _finish(*args, **kwargs):
-        try:
-            return orig_finish(*args, **kwargs)
-        finally:
-            finished.set()
-
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", FakeAdapter)
     monkeypatch.setattr(turn_input, "build_turn_request", lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(authority, "local_owner_authority", lambda: {"actor": "owner"})
-    monkeypatch.setattr(run_slot, "reserve", lambda *a, **k: True)
-    monkeypatch.setattr(run_slot, "activate", lambda *a, **k: True)
-    monkeypatch.setattr(run_slot, "finish", _finish)
+    claims = stand_in(monkeypatch)
 
     owner_turn.start_owner_turn(
         "sess-1",
@@ -58,11 +47,11 @@ def _run_owner_turn(monkeypatch, *, result, execution_status=None, notify_on_pau
         on_done=lambda res: called.append(res),
         notify_on_pause=notify_on_pause,
     )
-    assert finished.wait(5.0)
-    # Give activate() thread a moment after run_slot.finish() to invoke on_done if applicable.
+    # ``on_done`` runs after the branch was given back.
     for thread in threading.enumerate():
         if thread.name == "owner-turn":
-            thread.join(timeout=2.0)
+            thread.join(timeout=5.0)
+    assert claims[-1][0] == "release"
     return called
 
 

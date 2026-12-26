@@ -5,7 +5,7 @@ Send one action as computer_use(type="screen", action="click", args={"x": 640, "
 How it works
 - There is no element tree. get_state returns a screenshot, and x,y in every step are pixels of the last screenshot of that display. Each call that acts returns a new screenshot; aim at what it shows, not at what an older one showed.
 - Click a window before typing into it: keys and text go to whichever application is in front.
-- A step is never sent twice. When an error says a step may have taken effect, read the state before doing it again.
+- A step is never sent twice. When an error says a step may have taken effect, read the state before doing it again. When a result says that nothing visible changed, do something else; the same step is not sent a third time.
 
 Actions
 - get_state: a screenshot of the display; the main one without display.

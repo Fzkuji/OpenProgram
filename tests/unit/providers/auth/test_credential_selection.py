@@ -350,6 +350,20 @@ def test_a_refused_sign_in_is_refreshed_and_sent_again(store, monkeypatch):
     assert _row(store, signed).status == "ready"
 
 
+@pytest.mark.parametrize("status, said", [
+    (400, '{"error": {"status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}}'),
+    (403, '{"error": {"status": "PERMISSION_DENIED", "message": "Your API key was reported as leaked."}}'),
+    (403, "Your account has been disabled"),
+    (403, "The token has expired"),
+    (403, "This organization has been deactivated"),
+])
+def test_a_refusal_that_names_the_key_switches_to_the_next(store, status, said):
+    a, _b = _key(store, "a"), _key(store, "b")
+    seen: list[str] = []
+    _run(_attempt({"a": [_Http(status, said)]}, seen))
+    assert seen == ["a", "b"] and _row(store, a).status == "invalid_key"
+
+
 def test_a_model_the_key_cannot_use_is_blocked_for_that_model(store):
     a, _b = _key(store, "a"), _key(store, "b")
     seen: list[str] = []

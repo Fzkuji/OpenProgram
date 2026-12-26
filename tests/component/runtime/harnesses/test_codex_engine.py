@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.runtime.permissions.authority import local_owner_authority
 from tests.component.runtime.harnesses.fake_program import install
 
 FAKE = Path(__file__).with_name("fake_codex_app_server.py")
@@ -61,9 +62,10 @@ def codex(tmp_path, monkeypatch):
 
 def _request(text="hello", *, msg="m1", mode="bypass", effort="high", branch=None):
     return SimpleNamespace(
+        **local_owner_authority(),
         session_id="s1", user_msg_id=msg, user_text=text, model_override="codex-harness/gpt-fake",
         permission_mode=mode, thinking_effort=effort, attachments=None, branch_id=branch,
-        agent_id="main", source="web",
+        agent_id="main", source="cli",
     )
 
 
@@ -234,11 +236,37 @@ def test_an_approval_request_waits_for_the_person(codex, monkeypatch, outcome, s
     codex.script([APPROVAL])
     _run(_request(mode="ask"))
     assert asked[0]["tool"] == "bash" and asked[0]["arguments"] == {"command": "rm -rf build", "workdir": "/w"}
-    assert asked[0]["detail"] == "needs write"
+    assert asked[0]["reason"] == "needs write"
     answer = next(row for row in codex.log("in") if row.get("id") == 1000)
     assert answer["result"] == {"decision": decision}
+    assert asked[0]["call"] == ("m1_reply", "c1")
     start = codex.log("in", "thread/start")[0]["params"]
     assert start["approvalPolicy"] == "untrusted" and start["sandbox"] == "read-only"
+
+
+@pytest.mark.parametrize("outcome,status,ended", [
+    ("deny", "declined", ("not_started", "APPROVAL_DENIED")),
+    ("deny", "completed", ("completed", None)),       # the person refused a part of a command that ran
+    ("cancelled", "declined", ("not_started", None)),  # a Stop is no refusal
+])
+def test_codex_says_whether_a_command_ran(codex, monkeypatch, outcome, status, ended):
+    from openprogram.runtime.permissions.approvals import live
+
+    cancel = threading.Event()
+
+    def ask(_owner, **_kwargs):
+        if outcome == "cancelled":
+            cancel.set()
+        return live.LiveDecision(outcome)
+
+    monkeypatch.setattr(live, "ask_live_approval", ask)
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    end = {"send": {"method": "item/completed", "params": {"item": _item(
+        "commandExecution", "c1", command="rm -rf build", status=status)}}}
+    codex.script([[*APPROVAL[:2], end]])
+    _, frames, _ = _run(_request(mode="ask"), cancel=cancel)
+    [result] = [event for event in _events(frames) if event["type"] == "tool_result"]
+    assert (result["outcome"], result.get("stored_details", {}).get("reason_code")) == ended
 
 
 def test_codex_requests_nobody_takes_are_refused(codex):

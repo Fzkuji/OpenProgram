@@ -10,6 +10,7 @@ registerHooks({ resolve(specifier, context, next) {
     export const mountOfficeEditor = (...args) => globalThis.officeFixture.mount(...args);
     export const createOfficeEditor = (...args) => globalThis.officeFixture.mount(...args).activate();
   `), shortCircuit: true};
+  if (specifier === '@/lib/i18n') return {url: 'data:text/javascript,export const translateText = (en) => en;', shortCircuit: true};
   // Sibling modules are imported without their extension.
   if (specifier.startsWith('./') && !/\.[a-z]+$/i.test(specifier) && context.parentURL?.includes('/lib/')) {
     const url = new URL(specifier + '.ts', context.parentURL);

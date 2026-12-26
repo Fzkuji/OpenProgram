@@ -31,12 +31,12 @@ export function sideQuestionError(code: string | undefined, failure?: { model?: 
   }
   switch (code) {
     case 'stopped': return tr('Stopped before the answer came.', '在得到回答之前已停止。');
-    case 'no_conversation': return tr('There is nothing in this conversation to ask about yet.', '此会话中还没有可以提问的内容。');
+    case 'no_conversation': return tr('There is nothing in this conversation to ask about yet.', '此对话中还没有可以提问的内容。');
     case 'no_model': return tr('No model is available. Choose one with /model first.', '没有可用的模型。请先用 /model 选择。');
     case 'too_long': return tr('The question is too long.', '问题过长。');
     case 'timeout': return tr('The model did not answer in time.', '模型没有及时响应。');
     case 'disconnected': return tr('Not connected to OpenProgram.', '未连接到 OpenProgram。');
-    case 'forbidden': return tr('You may not write in this conversation.', '你无权在此会话中写入。');
+    case 'forbidden': return tr('You may not write in this conversation.', '你无权在此对话中写入。');
     default: return tr('The model gave no answer. Ask again.', '模型没有给出回答。请重新提问。');
   }
 }

@@ -231,3 +231,29 @@ def test_a_new_handler_concerns_the_whole_function() -> None:
     # A name that becomes local to a function changes every statement that reads it.
     assert difference(Source("def f(x):\n    if x:\n        g()\n    return g\n"),
                       Source("def f(x):\n    if x:\n        g = 1\n    return g\n")).units == {"f": None}
+
+
+def test_old_records_matching_one_name_share_the_supplement(recorded: Path, tmp_path: Path) -> None:
+    """Two formerly unrelated helpers now mention the same name. Keep both for proof invalidation."""
+    root = tmp_path / "repository"
+    shutil.copytree(recorded, root)
+    for path, token in ((PARTS, "def choose(value):"), ("openprogram/plugin.py", "def run():")):
+        file = root / path
+        text = file.read_text(encoding="utf-8")
+        file.write_text(text.replace(token, token + "\n    UNUSED = 0"), encoding="utf-8")
+    _git(root, "commit", "--quiet", "-am", "Two helpers changed since recording")
+    changed = "openprogram/limits.py"
+    (root / changed).write_text(FILES[changed].replace("UNUSED = 5", "UNUSED = 9"), encoding="utf-8")
+    tests = {"tests/unit/test_many.py", "tests/unit/test_plugin.py"}
+    reached = executed_code.reached_by([changed], root, "HEAD", tests, {},
+                                       store=root / ".git/openprogram-gate/executed.sqlite")
+    assert reached is not None and set(reached.tests) == tests
+    assert len(executed_code.most_focused(reached, (), 1)) == 1
+    assert executed_code.most_focused(reached, (), float("inf")) == tests
+
+
+def test_estimate_shows_missing_history_and_slowest_file() -> None:
+    estimate = affected_tests._python_estimate
+    assert "unavailable" in estimate({"a"}, {}, (1, 4))
+    assert "12-15 s for 2/3" in estimate({"a", "b", "c"}, {"a": 12, "b": 3}, (1, 4))
+    assert "12 s for 2/2" in estimate({"a", "b"}, {"a": 12, "b": 3}, (3, 3))

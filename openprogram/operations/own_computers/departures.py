@@ -18,7 +18,7 @@ from openprogram.host._platform.disk_space import has_room
 from openprogram.host._platform.filesystem import read_json_or_none, remove_tree
 from openprogram.host.machines import here
 
-from . import answers, conversation, kept, project_files
+from . import conversation, kept, project_files
 
 #: Bytes one request carries.
 PART = 8 * 1024 * 1024
@@ -200,7 +200,6 @@ def left(move_id: str, session_id: str, *, to: str, computer: str, machine_id: s
     db.set_archived(session_id, True)
     kept.note_left(to, session_id, last)
     drop(move_id)
-    answers.conversations_changed([session_id])
     return {"archived": True}
 
 
@@ -212,7 +211,6 @@ def go_on_here(session_id: str) -> None:
     for move in kept.moves():
         if move.get("session_id") == session_id and move.get("archived"):
             kept.save_move({**move, "archived": False, "used_again": True})
-    answers.conversations_changed([session_id])
 
 
 __all__ = ["CannotGo", "PART", "describe", "drop", "go_on_here", "left", "prepare", "read_part", "refusal"]

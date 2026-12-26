@@ -402,7 +402,7 @@ def test_approval_escalation_tiers_and_signed_callbacks(tmp_path):
         delivered: list[tuple[str, dict]] = []
         # +35s triggers tier 1 (web_push, slack)
         actions1 = router.evaluate_due_escalations(
-            now=1035.0, dispatcher=lambda ch, p: delivered.append((ch, p))
+            now=1035.0, dispatcher=lambda ch, p: delivered.append((ch, p)), store=store,
         )
         assert [c for c, _ in delivered] == ["web_push", "slack"]
         assert len(actions1) == 2
@@ -410,7 +410,7 @@ def test_approval_escalation_tiers_and_signed_callbacks(tmp_path):
         # +130s triggers tier 2 (webhook)
         delivered.clear()
         actions2 = router.evaluate_due_escalations(
-            now=1130.0, dispatcher=lambda ch, p: delivered.append((ch, p))
+            now=1130.0, dispatcher=lambda ch, p: delivered.append((ch, p)), store=store,
         )
         assert [c for c, _ in delivered] == ["webhook"]
         assert len(actions2) == 1
@@ -442,33 +442,6 @@ def test_approval_escalation_tiers_and_signed_callbacks(tmp_path):
             wait.wait_id, decision="approve", scope="session", store=store
         )
         assert res2["already_resolved"] is True
-
-        # Timeout auto-deny flow on a separate wait
-        wait_timeout = waits.open_wait(
-            execution_id=exec_rec.execution_id,
-            attempt_id=attempt.attempt_id,
-            generation=attempt.generation,
-            kind="approval",
-            request={"prompt": "Second check", "options": ["允许", "拒绝"]},
-            policy_snapshot={
-                "version": 1,
-                "kind": "approval",
-                "mode": "live",
-                "producer_id": "test:1",
-                "allowed_scopes": ["once"],
-            },
-            expires_at=time.time() + 120.0,
-        )
-        router.register_wait(
-            wait_timeout.wait_id,
-            execution_id=exec_rec.execution_id,
-            session_id="sess_1",
-            now=2000.0,
-        )
-        timeout_actions = router.evaluate_due_escalations(now=2500.0, store=store)
-        assert any(a["action"] == "timed_out" and a["wait_id"] == wait_timeout.wait_id for a in timeout_actions)
-        declined = waits.get_wait(wait_timeout.wait_id)
-        assert declined is not None and declined.status.value == "declined"
     finally:
         router.close()
 

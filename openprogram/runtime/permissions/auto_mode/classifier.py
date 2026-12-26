@@ -8,9 +8,8 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-# 明显安全的只读/无副作用工具——auto 档直接放行，永不调 LLM。
+# 除 ``tool_profiles.READ_ONLY_TOOLS`` 之外明显安全的工具——任何模式都不需要判定。
 SAFE_AUTO_ALLOWLIST = frozenset({
-    "read", "grep", "glob", "list",
     "web_search", "web_fetch", "tool_search", "help",
     "task_start", "task_step", "task_list", "open_work",
     "ask_user_question", "request_secure_input", "send_message", "chat_send",
@@ -18,7 +17,7 @@ SAFE_AUTO_ALLOWLIST = frozenset({
     # tool's own root check is the boundary, as for ``read``.
     "send_file",
     "exit_plan_mode",
-    "memory_search", "memory_get", "memory_update", "search_knowledge",
+    "memory_search", "memory_get", "memory_update",
     # The plan, sources and report of a research are documents of its own conversation.
     "research_plan", "research_sources", "research_report",
     # Always-on check-ins run unattended with only these readers plus the
@@ -30,10 +29,16 @@ SAFE_AUTO_ALLOWLIST = frozenset({
 })
 
 
-def safe_call(name: str, args) -> bool:
-    """A call that only reads: an allowlisted tool, or a single entry's read action."""
-    if name in SAFE_AUTO_ALLOWLIST:
+def safe_call(name: str, args, shell: str | None = None) -> bool:
+    """A call that only reads: a reading or allowlisted tool, a command that only reads, or a single entry's read action.
+    ``shell`` is the one an outside agent runs the command in (``policy.match_rule``)."""
+    from openprogram.runtime.permissions.tool_profiles import READ_ONLY_TOOLS
+    if name in READ_ONLY_TOOLS or name in SAFE_AUTO_ALLOWLIST:
         return True
+    if name == "bash" and isinstance(args, dict):
+        # Not the profile's ``reads_only``: calls that have it run side by side, and ``cd`` must not.
+        from openprogram.runtime.permissions.rule import command_only_reads
+        return command_only_reads(args, shell)
     # A tool whose arguments decide whether it only reads says so in its
     # profile (``self_update`` reads in its status and versions actions).
     from openprogram.runtime.permissions import tool_profiles

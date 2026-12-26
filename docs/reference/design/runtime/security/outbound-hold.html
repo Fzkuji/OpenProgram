@@ -31,7 +31,7 @@
 <tr><th scope="row">Outcome</th><td><code translate="no">ask</code> with <code translate="no">RULE_OUTBOUND_HOLD</code>, whatever the mode and even with an allow rule. A turn that cannot approve gets <code translate="no">NO_ONE_TO_APPROVE</code>.</td></tr>
 <tr><th scope="row">Which Agent</th><td>The turn's <code translate="no">req.agent_id</code>, <code translate="no">main</code> when absent. An unknown Agent does not hold. A turn with a <code translate="no">profile_snapshot</code>, such as a trial of an unsaved draft, also holds when the snapshot has the hold on; a snapshot never lifts a hold the saved Agent has.</td></tr>
 <tr><th scope="row">Approval</th><td><code translate="no">one_shot_approval</code> covers every sending tool, held or not: never "always", never an allow rule. Each message is approved alone.</td></tr>
-<tr><th scope="row">The draft</th><td>The approval card's tool name and full arguments; <code translate="no">approval._approval_detail</code> does not truncate one-shot calls.</td></tr>
+<tr><th scope="row">The draft</th><td>The approval card's tool name and full arguments; <code translate="no">card_text.detail</code> does not truncate one-shot calls.</td></tr>
 <tr><th scope="row">Deny with a note</th><td>The note returns to the model as the tool result. Its next call is a new draft that asks again.</td></tr>
 </tbody>
 </table>

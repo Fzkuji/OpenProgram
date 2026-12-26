@@ -316,6 +316,7 @@ export class DuplexAudio {
     } catch (err) {
       const cb = this.onDeviceError;
       this.stop();
+      // one language: liveVoiceErrorText (live-control-text.ts) recognises it and says it in both
       cb?.(errorMessage(err, "Audio input device disconnected and could not be reopened."));
     } finally {
       this.reopening = false;
@@ -523,6 +524,8 @@ export interface DuplexSessionSnapshot {
   transport?: string;
   drive_consent?: boolean;
   realtime_model?: string | null;
+  /** The voice connection has failed for good: the session hears nothing more. */
+  reconnectable?: boolean;
   audio?: {
     input_rate?: number;
     output_rate?: number;
@@ -562,11 +565,13 @@ export interface DuplexVoiceStartArgs {
 }
 
 const WS_OPEN = 1;
+/** One language: liveVoiceErrorText (live-control-text.ts) compares it and says it in both. */
+export const VOICE_ENDED = "Realtime voice connection error.";
 
 /**
  * Orchestrates the exact D4 mic-click order:
  * 1. Request microphone permission first (no session churn or WS on denial).
- * 2. If the current session is not realtime (or uses a different realtime model),
+ * 2. If the current session is not realtime (or uses a different realtime model, or has lost its voice connection),
  *    stop it and start a new `transport: "realtime"` session keeping the same mode.
  * 3. Connect `/ws/live-control/{id}` (handling ONLY audio + `realtime.barge_in`
  *    so SSE stays the single source of truth for state & steps).
@@ -707,7 +712,7 @@ export class DuplexVoiceController {
       ws.onerror = () => {
         if (!this._active) return;
         this.stop();
-        args.onError?.("Realtime voice connection error.");
+        args.onError?.(VOICE_ENDED);
         args.onClose?.();
       };
       ws.onclose = () => {

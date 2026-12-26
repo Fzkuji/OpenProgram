@@ -99,11 +99,11 @@ export const wayText = (way: Way, text: Text): string =>
 export function shareProblem(error: unknown, text: Text): string {
   const code = error instanceof HttpError ? error.code : undefined;
   switch (code) {
-    case "no_conversation": return text("This conversation is on another computer. Share it from the OpenProgram there.", "这个会话在另一台电脑上，请在那台电脑的 OpenProgram 中分享。");
+    case "no_conversation": return text("This conversation is on another computer. Share it from the OpenProgram there.", "这个对话在另一台电脑上，请在那台电脑的 OpenProgram 中分享。");
     case "other_computer": return text("This page is on another computer. Share it from the OpenProgram there.", "这个页面在另一台电脑上，请在那台电脑的 OpenProgram 中分享。");
     case "private": return text("A private chat is not shared.", "私密对话不能分享。");
-    case "no_message": return text("That message is not in the conversation any more.", "这条消息已不在会话中。");
-    case "empty": return text("This conversation has no messages to share yet.", "这个会话还没有可以分享的消息。");
+    case "no_message": return text("That message is not in the conversation any more.", "这条消息已不在对话中。");
+    case "empty": return text("This conversation has no messages to share yet.", "这个对话还没有可以分享的消息。");
     case "no_page": return text("The page is not there any more.", "这个页面已不存在。");
     case "not_a_page": return text("Only an HTML page can be shared by a link.", "只有 HTML 页面可以用链接分享。");
     case "not_shareable": return text("A hidden file, or one whose name marks a secret, is not shared.", "隐藏文件或名称表明含有凭据的文件不能分享。");

@@ -34,7 +34,6 @@ function webTransferPayload(ids, kind = ids.length > 1 ? "group" : "tab") {
       url: `https://example.com/${id}`,
     })),
     source,
-    fileDrafts: [],
     chats: [],
   };
 }

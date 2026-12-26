@@ -45,14 +45,6 @@ def _what_is_made_here_belongs_to_the_user(tmp_path_factory):
     base = tmp_path_factory.getbasetemp()
     for folder in (base.parent, base):
         subprocess.run(["icacls", str(folder), "/grant", f"{os.environ['USERNAME']}:(RX)"], check=True, capture_output=True)
-    # What is no file, such as a pipe, takes its rights from the token.
-    account, descriptor, rights, flag = ctypes.c_wchar_p(), ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_int32()
-    assert api.ConvertSidToStringSidW(ctypes.c_char_p(limit._user_sid()), ctypes.byref(account))
-    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        ctypes.c_wchar_p(f"D:(A;;GA;;;SY)(A;;GA;;;{account.value})"), 1, ctypes.byref(descriptor), None)
-    assert api.GetSecurityDescriptorDacl(descriptor, ctypes.byref(flag), ctypes.byref(rights), ctypes.byref(flag))
-    with limit._own_token(0x8 | 0x80) as token:
-        assert api.SetTokenInformation(token, 6, ctypes.byref(rights), 64), ctypes.get_last_error()  # TokenDefaultDacl
     yield
     set_owner(limit._sid("S-1-5-32-544"))
 
@@ -65,9 +57,6 @@ def sandboxed(monkeypatch):
     monkeypatch.setattr(sandbox, "resolve_policy", lambda **_kw: sandbox.SandboxPolicy())
     # The test's own end removes the labels; no thread of this process does.
     monkeypatch.setattr(limit, "keep_clear", lambda: None)
-    # The clock of the files runs some milliseconds ahead: a record written this moment counts as one of the future.
-    release = limit.release_idle
-    monkeypatch.setattr(limit, "release_idle", lambda **options: (time.sleep(0.05), release(**options))[1])
     yield
     limit.release_idle(now=True)
 
@@ -637,3 +626,17 @@ def test_other_systems_have_no_such_sandbox():
     assert sandbox.write_limit_reason() == "it needs Windows"
     assert not sandbox.limits_writing_only()
     assert limit.release_idle(now=True) == 0
+
+
+@windows_only
+@pytest.mark.skipif(sys.platform != "win32" or not ctypes.windll.shell32.IsUserAnAdmin(), reason="needs an administrator")
+@pytest.mark.parametrize("closed", ["project", "the folder above"])
+def test_a_folder_only_administrators_may_open_runs_no_command(sandboxed, tmp_path, closed):
+    project = tmp_path / "above" / "closed" / "project"
+    project.mkdir(parents=True)
+    for folder in (tmp_path / "above", project.parent) if closed == "the folder above" else (project,):
+        # The one above it says what may be read about a folder, so both are closed.
+        set_access(folder, "(A;;FA;;;SY)(A;;FA;;;BA)")
+    done = run('"ran" > ran.txt; "ran"', project)
+    assert done.exit_code != 0 and "only administrators may open" in done.stderr and "ran" not in done.stdout.split()
+    assert not (project / "ran.txt").exists()

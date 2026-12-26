@@ -1,26 +1,13 @@
 // A program's output on the page: each answer adds settled text and replaces
 // the unfinished line; the page holds a bounded text and draws only its end again.
 import assert from "node:assert/strict";
-import { createRequire, registerHooks } from "node:module";
-import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
-import ts from "typescript";
 
-const webRoot = new URL("../../../", import.meta.url);
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.endsWith(".module.css")) return { url: "data:text/javascript,export default new Proxy({}, { get: (_, name) => name })", shortCircuit: true };
-    if (specifier === "@/lib/execution/program-output") return { url: new URL("lib/execution/program-output.ts", webRoot).href, shortCircuit: true };
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (!url.endsWith(".tsx")) return nextLoad(url, context);
-    return { format: "module", shortCircuit: true, source: ts.transpileModule(readFileSync(fileURLToPath(url), "utf8"), {
-      compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
-  },
-});
+import { installLoader } from "../../_support/load.mjs";
+
+installLoader();
 const { window } = parseHTML("<!doctype html><html><body></body></html>");
 Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
 

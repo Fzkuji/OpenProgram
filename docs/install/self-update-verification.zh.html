@@ -60,7 +60,7 @@
 <table class="stack">
 <thead><tr><th scope="col">UI protocol</th><th scope="col">能力</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>截图</td><td>原会话主窗口的只读 PNG 和 accessibility tree</td></tr>
+<tr><th scope="row">1</th><td>截图</td><td>原对话主窗口的只读 PNG 和 accessibility tree</td></tr>
 <tr><th scope="row">2</th><td>滚动后截图</td><td><code translate="no">delta_y</code>：非零整数，−1200 到 1200 CSS 像素；目标始终是原对话；无 selector 或脚本</td></tr>
 <tr><th scope="row">3</th><td>视图</td><td><code translate="no">target</code>：只能是 <code translate="no">session</code> 或 <code translate="no">dag</code></td></tr>
 <tr><th scope="row">4</th><td>仅为回退保留可读</td><td><code translate="no">test_object</code> 计划和请求被拒绝；新包只声明上面三项</td></tr>
@@ -73,7 +73,7 @@
 <tr><th scope="row">需要</th><td>打包的 UI 验收描述、runtime 身份和恰好一个已连接的 Desktop 主窗口。旧包不能使用此计划。</td></tr>
 <tr><th scope="row">输出</th><td>verifier 收到图片和树，不是路径。上限覆盖包含 base64 数据的整个截图 JSON。PNG 为非交错 8-bit RGB 或 RGBA，每边最多 16384，总像素最多 3200 万。</td></tr>
 <tr><th scope="row">模型</th><td>必须声明图片输入。准备阶段拒绝纯文本模型；重启恢复和已排队 Job 运行前再查；能力丢失时记录错误，不改用纯文本。</td></tr>
-<tr><th scope="row">绑定</th><td>活动 Job、候选 revision、worker、会话路由和主窗口连接。</td></tr>
+<tr><th scope="row">绑定</th><td>活动 Job、候选 revision、worker、对话路由和主窗口连接。</td></tr>
 <tr><th scope="row">失败条件</th><td>过期、取消、重放或不匹配的请求，用户输入、导航、窗口变化、截图资源冲突、输出超限或清理不完整。</td></tr>
 <tr><th scope="row">不允许</th><td>任意 URL、JavaScript、目标窗口、点击、导航、数据修改或其他副作用。</td></tr>
 <tr><th scope="row">截图期间</th><td>该窗口的新网络请求、原生 IPC 和外部导航被拒绝。带标记的 HTTP 请求被后端拒绝，包括认证 bootstrap 和过期标记。其 WebSocket 只接受观察回执和取消确切的 verifier Job。</td></tr>

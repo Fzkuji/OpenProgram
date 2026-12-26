@@ -1,16 +1,17 @@
 import type { ConvSummary } from "@/lib/session-store/types";
-import { needsAttention, type ViewContent, type ViewSpec } from "@/lib/session-store/conversation-views";
+import { conversationState, needsUser, stateWords, type ConversationState } from "@/lib/session-store/conversation-state";
+import type { ViewContent, ViewSpec } from "@/lib/session-store/conversation-views";
 import { outsideAgent } from "@/lib/models/harnesses";
-import type { RecentsView } from "@/lib/prefs/recents-view";
-import { activityState } from "./activity";
-import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor, type LegacyConv } from "./helpers";
+import type { RecentsShow, RecentsView } from "@/lib/prefs/recents-view";
+import type { Text } from "@/lib/i18n/format";
+import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor } from "./helpers";
 
 /* ---- sectioning --------------------------------------------------
  * The sidebar's list as a live view (lib/session-store/conversation-views.ts):
  * which conversations it shows, the section each is in and their order.
  * Sections mirror Claude's Recents:
  *   - by project → one per project (project-group.tsx draws them)
- *   - "state"    → Waiting / Failed / Working (a task running) / Completed
+ *   - "state"    → one per state, with unread and idle together as Completed
  *   - "none"     → date buckets (Pinned / Today / Past 7 days / months / years)
  *   - "flat"     → one run under "Recents"
  */
@@ -19,7 +20,7 @@ import { activityTs, bucketKey, bucketLabel, bucketSortKey, labelFor, type Legac
  *  (workspace_alignment, …) is no change of the list. */
 export const LIST_FIELDS: readonly (keyof ConvSummary)[] = [
   "title", "preview", "pinned", "archived", "group", "updated_at", "sort_at", "sort_since", "created_at",
-  "project", "unread", "status", "channel", "harness", "model", "source", "origin", "machine_id",
+  "project", "project_id", "unread", "status", "channel", "harness", "model", "source", "origin", "machine_id",
 ];
 
 /** What the view shows, apart from the conversations themselves. */
@@ -35,13 +36,18 @@ export interface ListQuery {
   /** Only this project's conversations. */
   onlyIn: ((row: ConvSummary) => boolean) | null;
   /** The project a conversation is in, or null before one is known. */
-  projectOf: (id: string) => string | null;
+  projectOf: (row: ConvSummary) => string | null;
   /** Projects whose whole card already stands in the Pinned section (pinned project or pinned machine). */
   isPinnedProject?: (projectId: string) => boolean;
   isRunning: (id: string) => boolean;
   /** The day the date buckets count from (epoch seconds). */
   today: number;
 }
+
+/** Which states each choice of what to show takes. */
+const SHOWN: Record<RecentsShow, (state: ConversationState) => boolean> = {
+  all: () => true, running: (state) => state === "working", attention: needsUser, unread: (state) => state === "unread",
+};
 
 const WINDOW_DAYS = { "1d": 1, "7d": 7, "30d": 30 } as const;
 
@@ -58,6 +64,7 @@ export function listView(q: ListQuery): ViewSpec {
   // one would otherwise come before a conversation just made.
   const sortTime = q.sort === "created" ? (row: ConvSummary) => row.created_at || 0 : byProject ? placedAt : activityTs;
   const sign = q.sortDirection === "asc" ? -1 : 1;
+  const stateOf = (row: ConvSummary) => conversationState(row, q.isRunning(row.id));
   return {
     fields: LIST_FIELDS,
     groupOf: (row) => {
@@ -67,12 +74,9 @@ export function listView(q: ListQuery): ViewSpec {
       if (q.source === "channel" && !row.channel) return null;
       if (window && activityTs(row) < Date.now() / 1000 - window) return null;
       if (q.onlyIn && !q.onlyIn(row)) return null;
-      // One that waits for the user is under "needs you", not here as well.
-      if (q.show === "running" && (row.status === "needs_input" || !q.isRunning(row.id))) return null;
-      if (q.show === "attention" && !needsAttention(row)) return null;
-      if (q.show === "unread" && activityState(row as LegacyConv, q.isRunning(row.id)) !== "unread") return null;
+      if (!SHOWN[q.show ?? "all"](stateOf(row))) return null;
       if (byProject) {
-        const pid = q.projectOf(row.id);
+        const pid = q.projectOf(row);
         if (!row.pinned) return pid ?? "";
         if (!pid) return PINNED_CHATS;
         // Pinning a whole project (or its machine) is equivalent to pinning all
@@ -81,8 +85,8 @@ export function listView(q: ListQuery): ViewSpec {
         return q.isPinnedProject?.(pid) ? pid : pinnedProjectKey(pid);
       }
       if (q.groupBy === "state") {
-        if (row.status === "needs_input") return "st_waiting";
-        return q.isRunning(row.id) ? "st_working" : needsAttention(row) ? "st_failed" : "st_completed";
+        const state = stateOf(row);
+        return state === "unread" || state === "idle" ? "st_completed" : `st_${state}`;
       }
       if (q.groupBy === "flat") return "flat";
       return row.pinned ? "pinned" : bucketSortKey(bucketKey(activityTs(row), q.today));
@@ -94,7 +98,7 @@ export function listView(q: ListQuery): ViewSpec {
     },
     // What a project's shortened list still shows (with the open chat).
     marked: byProject
-      ? (row) => !!row.unread || row.status === "needs_input" || q.isRunning(row.id)
+      ? (row) => stateOf(row) !== "idle"
       : undefined,
     until: window ? (row) => activityTs(row) + window : undefined,
   };
@@ -119,17 +123,16 @@ export function listSections(list: ViewContent, o: {
   groupBy: RecentsView["groupBy"];
   sortDirection: RecentsView["sortDirection"];
   today: number;
-  locale: string;
-  labels: { pinned: string; recents: string; today: string; past7: string; working: string; completed: string;
-    waiting?: string; failed?: string };
+  text: Text;
+  labels: { pinned: string; recents: string; today: string; past7: string; completed: string };
 }): ListSection[] {
   const section = (key: string, label: string): ListSection[] => {
     const rows = list.groups.get(key)?.rows;
     return rows ? [{ key, label, rows }] : [];
   };
   if (o.groupBy === "state") {
-    return [...section("st_waiting", o.labels.waiting ?? ""), ...section("st_failed", o.labels.failed ?? ""),
-      ...section("st_working", o.labels.working), ...section("st_completed", o.labels.completed)];
+    return [...(["needs_input", "failed", "working"] as const).flatMap((state) => section(`st_${state}`, stateWords(state, o.text))),
+      ...section("st_completed", o.labels.completed)];
   }
   if (o.groupBy === "flat") return section("flat", o.labels.recents);
   const sign = o.sortDirection === "asc" ? -1 : 1;
@@ -137,7 +140,7 @@ export function listSections(list: ViewContent, o: {
   return [
     ...section("pinned", o.labels.pinned),
     ...buckets.flatMap((key) => section(key,
-      bucketLabel(bucketKey(activityTs(list.groups.get(key)!.rows[0]), o.today), o.locale, o.labels))),
+      bucketLabel(bucketKey(activityTs(list.groups.get(key)!.rows[0]), o.today), o.text, o.labels))),
   ];
 }
 

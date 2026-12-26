@@ -32,11 +32,11 @@ key_points = extract_key_points(survey)
 filtered = [p for p in key_points if p["relevance"] &gt; 0.5]
 
 gaps = identify_gaps(survey="\n".join(filtered))</code></pre>
-<h2>会话 DAG</h2>
+<h2>对话 DAG</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">调用</th><th scope="col">记录方式</th></tr></thead>
 <tbody>
-<tr><th scope="row">入口函数或 <code translate="no">run_scope</code></th><td>一个会话作用域（传入 <code translate="no">trace_dir</code> 或绑定存储时落盘）</td></tr>
+<tr><th scope="row">入口函数或 <code translate="no">run_scope</code></th><td>一个对话作用域（传入 <code translate="no">trace_dir</code> 或绑定存储时落盘）</td></tr>
 <tr><th scope="row">每次 <code translate="no">Agent</code> 调用</th><td>挂在当前调用帧下的子节点</td></tr>
 <tr><th scope="row">普通 Python 辅助函数</th><td>直接执行，不产生额外模型节点</td></tr>
 </tbody>

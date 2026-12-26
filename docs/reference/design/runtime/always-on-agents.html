@@ -251,7 +251,7 @@
 
 <h2 id="check-in-turn">Check-in turn</h2>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 212" role="img" aria-label="wake records the check-in before its thread starts. The check-in runs on a hidden side branch from the head with read-only tools and no run slot. finish_check_in ends it as nothing_new, reported or interrupted.">
+<svg class="fig-wide" viewBox="0 0 680 212" role="img" aria-label="wake records the check-in before its thread starts. The check-in runs on a hidden side branch from the head with read-only tools and holds no branch. finish_check_in ends it as nothing_new, reported or interrupted.">
   <defs><marker id="ao-c" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="40">Start</text>
   <text class="t-cmd notranslate" translate="no" x="0" y="66">wake()</text>
@@ -259,7 +259,7 @@
   <line class="ln" x1="150" y1="33" x2="222" y2="33" marker-end="url(#ao-c)"/>
   <text class="t-big" x="230" y="40">Side branch</text>
   <text class="t-soft" x="230" y="66">from the head, hidden</text>
-  <text class="t-soft" x="230" y="86">read-only tools, no run slot</text>
+  <text class="t-soft" x="230" y="86">read-only tools, holds no branch</text>
   <line class="ln" x1="400" y1="33" x2="462" y2="33" marker-end="url(#ao-c)"/>
   <text class="t-big" x="470" y="40">Finish</text>
   <text class="t-cmd notranslate" translate="no" x="470" y="66">finish_check_in()</text>
@@ -275,7 +275,7 @@
 </svg>
 <ol class="flow fig-narrow">
   <li><strong>Start</strong><small><code translate="no">wake()</code></small><small>records check_in first</small></li>
-  <li><strong>Side branch</strong><small>from the head, hidden</small><small>read-only tools, no run slot</small></li>
+  <li><strong>Side branch</strong><small>from the head, hidden</small><small>read-only tools, holds no branch</small></li>
   <li><strong>Finish</strong><small><code translate="no">finish_check_in()</code></small></li>
   <li class="flow-end"><small><code translate="no">nothing_new</code>: nothing to say</small><small><code translate="no">reported</code>: a report was written</small><small><code translate="no">interrupted</code>: cut off by a restart</small></li>
 </ol>
@@ -289,7 +289,7 @@
 <tr><th scope="row">Context</th><td><code translate="no">prepare(tail_tokens=16000)</code>: the active summary (not counted) plus the newest steps that fit, measured as the model receives them and cut at step boundaries (<code translate="no">context/session_dag/tail.py</code>). A step is a user message, a reply, or one call with its result, and a kept call keeps its reply. A newest step above the budget is left out too. When anything is left out, a note before the tail points to <code translate="no">read_conversation</code>.</td></tr>
 <tr><th scope="row">Overflow</th><td>Auto-compact and overflow recovery are skipped; an overflow fails the turn, recorded as <code translate="no">interrupted</code>.</td></tr>
 <tr><th scope="row"><code translate="no">background=True</code></th><td>No status, unread dot, model, context size, title, inbox drain or branch name. Never delivered by <code translate="no">bound_reply</code>.</td></tr>
-<tr><th scope="row">No run slot</th><td>The owner can type meanwhile. Skipped by <code translate="no">foreground.active_foreground_task</code>: authority <code translate="no">runtime_authority(local_owner_authority(), "always_on")</code>, non-interactive.</td></tr>
+<tr><th scope="row">Holds no branch</th><td>The owner can type meanwhile (<code translate="no">branch_holder.branch_of</code>): <code translate="no">background</code>, authority <code translate="no">runtime_authority(local_owner_authority(), "always_on")</code>, non-interactive.</td></tr>
 <tr><th scope="row">Permissions</th><td>Conversation's mode and rules, none added. A call needing approval is refused; the prompt says to ask with a report of kind <code translate="no">approval</code>.</td></tr>
 <tr><th scope="row"><code translate="no">model_override</code></th><td><code translate="no">check_in_model</code>, else the conversation's picked model</td></tr>
 <tr><th scope="row"><code translate="no">tools_override</code></th><td><code translate="no">read</code>, <code translate="no">grep</code>, <code translate="no">glob</code>, <code translate="no">list</code>, <code translate="no">web_search</code>, <code translate="no">web_fetch</code>, <code translate="no">read_conversation</code>, <code translate="no">list_agents</code>, <code translate="no">memory_search</code>, <code translate="no">memory_get</code>, <code translate="no">task_list</code>, <code translate="no">open_work</code>, <code translate="no">get_goal</code>, <code translate="no">always_on_report</code>, <code translate="no">always_on_schedule</code>. <code translate="no">web_search</code> is dropped when the conversation's web search choice is off, or, with no conversation choice, when the Agent's is, which includes a selected tool list that leaves it out; <code translate="no">web_fetch</code> stays, as in a normal turn.</td></tr>

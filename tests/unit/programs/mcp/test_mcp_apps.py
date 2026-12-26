@@ -212,7 +212,7 @@ def test_a_denied_view_call_never_reaches_the_server(two_servers, monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", ["ask", "auto"])
-@pytest.mark.parametrize("answer, code", [("allow", None), ("deny", "user_declined"), ("cancelled", "approval_timeout")])
+@pytest.mark.parametrize("answer, code", [("allow", None), ("deny", "user_declined"), ("cancelled", "approval_cancelled")])
 def test_a_view_call_that_would_ask_waits_for_the_person(two_servers, monkeypatch, outcome, answer, code):
     counter, _files = two_servers
     _allow(monkeypatch, outcome)

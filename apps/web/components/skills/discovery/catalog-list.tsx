@@ -5,9 +5,10 @@ import { useMemo, useState } from "react";
 import type { CatalogEntry } from "@/lib/abilities/skills-store";
 import { useSkills } from "@/lib/abilities/skills-store";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { XIcon } from "@/components/animated-icons";
 
-import { fmtCount, hasStats, relTime } from "./helpers";
+import { fmtCount, hasStats } from "./helpers";
 import type { Source, SortKey } from "./types";
 import { SimpleSelect } from "@/components/ui/select";
 import { SearchInput } from "@/components/ui/search-input";
@@ -34,7 +35,7 @@ export function CatalogList({
   bulkBusy: boolean;
   externalFilter?: string;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const { deleteSkill } = useSkills();
   const [filter, setFilter] = useState("");
   const hasMeta = useMemo(() => hasStats(entries), [entries]);
@@ -135,7 +136,7 @@ export function CatalogList({
               meta={showStats ? <>
                 {(e.stars || 0) > 0 && <span data-tip={text("stars", "星标")}>★ {fmtCount(e.stars)}</span>}
                 {(e.downloads || 0) > 0 && <span data-tip={text("downloads", "下载")}>↓ {fmtCount(e.downloads)}</span>}
-                {(e.updated_at || 0) > 0 && <span data-tip={text("last updated", "最近更新")}>{relTime(e.updated_at, locale)}</span>}
+                {(e.updated_at || 0) > 0 && <span data-tip={text("last updated", "最近更新")}>{agoText(text, e.updated_at)}</span>}
               </> : undefined}
               actions={<>
                   <Button

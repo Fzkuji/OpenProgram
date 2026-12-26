@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from openprogram.host.file_changes import follow_folder
 from openprogram.host._platform.filesystem import (
     deep_directory,
     directory_handle,
@@ -36,6 +37,8 @@ from openprogram.state.files.search_scope import SKIPPED_FOLDERS, VERSION_CONTRO
 
 from . import remote as _remote
 from . import shared as _shared
+from .reasons import Refusal, system_code
+from .shared import _project_info
 
 def _setting(name: str):
     """Read limits from the dependency-free shared configuration layer."""
@@ -65,6 +68,8 @@ class _QuerySnapshot:
     rows: tuple
     created_at: float
     include_ignored: bool = False
+    #: The key a change of the folder is told under (``host.file_changes``).
+    watch: str | None = None
 
     @cached_property
     def footprint(self) -> tuple[int, int]:
@@ -233,25 +238,6 @@ def _snapshot_for_cursor(cursor: object) -> tuple[_QuerySnapshot | None, int]:
         return snapshot, offset
 
 
-def _project_info(project_id: str) -> tuple[str | None, str | None, str | None]:
-    from openprogram.state.store.project import project_store as _projects
-
-    project = _projects.get_project(project_id)
-    if project is None or not getattr(project, "path", None):
-        return None, None, f"unknown project {project_id!r}"
-    if not getattr(project, "is_default", False):
-        from openprogram.state.store.project.location import (
-            bound_execution_state, refresh_project_location,
-        )
-        refresh_project_location(project_id)
-        project = _projects.get_project(project_id) or project
-        state = bound_execution_state(project)
-        if state is not None:
-            return None, None, f"project location unavailable: {state}"
-    root = os.path.realpath(os.path.expanduser(project.path))
-    return root, getattr(project, "name", None) or project_id, None
-
-
 def _query_ignored_path(path: str) -> bool:
     """Whether ``path`` leads into the data of version control, which no query shows."""
     return not VERSION_CONTROL.isdisjoint(path.split("/"))
@@ -363,13 +349,14 @@ def _directory_basis_fd(fd: int) -> tuple:
 def _fs_query_failure(exc: OSError) -> tuple[str, str]:
     if isinstance(exc, _QueryLimitError):
         return "LIMIT_EXCEEDED", "snapshot is too large"
-    if str(exc).startswith("unknown project"):
-        return "NOT_FOUND", str(exc)
-    if isinstance(exc, PermissionError):
-        return "PERMISSION", "permission denied while reading project files"
-    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
-        return "NOT_FOUND", "project path not found or is not a directory"
-    return "IO_ERROR", "unable to read project files"
+    if exc.args and isinstance(exc.args[0], Refusal):
+        return exc.args[0].code, exc.args[0]
+    code = system_code(exc)
+    return code, {
+        "PERMISSION": "permission denied while reading project files",
+        "NOT_FOUND": "project path not found or is not a directory",
+        "UNREACHABLE": str(exc) or "the machine cannot be reached",
+    }.get(code, "unable to read project files")
 
 
 def _search_match(value: str, query: str, mode: str) -> tuple[bool, int]:
@@ -417,8 +404,6 @@ def _remote_search_rows(remote, project_id: str, path: str, query: str, mode: st
     try:
         found, basis = _remote.search(
             remote, path, _setting("_SEARCH_MAX_ENTRIES"), include_ignored=include_ignored)
-    except ConnectionError as exc:
-        return [], (), ("UNREACHABLE", str(exc) or "the machine cannot be reached")
     except OSError as exc:
         return [], (), _fs_query_failure(exc)
     rows: list[tuple[int, dict]] = []
@@ -466,7 +451,7 @@ def _search_rows(project_id: str, path: str, query: str, mode: str,
         return _remote_search_rows(remote, project_id, path, query, mode, entry_type, include_ignored, sort)
     root, project_name, error = _project_info(project_id)
     if error:
-        return [], (), ("NOT_FOUND", error)
+        return [], (), (error.code, error)
 
     rows: list[tuple[int, dict]] = []
     basis: list[tuple] = []
@@ -599,6 +584,7 @@ def _query_page(snapshot: _QuerySnapshot, offset: int, page_size: int,
             "page_size": page_size,
             "total": len(snapshot.rows),
             "sort": snapshot.sort,
+            "watch": snapshot.watch,
             "error_code": None,
             "status": "ready",
             field: list(rows),
@@ -696,6 +682,7 @@ def _tree_query(project_id: str, path: object, page_size: object,
             code, message = _fs_query_failure(exc)
             return _query_error(project_id, canonical_path or "", code=code,
                                 message=message, kind="directory")
+        watch = remote.key(canonical_path or "")
     else:
         try:
             fd = _open_query_dir(project_id, canonical_path or "")
@@ -707,6 +694,8 @@ def _tree_query(project_id: str, path: object, page_size: object,
             return _query_error(project_id, canonical_path or "", code=code,
                                 message=message, kind="directory")
         try:
+            # Before the listing, so that no change falls between.
+            watch = follow_folder(os.path.join(_project_info(project_id)[0], *(canonical_path or "").split("/")))
             entries, basis = _directory_snapshot_fd(fd)
         except OSError as exc:
             code, message = _fs_query_failure(exc)
@@ -770,7 +759,7 @@ def _tree_query(project_id: str, path: object, page_size: object,
         snapshot_id=secrets.token_urlsafe(18), kind="directory",
         project_id=project_id, path=canonical_path or "", query="", mode="",
         entry_type="all", sort=sort_name, basis=basis, rows=tuple(entries),
-        created_at=time.monotonic(),
+        created_at=time.monotonic(), watch=watch,
     )
     try:
         _remember_snapshot(snapshot)

@@ -99,7 +99,7 @@ export function errorText(error: string | null | undefined, text: Text): string 
     case "not_fast_forward":
       return text("The checkout moved on; merge again to add a merge commit.", "工作目录已有新提交，再次合并会生成合并提交。");
     case "not_a_git_repo":
-      return text("This conversation's folder is not in a git repository.", "这个会话的目录不在 git 仓库里。");
+      return text("This conversation's folder is not in a git repository.", "这个对话的目录不在 git 仓库里。");
     case "worktree_dirty":
       return text("The worktree has uncommitted changes.", "worktree 里有未提交的修改。");
     default:

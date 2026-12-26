@@ -93,6 +93,7 @@ const bar = createLiveControlBar({
   fadeMs: 0,
   readyFallbackMs: 5000,
   onCloseSession: () => { closedSessions += 1; },
+  microphoneGranted: () => true,
   targetWindow: () => mainWin,
   screen: {
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
@@ -170,6 +171,7 @@ assert.equal(
     { trusted: true },
     {
       sessionId: "conv_99",
+      windowId: "second",
       draftKey: "conv_99",
       draftText: "open Safari and search",
       composerBounds: { x: 300, y: 620, width: 794, height: 150, clientLeft: 200, clientTop: 570, clientBottom: 708 },
@@ -188,7 +190,7 @@ assert.equal(floatWin.options.webPreferences.backgroundThrottling, false);
 assert.equal(floatWin.bounds.x, 100 + 200 - GUTTER);
 // bottom of controlsRow = contentBounds.y(50) + clientBottom(708) = 758 -> win bottom = 758 + 24 = 782
 assert.equal(floatWin.bounds.y + floatWin.bounds.height, 50 + 708 + FLOATING_BOTTOM_INSET);
-// Height includes pre-allocated strip headroom (150 + 44 = 194)
+// Height includes pre-allocated strip headroom
 assert.equal(floatWin.bounds.height, 150 + LIVE_STRIP_HEADROOM + GUTTER * 2);
 
 // Handoff IPC gated to floating window only
@@ -196,6 +198,8 @@ assert.equal(ipcHandlers.get("live-control:get-handoff")({ sender: {} }), null);
 const handoff = ipcHandlers.get("live-control:get-handoff")({ sender: floatWin.webContents });
 assert.equal(handoff.sessionId, "conv_99");
 assert.equal(handoff.draftText, "open Safari and search");
+assert.equal(handoff.windowId, "second");
+assert.equal(handoff.microphoneGranted, true, "the page listens at once only where the system allows it already");
 assert.equal(handoff.minHeight, 150 + LIVE_STRIP_HEADROOM);
 
 // `ready-to-show` MUST NOT hide main window or show blank floating window
@@ -219,7 +223,7 @@ mainEvents.length = 0;
 assert.equal(
   ipcHandlers.get("live-control:exit-floating")(
     { sender: floatWin.webContents },
-    { draftKey: "conv_99", draftText: "open Safari and check tabs!" },
+    { draftKey: "conv_99", draftText: "open Safari and check tabs!", reason: "double_escape" },
   ),
   true,
 );
@@ -228,7 +232,24 @@ assert.equal(floatWin.destroyed, true);
 assert.equal(mainShown, shownBefore + 1);
 assert.equal(mainOpacity, 1);
 const exitMsg = mainSent.find((m) => m.ch === "live-control:floating-exited");
-assert.deepEqual(exitMsg?.payload, { draftKey: "conv_99", draftText: "open Safari and check tabs!" });
+assert.deepEqual(exitMsg?.payload, { draftKey: "conv_99", draftText: "open Safari and check tabs!", reason: "double_escape" });
+
+// A page Live Control opened brings the main window back behind the bar, without the keyboard; the end of the
+// session then leaves it as it is instead of fading it in once more.
+assert.equal(ipcHandlers.get("live-control:show-page")({ trusted: true, sender: mainWin.webContents }), false, "no bar is open");
+ipcHandlers.get("live-control:enter-floating")({ trusted: true }, { sessionId: "conv_page" });
+const pageBar = windows[windows.length - 1];
+ipcListeners.get("live-control:floating-ready")({ sender: pageBar.webContents });
+FakeWindow.fromWebContents = (contents) => (contents === mainWin.webContents ? mainWin : null);
+const focusedBefore = mainFocused;
+mainEvents.length = 0;
+assert.equal(ipcHandlers.get("live-control:show-page")({ sender: mainWin.webContents }), false);
+assert.equal(ipcHandlers.get("live-control:show-page")({ trusted: true, sender: mainWin.webContents }), true);
+assert.equal(mainFocused, focusedBefore);
+assert.deepEqual(mainEvents, [{ op: "opacity", v: 1 }, { op: "showInactive", opacity: 1 }]);
+ipcHandlers.get("live-control:exit-floating")({ sender: pageBar.webContents });
+assert.ok(mainEvents.every((event) => event.op !== "opacity" || event.v === 1), "the window must not blink");
+delete FakeWindow.fromWebContents;
 
 // Early cancel before `floating-ready`: main window NEVER hides or blinks, draft preserved
 const hiddenBeforeCancel = mainHidden;
@@ -267,7 +288,7 @@ assert.ok(
   Math.round(narrowFloatWin.bounds.width / 0.8) >= MIN_DESKTOP_VIEWPORT_WIDTH,
   `CSS viewport must stay >= ${MIN_DESKTOP_VIEWPORT_WIDTH}px so phone.css never triggers`,
 );
-// Multi-line draft height (240 + 44 = 284) pre-allocated so 0 clipping on frame 0
+// Multi-line draft height pre-allocated so 0 clipping on frame 0
 assert.equal(
   narrowFloatWin.bounds.height,
   Math.round((240 + LIVE_STRIP_HEADROOM + GUTTER * 2) * 0.8),
@@ -340,8 +361,10 @@ assert.equal(linuxBar.toggle({ trusted: true }), false);
   );
   const asyncFloat = windows[windows.length - 1];
   asyncListeners.get("live-control:floating-ready")({ sender: asyncFloat.webContents });
-  // Wait for fade-out + glide to complete
-  await new Promise((r) => setTimeout(r, 90));
+  // Wait for fade-out + glide to complete, longer on a busy computer
+  for (const until = Date.now() + 5000; !asyncMainOps.includes("hide") && Date.now() < until;) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   assert.ok(asyncMainOps.includes("hide"), "main window hides after opacity fade-out");
   assert.equal(asyncMainOpacity, 1, "main window opacity resets to 1 after hide");
   assert.ok(asyncFloat.positionCalls.length > 0, "glide uses setPosition() for zero backing-store reallocation");

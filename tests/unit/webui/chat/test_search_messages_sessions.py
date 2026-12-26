@@ -59,9 +59,9 @@ class _SearchFakeDB:
 
 def test_search_messages_includes_titles_archived_and_project_filter(monkeypatch):
     sessions = [
-        {"id": "s1", "title": "Worktree refactor", "updated_at": 200, "archived": False},
-        {"id": "s2", "title": "Old release", "updated_at": 150, "archived": True},
-        {"id": "s3", "title": "Worktree docs", "updated_at": 100, "archived": True},
+        {"id": "s1", "title": "Worktree refactor", "project_id": "core", "updated_at": 200, "archived": False},
+        {"id": "s2", "title": "Old release", "project_id": "core", "updated_at": 150, "archived": True},
+        {"id": "s3", "title": "Worktree docs", "project_id": "docs", "updated_at": 100, "archived": True},
     ]
     messages = [
         {"id": "m1", "session_id": "s1", "role": "user", "content": "check worktree status", "timestamp": 201},
@@ -70,7 +70,7 @@ def test_search_messages_includes_titles_archived_and_project_filter(monkeypatch
     ]
     fake_db = _SearchFakeDB(sessions, messages)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "s2": "Core", "s3": "Docs"}.get(sid, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda project_id: {"core": "Core", "docs": "Docs"}.get(project_id, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "s2"} if pid == "p-core" else {"s3"})
 
     sent: list[dict] = []
@@ -176,16 +176,16 @@ def test_search_messages_resolves_links_ids_and_external_sources(monkeypatch, tm
     from openprogram.interfaces.server.websocket_actions.session import link_ref
 
     sessions = [
-        {"id": "s1", "title": "Active chat", "updated_at": 200, "archived": False},
-        {"id": "local_imported_1", "title": "Archived release notes", "updated_at": 150, "archived": True},
-        {"id": "s3", "title": "Other project chat", "updated_at": 100, "archived": False},
+        {"id": "s1", "title": "Active chat", "project_id": "core", "updated_at": 200, "archived": False},
+        {"id": "local_imported_1", "title": "Archived release notes", "project_id": "core", "updated_at": 150, "archived": True},
+        {"id": "s3", "title": "Other project chat", "project_id": "docs", "updated_at": 100, "archived": False},
     ]
     messages = [
         {"id": "m1", "session_id": "s1", "role": "user", "content": "mention local_imported_1 here", "timestamp": 201},
     ]
     fake_db = _SearchFakeDB(sessions, messages)
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: fake_db)
-    monkeypatch.setattr(listing, "_project_names", lambda: lambda sid: {"s1": "Core", "local_imported_1": "Core", "s3": "Docs"}.get(sid, "Home"))
+    monkeypatch.setattr(listing, "_project_names", lambda: lambda project_id: {"core": "Core", "docs": "Docs"}.get(project_id, "Home"))
     monkeypatch.setattr(listing, "_project_member_ids", lambda pid: {"s1", "local_imported_1"} if pid == "p-core" else {"s3"})
 
     from openprogram.state.store import SessionStore

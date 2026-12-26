@@ -20,10 +20,10 @@
 </table>
 
 <h3 id="registry-processes">多个进程，一份列表</h3>
-<p>每个进程把自己写入所改变的行写进同一个目录，所以列表对所有进程都是最新的。进程还要把其他进程的改动告诉自己的客户端：</p>
+<p>每个进程把自己写入所改变的行写进同一个目录，所以列表对所有进程都是最新的。服务器中唯一的发送线程（<a href="../../ui/sidebar/session-list-scale.zh.html#change">一次变化的开销</a>）读取目录的变更日志，日志给出每个进程的改动，再告诉客户端。进程还要重新索引其他进程改动的对话：</p>
 <ol>
 <li><code translate="no">list_sessions()</code> 向目录查询本进程上次查看之后改变的行，略去自己写的。</li>
-<li>其余的以 <code translate="no">session_rows</code> 发出信号。服务器把每一行作为 <code translate="no">session_updated</code> 发送，被删除的作为 <code translate="no">session_deleted</code> 发送；搜索重新索引它们。</li>
+<li>其余的以 <code translate="no">session_rows</code> 发出信号，发送线程随之查看日志；搜索重新索引它们。</li>
 </ol>
 
 <h3 id="registry-sweep">进程被杀死之后</h3>
@@ -186,18 +186,18 @@
 <tr><th scope="row">执行控制</th><td><code translate="no">submit_execution_control</code>（停止、暂停、继续、单步、引导、回答）在工作线程里读写执行记录，按命令一直以来的顺序逐步进行，命令 id 不变；只有通知执行方、激活和引导的附件在循环上 await。停止一写入命令就送到正在运行的执行方，且只送一次。Agent 驱动的激活在工作线程里读（日志、节点、模型固定）并在那里启动执行线程。</td></tr>
 <tr><th scope="row">大量等待</th><td>一条通道最多占通道共用线程池（<code translate="no">POOL_SIZE</code>，64）的 <code translate="no">LANE_WIDTH</code>（2）个线程，不用循环的默认线程池。超出的请求在循环上按到达顺序等，不占线程，所以一个被占住的会话不会占掉其他会话的线程，别处在 <code translate="no">asyncio.to_thread</code> 里等的工作也挡不住通道。已持有某个会话锁的线程就地执行。</td></tr>
 <tr><th scope="row">上下文统计</th><td>统计一个会话的上下文占用，在长会话里要几秒，而且没有人等着看结果。它走会话的第二条通道（<code translate="no">run_beside_conversation</code>）：首次读取之后的统计和各个上下文接口都在这里。放在会话自己的通道里时，两个统计就把通道占满，打开会话或翻页都得等其中一个结束。</td></tr>
-<tr><th scope="row">函数运行</th><td><code translate="no">POST /api/function/{name}</code>、函数运行的 Retry 和输入的本地命令在工作线程里调用 <code translate="no">run_agent_method_call</code>（会话、运行槽位、执行记录、代码节点）。</td></tr>
+<tr><th scope="row">函数运行</th><td><code translate="no">POST /api/function/{name}</code>、函数运行的 Retry 和输入的本地命令在工作线程里调用 <code translate="no">run_agent_method_call</code>（会话、对分支的占用、执行记录、代码节点）。</td></tr>
 <tr><th scope="row">漏掉的位置</th><td>服务器把自己的循环交给锁（<code translate="no">watch_event_loop</code>；存储层从不导入服务器）。锁在这个循环上被获取时记一条警告，每个调用位置一次，带调用栈（<code translate="no">_note_event_loop_acquisition</code>），据此找到并移走。</td></tr>
 </tbody>
 </table>
-<p>占用运行槽位时按存储自己的时限等锁（<code translate="no">admission_lock_wait</code>，60 秒），而不是四分之一秒：持锁者只做文件工作，在慢的磁盘上可能超过这个时间。</p>
-<p>到时仍拿不到锁，回答 <code translate="no">conversation_locked</code>（可重试，什么都没开始，文本留给下次发送）；只有槽位确实被占才是 <code translate="no">run_active</code>，客户端据此把消息排在一轮之后。</p>
-<p>不是用户输入的轮次经 <code translate="no">run_slot.reserve</code> 占槽位，<code translate="no">lock_wait</code> 限定等锁时间（<code translate="no">0</code> 表示完全不等）。拿不到锁时各调用方的做法：</p>
+<p>取得分支时按存储自己的时限等锁（<code translate="no">session_lock.DEFAULT_WAIT</code>，60 秒），而不是四分之一秒：持锁者只做文件工作，在慢的磁盘上可能超过这个时间。</p>
+<p>到时仍拿不到锁，回答 <code translate="no">conversation_locked</code>（可重试，什么都没开始，文本留给下次发送）；只有分支确实被占用才是 <code translate="no">run_active</code>，客户端据此把消息排在一轮之后。</p>
+<p>所有请求都经 <code translate="no">branch_holder.take</code> 取得分支。它的 <code translate="no">wait</code> 也限定等锁的时间，<code translate="no">at_once</code> 表示完全不等。拿不到锁时抛出 <code translate="no">SessionLockTimeout</code>，不表示“分支被占用”。各调用方的做法：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">调用方</th><th scope="col">拿不到锁</th></tr></thead>
 <tbody>
-<tr><th scope="row">群聊房间事件（ambient）</th><td>什么都不等：会话锁、正在收尾的轮次、会话里正在跑的渠道轮次都不等。直接跳过，和槽位被占时一样。</td></tr>
-<tr><th scope="row">渠道消息</th><td>在槽位的 30 秒内等锁；超过后告诉发送者这条没有送达，可以再发一次。</td></tr>
+<tr><th scope="row">群聊房间事件（ambient）</th><td>什么都不等：会话锁、正在结束的轮次、会话里正在跑的渠道轮次都不等。直接跳过，和分支被占用时一样。</td></tr>
+<tr><th scope="row">渠道消息</th><td>在等待分支的 30 秒内等锁；超过后告诉发送者这条没有送达，可以再发一次。</td></tr>
 <tr><th scope="row">提醒唤醒、转交的消息</th><td>当作忙：<code translate="no">start_owner_turn_when_free</code> 在等待时间内继续重试。</td></tr>
 <tr><th scope="row">OpenAI 兼容 API</th><td>503 <code translate="no">conversation_locked</code>；有轮次在运行仍是 409 <code translate="no">conversation_busy</code>。</td></tr>
 </tbody>
@@ -205,7 +205,7 @@
 <details>
 <summary>原因与验收</summary>
 <p>页面加载、运行状态查询、切换分支、改名和设置都在 <code translate="no">async def</code> 处理器里读会话。一轮占着会话，或别的进程在写它，所有连接都会冻结，最长到锁的 60 秒等待。</p>
-<p>槽位准入只等 0.25 秒，并把超时当成有轮次在运行，于是发往被占这么久的会话的消息被拒绝为 <code translate="no">run_active</code>，排到一个并不存在的轮次后面。</p>
+<p>占用分支只等 0.25 秒，并把超时当成有轮次在运行，于是发往被占这么久的会话的消息被拒绝为 <code translate="no">run_active</code>，排到一个并不存在的轮次后面。</p>
 <p>Codex 每个线程一个写入锁文件（<code translate="no">~/.codex/thread-writer-locks</code>），由异步运行时服务客户端；等线程写入者的请求在自己的任务里等。这里是同一条规则：循环从不等会话。</p>
 <table class="stack fixed">
 <caption>会话被另一线程占着时</caption>
@@ -218,8 +218,8 @@
 <tr><th scope="row">同一个停止向运行中的执行方并发发五次</th><td>只有一条命令、只送达一次，用时不到一秒；执行方要 50 ms 才回应时也一样</td></tr>
 <tr><th scope="row">四十个请求等同一个被占的会话</th><td>另一个会话的运行状态在半秒内回答；换成循环的默认线程池会超时</td></tr>
 <tr><th scope="row">房间事件；渠道消息</th><td>房间事件遇到被锁的会话或忙的渠道轮次时不等；会话一直被锁的渠道消息回答为没有送达</td></tr>
-<tr><th scope="row">锁被占 0.6 秒期间提出的槽位请求</th><td>锁释放后被准入</td></tr>
-<tr><th scope="row">超过等待时间后：发送、发往分支的发送、操作、多分支操作</th><td>都回答 <code translate="no">conversation_locked</code>，不占用任何东西；被占的槽位仍是 <code translate="no">run_active</code></td></tr>
+<tr><th scope="row">锁被占 0.6 秒期间提出的取得分支的请求</th><td>锁释放后被准入</td></tr>
+<tr><th scope="row">超过等待时间后：发送、发往分支的发送、操作、多分支操作</th><td>都回答 <code translate="no">conversation_locked</code>，不占用任何东西；被占用的分支仍是 <code translate="no">run_active</code></td></tr>
 </tbody>
 </table>
 </details>
@@ -258,7 +258,7 @@
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_stress.py</code></th><td>多线程操作同一会话；卡住的会话返回错误</td></tr>
 <tr><th scope="row"><code translate="no">tests/component/store/session/test_session_lock_processes.py</code></th><td>两个进程操作同一会话；持有者被杀；再次打开会话的撤销</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/</code>、<code translate="no">openprogram/interfaces/server/routes/</code></th><td>处理器的存储工作放在工作线程</td></tr>
-<tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/session_lifecycle.py</code></th><td>槽位准入等锁；<code translate="no">conversation_locked</code> 与 <code translate="no">run_active</code> 分开</td></tr>
+<tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/session_lifecycle.py</code></th><td>取得分支时等锁；<code translate="no">conversation_locked</code> 与 <code translate="no">run_active</code> 分开</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/state/store/session/conversation_work.py</code></th><td>会话的通道，在通道自己的线程池里</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/execution/control/</code></th><td>控制命令的存储工作放在执行的通道里（<code translate="no">off_loop</code>）</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/channels/inbound/_conversation.py</code>、<code translate="no">openprogram/runtime/conversation/turn_admission/owner_turn.py</code></th><td>拿不到锁：房间事件跳过，渠道消息不送达，唤醒重试</td></tr>

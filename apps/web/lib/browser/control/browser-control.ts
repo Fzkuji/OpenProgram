@@ -9,6 +9,7 @@ import {
   type BrowserLastOperation,
   type SessionResource,
 } from "../../chat/resources/session-resources.ts";
+import { translateText } from "../../i18n/index.ts";
 
 export type HumanYieldEvent = {
   type: string;
@@ -336,12 +337,12 @@ export function revealPendingApproval(
   const row = toControlResource(resource);
   const shown = displayedControlState(row);
   if (shown !== "waiting") {
-    setControlNotice(row.resourceId, "Status changed. Try again");
+    setControlNotice(row.resourceId, translateText("Status changed. Try again", "状态已更新，请重试"));
     return shown;
   }
   const sessionId = row.conversationSessionId;
   if (!sessionId) {
-    setControlNotice(row.resourceId, "Status changed. Try again");
+    setControlNotice(row.resourceId, translateText("Status changed. Try again", "状态已更新，请重试"));
     return shown;
   }
   void Promise.all([
@@ -381,11 +382,11 @@ export async function requestResumeAgent(
   if (!browserConnectionOpen()) return null;
   const shown = displayedControlState(row);
   if (shown === "waiting") {
-    setControlNotice(row.resourceId, "Needs your confirmation");
+    setControlNotice(row.resourceId, translateText("Needs your confirmation", "需要你确认"));
     return "waiting";
   }
   if (shown !== "paused") {
-    setControlNotice(row.resourceId, "Status changed. Try again");
+    setControlNotice(row.resourceId, translateText("Status changed. Try again", "状态已更新，请重试"));
     return null;
   }
   try {
@@ -409,7 +410,7 @@ export async function requestResumeAgent(
     useBrowserControlStore.setState(state => ({
       resumeError: {
         ...state.resumeError,
-        [row.resourceId]: error instanceof Error ? error.message : "Resume failed",
+        [row.resourceId]: error instanceof Error ? error.message : translateText("Resume failed", "恢复失败"),
       },
     }));
     notify();
@@ -628,7 +629,7 @@ export function settlePendingClose(
     if (inspect) {
       const shown = shownControlState(inspect);
       if (shown === "unknown" || shown === "stop_unconfirmed") {
-        remaining.push({ ...pending, error: shown === "stop_unconfirmed" ? "Stop unconfirmed" : "Unknown" });
+        remaining.push(pending);
         continue;
       }
     }

@@ -35,7 +35,7 @@ export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId
   const gone = lineage.exists === false && !source;
   const name = (source && displayTitle(source))
     || (lineage.title || "").trim()
-    || text("another conversation", "另一个会话");
+    || text("another conversation", "另一个对话");
   if (!lineage.msg_id) {
     return (
       <div className="agent-branch-banner">
@@ -45,7 +45,7 @@ export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId
         {gone ? null : (
           <button type="button" className="agent-branch-banner-back"
             onClick={() => openSession(lineage.session_id)}>
-            {text("Open original", "打开原会话")}
+            {text("Open original", "打开原对话")}
           </button>
         )}
       </div>
@@ -62,7 +62,7 @@ export function BranchedFromBanner({ sessionId: explicitSessionId }: { sessionId
       {gone ? null : (
         <button type="button" className="agent-branch-banner-back"
           onClick={() => openSessionAtMessage(lineage.session_id, lineage.at_msg_id)}>
-          {text("Back to original", "回到原会话")}
+          {text("Back to original", "回到原对话")}
         </button>
       )}
     </div>

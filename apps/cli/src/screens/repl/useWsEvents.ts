@@ -48,6 +48,7 @@ import type {
   SessionAliasRow,
   ThinkingEffort,
 } from './types.js';
+import { refreshConversations } from '../../commands/handler.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
 import { tr } from '../../i18n.js';
 
@@ -269,7 +270,7 @@ export function handleOperationErrorEnvelope(
   const unknownAction = ev.data?.code === 'unknown_action'
     || (ev.type === 'action_error' && !ev.data?.code);
   const text = action === 'load_session' && ev.data?.code === 'session_not_found'
-    ? tr('This conversation no longer exists.', '此会话已不存在。')
+    ? tr('This conversation no longer exists.', '此对话已不存在。')
     : unknownAction
     ? tr(`error: unknown action ${action}`, `错误：未知操作 ${action}`)
     : ev.data?.code === 'disk_full'
@@ -596,7 +597,12 @@ export function useWsEvents(ctx: WsEventsCtx) {
 
     const off = client.on((ev: WsEnvelope) => {
       const c = ctxRef.current;
-      if (c.listOpen) c.setConversations((list) => applyListFrame(list, ev));
+      if (c.listOpen) {
+        c.setConversations((list) => applyListFrame(list, ev));
+        if (ev.type === 'sessions_list' && ev.broadcast) refreshConversations(client);
+        // These frames speak of one branch only: the Worker says which conversations still have a run on any.
+        if (/^(?:branch_running_task|(?:branch_)?running_task_clear)$/.test(ev.type)) client.send({ action: 'get_running_sessions' });
+      }
       const markSessionLive = (convId?: string) => {
         if (!convId) return;
         c.setSessionLiveByConv((m) => ({ ...m, [convId]: true }));
@@ -751,7 +757,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           c.pushSystem(
             tr(`Account added: ${data.channel}:${data.account_id}.\n`, `已添加账号：${data.channel}:${data.account_id}。\n`) +
             tr(`Next: /attach ${data.channel} ${data.account_id} <peer-id>\n`, `下一步：/attach ${data.channel} ${data.account_id} <peer-id>\n`) +
-            tr(`to bind a contact to the current session.`, '将联系人绑定到当前会话。'),
+            tr(`to bind a contact to the current session.`, '将联系人绑定到当前对话。'),
           );
           client.send({ action: 'list_channel_accounts' });
         } else {
@@ -800,7 +806,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           } as never);
           c.pushSystem(
             tr(`✅ Logged in to ${data.channel ?? '?'}:${data.account_id ?? '?'} `, `✅ 已登录 ${data.channel ?? '?'}:${data.account_id ?? '?'}，`) +
-            tr(`and bound this conversation to receive every inbound message.\n`, '并已将此会话绑定为接收所有消息的会话。') +
+            tr(`and bound this conversation to receive every inbound message.\n`, '并已将此对话绑定为接收所有消息的对话。') +
             tr(`Switch later via /channel.`, '以后可用 /channel 切换。'),
           );
           c.setPickerKind(null);
@@ -844,7 +850,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         if (c.sessionAliasesPrintRef.current) {
           c.sessionAliasesPrintRef.current = false;
           const lines = data.length === 0
-            ? [tr('(no session aliases)', '（没有会话别名）')]
+            ? [tr('(no session aliases)', '（没有对话别名）')]
             : data.map((a) => {
                 const peerStr = a.peer
                   ? `${a.peer.kind ?? 'direct'}:${a.peer.id ?? '?'}`
@@ -855,7 +861,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
                   `${a.agent_id ?? '?'}/${a.session_id ?? '?'}`
                 );
               });
-          c.pushSystem(tr(`Session aliases:\n${lines.join('\n')}`, `会话别名：\n${lines.join('\n')}`));
+          c.pushSystem(tr(`Session aliases:\n${lines.join('\n')}`, `对话别名：\n${lines.join('\n')}`));
         }
       } else if (ev.type === 'session_alias_changed') {
         const d = ev.data;
@@ -1027,6 +1033,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
         reads.current.retire();
         current.turn.disconnected(current.conversationId);
       }
+      if (state === 'connected' && current.listOpen) refreshConversations(client);
       if (state === 'connected' && current.conversationId) {
         checkRun(current, current.conversationId, undefined, current.turn.waitingForView ? 'recover' : 'open', 0, true);
       }

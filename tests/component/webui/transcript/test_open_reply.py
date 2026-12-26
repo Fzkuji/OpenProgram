@@ -7,11 +7,15 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from openprogram.interfaces.server.transcript import publisher, turn_index
 from openprogram.interfaces.server.transcript.turns import TurnReader
+from openprogram.runtime.conversation.turn_runtime.call_records import record_call
+from openprogram.runtime.execution.turn_record import TurnRecord
+from openprogram.runtime.permissions import refusal
 from openprogram.state.store.session.conversation import Conversation
 from tests.support.transcript.client import Client, read_now
 from tests.support.transcript.live_server import live_chat
@@ -200,6 +204,57 @@ def test_text_that_comes_while_a_card_is_told_of_reaches_who_watches(chat, monke
     writer._grow({"text": [0, "three"]})
     client.follow()
     assert client.rows() == read_now(chat) and client.reads == 1
+
+
+def test_the_state_of_a_call_is_the_same_live_after_a_loss_and_on_a_read(chat) -> None:
+    store, session_id = chat.sessions, chat.session_id
+    chat.rows.add("b", "user", "go")
+    chat.rows.add(REPLY, "assistant", "", status="running")
+    chat.rows.finish()
+    watched, away = Client(chat), Client(chat)
+    record = TurnRecord(session_id, "e1", sessions=store)
+    record.record_snapshot({"contract": 1})
+    record.record_decision({
+        "role": "assistant", "api": "f", "provider": "f", "model": "f", "timestamp": 1, "stop_reason": "toolUse",
+        "content": [{"type": "text", "text": "Look"}] + [
+            {"type": "toolCall", "id": call, "name": "bash", "arguments": {}} for call in ("asks", "behind")],
+    }, action_id="p1", turn={"user_message_id": "b", "assistant_message_id": REPLY, "base_history_head_id": "b"})
+    watched.follow(), away.follow()
+
+    def shown(asks: dict, behind: dict) -> None:
+        watched.follow()
+        # The loss is one step long, so what came back joins what the client has.
+        away.come_back()
+        now = read_now(chat)
+        assert watched.rows() == now and away.rows()[-1] == now[-1]
+        assert "call_states" not in now[-1]
+        calls = [block for block in now[-1]["blocks"] if block["type"] == "tool"]
+        assert [{key: call[key] for key in ("state", "reason", "note") if key in call} for call in calls] == [asks, behind]
+
+    def end(call: str, text: str, outcome: str, details: dict | None = None) -> None:
+        failed = outcome != "completed"
+        node_id = record.call_id(call)
+        record.record_tool_result(
+            call, {"role": "toolResult", "tool_call_id": call, "tool_name": "bash", "timestamp": 1, "is_error": failed,
+                   "content": [{"type": "text", "text": text}], "details": details or {}},
+            is_error=failed, outcome=outcome, repeat_failures={}, write_call=lambda: record_call(
+                store, SimpleNamespace(session_id=session_id), REPLY, call, name="bash", sent="{}", result=text, programs={},
+                is_error=failed, outcome=outcome, node_id=node_id))
+
+    shown({"state": "queued"}, {"state": "queued"})
+    record.record_tool_suspended("asks", "approval")
+    shown({"state": "waiting", "reason": "approval"}, {"state": "queued"})
+    no = refusal.declined("bash", {}, note="use rg")
+    end("asks", no.text, "not_started", refusal.details(no))
+    declined = {"state": "not_run", "reason": "declined", "note": "use rg"}
+    shown(declined, {"state": "queued"})
+    record.record_tool_started("behind", "bash", {})
+    shown(declined, {"state": "running"})
+    end("behind", "ok", "completed")
+    shown(declined, {"state": "done"})
+    assert watched.reads == 1, "a call that goes on never makes its client read again"
+    store.update_node(session_id, REPLY, status="done")
+    shown(declined, {"state": "done"})
 
 
 #: Another process of the same store: it does what each line it is given says, and answers when it is done.

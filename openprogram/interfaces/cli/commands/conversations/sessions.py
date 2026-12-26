@@ -114,9 +114,9 @@ def _cmd_session_archive(session_id: str, archived: bool) -> None:
         )
         found = True
     if not found:
-        print(tr(f"[error] no session {session_id!r} found.", f"[错误] 没有会话 {session_id!r}。"))
+        print(tr(f"[error] no session {session_id!r} found.", f"[错误] 没有对话 {session_id!r}。"))
         sys.exit(1)
-    print(tr(f"{verb} session {session_id}", f"{verb}会话 {session_id}"))
+    print(tr(f"{verb} session {session_id}", f"{verb}对话 {session_id}"))
 
 
 def _cmd_resume(session_id, answer):
@@ -142,9 +142,9 @@ def _cmd_sessions(*, as_json: bool = False) -> None:
         emit_json({"sessions": sessions})
         return
     if not sessions:
-        print(tr("No active sessions.", "没有等待回答的会话。"))
+        print(tr("No active sessions.", "没有等待回答的对话。"))
         return
-    print(tr(f"Active sessions ({len(sessions)}):\n", f"等待回答的会话（{len(sessions)}）：\n"))
+    print(tr(f"Active sessions ({len(sessions)}):\n", f"等待回答的对话（{len(sessions)}）：\n"))
     for s in sessions:
         sid = s.get("session_id", "?")
         q = s.get("question", "?")
@@ -161,7 +161,7 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
     store = default_db()
     row = store.get_session(session_id)
     if row is None:
-        print(tr(f"[error] no session {session_id!r} found.", f"[错误] 没有会话 {session_id!r}。"), file=sys.stderr)
+        print(tr(f"[error] no session {session_id!r} found.", f"[错误] 没有对话 {session_id!r}。"), file=sys.stderr)
         sys.exit(1)
     if row.get("private"):
         print(tr("[error] a private chat is not exported.", "[错误] 私密对话不能导出。"), file=sys.stderr)
@@ -188,7 +188,7 @@ def _cmd_sessions_export(session_id, export_format="md", output=None):
         document = export_session(session_id, export_format, **page)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(document, encoding="utf-8")
-    print(tr(f"Exported session {session_id} → {target}", f"已导出会话 {session_id} → {target}"))
+    print(tr(f"Exported session {session_id} → {target}", f"已导出对话 {session_id} → {target}"))
 
 
 _IMPORT_BATCH = 8
@@ -224,9 +224,9 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
                       f"conversation: {given}", file=sys.stderr)
     if list_only:
         if not rows:
-            print(tr("No Claude Code or Codex conversations found.", "没有找到 Claude Code 或 Codex 的会话。"))
+            print(tr("No Claude Code or Codex conversations found.", "没有找到 Claude Code 或 Codex 的对话。"))
             return
-        print(tr(f"{len(rows)} conversation(s):\n", f"{len(rows)} 个会话：\n"))
+        print(tr(f"{len(rows)} conversation(s):\n", f"{len(rows)} 个对话：\n"))
         for r in rows:
             day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"]))
             print(f"  [{r['state']:>8}] {r['agent_label']:<11} {day}  {r['title'][:60]}")
@@ -247,7 +247,7 @@ def _cmd_sessions_import(paths, import_from="all", since_days=None, list_only=Fa
         days = {r["path"]: r["updated_at"] for r in rows}
         labels = {r["path"]: r["agent_label"] for r in rows}
         print(tr(f"Would import {len(plans)} conversation(s); nothing was imported:\n",
-                 f"将导入 {len(plans)} 个会话，尚未导入任何内容：\n"))
+                 f"将导入 {len(plans)} 个对话，尚未导入任何内容：\n"))
         for p in plans:
             action = {"created": "create", "appended": "append"}.get(p["status"], "fail")
             day = time.strftime("%Y-%m-%d", time.localtime(days.get(p["path"], 0)))
@@ -283,22 +283,22 @@ def _import_from_acp_agent(harness, ids, since_days, list_only, dry_run):
         rows = [r for r in rows if not r["updated_at"] or r["updated_at"] >= time.time() - since_days * 86400]
     if ids:
         for missing in sorted(set(ids) - {r["source_id"] for r in rows}):
-            print(tr(f"[warn] not one of its conversations: {missing}", f"[警告] 不是它的会话：{missing}"), file=sys.stderr)
+            print(tr(f"[warn] not one of its conversations: {missing}", f"[警告] 不是它的对话：{missing}"), file=sys.stderr)
         rows = [r for r in rows if r["source_id"] in ids]
     pending = [r for r in rows if r["state"] in ("new", "updated", "unchecked")]
     if list_only or dry_run:
         shown = rows if list_only else pending
         if not shown:
-            print(tr("No conversations found.", "没有找到会话。") if list_only else tr("Nothing new to import.", "没有新内容可以导入。"))
+            print(tr("No conversations found.", "没有找到对话。") if list_only else tr("Nothing new to import.", "没有新内容可以导入。"))
             return
         print(tr(f"{len(shown)} conversation(s){'' if list_only else ' would be imported; nothing was'}:\n",
-                 f"{len(shown)} 个会话{'' if list_only else '将被导入，尚未导入任何内容'}：\n"))
+                 f"{len(shown)} 个对话{'' if list_only else '将被导入，尚未导入任何内容'}：\n"))
         for r in shown:
             day = time.strftime("%Y-%m-%d", time.localtime(r["updated_at"])) if r["updated_at"] else "-"
             print(f"  [{r['state']:>8}] {day:<10}  {r['title'][:60]}  {r['source_id']}")
         if any(r["state"] == "unchecked" for r in shown):
             print(tr("\nunchecked: the agent does not say when it was last active. An import reads it and adds what is new.",
-                     "\nunchecked：该 Agent 没有说明会话最近何时活动。导入时会读取它并添加新内容。"))
+                     "\nunchecked：该 Agent 没有说明对话最近何时活动。导入时会读取它并添加新内容。"))
         return
     if not pending:
         print(tr("Nothing new to import.", "没有新内容可以导入。"))
@@ -361,7 +361,7 @@ def _cmd_session_show(session_id: str, *, as_json: bool = False) -> int:
     db = default_db()
     row = db.get_session(session_id)
     if row is None:
-        return emit_error(tr(f"Session {session_id!r} not found", f"没有会话 {session_id!r}"), as_json=as_json)
+        return emit_error(tr(f"Session {session_id!r} not found", f"没有对话 {session_id!r}"), as_json=as_json)
 
     project = ps.project_for_session(session_id)
     settings = resolve_branch_settings(session_id, row=row)
@@ -447,14 +447,14 @@ def _cmd_session_new(
             live_worker=False,
         )
         if err or created is None:
-            return emit_error(err or tr("Failed to create session", "无法创建会话"), as_json=as_json)
+            return emit_error(err or tr("Failed to create session", "无法创建对话"), as_json=as_json)
 
     sid = created.get("id", "?")
     if as_json:
         emit_json(created)
     else:
         print(
-            f"{tr('Created session', '已创建会话')} {sid} "
+            f"{tr('Created session', '已创建对话')} {sid} "
             f"(agent={created.get('agent_id') or agent}, "
             f"harness={created.get('harness') or 'openprogram'}, "
             f"project={created.get('project_id') or '-'})"
@@ -504,7 +504,7 @@ def _cmd_session_send(args, parser) -> int:
         row = _session_meta(default_db(), target)
         if not row or row.get("id") != target or not addressable_conversation(row):
             return emit_error(tr(f"Print turns require an active session ID. Check {target!r}.",
-                                 f"单次提示词需要一个活动会话的 ID。请检查 {target!r}。"), as_json=as_json)
+                                 f"单次提示词需要一个活动对话的 ID。请检查 {target!r}。"), as_json=as_json)
         options: dict[str, Any] = {"wait_timeout": timeout}
         if standalone or not stream:
             options["standalone"] = True
@@ -685,7 +685,7 @@ def _cmd_session_update(args) -> int:
             emit_json(resp)
         else:
             changes = ", ".join(resp["changes"]) or tr("no changes", "没有更改")
-            print(tr(f"Updated session {resp['session_id']} ({changes})", f"已更新会话 {resp['session_id']}（{changes}）"))
+            print(tr(f"Updated session {resp['session_id']} ({changes})", f"已更新对话 {resp['session_id']}（{changes}）"))
         return 0
 
     from openprogram.interfaces.server.routes.sessions import update_configured_session
@@ -710,7 +710,7 @@ def _cmd_session_update(args) -> int:
     else:
         changes = ", ".join(payload.get("changes") or ()) or tr("no changes", "没有更改")
         print(tr(f"Updated session {payload.get('session_id', target)} ({changes})",
-                 f"已更新会话 {payload.get('session_id', target)}（{changes}）"))
+                 f"已更新对话 {payload.get('session_id', target)}（{changes}）"))
     return 0
 
 
@@ -750,7 +750,7 @@ def _cmd_session_rename(session_id: str, title: str, *, as_json: bool = False) -
 
     db = default_db()
     if db.get_session(session_id) is None:
-        return emit_error(tr(f"Session {session_id!r} not found", f"没有会话 {session_id!r}"), as_json=as_json)
+        return emit_error(tr(f"Session {session_id!r} not found", f"没有对话 {session_id!r}"), as_json=as_json)
     clean_title = title.strip()
     if not clean_title:
         return emit_error(tr("Title cannot be empty", "标题不能为空"), as_json=as_json, code=2)
@@ -759,7 +759,7 @@ def _cmd_session_rename(session_id: str, title: str, *, as_json: bool = False) -
     if as_json:
         emit_json(updated)
     else:
-        print(tr(f"Renamed session {session_id} -> {clean_title!r}", f"已重命名会话 {session_id} -> {clean_title!r}"))
+        print(tr(f"Renamed session {session_id} -> {clean_title!r}", f"已重命名对话 {session_id} -> {clean_title!r}"))
     return 0
 
 
@@ -815,11 +815,11 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
 
     endpoint = _try_worker_endpoint()
     if endpoint is None and not default_db().is_there(session_id):
-        return emit_error(tr(f"Session {session_id!r} not found", f"没有会话 {session_id!r}"), as_json=as_json)
+        return emit_error(tr(f"Session {session_id!r} not found", f"没有对话 {session_id!r}"), as_json=as_json)
     if not force and _session_has_active_run(session_id):
         return emit_error(
             tr(f"Session {session_id!r} has an active run; pass --force to delete anyway",
-               f"会话 {session_id!r} 正在运行；仍要删除请加 --force"),
+               f"对话 {session_id!r} 正在运行；仍要删除请加 --force"),
             as_json=as_json,
         )
     if not yes:
@@ -831,7 +831,11 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
     if endpoint is not None:
         _session_http(endpoint, "POST", "/api/sessions/delete", {"session_id": session_id}, target=session_id)
     else:
-        default_db().delete_session(session_id)
+        if (default_db().listed_session(session_id) or {}).get("private"):
+            from openprogram.interfaces.cli.print_mode import print_private
+            print_private.delete_here(session_id)
+        else:
+            default_db().delete_session(session_id)
         try:
             from openprogram.runtime.agent_registry import session_aliases as _sa
             _sa.detach_session(session_id)
@@ -840,7 +844,7 @@ def _cmd_session_delete(session_id: str, *, force: bool = False, as_json: bool =
     if as_json:
         emit_json({"deleted": True, "session_id": session_id})
     else:
-        terminal.say("done", tr("Deleted.", "已删除。") if not yes else tr(f"Deleted session {session_id}", f"已删除会话 {session_id}"))
+        terminal.say("done", tr("Deleted.", "已删除。") if not yes else tr(f"Deleted session {session_id}", f"已删除对话 {session_id}"))
     return 0
 
 
@@ -886,15 +890,15 @@ def _cmd_session_search(
     pen = terminal.style(sys.stdout)
     if index_pending:
         print(pen.dim(tr(f"Not searched yet, because they are still being indexed: {index_pending} conversation(s).",
-                         f"有 {index_pending} 个会话仍在建立索引，尚未搜索。")))
+                         f"有 {index_pending} 个对话仍在建立索引，尚未搜索。")))
     if not title_matches and not msg_matches:
-        print(tr(f'No conversation mentions "{needle}".', f"没有会话提到“{needle}”。"))
+        print(tr(f'No conversation mentions "{needle}".', f"没有对话提到“{needle}”。"))
         if not archived:
-            print(f"  {pen.dim(tr('Archived titles are left out. Look there too:', '不包含已归档会话的标题。一并搜索：'))} {pen.bold('--archived')}")
+            print(f"  {pen.dim(tr('Archived titles are left out. Look there too:', '不包含已归档对话的标题。一并搜索：'))} {pen.bold('--archived')}")
         return 0
     if title_matches:
         rows = [[s.get("id", "?"), (s.get("title") or "").strip()[:70]] for s in title_matches]
-        print(tr("Session titles:", "会话标题："))
+        print(tr("Session titles:", "对话标题："))
         print(format_table(["session_id", tr("title", "标题")], rows))
     if msg_matches:
         if title_matches:
@@ -920,13 +924,13 @@ def _cmd_session_move(session_id: str, project_id: str, *, as_json: bool = False
 
     db = default_db()
     if db.get_session(session_id) is None:
-        return emit_error(tr(f"Session {session_id!r} not found", f"没有会话 {session_id!r}"), as_json=as_json)
+        return emit_error(tr(f"Session {session_id!r} not found", f"没有对话 {session_id!r}"), as_json=as_json)
     target = ps.get_project(project_id)
     if target is None:
         return emit_error(tr(f"Project {project_id!r} not found", f"没有项目 {project_id!r}"), as_json=as_json)
     if _session_has_active_run(session_id):
         return emit_error(tr(f"Session {session_id!r} has an active run; wait for it to finish",
-                             f"会话 {session_id!r} 正在运行；请等它完成"), as_json=as_json)
+                             f"对话 {session_id!r} 正在运行；请等它完成"), as_json=as_json)
 
     old_proj = ps.project_for_session(session_id)
     try:
@@ -947,10 +951,10 @@ def _cmd_session_move(session_id: str, project_id: str, *, as_json: bool = False
         emit_json({"session_id": session_id, **result})
     elif result.get("moved"):
         print(tr(f"Moved session {session_id} -> project {target.name} ({target.id})",
-                 f"已将会话 {session_id} 移到项目 {target.name}（{target.id}）"))
+                 f"已将对话 {session_id} 移到项目 {target.name}（{target.id}）"))
     else:
         print(tr(f"Session {session_id} is already in project {target.name} ({target.id})",
-                 f"会话 {session_id} 已在项目 {target.name}（{target.id}）中"))
+                 f"对话 {session_id} 已在项目 {target.name}（{target.id}）中"))
     return 0
 
 
@@ -966,7 +970,7 @@ def _cmd_session_settings(args) -> int:
     db = default_db()
     row = db.get_session(session_id)
     if row is None:
-        return emit_error(tr(f"Session {session_id!r} not found", f"没有会话 {session_id!r}"), as_json=as_json)
+        return emit_error(tr(f"Session {session_id!r} not found", f"没有对话 {session_id!r}"), as_json=as_json)
 
     branch_id = getattr(args, "branch", None)
     cfg_kwargs: dict = {}
@@ -1055,7 +1059,7 @@ def _cmd_session_branches(args, parser) -> int:
             payload, err = list_branches_summary(default_db(), args.session_id, archived=archived)
             if err or payload is None:
                 return emit_error(err or tr(f"Session {args.session_id!r} not found",
-                                            f"没有会话 {args.session_id!r}"), as_json=as_json)
+                                            f"没有对话 {args.session_id!r}"), as_json=as_json)
 
         if as_json:
             emit_json(payload)
@@ -1082,26 +1086,26 @@ def _cmd_session_branches(args, parser) -> int:
     sess_row, sess_err = resolve_session_by_id_or_title(db, args.session_id, include_archived=True)
     if sess_err or sess_row is None:
         return emit_error(sess_err or tr(f"Session {args.session_id!r} not found",
-                                         f"没有会话 {args.session_id!r}"), as_json=as_json)
+                                         f"没有对话 {args.session_id!r}"), as_json=as_json)
     session_id = str(sess_row["id"])
 
     if verb == "checkout":
         msg_id = args.msg_id
         if not db.message_exists(session_id, msg_id):
             return emit_error(tr(f"Message {msg_id!r} not found in session {session_id!r}",
-                                 f"会话 {session_id!r} 中没有消息 {msg_id!r}"), as_json=as_json)
+                                 f"对话 {session_id!r} 中没有消息 {msg_id!r}"), as_json=as_json)
         db.set_head(session_id, msg_id)
         if as_json:
             emit_json({"session_id": session_id, "head_id": msg_id})
         else:
-            print(tr(f"Checked out {msg_id} in session {session_id}", f"会话 {session_id} 已切换到 {msg_id}"))
+            print(tr(f"Checked out {msg_id} in session {session_id}", f"对话 {session_id} 已切换到 {msg_id}"))
         return 0
 
     if verb == "rename":
         head_msg_id = args.head_msg_id
         if not db.message_exists(session_id, head_msg_id):
             return emit_error(tr(f"Branch head {head_msg_id!r} not found in session {session_id!r}",
-                                 f"会话 {session_id!r} 中没有分支 {head_msg_id!r}"), as_json=as_json)
+                                 f"对话 {session_id!r} 中没有分支 {head_msg_id!r}"), as_json=as_json)
         name = args.name.strip()
         if not name:
             return emit_error(tr("Branch name cannot be empty", "分支名称不能为空"), as_json=as_json, code=2)
@@ -1130,7 +1134,7 @@ def _cmd_session_branches(args, parser) -> int:
         msg_id = args.msg_id
         if not db.message_exists(session_id, msg_id):
             return emit_error(tr(f"Message {msg_id!r} not found in session {session_id!r}",
-                                 f"会话 {session_id!r} 中没有消息 {msg_id!r}"), as_json=as_json)
+                                 f"对话 {session_id!r} 中没有消息 {msg_id!r}"), as_json=as_json)
         from openprogram.runtime.context.session_dag.branch_session import branch_session
         try:
             new_sid = branch_session(session_id, msg_id, title=getattr(args, "title", None))
@@ -1140,7 +1144,7 @@ def _cmd_session_branches(args, parser) -> int:
             emit_json({"source_session_id": session_id, "msg_id": msg_id, "new_session_id": new_sid})
         else:
             print(tr(f"Forked session {session_id}@{msg_id} -> {new_sid}",
-                     f"已从会话 {session_id}@{msg_id} 创建分支会话 {new_sid}"))
+                     f"已从对话 {session_id}@{msg_id} 创建分支对话 {new_sid}"))
         return 0
 
     parser.print_commands()

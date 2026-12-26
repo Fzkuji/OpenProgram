@@ -571,7 +571,7 @@ class BranchesOperations:
             unresolved = self.executions._first_unresolved_effect(connection, execution_id)
             if unresolved is not None:
                 raise ExecutionConflict("unresolved_effect", f"effect requires resolution: {unresolved}")
-            generation = self.attempts._next_generation(connection, execution_id)
+            generation = self.attempts._next_generation(connection, execution)
             now = self.attempts._clock()
             attempt = AttemptRecord(
                 attempt_id=f"attempt_{uuid.uuid4().hex}",

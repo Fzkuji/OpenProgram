@@ -280,7 +280,7 @@ def _request_cancel_signals(session_id: str, execution_id: str) -> None:
 
 def _default_terminate(owner: _OwnerEntry) -> bool:
     killed = False
-    # Subprocesses and exec runtimes belong to the engines that started them.
+    # Subprocesses belong to the engines that started them.
     signals = hooks.live_owner_signals()
     if signals is not None:
         try:

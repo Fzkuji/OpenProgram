@@ -46,7 +46,7 @@ def test_an_edit_after_a_command_counts_from_the_state_before_the_command(store,
         path = str(project / "a.py")
         helpers.checkpoint_before_edit(path)
         _put(project, {"a.py": "".join(["formatted\n", "edited\n", *lines[2:]]).encode()})
-        helpers.checkpoint_after_edit(path, "edit")
+        helpers.checkpoint_after_edit(path, "edit", after=(project / "a.py").read_bytes())
         helpers.finish_turn()
     row = _row(store, "a1", "a.py")
     assert (row["stats"]["added"], row["stats"]["removed"], row["diff_state"]) == (2, 2, "available")

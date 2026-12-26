@@ -2,6 +2,7 @@
  * stay in interaction/node/tooltip.ts; this module only decides what the card says. */
 
 import { translateText } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import type { GNode } from "../../types";
 
 export type TooltipRow =
@@ -37,11 +38,11 @@ export function kindLabel(node: GNode, el: Element | null): string {
       `消息 · 来自 ${node.message_from}`);
   }
   const fn = node.function;
-  if (fn === "attach") return "function call · attach";
-  if (fn === "merge") return "function call · merge";
+  if (fn === "attach") return translateText("function call · attach", "函数调用 · 挂接");
+  if (fn === "merge") return translateText("function call · merge", "函数调用 · 合并");
   if (node.role === "tool") {
     const name = (node.name as string | undefined) || fn;
-    return name ? `function call · ${name}` : "function call";
+    return name ? translateText(`function call · ${name}`, `函数调用 · ${name}`) : translateText("function call", "函数调用");
   }
   return (node.role || "?").toString();
 }
@@ -113,7 +114,7 @@ export function tooltipRows(
       const tokens = estimateTokens(node);
       rows.push(kv(
         tokens.exact ? "tokens" : translateText("tokens (est.)", "tokens（估）"),
-        tokens.n.toLocaleString(),
+        countText(translateText, tokens.n),
       ));
     }
     const out = bodyText(node);

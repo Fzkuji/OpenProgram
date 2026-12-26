@@ -187,7 +187,7 @@ export function NotebookPreview({ source, fallback, cell: asked }: {
                         const tb = (out.traceback ?? []).map(stripAnsi).join("\n");
                         return (
                           <pre key={outIdx} className="overflow-auto font-mono text-fs-xs text-(--accent-red)">
-                            {tb || `${out.ename ?? "Error"}: ${out.evalue ?? ""}`}
+                            {tb || `${out.ename ?? text("Error", "错误")}: ${out.evalue ?? ""}`}
                           </pre>
                         );
                       }
@@ -197,14 +197,14 @@ export function NotebookPreview({ source, fallback, cell: asked }: {
                       const textOut = joinLines(out.text ?? out.data?.["text/plain"]);
                       return (
                         <div key={outIdx} className="space-y-2">
-                          {imgPng ? <img src={`data:image/png;base64,${imgPng.trim()}`} alt="Notebook output" className="max-w-full" /> : null}
-                          {imgJpg ? <img src={`data:image/jpeg;base64,${imgJpg.trim()}`} alt="Notebook output" className="max-w-full" /> : null}
+                          {imgPng ? <img src={`data:image/png;base64,${imgPng.trim()}`} alt={text("Notebook output", "Notebook 输出")} className="max-w-full" /> : null}
+                          {imgJpg ? <img src={`data:image/jpeg;base64,${imgJpg.trim()}`} alt={text("Notebook output", "Notebook 输出")} className="max-w-full" /> : null}
                           {imgSvg ? (
                             <img
                               src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(
                                 /\bxmlns\s*=/i.test(imgSvg) ? imgSvg : imgSvg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"'),
                               )}`}
-                              alt="Notebook SVG output"
+                              alt={text("Notebook output", "Notebook 输出")}
                               className="max-w-full"
                             />
                           ) : null}

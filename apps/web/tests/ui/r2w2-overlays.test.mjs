@@ -617,8 +617,8 @@ describe("OVLY-10: /menu-overlay/agent-control occludes text/cards, fixes Light-
   });
 });
 
-describe("OVLY-12: /menu-overlay/live-control neutral handoff card, responsive width, label no-drag & 340px cap", () => {
-  test("renders handoff card with neutralCard (not red confirmCard), responsive max-w-[560px], label no-drag, and 340px height cap", async () => {
+describe("OVLY-12: /menu-overlay/live-control task line, responsive width, label no-drag & 340px cap", () => {
+  test("says how the task stands, with responsive max-w-[560px], label no-drag, and 340px height cap", async () => {
     const resizeCalls = [];
     window.openprogramDesktop = {
       liveControl: {
@@ -638,25 +638,10 @@ describe("OVLY-12: /menu-overlay/live-control neutral handoff card, responsive w
             drive_consent: false,
             planner_model: "m",
             decider_model: "m",
-            task: "",
-            steps: [],
-            pending_confirmations: [],
+            talk: [],
+            conversation: "s_1",
+            job: { id: "j_1", status: "missing", doing: "", missing: "the page is not saved", conversation: "s_1" },
           },
-        };
-      }
-      if (url.includes("/handoffs") && init?.method === "POST") {
-        return {
-          handoff_id: "h_1",
-          task: "Summarize this page",
-          target_session_id: null,
-          target_project_id: null,
-          target_title: "Default",
-          with_screenshot: true,
-          has_screenshot: false,
-          status: "draft",
-          result_preview: "",
-          error: null,
-          fallback_notice: null,
         };
       }
       return { projects: [], recent_sessions: [] };
@@ -671,39 +656,19 @@ describe("OVLY-12: /menu-overlay/live-control neutral handoff card, responsive w
       assert.match(hud.className, /(?:^|\s)max-w-\[560px\](?:\s|$)/);
       assert.doesNotMatch(hud.className, /(?:^|\s)w-\[560px\](?:\s|$)/);
 
-      // Open handoff card
-      const handoffBtn = view.container.querySelector('button[aria-label="Hand off to Agent"]');
-      await view.act(async () => {
-        handoffBtn.click();
-        await wait(15);
-      });
-
-      const card = view.container.querySelector("[data-handoff-card]");
-      assert.ok(card, "handoff card opens");
-      assert.equal(card.getAttribute("data-live-control-card"), "neutral");
-      assert.match(card.className, /\bneutralCard\b/);
-      assert.doesNotMatch(card.className, /\bconfirmCard\b/);
+      assert.match(hud.textContent, /Not finished: the page is not saved/);
 
       // Every resizeBar call respects Electron's 340px MAX_HEIGHT cap
       assert.ok(resizeCalls.length > 0);
       for (const hVal of resizeCalls) {
         assert.ok(hVal <= 340, `resizeBar(${hVal}) must not exceed Electron 340px cap`);
       }
-
-      // Pressing Escape dismisses local handoff card
-      await view.act(async () => {
-        window.dispatchEvent(keyEvent("Escape"));
-        await wait(10);
-      });
-      assert.equal(view.container.querySelector("[data-handoff-card]"), null, "Escape dismisses local handoff drawer");
     } finally {
       await view.unmount();
     }
 
     const css = read("app/menu-overlay/live-control/live-control.module.css");
     assert.match(css, /\.hud :is\([^)]*\blabel\b[^)]*\)\s*\{\s*-webkit-app-region:\s*no-drag;/s, "checkbox label is no-drag");
-    assert.match(css, /\.neutralCard\s*\{/);
-    assert.match(css, /\.warnCard\s*\{/);
   });
 });
 

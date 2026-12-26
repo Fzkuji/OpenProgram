@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inspectSvgFidelity } from "../../../lib/documents/svg-editor.ts";
+
+import { installLoader, STUBS } from "../../_support/load.mjs";
+
+installLoader({ stubs: { "@/lib/i18n": STUBS.i18n } });
+const { inspectSvgFidelity } = await import("../../../lib/documents/svg-editor.ts");
 
 test("inspectSvgFidelity reads viewBox, dimensions, and complex SVG tags", () => {
   const clean = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><rect width="100" height="50"/></svg>';

@@ -164,6 +164,11 @@
   --reply-gap: 14px;
   background: transparent;          /* no bubble — assistant text flows on the left */
 }
+/* The next reply was started by the end of a background command: it goes on
+   from this one with the gap a reply has between its own parts, and this
+   one's action row takes no room of its own (message-actions.css). */
+.message.assistant.is-grouped-next { padding-bottom: 0; }
+.message.assistant.is-grouped-prev { padding-top: var(--reply-gap); }
 /* Transcript turns run edge to edge in the column, so assistant text and
    the user bubble line up with the composer card's left / right edges. */
 .chat-messages .message.user,

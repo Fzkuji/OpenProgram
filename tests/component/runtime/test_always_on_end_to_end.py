@@ -144,11 +144,7 @@ def test_check_in_reports_and_delivers_to_a_channel(world):
     report_frame = world.frames[kinds.index("always_on_report")]
     assert report_frame["data"]["kind"] == "approval" and report_frame["data"]["notify_desktop"] is True
     # The report itself gives the conversation the sidebar's unread dot.
-    after = world.frames[kinds.index("always_on_report") + 1]
-    stored = default_db().get_session(sid)
-    assert stored["unread"]
-    assert after == {"type": "session_updated",
-                     "data": {"id": sid, "unread": True, "unread_at": stored["unread_at"]}}
+    assert default_db().get_session(sid)["unread"]
     # The conversation shows the report as the Agent's message and nothing
     # of the check-in itself.
     wait_until(lambda: len(default_db().get_branch(sid)) == 2, timeout=10)
@@ -182,7 +178,6 @@ def test_a_check_in_that_finds_nothing_stays_out_of_sight(world):
     session = default_db().get_session(sid)
     assert not session.get("unread") and session.get("status") != "running"
     assert session["head_id"] == head and len(default_db().get_branch(sid)) == 1
-    assert not any(frame["type"] == "session_updated" for frame in world.frames)
     assert not any(frame["type"] == "chat_response" for frame in world.frames)
 
     # An ordinary turn in the same conversation still marks it unread.
@@ -305,7 +300,8 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import always_on
     from openprogram.runtime.conversation.always_on import store
-    from openprogram.runtime.conversation.run_control import is_turn_running, run_slot
+    from openprogram.runtime.conversation.run_control import is_turn_running
+    from tests.support.claims import give_back, have
     from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedText
 
     gate = threading.Event()
@@ -329,10 +325,10 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
         assert always_on.wake(sid, reason="manual")["outcome"] == "check_in"
         wait_until(lambda: is_turn_running(sid), timeout=20)
         assert store.load_state(sid)["check_in"]
-        # The check-in holds no run slot: a typed message would be admitted.
+        # The check-in holds no branch: a typed message would be admitted.
         assert not _s._is_run_active(sid)
-        assert run_slot.reserve(sid, "probe")
-        run_slot.release(sid, "probe")
+        assert have(sid, "probe")
+        give_back(sid, "probe")
         assert always_on.status(sid)["running"] is True
         # A scheduled wake meanwhile finds it busy.
         assert always_on.wake(sid, reason="schedule")["outcome"] == "busy"

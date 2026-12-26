@@ -17,7 +17,7 @@ installLoader({
   },
 });
 
-const { activityState } = await import("../../../components/sidebar/sessions/activity.ts");
+const { conversationState } = await import("../../../lib/session-store/conversation-state.ts");
 const { conversationTotals } = await import("../../../lib/session-store/conversation-views.ts");
 const { shortcutForKey } = await import("../../../lib/tabs/navigation/tab-shortcuts.ts");
 const { defaultBindings } = await import("../../../lib/keybindings/core.ts");
@@ -27,13 +27,14 @@ const linuxKeys = defaultBindings({ surfaces: ["web"], platform: "linux" });
 const tableOf = (rows) => Object.fromEntries(rows.map((row) => [row.id, row]));
 
 test("waiting outranks running, as on the row's marker", () => {
-  assert.equal(activityState({ id: "a", status: "needs_input" }, true), "needs_input");
-  assert.equal(activityState({ id: "a", unread: true }, true), "working");
+  assert.equal(conversationState({ status: "needs_input" }, true), "needs_input");
+  assert.equal(conversationState({ unread: true }, true), "working");
+  assert.equal(conversationState({ status: "needs_input", archived: true }, true), "idle");
 });
 
-test("the totals count any waiting chat; Mark all as read takes the unread ones", () => {
-  assert.equal(conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input" } }).needsInput, 1);
-  assert.equal(conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input", archived: true } }).needsInput, 0);
+test("the totals name any waiting chat; Mark all as read takes the unread ones", () => {
+  assert.deepEqual([...conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input" } }).attention], ["b"]);
+  assert.equal(conversationTotals({ a: { id: "a" }, b: { id: "b", status: "needs_input", archived: true } }).attention.size, 0);
   assert.deepEqual([...conversationTotals(tableOf([{ id: "a", unread: true }, { id: "b" }, { id: "c", unread: true, archived: true }])).unread], ["a"]);
 });
 
@@ -64,7 +65,7 @@ test("the shortcut shows only the unread chats, then all; the choice does not ou
   }
 });
 
-test("a two-line row is the chat row with the project, the status word and the time", async () => {
+test("a two-line row is the chat row with the project and the time", async () => {
   const web = dirname(fileURLToPath(new URL("../../../package.json", import.meta.url)));
   const dir = scratchDir(web, "sidebar-activity");
   await build({
@@ -85,7 +86,7 @@ test("a two-line row is the chat row with the project, the status word and the t
   const { createRoot } = await import("react-dom/client");
   const { ConvRow, sameConvRow } = await import(pathToFileURL(join(dir, "test.mjs")));
   const noop = () => {};
-  const activity = { project: "Weather widget", status: { label: "Needs input", tone: "needs_input" }, time: "2m ago" };
+  const activity = { project: "Weather widget", time: "2m ago" };
   const props = {
     conv: { id: "a", title: "Fix forecast", status: "needs_input" }, label: "Fix forecast", active: false, running: false, groups: [],
     onClick: noop, onRename: noop, onAutoRename: noop, onTogglePin: noop, onToggleArchive: noop, onMoveToGroup: noop,
@@ -97,7 +98,7 @@ test("a two-line row is the chat row with the project, the status word and the t
   try {
     await act(async () => root.render(createElement(ConvRow, props)));
     assert.match(host.textContent, /Fix forecast/);
-    assert.match(host.textContent, /Weather widget · Needs input/);
+    assert.match(host.textContent, /Weather widget/);
     assert.match(host.textContent, /2m ago/);
   } finally {
     await act(async () => root.unmount());

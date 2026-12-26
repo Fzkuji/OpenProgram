@@ -1,7 +1,7 @@
 <title>Runtime</title>
 <meta name="description" content="Runtime 类：构造函数、exec 参数、内容块、错误和重试行为。">
 <h1>Runtime</h1>
-<p>封装 LLM provider，从会话 DAG 计算上下文，调用模型并写回回复。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/core.py">源码</a>。</p>
+<p>封装 LLM provider，从对话 DAG 计算上下文，调用模型并写回回复。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/openprogram/runtime/agent/runtime/core.py">源码</a>。</p>
 <pre translate="no"><code>from openprogram import Agent, Runtime
 
 def my_llm(content, model="host-model", response_format=None):
@@ -84,7 +84,7 @@ finally:
 <tr><th scope="row"><code translate="no">on_retry</code></th><td>每次退避等待前收到 <code translate="no">RetryInfo</code>；最终失败不触发；回调异常被吞掉</td></tr>
 <tr><th scope="row"><code translate="no">web_search</code></th><td>provider 原生网络搜索（如支持）</td></tr>
 <tr><th scope="row"><code translate="no">stream_fn</code></th><td>单次流函数覆盖，供分发器和测试使用</td></tr>
-<tr><th scope="row"><code translate="no">effort</code></th><td>仅本次调用的推理强度，不改 <code translate="no">thinking_level</code></td></tr>
+<tr><th scope="row"><code translate="no">effort</code></th><td>仅本次调用的思考强度，不改 <code translate="no">thinking_level</code></td></tr>
 <tr><th scope="row"><code translate="no">execution_kind</code></th><td>DAG 标签；单请求原语为 <code translate="no">llm</code>，否则 <code translate="no">agent</code></td></tr>
 </tbody>
 </table>
@@ -133,7 +133,7 @@ finally:
 <tr><th scope="row"><code translate="no">await async_exec(content, ...)</code></th><td>参数相同（无 <code translate="no">choices</code>），返回和错误契约相同。调用 <code translate="no">_async_call()</code>；<code translate="no">call=</code> 函数可同步或异步；重试用 <code translate="no">asyncio.sleep</code>，可取消。</td></tr>
 <tr><th scope="row"><code translate="no">_call(content, model="default", response_format=None)</code></th><td>一次调用，无重试。配置了 provider 模型或 <code translate="no">call=</code> 时经 <code translate="no">AgentSession</code>，否则 <code translate="no">NotImplementedError</code>。<strong>子类化时覆盖它。</strong> 历史由 provider 路径从 DAG 渲染。返回原始文本或校验后的 JSON 值。</td></tr>
 <tr><th scope="row"><code translate="no">await _async_call(...)</code></th><td>异步 <code translate="no">_call()</code>；异步 provider 覆盖它</td></tr>
-<tr><th scope="row"><code translate="no">close()</code></th><td>结束会话；之后 <code translate="no">exec()</code> 抛 <code translate="no">RuntimeError</code>。<code translate="no">with Runtime(...) as rt:</code> 退出时关闭。子类在此清理。</td></tr>
+<tr><th scope="row"><code translate="no">close()</code></th><td>结束对话；之后 <code translate="no">exec()</code> 抛 <code translate="no">RuntimeError</code>。<code translate="no">with Runtime(...) as rt:</code> 退出时关闭。子类在此清理。</td></tr>
 </tbody>
 </table>
 <span id="async_exec"></span>
@@ -150,7 +150,7 @@ finally:
 <tr><th scope="row"><code translate="no">can_ask()</code></th><td>是否有人应答；无头运行时为 False</td></tr>
 </tbody>
 </table>
-<p class="note">需要已连接的前端会话。拒绝回答抛 <code translate="no">UserDeclined</code>。超时时有 <code translate="no">default</code> 则返回，否则抛 <code translate="no">AskTimeout</code>。</p>
+<p class="note">需要已连接的前端对话。拒绝回答抛 <code translate="no">UserDeclined</code>。超时时有 <code translate="no">default</code> 则返回，否则抛 <code translate="no">AskTimeout</code>。</p>
 <h2 id="retry-mechanism">重试</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">情况</th><th scope="col">处理</th></tr></thead>

@@ -71,11 +71,11 @@ export function MemoryPanel({ draft, update, text }: Props) {
 export function ContextPanel({ draft, update, text }: Props) {
   return <><Intro title={text("Context", "上下文")}>{text("Control how channel conversations are separated and when an inactive conversation resets.", "控制频道对话的隔离方式，以及空闲对话的重置规则。")}</Intro>
     <p className={styles.note}>{text("New conversations and trial conversations start with a new history. These routing rules apply to channel conversations.", "新对话与试运行都使用新历史。以下路由规则用于频道对话。")}</p>
-    <div className={`${styles.formGrid} grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[15px]`}><label className={styles.fullField}>{text("Session scope", "会话范围")}<SimpleSelect label={text("Session scope", "会话范围")} className="w-full max-w-none" value={draft.session_scope} onValueChange={(value) => update({ session_scope: value })} options={[
+    <div className={`${styles.formGrid} grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[15px]`}><label className={styles.fullField}>{text("Session scope", "对话范围")}<SimpleSelect label={text("Session scope", "对话范围")} className="w-full max-w-none" value={draft.session_scope} onValueChange={(value) => update({ session_scope: value })} options={[
       { value: "per-account-channel-peer", label: text("Per account, channel and peer", "按账号、频道与联系人隔离") },
       { value: "per-channel-peer", label: text("Per channel and peer", "按频道与联系人隔离") },
       { value: "per-peer", label: text("Per peer", "按联系人隔离") },
-      { value: "main", label: text("Shared main session", "共享主会话") },
+      { value: "main", label: text("Shared main session", "共享主对话") },
     ]} /></label>
       <label>{text("Idle reset (minutes)", "空闲重置（分钟）")}<Input type="number" min={0} max={525600} value={draft.session_idle_minutes} onChange={(event) => update({ session_idle_minutes: Number(event.target.value) })} /><small>{text("0 disables idle reset.", "0 表示禁用空闲重置。")}</small></label>
       <label>{text("Daily reset", "每日重置")}<Input type="time" value={draft.session_daily_reset} onChange={(event) => update({ session_daily_reset: event.target.value })} /><small>{text("Empty disables daily reset.", "留空表示禁用。")}</small></label>

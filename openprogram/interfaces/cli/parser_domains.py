@@ -732,7 +732,7 @@ def add_observability_domain_commands(sub) -> tuple[argparse.ArgumentParser, ...
         "live-control",
         help="See whether Live Control operates this computer, or stop it",
         description="Live Control operates the desktop while you speak or type. It starts in the desktop App, which shows "
-                    "what it does and asks before it operates a program for the first time.",
+                    "what it does. Saying stop, or pressing Esc twice, stops it.",
     )
     live_sub = p_live.add_subparsers(dest="live_control_verb", metavar="verb")
     for verb, help_text in (("status", "Show whether a session is on and what it does"), ("stop", "End the session at once")):

@@ -20,7 +20,7 @@ import { Confirm } from '../../../ui/Confirm.js';
 import { openInBrowser } from '../../../utils/backend.js';
 import { errorText, plainText, useLoaded } from '../../../utils/workerApi.js';
 import type { BackendClient, WsRequest } from '../../../ws/client.js';
-import { elapsedText, PanelNote, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
 import { tr } from '../../../i18n.js';
 
 type PullRequestCommand = Extract<WsRequest, { action: `git_pull_request${string}` }>;
@@ -101,8 +101,6 @@ export function changesText(number: number, changes: PullRequestChanges, words: 
   if (!isWhole) lines.push('', words.isGitLab ? tr(`All of it: ${url}/diffs`, `查看全部：${url}/diffs`) : tr(`All of it: gh pr diff ${number}`, `查看全部：gh pr diff ${number}`));
   return lines.join('\n');
 }
-
-const ago = (seconds: number): string => tr(`${elapsedText(seconds, Date.now() / 1000)} ago`, `${elapsedText(seconds, Date.now() / 1000)}前`);
 
 type Action = 'details' | 'changes' | 'browser' | 'approve' | 'unapprove' | 'review' | 'answer' | 'conflict' | 'ready' | 'draft' | 'update' | 'repair'
   | 'when-ready' | 'queue' | 'cancel-merge' | 'close' | 'reopen' | MergeMethod | 'back';
@@ -185,7 +183,7 @@ function OnePullRequest({ client, sessionId, place, number, say, back, close, wr
     }] : []),
     ...(isOpen || repair.on ? [{
       label: repair.on ? tr('Stop repairing failed checks', '停止修复失败的检查') : tr('Repair failed checks automatically', '自动修复失败的检查'),
-      description: repair.on || sessionId ? repairNote(repair, sessionId ?? null, ago, tr) : tr('send a message in this conversation first', '请先在此会话中发送一条消息'),
+      description: repair.on || sessionId ? repairNote(repair, sessionId ?? null, tr) : tr('send a message in this conversation first', '请先在此对话中发送一条消息'),
       value: 'repair' as const,
     }] : []),
     ...(isOpen && isConflicting ? [{ label: tr('Resolve the conflicts with the agent', '让 Agent 解决冲突'), description: tr('writes the message, you send it', '由它写好消息，由你发送'), value: 'conflict' as const }] : []),
@@ -241,7 +239,7 @@ function OnePullRequest({ client, sessionId, place, number, say, back, close, wr
           change(
             { action: 'git_pull_request_repair', ...place, number, on: !repair.on, session_id: sessionId },
             repair.on ? tr(`Failed checks of ${id} are no longer repaired.`, `不再修复 ${id} 失败的检查。`)
-              : tr(`When checks of ${id} fail, a turn in this conversation repairs them, up to ${repair.max_attempts} times. /pr switches it off.`, `${id} 的检查失败时，会在此会话中启动任务修复，最多 ${repair.max_attempts} 次。/pr 可关闭。`),
+              : tr(`When checks of ${id} fail, a turn in this conversation repairs them, up to ${repair.max_attempts} times. /pr switches it off.`, `${id} 的检查失败时，会在此对话中启动任务修复，最多 ${repair.max_attempts} 次。/pr 可关闭。`),
             tr('Not changed', '未更改'),
           );
         } else if (value === 'cancel-merge') {

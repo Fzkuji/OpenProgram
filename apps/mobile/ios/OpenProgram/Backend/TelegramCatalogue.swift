@@ -479,9 +479,18 @@ final class TelegramCatalogue {
 
     /// The second the oldest chat of each forum was begun, until chats come or go.
     private var oldest: [Int64: Int32]?
+    /// How many chats each forum has, until chats come or go.
+    private var counts: [Int64: Int32]?
 
     func chatsChanged() {
         self.oldest = nil
+        self.counts = nil
+    }
+
+    func count(in channel: Int64) -> Int32 {
+        let counts = self.counts ?? Dictionary(self.worlds.lazy.flatMap(\.chats.values).map { ($0.channel, 1) }, uniquingKeysWith: +)
+        self.counts = counts
+        return counts[channel] ?? 0
     }
 
     func begun(_ channel: Int64) -> Int32? {

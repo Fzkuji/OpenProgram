@@ -67,14 +67,17 @@
 <tr><th scope="row">复制还是转发</th><td>转发。B 要时才从 A 取列表；打开对话时才从 A 取它的内容，按页读取，与在 A 上一样。B 不往磁盘写任何 A 的东西</td></tr>
 <tr><th scope="row">哪些操作转给 A</th><td>凡是指向归属 A 的对话的 WebSocket 操作，都原样转给 A：打开、翻页、发送、插话、停止、确认、分支。规则按对话判断，以后新增的操作自动跟随，不用逐个加转发项</td></tr>
 <tr><th scope="row">执行命令</th><td>执行命令（回答、停止、暂停）只写执行编号，转给帧或待答问题里出现过这个执行的那台电脑；本机自己的执行除外</td></tr>
-<tr><th scope="row">列表</th><td><code translate="no">list_projects</code> 和 <code translate="no">list_sessions</code> 返回 B 的条目加上每台已连接机器的条目，每条带 <code translate="no">machine_id</code>；A 的项目 id 变为 <code translate="no">@&lt;机器&gt;/&lt;id&gt;</code>。B 向 A 请求时带 <code translate="no">local_only</code>，所以两台互相配对的电脑不会把对方的列表再列回去。侧边栏像对 SSH 机器的项目那样分组，并显示机器的连接点</td></tr>
+<tr><th scope="row">列表</th><td><code translate="no">list_projects</code> 和 <code translate="no">list_sessions</code> 返回 B 的条目加上每台已连接机器的条目，每条带 <code translate="no">machine_id</code>；A 的项目 id 变为 <code translate="no">@&lt;机器&gt;/&lt;id&gt;</code>，对话行里的 <code translate="no">project_id</code> 也一样；没有写明项目，或写明的项目不在 A 的列表里时，用 A 的主目录项目。B 向 A 请求时带 <code translate="no">local_only</code>，所以两台互相配对的电脑不会把对方的列表再列回去。侧边栏像对 SSH 机器的项目那样分组，并显示机器的连接点</td></tr>
+<tr><th scope="row">保持 B 的列表最新</th><td>B 保存 A 发来的每一行，并按 A 的帧修改它：整行、一行的一部分，或一次多行（1.16.1 及更早的 Worker）。帧里只有一行的一部分而 B 没有这一行时，A 说列表变了时，以及每 60 秒，B 重新请求列表</td></tr>
+<tr><th scope="row">告知 B 的客户端</th><td><a href="../ui/sidebar/session-list-scale.zh.html#change">发送 B 自己列表的线程</a>为行有变化的每个对话，以及 A 拒绝修改后再次发来的对话，发送整行，为 A 删除的每个对话发送删除。A 从 B 的列表移除，或两台计算机有相同 id 的对话时，改发不含这些行的第一页；客户端为它们输入的内容保留。</td></tr>
+<tr><th scope="row">计数</th><td>B 把 A 的对话和自己的一起计数，A 自己的计数不传给 B 的客户端。两台都有的对话只计一次，算作 B 的</td></tr>
 <tr><th scope="row">新建对话</th><td>建在项目所在的机器上。选 A 的项目就在 A 上新建</td></tr>
 <tr><th scope="row">移动对话</th><td>只在对话所在机器的项目之间移动。B 的对话不能移到 A 的项目：页面不提供这样的目标，B 也不转发这个请求，而是自己回答</td></tr>
 <tr><th scope="row">文件、@ 搜索、终端</th><td>通过 A 自己的接口在 A 上读取，就像通过 SSH 主机的 shell 读它的文件。第二步</td></tr>
 <tr><th scope="row">A 离线</th><td>A 的项目仍在列表里，显示断开的连接点，打开时什么都不显示；没有报错页。B 不留副本，也就不会显示过时内容</td></tr>
 <tr><th scope="row">版本</th><td>Worker 在握手里声明 <code translate="no">remote_machine</code> 能力。没有声明的不连接：机器那一行显示需要更新，不转发任何东西，双方都不会读到看不懂的帧</td></tr>
 <tr><th scope="row">路由</th><td>B 知道列出的每个对话在哪台机器上；在 A 的项目里新建的对话，从第一帧起就归 A。与 B 自己对话同 id 的仍归 B；A 发来的、指向别的电脑对话的帧被丢弃</td></tr>
-<tr><th scope="row">A 发来的帧</th><td>原样交给页面，只有关于 A 的 Worker 本身的帧（函数、模型服务、构建、它自己的列表）不交，否则会覆盖 B 的</td></tr>
+<tr><th scope="row">A 发来的帧</th><td>原样交给页面，只有关于 A 的 Worker 本身的帧（函数、模型服务、构建、它自己的列表）不交，否则会覆盖 B 的。因此打开的对话用 A 自己的 id 写明项目，页面保留列表行里的 id</td></tr>
 <tr><th scope="row">对话格式</th><td>页面只在 <code translate="no">list_sessions</code> 里说明自己按什么格式读对话，而这个请求由 B 自己回答，所以每条到 A 的连接都先把它重复一遍。否则 A 用旧格式回答，页面显示成空对话</td></tr>
 <tr><th scope="row">打开对话</th><td>鼠标停在对话上时就开始读，一次一个，点击时直接显示（<code translate="no">preload-session.ts</code>）。消息到达之前，页面写明正在从哪台电脑读，并显示列表里已有的那一句。分支信息和上下文用量随消息一起到，不另外问；A 上的 harness 在消息之后再问，分支图要用的内容只在图打开时问</td></tr>
 <tr><th scope="row">权限</th><td>B 以 A 的所有者身份操作 A，和任何配对设备一样。在 A 上吊销 B，连接立即关闭</td></tr>

@@ -17,7 +17,6 @@ def sessions_overview(*, group: str, show: str, limit: int, known: str = "") -> 
     from openprogram.interfaces.server import server as _s
     from openprogram.interfaces.server.websocket_actions.project import _projects_snapshot
     from openprogram.interfaces.server.websocket_actions.session.listing import build_sessions_page
-    from openprogram.interfaces.server.websocket_actions.session.run_state import running_session_ids
     from openprogram.runtime.conversation.overview import overview
 
     known_machines = [(m, state_of(m)) for m in machines.list_machines()]
@@ -25,7 +24,7 @@ def sessions_overview(*, group: str, show: str, limit: int, known: str = "") -> 
         build_sessions_page(include_archived=False)["rows"],
         _projects_snapshot(None)["projects"] or [],
         [{"id": m.id, "name": m.name, "also": m.also, "status": status} for m, status in known_machines],
-        set(running_session_ids(_s)),
+        _s.running_session_ids(),
         group=group, show=show, limit=limit,
     )
     data["machines"] = [{"id": m.id, **status} for m, status in known_machines]

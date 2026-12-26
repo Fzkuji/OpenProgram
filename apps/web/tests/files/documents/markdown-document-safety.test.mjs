@@ -11,7 +11,7 @@ import {parseHTML} from 'linkedom';
 const base=new URL('../../../',import.meta.url);
 globalThis.__mdOpens=[];globalThis.__mdMath=[];
 const mocks={
- '@/lib/i18n':'export const useTranslation=()=>({text:en=>en});',
+ '@/lib/i18n':'export const useTranslation=()=>({text:en=>en}); export const translateText=(en)=>en;',
  '@/components/animated-icons':'export const SearchIcon=()=>null;export const XIcon=()=>null;',
  '@/lib/runtime-bridge/dom/markdown-render':'export const typesetMath=e=>globalThis.__mdMath.push(e.textContent);',
  '@/lib/tabs/center-tabs-store':'export const useCenterTabs={getState:()=>({openFileTab:(...a)=>globalThis.__mdOpens.push(["tab",...a]),openFilePreview:(...a)=>globalThis.__mdOpens.push(["preview",...a])})};',

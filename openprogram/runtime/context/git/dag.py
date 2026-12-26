@@ -392,19 +392,6 @@ def normalize_parent_pointers(msgs: list[MessageLike]) -> None:
         prev_id = m.get("id") or prev_id
 
 
-def advance_head(conv: dict, msg: dict) -> None:
-    """Append ``msg`` to ``conv['messages']`` and move HEAD to it.
-
-    If the message has no ``predecessor``, set it to the current HEAD.
-    An explicit ``None`` is respected (root-level fork).
-    """
-    if "predecessor" not in msg:
-        msg["predecessor"] = conv.get("head_id")
-    conv.setdefault("messages", []).append(msg)
-    if msg.get("id"):
-        conv["head_id"] = msg["id"]
-
-
 def deepest_leaf(msgs: list[MessageLike], msg_id: str) -> str:
     """Walk down children from ``msg_id`` to the deepest leaf.
 

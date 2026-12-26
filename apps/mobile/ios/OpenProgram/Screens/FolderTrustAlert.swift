@@ -44,9 +44,9 @@ enum FolderTrustAlert {
             if files.count > Self.listed {
                 lines.append(zh ? "另有 \(files.count - Self.listed) 个文件。" : "And \(files.count - Self.listed) more.")
             }
-            lines.append(zh ? "这些文件的内容由编写它们的人决定。它们会向智能体下达指令，或在该电脑上直接运行程序。在你同意之前不会使用它们。" : "Whoever wrote these files decides what they say. They instruct the agent or run programs on that computer without asking again. Until you agree they are not used.")
+            lines.append(zh ? "这些文件的内容由编写它们的人决定。它们会向 Agent 下达指令，或在该电脑上直接运行程序。在你同意之前不会使用它们。" : "Whoever wrote these files decides what they say. They instruct the agent or run programs on that computer without asking again. Until you agree they are not used.")
             if review["starts"] as? Bool == false {
-                lines.append(zh ? "在此之前，外部智能体不会在这个文件夹中启动。同意后请重新发送消息。" : "The outside agent does not start in this folder before that. Send your message again after you agreed.")
+                lines.append(zh ? "在此之前，外部 Agent 不会在这个文件夹中启动。同意后请重新发送消息。" : "The outside agent does not start in this folder before that. Send your message again after you agreed.")
             }
             actions.append(UIAlertAction(title: zh ? "查看文件" : "Review Files", style: .default) { _ in
                 Self.list(files, review: review, decide: decide)
@@ -62,7 +62,7 @@ enum FolderTrustAlert {
             })
         }
         if review["partial"] as? Bool == true {
-            lines.append(zh ? "文件夹过大，无法完整查看：智能体可能会遇到未在此列出的文件。" : "The folder is too large to be looked through completely: the agent may come upon a file that is not listed here.")
+            lines.append(zh ? "文件夹过大，无法完整查看：Agent 可能会遇到未在此列出的文件。" : "The folder is too large to be looked through completely: the agent may come upon a file that is not listed here.")
         }
         Self.ask(
             files.isEmpty ? (zh ? "这个文件夹带有的文件" : "Files This Folder Brings") : (zh ? "使用这个文件夹带有的文件？" : "Use the Files This Folder Brings?"),
@@ -124,11 +124,11 @@ enum FolderTrustAlert {
     private static func words(_ review: [String: Any], state: String) -> String {
         let by = review["by"] as? String
         if by == "setting" {
-            return zh ? "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和智能体在你信任之后才使用。" : "New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them."
+            return zh ? "未开启新文件夹的查看，所有文件夹中的文件都会使用。技能、命令和 Agent 在你信任之后才使用。" : "New folders are not reviewed; the files of every folder are used. Skills, commands and agents are used once you trust them."
         }
         if state == "all" {
             if by == "update" {
-                return zh ? "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和智能体在你信任之后才使用。" : "This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them."
+                return zh ? "这个文件夹在此功能推出之前就在使用，其中的文件会使用。技能、命令和 Agent 在你信任之后才使用。" : "This folder was in use before files were reviewed; its files are used. Skills, commands and agents are used once you trust them."
             }
             return zh ? "使用所有文件，包括以后新增的。" : "Every file is used, later ones too."
         }
@@ -145,15 +145,15 @@ enum FolderTrustAlert {
     private static func kind(of file: [String: Any]) -> String {
         switch file["kind"] as? String {
         case "instructions":
-            return zh ? "给智能体的指令" : "Instructions to the agent"
+            return zh ? "给 Agent 的指令" : "Instructions to the agent"
         case "command":
             return zh ? "斜杠命令" : "Slash command"
         case "agent":
-            return zh ? "智能体" : "Agent"
+            return zh ? "Agent" : "Agent"
         case "plugins":
             return zh ? "要加载的插件" : "Plugins to load"
         case "settings":
-            return zh ? "外部智能体的设置，可能包含 hook 和权限" : "Settings of an outside agent; can hold hooks and permissions"
+            return zh ? "外部 Agent 的设置，可能包含 hook 和权限" : "Settings of an outside agent; can hold hooks and permissions"
         case "servers":
             return zh ? "要启动的 MCP 服务器" : "MCP servers to start"
         case "skill":

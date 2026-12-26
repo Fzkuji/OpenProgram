@@ -60,11 +60,11 @@ import { cn } from "@/lib/utils";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import { Card, CardContent } from "@/components/ui/card";
-import { useTranslation, type Locale } from "@/lib/i18n";
+import { useTranslation } from "@/lib/i18n";
+import { agoText, lastDays } from "@/lib/i18n/format";
 import { useHidePersonal } from "@/lib/interface-view/store";
 import { usePhoneViewport } from "@/lib/layout/phone";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { AGO, LOCAL_DAY, useNow } from "@/lib/clock/use-now";
 import { pushPath } from "@/lib/nav/shallow-nav";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
@@ -72,6 +72,7 @@ import { conversationRows } from "@/lib/session-store/conversation-table";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { requestMoreSessions } from "@/lib/net/ws/session-list-requests";
 import { wsFire, wsRequest } from "@/lib/net/ws/ws-request";
+import { moveChatToProject } from "@/lib/projects/move-chat";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { parseSessionLink } from "@/lib/session-link";
 import {
@@ -162,7 +163,7 @@ export function ChatsPage({
    *  list stays grouped by recency instead. */
   rail?: boolean;
 } = {}) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   // Same store the sidebar Recents list reads — one pipeline, no second
   // WebSocket. Adds / renames / deletes / archive flags land here the
   // moment the runtime-bridge processes `sessions_list`.
@@ -215,11 +216,11 @@ export function ChatsPage({
 
   // Hydrate archived sessions on demand when History is opened.
   useEffect(() => {
-    if (!wsOpen) {
+    if (!wsOpen || archivedLoaded) {
       requestedArchiveRef.current = false;
       return;
     }
-    if (!archivedLoaded && !loadingMoreSessions && !requestedArchiveRef.current) {
+    if (!loadingMoreSessions && !requestedArchiveRef.current) {
       requestedArchiveRef.current = true;
       requestMoreSessions({ includeArchived: true });
     }
@@ -519,9 +520,8 @@ export function ChatsPage({
     }
     try {
       for (const id of ids) {
-        await wsRequest("move_session_to_project", { session_id: id, project_id: targetProjectId }, "session_moved");
+        await moveChatToProject(id, targetProjectId);
       }
-      window.dispatchEvent(new Event("project-changed"));
       setSelectedIds(new Set());
       setOrganize(false);
     } finally {
@@ -543,12 +543,6 @@ export function ChatsPage({
     const prev = storeState.conversations?.[conv.id] ?? conv;
     storeState.upsertConversation?.({ ...prev, ...fields, id: conv.id });
     wsFire("update_session_flags", { session_id: conv.id, ...fields });
-  }
-
-  async function moveSingleChat(conv: ConvSummary, targetProjectId: string) {
-    if (!targetProjectId) return;
-    await wsRequest("move_session_to_project", { session_id: conv.id, project_id: targetProjectId }, "session_moved");
-    window.dispatchEvent(new Event("project-changed"));
   }
 
   function copyChatLink(conv: ConvSummary) {
@@ -574,23 +568,23 @@ export function ChatsPage({
     items: Array<{ id: FilterId; name: string }>;
   }> = [
     {
-      label: text("Library", "会话库"),
+      label: text("Library", "对话库"),
       items: [
-        { id: "all", name: text("All chats", "全部会话") },
+        { id: "all", name: text("All chats", "全部对话") },
       ],
     },
     {
       label: text("By recency", "按时间"),
       items: [
         { id: "today", name: text("Today", "今天") },
-        { id: "past7", name: text("Last 7 days", "最近 7 天") },
+        { id: "past7", name: lastDays(text, 7) },
         { id: "older", name: text("Older", "更早") },
       ],
     },
   ];
   const fixedLabels = {
     today: text("Today", "今天"),
-    past7: text("Last 7 days", "最近 7 天"),
+    past7: lastDays(text, 7),
   };
 
   const sortOptions = useMemo(() => [
@@ -625,7 +619,7 @@ export function ChatsPage({
       {compactFilters ? (
         <Popover open={filtersOpen} onOpenChange={setFiltersOpen}>
           <PopoverTrigger asChild>
-            <Button type="button" variant="elevated" size="sm" aria-label={text("Filter chats", "筛选会话")}>
+            <Button type="button" variant="elevated" size="sm" aria-label={text("Filter chats", "筛选对话")}>
               <SlidersHorizontal size={14} aria-hidden="true" />
               {text("Filters", "筛选")}
               {activeFilterCount > 0 ? <span className="text-text-muted">({activeFilterCount})</span> : null}
@@ -721,7 +715,7 @@ export function ChatsPage({
               {queryProp === undefined && (
                 <SearchInput
                   className="flex-1 max-w-[320px]"
-                  placeholder={text("Search chats...", "搜索会话...")}
+                  placeholder={text("Search chats...", "搜索对话...")}
                   value={query}
                   onChange={setQuery}
                 />
@@ -733,7 +727,7 @@ export function ChatsPage({
 
         <div className={rail ? styles.body : `${styles.body} ${styles.bodyNoRail}`}>
           {rail && (
-          <SecondaryRail label={text("Chat filters", "会话筛选")}>
+          <SecondaryRail label={text("Chat filters", "对话筛选")}>
             {navGroups.map((group) => (
               <div key={group.label}>
                 <RailGroupLabel>{group.label}</RailGroupLabel>
@@ -851,18 +845,18 @@ export function ChatsPage({
                 compact
                 icon={<MessageCircleIcon size={20} />}
                 title={query
-                  ? text("No chats match your search", "没有匹配的会话")
+                  ? text("No chats match your search", "没有匹配的对话")
                   : filter === "all"
                     ? include
-                      ? text("No chats in this project yet", "这个项目还没有会话")
-                      : text("No conversations yet", "还没有会话")
+                      ? text("No chats in this project yet", "这个项目还没有对话")
+                      : text("No conversations yet", "还没有对话")
                     : text("Nothing in this range", "这个时间范围内没有内容")}
                 description={query
                   ? text("Try a different search term or status filter.", "换个关键词或状态筛选试试。")
                   : filter === "all"
                     ? include
-                      ? text("Chats started in this project appear here, grouped by recency.", "在这个项目里开始的会话会按时间分组显示在这里。")
-                      : text(`Use ${t("nav.new_chat")} in the sidebar; conversations appear here grouped by recency.`, `使用侧栏的“${t("nav.new_chat")}”开始；会话会按时间分组显示在这里。`)
+                      ? text("Chats started in this project appear here, grouped by recency.", "在这个项目里开始的对话会按时间分组显示在这里。")
+                      : text(`Use ${t("nav.new_chat")} in the sidebar; conversations appear here grouped by recency.`, `使用侧栏的“${t("nav.new_chat")}”开始；对话会按时间分组显示在这里。`)
                     : text("Pick another range on the left.", "在左侧选择其他时间范围。")}
               />
             ) : grouped ? (
@@ -886,7 +880,7 @@ export function ChatsPage({
                             aria-hidden="true"
                             className={cn("size-4 text-text-muted op-disclosure-chev", open && "rotate-90")}
                           />
-                          {bucketLabel(b, locale, fixedLabels)}
+                          {bucketLabel(b, text, fixedLabels)}
                           <span className="font-normal text-text-muted">{rows.length}</span>
                         </button>
                       </h4>
@@ -897,7 +891,6 @@ export function ChatsPage({
                               key={c.id}
                               conv={c}
                               running={Boolean(runningTasks[c.id])}
-                              locale={locale}
                               untitled={untitled}
                               matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                               highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
@@ -907,7 +900,7 @@ export function ChatsPage({
                               onClick={() => openChat(c)}
                               onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
                               onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
-                              onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                              onMoveToProject={(pid) => { void moveChatToProject(c.id, pid); }}
                               onCopyLink={() => copyChatLink(c)}
                               onDelete={() => setPendingDeleteChat(c)}
                             />
@@ -945,7 +938,6 @@ export function ChatsPage({
                     key={c.id}
                     conv={c}
                     running={Boolean(runningTasks[c.id])}
-                    locale={locale}
                     untitled={untitled}
                     matchSnippet={activeSearchQuery.length >= 2 ? serverHitMap.get(c.id)?.preview : undefined}
                     highlightQuery={activeSearchQuery.length >= 2 ? activeSearchQuery : undefined}
@@ -955,7 +947,7 @@ export function ChatsPage({
                     onClick={() => openChat(c)}
                     onTogglePin={() => patchRowFlags(c, { pinned: !c.pinned })}
                     onToggleArchive={() => patchRowFlags(c, { archived: !c.archived })}
-                    onMoveToProject={(pid) => { void moveSingleChat(c, pid); }}
+                    onMoveToProject={(pid) => { void moveChatToProject(c.id, pid); }}
                     onCopyLink={() => copyChatLink(c)}
                     onDelete={() => setPendingDeleteChat(c)}
                   />
@@ -967,7 +959,7 @@ export function ChatsPage({
             ) : null}
             {searchingServer ? (
               <div className="px-1 text-fs-xs text-text-muted">
-                {text("Searching history & archives…", "正在搜索历史与已归档会话…")}
+                {text("Searching history & archives…", "正在搜索历史与已归档对话…")}
               </div>
             ) : canLoadMoreHits ? (
               <div className="flex justify-center pt-1">
@@ -988,10 +980,10 @@ export function ChatsPage({
         </div>
         {confirmBulkDelete ? (
           <ConfirmDialog
-            title={text("Delete selected chats", "删除所选会话")}
+            title={text("Delete selected chats", "删除所选对话")}
             description={text(
               `Delete ${selectedIds.size} selected conversations permanently? This cannot be undone.`,
-              `确定要永久删除选中的 ${selectedIds.size} 个会话吗？此操作无法撤销。`,
+              `确定要永久删除选中的 ${selectedIds.size} 个对话吗？此操作无法撤销。`,
             )}
             confirmLabel={t("sidebar.delete")}
             destructive
@@ -1019,10 +1011,11 @@ export function ChatsPage({
   return <div className="main">{view}</div>;
 }
 
-/** "5m ago", renewed when it would read differently. */
-function ActivityTime({ ts, locale }: { ts: number; locale: Locale }) {
+/** "5 min ago", renewed when it would read differently. */
+function ActivityTime({ ts }: { ts: number }) {
+  const { text } = useTranslation();
   const now = useNow(ts ? AGO : null, ts * 1000);
-  return <span className="shrink-0 text-fs-xs text-text-muted">{formatRelativeTime(ts, locale, now / 1000)}</span>;
+  return <span className="shrink-0 text-fs-xs text-text-muted">{agoText(text, ts, now)}</span>;
 }
 
 function HighlightText({ text: raw, query }: { text: string; query?: string }) {
@@ -1057,7 +1050,6 @@ const EMPTY_RUNNING: Record<string, unknown> = {};
 function ChatRow({
   conv,
   running,
-  locale,
   untitled,
   matchSnippet,
   highlightQuery,
@@ -1073,7 +1065,6 @@ function ChatRow({
 }: {
   conv: ConvSummary;
   running?: boolean;
-  locale: Locale;
   untitled: string;
   matchSnippet?: string;
   highlightQuery?: string;
@@ -1172,7 +1163,7 @@ function ChatRow({
             <AgentMark harness={conv.harness} size={14} fit="contain" />
           </span>
         ) : null}
-        <ActivityTime ts={activityTs(conv)} locale={locale} />
+        <ActivityTime ts={activityTs(conv)} />
       </button>
       {!selectable ? (
         <div className="relative flex shrink-0 items-center pr-2">
@@ -1182,7 +1173,7 @@ function ChatRow({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                aria-label={text("Chat actions", "会话操作")}
+                aria-label={text("Chat actions", "对话操作")}
                 className="text-text-muted opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-[760px]:opacity-100"
               >
                 <MoreHorizontal size={14} aria-hidden="true" />

@@ -1,11 +1,4 @@
 {
-  "perf/no-intl-in-render": {
-    "components/chat/messages/editing/queued-messages.tsx": 1,
-    "components/files/explorer/pierre-file-tree.tsx": 1,
-    "components/files/file-management.tsx": 1,
-    "components/session-resources/session-resources-panel.tsx": 1,
-    "components/settings/providers/routing-overview.tsx": 1
-  },
   "perf/no-layout-read-in-layout-effect": {
     "components/center-tabs/canvas/canvas-overview.tsx": 5,
     "components/center-tabs/pip/web-tab-pip.tsx": 3,

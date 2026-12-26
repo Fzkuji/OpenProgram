@@ -28,7 +28,7 @@ const reply = (n, more = {}) => ({ id: `u${n}_reply`, role: "assistant", rowKind
 const turn = (n, more) => ({ id: `u${n}`, rows: [user(n), reply(n, more)] });
 const windowOf = (start, end, more = {}) => ({ head_id: `u${end - 1}_reply`, revision: 10, stamp: "rec:100",
   before: start ? `u${start}` : null, after: null, start, end, total: end, ...more });
-const running = { content: "One", blocks: [text(0, "One"), call(1)], tools: [{ id: "c1", tool: "bash", status: "running" }], status: "running" };
+const running = { content: "One", blocks: [text(0, "One"), call(1)], status: "running" };
 
 const rows = () => (useSessionStore.getState().messageOrder[SID] ?? []).map((id) => useSessionStore.getState().rowsByView[SID][id]);
 let socket;
@@ -69,11 +69,11 @@ test("the read after a lost connection says what is held, and takes only what is
   assert.deepEqual(loads()[0].since, { stamp: "rec:120", first: "u0", last: "u2",
     replies: { u2_reply: { blocks: 3, last: "text:2", content: 3, thinking: 0, text: 3 } } });
 
-  const { blocks: _blocks, content: _content, tools: _tools, ...around } = reply(2, running);
+  const { blocks: _blocks, content: _content, ...around } = reply(2, running);
   assert.equal(answer([
-    { id: "u2", rows: [{ id: "u2", same: true }, { ...around, content: "", blocks: [{ ...text(2, " more") }, call(3)], tools: [{ id: "c3", tool: "bash", status: "running" }],
+    { id: "u2", rows: [{ id: "u2", same: true }, { ...around, content: "", blocks: [{ ...text(2, " more") }, call(3)],
       kept: { blocks: 2, tools: 1, text: 3, content: 3, thinking: 0,
-        changed: [{ index: 1, block: call(1, { result: "ok" }), toolIndex: 0, tool: { id: "c1", tool: "bash", status: "done" } }] } }] },
+        changed: [{ index: 1, block: call(1, { result: "ok" }) }] } }] },
     turn(3),
   ], windowOf(2, 4, { revision: 3, stamp: "rec:200", joins: true })), true);
 
@@ -82,7 +82,7 @@ test("the read after a lost connection says what is held, and takes only what is
   for (let at = 0; at < 4; at += 1) assert.equal(after[at], before[at], "an earlier row is not touched");
   assert.equal(after[4].content, "question 2");
   assert.deepEqual(after[5].blocks.map((block) => block.text ?? block.result ?? ""), ["One", "ok", "two more", ""]);
-  assert.deepEqual(after[5].tools.map((tool) => tool.status), ["done", "running"]);
+  assert.deepEqual(after[5].blocks.flatMap((block) => block.state ?? []), ["done", "running"]);
 
   connect();
   requestSessionLoad({ action: "load_session", session_id: SID });

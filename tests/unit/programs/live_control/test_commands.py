@@ -4,7 +4,6 @@ from __future__ import annotations
 from openprogram.programs.applications.live_control.commands import (
     MUTATING,
     Command,
-    LineParser,
     Rejected,
     parse_line,
     to_frame_pixels,
@@ -45,6 +44,8 @@ def test_parse_all_verbs_and_options():
     assert isinstance(parse_line("hold cmd"), Command)
     assert isinstance(parse_line("release all"), Command)
     assert isinstance(parse_line('done "finished"'), Command)
+    opened = parse_line('open "Visual Studio Code"')
+    assert isinstance(opened, Command) and (opened.verb, opened.args) == ("open", {"app": "Visual Studio Code"})
 
 
 def test_parse_rejects_invalid_syntax():
@@ -52,18 +53,8 @@ def test_parse_rejects_invalid_syntax():
     assert isinstance(parse_line("unknown_verb 1 2"), Rejected)
     assert isinstance(parse_line('type "unterminated'), Rejected)
     assert isinstance(parse_line("hold a"), Rejected)
-
-
-def test_line_parser_streams_incrementally():
-    parser = LineParser()
-    assert parser.feed("click 10 ") == []
-    first = parser.feed("20\ntype \"hi")
-    assert len(first) == 1 and isinstance(first[0], Command)
-    assert first[0].verb == "click"
-    second = parser.feed("\"\ndone \"ok\"")
-    assert len(second) == 1 and second[0].verb == "type"
-    flushed = parser.flush()
-    assert len(flushed) == 1 and flushed[0].verb == "done"
+    assert isinstance(parse_line("open Visual Studio Code"), Rejected)
+    assert isinstance(parse_line('open ""'), Rejected)
 
 
 def test_coordinate_space_mapping():

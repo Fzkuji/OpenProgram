@@ -4,7 +4,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">工具</th><th scope="col">操作</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">framework</code></th><td>会话、项目、配置、文件、应用和执行，通过认证后端，无需点击界面</td></tr>
+<tr><th scope="row"><code translate="no">framework</code></th><td>对话、项目、配置、文件、应用和执行，通过认证后端，无需点击界面</td></tr>
 <tr><th scope="row"><code translate="no">resource</code></th><td>持久环境：网页、终端和已安装的应用</td></tr>
 </tbody>
 </table>
@@ -26,7 +26,7 @@ framework(action="invoke", operation="GET /api/settings")</code></pre>
 <pre translate="no" tabindex="0"><code>framework(action="commands")
 framework(action="command", operation="rename_session",
           arguments={"session_id": "EXACT_SESSION_ID", "title": "Research"})</code></pre>
-<p class="note">经过命令自身校验后，结果包含响应帧。长时间工作仍归 worker，进度和完成情况读取其执行或会话状态。文件操作保留原有的 request ID、幂等键和版本检查。</p>
+<p class="note">经过命令自身校验后，结果包含响应帧。长时间工作仍归 worker，进度和完成情况读取其执行或对话状态。文件操作保留原有的 request ID、幂等键和版本检查。</p>
 <h2 id="operate-a-window-without-screen-automation">不用屏幕自动化操作窗口</h2>
 <pre translate="no" tabindex="0"><code>framework(action="interface")
 framework(action="interface", operation="tabs.list",

@@ -183,7 +183,7 @@ export const Welcome: React.FC<WelcomeProps> = ({ stats, fillAvailable = false }
   const sessionsCol: ColumnSpec = {
     count: fmt(sessionsCount),
     totalCount: sessionsCount,
-    label: tr('sessions', '会话'),
+    label: tr('sessions', '对话'),
     items: (stats?.top_sessions ?? [])
       .map((s) => s.title ?? s.id)
       .filter((s): s is string => !!s),

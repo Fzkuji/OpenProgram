@@ -591,11 +591,6 @@ def _raise_left(code):
     raise _Left(code)
 
 
-class _Adapter:
-    def fail_admission(self, *_args, **_kwargs):
-        pass
-
-
 def _deliver(number):
     """Send this process the signal ``number``. On Windows ``os.kill`` ends the process instead."""
     if sys.platform == "win32":
@@ -620,8 +615,7 @@ def _stop_with_a_signal_during_the_cancel(monkeypatch, *, stops_after):
     monkeypatch.setattr(run_control, "cancel_execution", cancel)
     run = print_turn.PrintRun(session_id="s")
     began = time.monotonic()
-    print_turn._stop_run(_Adapter(), types.SimpleNamespace(execution_id="e"),
-                         finished, {}, run)
+    print_turn._stop_run(types.SimpleNamespace(execution_id="e"), finished, {}, run)
     return run, time.monotonic() - began
 
 

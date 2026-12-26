@@ -27,10 +27,10 @@ test("the table keeps its object, replaces rows whole and logs each change", () 
   const table = filled(row("a", 1), row("b", 2));
   const before = tableVersion(table);
   const a = table.a;
-  assert.deepEqual(writeConversations(table, [{ ...a }]), { changed: false, membership: false }, "the same row again is no change");
+  assert.equal(writeConversations(table, [{ ...a }]), false, "the same row again is no change");
   assert.equal(table.a, a);
-  assert.deepEqual(writeConversations(table, [row("a", 3)]), { changed: true, membership: false });
-  assert.deepEqual(writeConversations(table, [row("c", 4)], ["b", "gone"]), { changed: true, membership: true });
+  assert.equal(writeConversations(table, [row("a", 3)]), true);
+  assert.equal(writeConversations(table, [row("c", 4)], ["b", "gone"]), true);
   assert.deepEqual(Object.keys(table).sort(), ["a", "c"]);
   assert.deepEqual(conversationChanges(table, before).map(({ id, before: was, after }) => [id, was?.updated_at, after?.updated_at]).sort(),
     [["a", 1, 3], ["b", 2, undefined], ["c", undefined, 4]]);
@@ -129,12 +129,12 @@ test("touch places the rows again whose state outside the table changed", () => 
 test("totals and the recent list follow the table and keep what did not change", () => {
   const table = filled(row("a", 1, { unread: true, group: "Work" }), row("b", 3, { archived: true, unread: true }), row("c", 2, { status: "needs_input" }));
   const first = conversationTotals(table);
-  assert.deepEqual([first.count, first.archived, first.needsInput, [...first.unread], first.groups], [3, 1, 1, ["a"], ["Work"]]);
+  assert.deepEqual([first.count, first.archived, [...first.attention], [...first.unread], first.groups], [3, 1, ["c"], ["a"], ["Work"]]);
   assert.deepEqual(recentConversations(table).map((r) => r.id), ["c", "a"]);
   writeConversations(table, [{ ...table.a, title: "renamed" }, { ...table.c, status: "", group: "Home" }]);
   const second = conversationTotals(table);
   assert.equal(second.unread, first.unread, "the same set while nobody's unread changed");
-  assert.deepEqual([second.needsInput, second.groups], [0, ["Home", "Work"]]);
+  assert.deepEqual([second.attention.size, second.groups], [0, ["Home", "Work"]]);
   writeConversations(table, [{ ...table.a, unread: false, group: "" }]);
   const third = conversationTotals(table);
   assert.deepEqual([third.unread.size, third.groups], [0, ["Home"]]);

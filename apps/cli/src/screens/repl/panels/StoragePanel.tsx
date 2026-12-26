@@ -9,9 +9,10 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Confirm } from '../../../ui/Confirm.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { sizeText } from './BackupPanel.js';
-import { PanelNote, elapsedText, type PanelProps } from './panel.js';
+import { PanelNote, type PanelProps } from './panel.js';
 import { RecordingsList, type SendsRecording } from './RecordingsList.js';
 import { diskLine, type Disk } from '../useLowDisk.js';
+import { agoText, countText } from '../../../../../web/lib/i18n/format.ts';
 import { tr } from '../../../i18n.js';
 
 interface Category {
@@ -30,7 +31,7 @@ const FOLLOW_MS = 1000;
 const LISTED = 50;
 
 export function measuringText({ bytes = 0, files = 0 }: { bytes?: number; files?: number }): string {
-  return files ? tr(`Measuring: ${files.toLocaleString('en-US')} files, ${sizeText(bytes)}`, `正在统计：${files.toLocaleString('en-US')} 个文件，${sizeText(bytes)}`) : tr('Measuring…', '正在统计…');
+  return files ? tr(`Measuring: ${countText(tr, files)} files, ${sizeText(bytes)}`, `正在统计：${countText(tr, files)} 个文件，${sizeText(bytes)}`) : tr('Measuring…', '正在统计…');
 }
 
 export function clearedText(label: string, { freed, left }: { freed: number; left: number }): string {
@@ -56,10 +57,10 @@ function ConversationsBySize({ say, close, back }: Pick<PanelProps, 'say' | 'clo
   const [deleting, setDeleting] = useState(false);
   if (!data) {
     return error && !loading
-      ? <PanelNote title={tr("Conversations by size", '按大小排列的会话')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={back} onRetry={reload} />
-      : <PanelNote title={tr("Conversations by size", '按大小排列的会话')} lines={[tr('Loading…', '正在加载…')]} onClose={back} />;
+      ? <PanelNote title={tr("Conversations by size", '按大小排列的对话')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={back} onRetry={reload} />
+      : <PanelNote title={tr("Conversations by size", '按大小排列的对话')} lines={[tr('Loading…', '正在加载…')]} onClose={back} />;
   }
-  if (!data.rows.length) return <PanelNote title={tr("Conversations by size", '按大小排列的会话')} lines={[tr('There are no conversations.', '没有会话。')]} onClose={back} />;
+  if (!data.rows.length) return <PanelNote title={tr("Conversations by size", '按大小排列的对话')} lines={[tr('There are no conversations.', '没有对话。')]} onClose={back} />;
   const nameOf = (one: Conversation) => plainText(one.title, 80) || tr('Untitled', '无标题');
   if (chosen && deleting) {
     return (
@@ -103,7 +104,7 @@ function ConversationsBySize({ say, close, back }: Pick<PanelProps, 'say' | 'clo
   return (
     <Picker
       key="conversations"
-      title={data.total > data.rows.length ? tr(`Conversations by size · the largest ${data.rows.length} of ${data.total}`, `按大小排列的会话 · 最大的 ${data.rows.length} 个，共 ${data.total} 个`) : tr('Conversations by size', '按大小排列的会话')}
+      title={data.total > data.rows.length ? tr(`Conversations by size · the largest ${data.rows.length} of ${data.total}`, `按大小排列的对话 · 最大的 ${data.rows.length} 个，共 ${data.total} 个`) : tr('Conversations by size', '按大小排列的对话')}
       items={data.rows.map((one) => ({
         label: `${sizeText(one.bytes).padStart(9)}  ${nameOf(one)}`, description: one.archived ? tr('archived', '已归档') : '', value: one, keywords: one.id,
       }))}
@@ -180,19 +181,19 @@ export function StoragePanel({ say, close, sendRecording }: PanelProps & { sendR
       />
     );
   }
-  const age = elapsedText(data.measured_at, Date.now() / 1000);
+  const age = agoText(tr, data.measured_at);
   const items: PickerItem<Choice>[] = [
     ...data.categories.filter((one) => one.bytes > 0).map((one) => ({
       label: `${sizeText(one.bytes).padStart(9)}  ${labelOf(one)}`,
       description: one.clearable ? tr(`${sizeText(one.clearable)} can be cleared`, `可清除 ${sizeText(one.clearable)}`) : '',
       value: one,
     })),
-    ...(data.conversations ? [{ label: tr('Conversations by size', '按大小排列的会话'), description: tr('archive or delete single ones', '归档或删除单个会话'), value: 'conversations' as const }] : []),
+    ...(data.conversations ? [{ label: tr('Conversations by size', '按大小排列的对话'), description: tr('archive or delete single ones', '归档或删除单个对话'), value: 'conversations' as const }] : []),
     { label: tr('Recordings of tasks', '任务录制'), description: tr('use or delete single ones', '使用或删除单个录制'), value: 'recordings' as const },
     ...(running
       ? [{ label: tr('Stop measuring', '停止统计'), description: measuringText(running), value: 'cancel' as const }]
       : [{ label: tr('Measure again', '重新统计'), description: data.failed ? failureText(data.failed) : [
-        tr(`measured ${age} ago`, `${age}前统计`),
+        tr(`measured ${age}`, `${age}统计`),
         data.unreadable ? tr(`${data.unreadable} folders could not be read`, `有 ${data.unreadable} 个文件夹无法读取`) : '',
       ].filter(Boolean).join(' · '), value: 'measure' as const }]),
   ];

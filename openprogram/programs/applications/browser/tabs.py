@@ -89,6 +89,8 @@ ACTION_TIMEOUT_MS = 10_000
 _TRACK = "openprogram"
 # The agent a call acts for: "<session>/<execution>", or the session outside an execution.
 _VIEWER: contextvars.ContextVar[str] = contextvars.ContextVar("browser_tab_viewer", default="")
+# An agent beside its conversation (``apart``): its current tab is its own and never the conversation's.
+_APART: contextvars.ContextVar[str] = contextvars.ContextVar("browser_tab_apart", default="")
 # The tab locks a list of actions holds until it ends; None outside a list.
 _HELD: contextvars.ContextVar[list | None] = contextvars.ContextVar("browser_tab_held", default=None)
 # Tabs woken from sleep during the current dispatch; None outside _dispatch.
@@ -768,6 +770,7 @@ class Driver:
 
         ``agent`` is who acts, for its own current tab and baseline of changes;
         without it, the conversation's execution running now."""
+        agent = _APART.get() or agent
         if not agent:
             from openprogram.runtime.execution.run_control import get_current_execution_id
             execution = get_current_execution_id() or ""
@@ -1290,7 +1293,8 @@ class Driver:
 
     def _use(self, tab: Tab, session: str) -> None:
         self._used_at[(tab.window_id, tab.tab_id)] = time.time()
-        self._last[session] = tab.id
+        if not _APART.get():
+            self._last[session] = tab.id
         if _VIEWER.get():
             self._last[_VIEWER.get()] = tab.id
 
@@ -2650,6 +2654,17 @@ def forget(agent: str) -> None:
         current.forget(agent)
 
 
+@contextmanager
+def apart(agent: str):
+    """Actions meanwhile are ``agent``'s, which works beside the conversation's own turns: the tab it is on
+    never becomes theirs. End it with ``forget(agent)``."""
+    token = _APART.set(agent)
+    try:
+        yield
+    finally:
+        _APART.reset(token)
+
+
 def recording() -> bool:
     """Whether a video of the App's window is being recorded for an agent of this process."""
     held = _driver
@@ -2669,5 +2684,5 @@ ACTIONS = ("get_state", "click", "type_text", "press_key", "scroll", "drag", "ho
            "list_tabs", "create_tab", "close_tab", "navigate", "back", "forward", "reload", "paste", "upload_file",
            "evaluate", "read_console_messages", "read_network_requests", *video.ACTIONS)
 
-__all__ = ["ACTIONS", "BrowserError", "Driver", "Tab", "acting_on", "batch", "close_conversation_tabs",
+__all__ = ["ACTIONS", "BrowserError", "Driver", "Tab", "acting_on", "apart", "batch", "close_conversation_tabs",
            "close_conversation_tabs_soon", "close_run_tabs", "close_run_tabs_soon", "driver", "forget"]

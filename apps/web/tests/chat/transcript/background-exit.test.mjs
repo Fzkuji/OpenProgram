@@ -62,7 +62,7 @@ await build({
           ? "export const useTranslation = () => ({ text: (en) => en });"
           : "import { createElement } from 'react';"
             + "export const ExecutionStrip = ({ label, children }) => createElement('div', { 'data-label': label.label, 'data-failed': label.failed }, children);"
-            + "export const FunctionStep = ({ block }) => createElement('pre', { 'data-tool': block.tool, 'data-error': String(!!block.is_error), 'data-input': block.input }, block.result);",
+            + "export const FunctionStep = ({ block }) => createElement('pre', { 'data-tool': block.tool, 'data-error': String(block.state === 'failed'), 'data-input': block.input }, block.result);",
     }));
   } }],
 });
@@ -89,4 +89,14 @@ test("a failing command counts as a failed call", () => {
 test("a reply to anything else draws nothing extra", () => {
   assert.equal(draw({ u: { id: "u", role: "user", content: OK } }, { id: "r", calledBy: "u" }), "");
   assert.equal(draw({}, { id: "r", calledBy: "missing" }), "");
+});
+
+test("commands that ended during one turn fold under one header", () => {
+  const second = notice("session_id: p5", "command: npm run build", "status: exited with code 2 after 9 s", "It printed nothing.");
+  const content = [OK, second].join("\n\n");
+  const html = draw({ n: { id: "n", role: "user", source: "process_exit", content } }, { id: "r", calledBy: "n" });
+  assert.match(html, /data-label="2 background commands ended"/);
+  assert.match(html, /data-failed="1"/);
+  assert.equal(html.match(/data-tool="background_exit"/g).length, 2);
+  assert.match(html, />Exited with code 0 after 48 s\n\n212 passing\n?</);
 });

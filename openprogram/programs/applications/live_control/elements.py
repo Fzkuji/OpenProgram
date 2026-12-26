@@ -10,6 +10,7 @@ present, and re-verifies every referenced element right before any input event.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 import logging
@@ -18,11 +19,11 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Protocol
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr, tree
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-    hidden_from_capture,
+    holds_secrets,
 )
 
 from . import host, own_page
@@ -41,6 +42,9 @@ WINDOWS_WAIT_BUDGET_S = 0.7
 WINDOWS_COOLDOWN_S = 10.0
 _LABEL_MAX_CHARS = 60
 _BOUNDS_TOLERANCE_PT = 2.0
+# How many windows keep their last list, and how far a text may move in its window and still be the same one.
+KEPT_WINDOWS = 4
+TEXT_MOVES_PT = 24.0
 
 _INTERACTIVE_ROLES = frozenset({
     "AXButton",
@@ -98,6 +102,11 @@ class WindowTarget:
     bundle: str = ""
     window_title: str = ""
     bounds: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    # On a Mac: whether a picture of the display does not show it whole; the windows that belong to it on screen, front
+    # to back (its menus and sheets, then itself; none on another Space); and the place they take together.
+    covered: bool = False
+    group: tuple[int, ...] = ()
+    area: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
 
     @property
     def key(self) -> tuple[int, int]:
@@ -162,6 +171,8 @@ class ResolvedTarget:
     window_id: int | None = None
     label: str = ""
     role: str = ""
+    # The window as it is now, where steps go to a window that need not be in front.
+    window: WindowTarget | None = None
 
 
 def _short_role(raw_role: str) -> str:
@@ -266,6 +277,58 @@ def _pixel_frame_to_screen_frame(
     return float(sx1), float(sy1), max(0.0, float(sx2 - sx1)), max(0.0, float(sy2 - sy1))
 
 
+def _row_bounds(row: dict[str, Any]) -> tuple[float, float, float, float]:
+    bounds = row.get("kCGWindowBounds") or {}
+    return tuple(float(bounds.get(name, 0) or 0) for name in ("X", "Y", "Width", "Height"))  # type: ignore[return-value]
+
+
+def mac_window(pid: int, window_id: int) -> WindowTarget | None:
+    """One window of a Mac as it is now, on whichever Space; None once it is closed."""
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import hit_row
+
+    def is_it(row: dict[str, Any]) -> bool:
+        return int(row.get("kCGWindowOwnerPID", -1)) == pid and int(row.get("kCGWindowNumber", 0) or 0) == window_id
+
+    screen = screen_backend()
+    owner = screen._owner(pid)
+    _, _, cg, _ = _frameworks()
+    rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
+    place = next((index for index, row in enumerate(rows) if is_it(row)), None)
+    if place is None:
+        found = next((row for row in mac_backend().windows_elsewhere(pid) if is_it(row)), None)
+        if found is None:
+            return None
+        return WindowTarget(pid, window_id, owner.name, owner.bundle, str(found.get("kCGWindowName") or ""),
+                            _row_bounds(found), covered=True, area=_row_bounds(found))
+    # OpenProgram's bar and hints lie over everything and are in no picture.
+    above = [row for row in rows[:place] if not int(row.get("kCGWindowLayer", 0) or 0)
+             or not screen._owner(int(row.get("kCGWindowOwnerPID", -1))).own]
+    same = [row for row in above if int(row.get("kCGWindowOwnerPID", -1)) == pid
+            and float(row.get("kCGWindowAlpha", 1) or 0) > 0 and min(_row_bounds(row)[2:]) > 0]
+    # What the app shows without listing it as a window of its own is a menu, a sheet or a list of suggestions.
+    listed = mac_backend().window_ids(pid) if same else set()
+    group = [row for row in same if int(row.get("kCGWindowNumber", 0) or 0) not in listed] + [rows[place]]
+    x, y, width, height = bounds = _row_bounds(rows[place])
+
+    def covers(row: dict[str, Any]) -> bool:
+        left, top, wide, high = _row_bounds(row)
+        inside = (max(left, x) + min(left + wide, x + width)) / 2.0, (max(top, y) + min(top + high, y + height)) / 2.0
+        return (min(left + wide, x + width) - max(left, x) > 1 and min(top + high, y + height) - max(top, y) > 1
+                and hit_row([row], inside) is not None)
+
+    edges = [_row_bounds(row) for row in group]
+    left, top = min(edge[0] for edge in edges), min(edge[1] for edge in edges)
+    return WindowTarget(
+        pid, window_id, owner.name, owner.bundle, str(rows[place].get("kCGWindowName") or ""), bounds,
+        covered=any(covers(row) for row in above if not any(row is one for one in group)),
+        group=tuple(int(row.get("kCGWindowNumber", 0) or 0) for row in group),
+        area=(left, top, max(edge[0] + edge[2] for edge in edges) - left,
+              max(edge[1] + edge[3] for edge in edges) - top))
+
+
 def _default_active_window(frame: Frame | None, target_app: str | None = None) -> WindowTarget | None:
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None
@@ -301,13 +364,18 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
         rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
         chosen = None
         # While OpenProgram's page is in front in a browser, the user works in the window below it, as on Windows.
+        # While its bar has the keyboard, the window in use is the topmost one, whichever program it is of.
         below_page = not target_app and own_page.mac_page_in_use(front)
+        topmost = not target_app and front.own
         for row in rows:
             if below_page:
                 owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
                 if owner.own or own_page.mac_page_titled(
                         owner.pid, str(row.get("kCGWindowName") or ""), owner.bundle, owner.name):
                     continue
+                pid, bundle, app_name = owner.pid, owner.bundle, owner.name
+            elif topmost:
+                owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
                 pid, bundle, app_name = owner.pid, owner.bundle, owner.name
             elif int(row.get("kCGWindowOwnerPID", -1)) != pid:
                 continue
@@ -324,19 +392,13 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
             break
         if chosen is None:
             return None
-        bounds = chosen.get("kCGWindowBounds") or {}
         return WindowTarget(
             pid=pid,
             window_id=int(chosen.get("kCGWindowNumber", 0) or 0),
             app_name=app_name,
             bundle=bundle,
             window_title=str(chosen.get("kCGWindowName") or ""),
-            bounds=(
-                float(bounds.get("X", 0) or 0),
-                float(bounds.get("Y", 0) or 0),
-                float(bounds.get("Width", 0) or 0),
-                float(bounds.get("Height", 0) or 0),
-            ),
+            bounds=_row_bounds(chosen),
         )
     except Exception:
         _log.debug("failed to resolve active window for element grounding", exc_info=True)
@@ -365,10 +427,11 @@ def _default_inspect_element(element: Any) -> tuple[Any, tuple[float, float, flo
     return mac_backend().inspect_element(element)
 
 
-def _format_prompt(window: WindowTarget, entries: list[ElementEntry]) -> str:
-    if not entries:
-        return ""
-    lines = [f'Elements of "{window.display_title}":']
+def _format_prompt(window: WindowTarget, entries: list[ElementEntry], *, alone: bool = False) -> str:
+    lines = [f'The picture shows only the window "{window.display_title}"; it lies behind others or on another Space.'
+             ] if alone else []
+    if entries:
+        lines.append(f'Elements of "{window.display_title}":')
     for entry in entries:
         lines.append(f'{entry.ref} {entry.role} "{entry.label}" {entry.pixel_center[0]},{entry.pixel_center[1]}')
     return "\n".join(lines)
@@ -388,6 +451,17 @@ class _RefreshJob:
     future: Future[ElementSnapshot | None]
     timed_out: threading.Event
     resolved_window: list[WindowTarget]
+
+
+class SteppedWindows(Protocol):
+    """What the executor knows of the windows its steps go to, which need not be in front."""
+
+    @property
+    def follows_windows(self) -> bool: ...
+
+    def target_window(self, frame: Frame | None = None) -> WindowTarget | None: ...
+
+    def window_now(self, window: WindowTarget) -> WindowTarget | None: ...
 
 
 class ElementTracker:
@@ -419,6 +493,8 @@ class ElementTracker:
         self.max_elements = max(1, int(max_elements))
         self.ocr_threshold = max(0, int(ocr_threshold))
         self._active_window_fn = active_window_fn or _default_active_window
+        self._stepped: SteppedWindows | None = None
+        self._own_window_fn = active_window_fn is None
         self._read_elements_fn = read_elements_fn or _default_read_elements
         self._inspect_element_fn = inspect_element_fn or _default_inspect_element
         self._ocr_fn = ocr_fn or ocr.recognize
@@ -426,11 +502,28 @@ class ElementTracker:
 
         self._lock = threading.RLock()
         self._closed = False
-        self._snapshot: ElementSnapshot | None = None
+        # The last list of each window. A number is given once in a session, so that one the model has read can fail,
+        # but never name something else.
+        self._snapshots: OrderedDict[tuple[int, int], ElementSnapshot] = OrderedDict()
+        self._trees: dict[tuple[int, int], tree.Snapshot] = {}
+        self._next_index = 1
+        self._next_text = 1
         self._active_window_key: tuple[int, int] | None = None
-        self._tree_snapshot: tree.Snapshot | None = None
         self._cooldowns: dict[str, float] = {}
         self._in_flight: _RefreshJob | None = None
+
+    def follow(self, windows: SteppedWindows) -> None:
+        """Read the window the steps go to, and check a control against its own window instead of the one in front."""
+        if self._own_window_fn:
+            self._stepped = windows
+
+    @property
+    def _snapshot(self) -> ElementSnapshot | None:
+        return self._snapshots.get(self._active_window_key) if self._active_window_key is not None else None
+
+    def _snapshot_of(self, ref: str) -> ElementSnapshot | None:
+        with self._lock:
+            return next((snap for snap in reversed(self._snapshots.values()) if ref in snap.by_ref), None)
 
     @property
     def snapshot(self) -> ElementSnapshot | None:
@@ -453,7 +546,7 @@ class ElementTracker:
     def _is_protected(self, window: WindowTarget) -> bool:
         if window.pid == os.getpid():
             return True
-        return hidden_from_capture(window.bundle, window.app_name, refused=self.refused)
+        return holds_secrets(window.bundle, window.app_name, refused=self.refused)
 
     def _is_in_cooldown(self, window: WindowTarget) -> bool:
         now = self._clock()
@@ -469,32 +562,16 @@ class ElementTracker:
         with self._lock:
             self._cooldowns[window.cooldown_key] = self._clock() + self.cooldown_s
 
-    def _invalidate_locked(self, new_key: tuple[int, int] | None = None) -> None:
-        self._snapshot = None
-        self._tree_snapshot = None
-        self._active_window_key = new_key
-
     def peek_entry(self, ref: str) -> ElementEntry | None:
-        """Non-blocking lookup of the last known element entry (for SafetyGate metadata)."""
+        """Non-blocking lookup of the last known element entry."""
         norm = _normalize_ref(ref)
-        with self._lock:
-            snap = self._snapshot
-            if snap is None or not norm:
-                return None
-            return snap.by_ref.get(norm)
+        snap = self._snapshot_of(norm)
+        return snap.by_ref[norm] if snap is not None else None
 
-    def label_at(self, point: tuple[float, float]) -> str:
-        """The label of the smallest known control at a point of the screen, or ""."""
-        with self._lock:
-            entries = self._snapshot.entries if self._snapshot is not None else ()
-        at_point = [entry for entry in entries
-                    if entry.screen_frame[0] <= point[0] < entry.screen_frame[0] + entry.screen_frame[2]
-                    and entry.screen_frame[1] <= point[1] < entry.screen_frame[1] + entry.screen_frame[3]]
-        return min(at_point, key=lambda entry: entry.screen_frame[2] * entry.screen_frame[3]).label if at_point else ""
-
-    def peek_window(self) -> WindowTarget | None:
-        with self._lock:
-            return self._snapshot.window if self._snapshot is not None else None
+    def peek_window(self, ref: str) -> WindowTarget | None:
+        """The window ``ref`` was read in."""
+        snap = self._snapshot_of(_normalize_ref(ref))
+        return snap.window if snap is not None else None
 
     def _build_snapshot(
         self,
@@ -541,10 +618,19 @@ class ElementTracker:
         with self._lock:
             if self._closed or self._active_window_key != window.key:
                 return None
-            prev_tree = self._tree_snapshot or tree.Snapshot(keys=[], indices=[], next_index=1)
+            before = self._trees.get(window.key)
+            known = tree.Snapshot(keys=before.keys if before else [], indices=before.indices if before else [],
+                                  next_index=self._next_index)
+            last = self._snapshots.get(window.key)
             kept_nodes = [item[0] for item in filtered]
-            next_index = tree.number(kept_nodes, prev_tree) if kept_nodes else prev_tree.next_index
-            new_tree_snapshot = tree.snapshot(kept_nodes, next_index)
+            self._next_index = tree.number(kept_nodes, known)
+            for node, _rect, _element, label in filtered:
+                # A button that has become another one is not the one the model read.
+                was = last.by_ref.get(f"#{node.index}") if last is not None else None
+                if was is not None and was.label != label and (node.label or node.placeholder):
+                    node.index = self._next_index
+                    self._next_index += 1
+            new_tree_snapshot = tree.snapshot(kept_nodes, self._next_index)
 
         entries: list[ElementEntry] = []
         for node, rect, raw_el, label in filtered:
@@ -567,10 +653,10 @@ class ElementTracker:
             )
 
         if len(entries) < self.ocr_threshold and frame is not None and frame.jpeg:
-            ocr_entries = self._collect_ocr_entries(window, frame, existing=entries)
+            ocr_entries = self._collect_ocr_entries(window, frame, existing=entries, last=last)
             entries.extend(ocr_entries)
 
-        prompt_text = _format_prompt(window, entries)
+        prompt_text = _format_prompt(window, entries, alone=frame is not None and frame.window is not None)
         snap = ElementSnapshot(
             window=window,
             frame_seq=frame.seq if frame is not None else 0,
@@ -582,8 +668,11 @@ class ElementTracker:
         with self._lock:
             if self._closed or self._active_window_key != window.key:
                 return None
-            self._tree_snapshot = new_tree_snapshot
-            self._snapshot = snap
+            self._trees[window.key] = new_tree_snapshot
+            self._snapshots[window.key] = snap
+            self._snapshots.move_to_end(window.key)
+            while len(self._snapshots) > KEPT_WINDOWS:
+                self._trees.pop(self._snapshots.popitem(last=False)[0], None)
         return snap
 
     def _collect_ocr_entries(
@@ -592,6 +681,7 @@ class ElementTracker:
         frame: Frame,
         *,
         existing: list[ElementEntry],
+        last: ElementSnapshot | None = None,
     ) -> list[ElementEntry]:
         remaining = max(0, self.max_elements - len(existing))
         if remaining <= 0:
@@ -625,7 +715,23 @@ class ElementTracker:
 
         candidates.sort(key=lambda item: (item[1][1], item[1][0]))
         out: list[ElementEntry] = []
-        for idx, (text, srect, pframe, pcenter) in enumerate(candidates[:remaining], start=1):
+        read = [entry for entry in last.entries if entry.source == "ocr"] if last is not None else []
+
+        def apart(entry: ElementEntry, rect: tuple[float, float, float, float]) -> float:
+            assert last is not None
+            return max(abs((entry.screen_frame[axis] - last.window.bounds[axis]) - (rect[axis] - window.bounds[axis]))
+                       for axis in (0, 1))
+
+        for text, srect, pframe, pcenter in candidates[:remaining]:
+            # A text keeps its number while it says the same at about the same place in its window.
+            same = min((entry for entry in read if entry.label == text and apart(entry, srect) <= TEXT_MOVES_PT),
+                       key=lambda entry: apart(entry, srect), default=None)
+            if same is not None:
+                read.remove(same)
+                idx = same.index
+            else:
+                with self._lock:
+                    idx, self._next_text = self._next_text, self._next_text + 1
             out.append(
                 ElementEntry(
                     ref=f"T{idx}",
@@ -646,45 +752,35 @@ class ElementTracker:
     def _run_refresh(self, frame: Frame, job: _RefreshJob) -> ElementSnapshot | None:
         clock_start = self._clock()
         try:
-            window = self._active_window_fn(frame, self.target_app)
+            window = self._stepped.target_window(frame) if self._stepped is not None else None
+            if window is None and frame.window is None:
+                window = self._active_window_fn(frame, self.target_app)
         except Exception:
             _log.debug("failed to resolve active window for element grounding", exc_info=True)
             window = None
-        if window is None:
+        if window is not None:
+            job.resolved_window.append(window)
+        if window is None or self._is_protected(window):
             with self._lock:
-                self._invalidate_locked(None)
-            return None
-
-        job.resolved_window.append(window)
-
-        if self._is_protected(window):
-            with self._lock:
-                self._invalidate_locked(None)
+                self._active_window_key = None
             return None
 
         if job.timed_out.is_set() or (self._clock() - clock_start) > self.wait_budget_s:
             self._mark_cooldown(window)
             with self._lock:
-                if self._active_window_key != window.key:
-                    self._invalidate_locked(window.key)
+                self._active_window_key = window.key
             return None
 
         if self._is_in_cooldown(window):
             with self._lock:
-                if self._active_window_key != window.key:
-                    self._invalidate_locked(window.key)
+                self._active_window_key = window.key
             return None
 
         with self._lock:
             if self._closed:
                 return None
-            if self._active_window_key != window.key:
-                self._invalidate_locked(window.key)
-            if (
-                self._snapshot is not None
-                and self._snapshot.window.key == window.key
-                and self._snapshot.frame_seq == frame.seq
-            ):
+            self._active_window_key = window.key
+            if self._snapshot is not None and self._snapshot.frame_seq == frame.seq:
                 return self._snapshot
 
         return self._build_snapshot(
@@ -771,8 +867,9 @@ class ElementTracker:
     def resolve_ref(self, ref: str, frame: Frame | None = None) -> ResolvedTarget:
         """Re-read and verify ``ref`` right before dispatching an action.
 
-        - Immediately rejects with ``target_changed`` if the window switched or
-          the ref is unknown.
+        - Immediately rejects with ``target_changed`` if the ref is unknown, or if
+          its window is closed (where steps go to a window that need not be in
+          front) or no longer in front (elsewhere).
         - For AX ``#N`` refs, re-reads the element's live position, role, and
           label; returns the updated position if moved, rejects with
           ``target_changed`` if disappeared/renamed/role-changed, and refuses if
@@ -784,32 +881,23 @@ class ElementTracker:
         if not norm:
             return ResolvedTarget(ok=False, ref=str(ref), error="target_changed")
 
-        with self._lock:
-            snap = self._snapshot
+        snap = self._snapshot_of(norm)
         if snap is None:
             return ResolvedTarget(ok=False, ref=norm, error="target_changed")
-
+        followed = self._stepped is not None and self._stepped.follows_windows
         try:
-            current_win = self._active_window_fn(frame, self.target_app)
+            current_win = (self._stepped.window_now(snap.window) if followed and self._stepped is not None
+                           else self._active_window_fn(frame, self.target_app))
         except Exception:
-            _log.debug("active window lookup failed during pre-click verification", exc_info=True)
+            _log.debug("window lookup failed during pre-click verification", exc_info=True)
             current_win = None
         if current_win is None:
-            with self._lock:
-                self._invalidate_locked(None)
             return ResolvedTarget(ok=False, ref=norm, error="target_changed")
         if self._is_protected(current_win):
-            with self._lock:
-                self._invalidate_locked(None)
             return ResolvedTarget(ok=False, ref=norm, error="protected_target_window")
         if current_win.key != snap.window.key:
-            with self._lock:
-                self._invalidate_locked(current_win.key)
             return ResolvedTarget(ok=False, ref=norm, error="target_changed")
-
-        entry = snap.by_ref.get(norm)
-        if entry is None:
-            return ResolvedTarget(ok=False, ref=norm, error="target_changed")
+        entry = snap.by_ref[norm]
 
         if entry.source == "ax":
             try:
@@ -849,9 +937,14 @@ class ElementTracker:
                 window_id=current_win.window_id,
                 label=live_label,
                 role=live_role,
+                window=current_win if followed else None,
             )
 
         # OCR target (T1, T2, ...)
+        if frame is not None and (frame.window.key != current_win.key if frame.window is not None
+                                  else followed and current_win.covered):
+            # Its text cannot be read on this picture, which does not show it.
+            return ResolvedTarget(ok=False, ref=norm, error="target_changed")
         target_frame = entry.screen_frame
         if frame is not None and frame.jpeg and frame.seq != snap.frame_seq:
             try:
@@ -901,6 +994,7 @@ class ElementTracker:
             window_id=current_win.window_id,
             label=entry.label,
             role=entry.role,
+            window=current_win if followed else None,
         )
 
 
@@ -923,4 +1017,5 @@ __all__ = [
     "ElementTracker",
     "ResolvedTarget",
     "WindowTarget",
+    "mac_window",
 ]

@@ -24,6 +24,10 @@ import pytest
 
 from openprogram.state.store import SessionNodeWriter, _store as _store_var
 from openprogram.state.store.session.session_store import SessionStore
+from tests.support.claims import give_back, owners
+
+# The threads of the module that launches every turn.
+START_TURN = "openprogram.runtime.conversation.turn_admission.start_turn.threading"
 
 
 def _store(tmp_path) -> SessionStore:
@@ -42,9 +46,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     from openprogram.interfaces.server.routes import chat as routes_chat
     from openprogram.interfaces.server import server as web_server
 
-    with web_server._running_tasks_lock:
-        web_server._running_tasks.pop("s1", None)
-    web_server._unregister_active_runtime("s1")
+    give_back("s1")
     store = _store(tmp_path)
     real_is_run_active = web_server._is_run_active
     monkeypatch.setattr(
@@ -192,7 +194,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", _Adapter)
 
     # Run the dispatch thread inline so the assertions see a finished _run.
-    def _inline_thread(target=None, args=(), kwargs=None, daemon=None):
+    def _inline_thread(target=None, args=(), kwargs=None, daemon=None, name=None):
         class _T:
             def start(_s):
                 try:
@@ -202,9 +204,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
             def is_alive(_s):
                 return False
         return _T()
-    monkeypatch.setattr(
-        routes_chat, "threading", SimpleNamespace(Thread=_inline_thread)
-    )
+    monkeypatch.setattr(START_TURN, SimpleNamespace(Thread=_inline_thread))
 
     res = routes_chat.run_agent_method_call(
         "word_count",
@@ -366,11 +366,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
         def start(self):
             raise RuntimeError("thread unavailable")
 
-    monkeypatch.setattr(
-        routes_chat,
-        "threading",
-        SimpleNamespace(Thread=lambda **_kwargs: _StartFailureThread()),
-    )
+    monkeypatch.setattr(START_TURN, SimpleNamespace(Thread=lambda **_kwargs: _StartFailureThread()))
     captured.clear()
 
     res = routes_chat.run_agent_method_call(
@@ -383,23 +379,19 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     assert _execution_store().get_execution(
         captured["execution_id"]
     ).status.value == "failed"
-    from openprogram.interfaces.server import server as _server
-    with _server._running_tasks_lock:
-        assert "s1" not in _server._running_tasks
+    assert not owners("s1")
     failed_node = next(
         node for node in store.get_nodes("s1")
         if node.input == {"text": "thread cannot start"}
     )
-    # Admission succeeds before thread startup. A startup failure closes the
-    # parent-created DAG projection instead of leaving a permanent running
-    # node; the execution lifecycle is still finalized by AgentDriver.
+    # Admission succeeds before thread startup. A startup failure ends the
+    # execution and closes the parent-created node with it, instead of
+    # leaving a permanent running node.
     assert failed_node.metadata["status"] == "error"
-    assert failed_node.metadata["error"] == "agent_runner_error"
-    assert failed_node.output == "[error] RuntimeError: thread unavailable"
+    assert failed_node.metadata["reason_code"] == "activation_failed"
+    assert failed_node.output == {"error": "RuntimeError: thread unavailable"}
 
-    monkeypatch.setattr(
-        routes_chat, "threading", SimpleNamespace(Thread=_inline_thread),
-    )
+    monkeypatch.setattr(START_TURN, SimpleNamespace(Thread=_inline_thread))
     def _fail_dispatch(*_args, **_kwargs):
         raise ImportError("dispatcher unavailable")
 
@@ -417,8 +409,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     assert _execution_store().get_execution(
         captured["execution_id"]
     ).status.value == "failed"
-    with _server._running_tasks_lock:
-        assert "s1" not in _server._running_tasks
+    assert not owners("s1")
     import_failed_node = next(
         node for node in store.get_nodes("s1")
         if node.input == {"text": "dispatcher cannot import"}
@@ -439,10 +430,7 @@ def test_parent_threads_canonical_id_with_or_without_precreate(monkeypatch, tmp_
     )
     assert res["code"] == "execution_record_failed"
     assert captured == {}
-    from openprogram.interfaces.server import server as _server
-    with _server._running_tasks_lock:
-        assert "s1" not in _server._running_tasks
-    _server._unregister_active_runtime("s1")
+    assert not owners("s1")
 
 
 def test_missing_session_model_refuses_before_dispatch(monkeypatch):
@@ -493,9 +481,7 @@ def test_missing_session_model_refuses_before_dispatch(monkeypatch):
     assert result["status_code"] == 409
     assert result["code"] == "no_model"
     assert dispatched == []
-    from openprogram.interfaces.server import server as web_server
-    with web_server._running_tasks_lock:
-        assert "s1" not in web_server._running_tasks
+    assert not owners("s1")
 
 
 # ---- 2. child reuse: wrapper with _forced_node_id set does not dupe -----

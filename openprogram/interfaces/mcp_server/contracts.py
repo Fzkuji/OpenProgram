@@ -148,7 +148,7 @@ _RAW_LIVE_CONTROL_TOOL_DEFINITIONS: tuple[
     ),
     (
         "live_request",
-        "Request Live Control to execute a plain-text task (max 500 chars) after physical user approval on the floating bar. Cannot choose mode or inspect screenshots, controls, or steps.",
+        "Give the running Live Control a plain-text task (max 500 chars). It starts at once, or answers busy while another task runs. Cannot choose mode or inspect screenshots, controls, or steps.",
         _object(
             {
                 "task": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": r"\S"},

@@ -15,9 +15,12 @@ import pytest
 
 from openprogram.runtime.context.session_database import SessionDB
 from openprogram.interfaces.server.websocket_actions import project as ws_project
+from tests.support.owner_client import OWNER_SCOPE
 
 
 class FakeWS:
+    scope = OWNER_SCOPE
+
     def __init__(self) -> None:
         self.sent: list[dict] = []
 

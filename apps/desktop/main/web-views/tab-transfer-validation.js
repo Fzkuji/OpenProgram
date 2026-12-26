@@ -31,9 +31,6 @@ function serializedBytes(value, field) {
 }
 
 const TRANSFER_PAYLOAD_MAX_BYTES = 20 * 1024 * 1024;
-const FILE_DRAFT_MAX_COUNT = 3;
-const FILE_DRAFT_MAX_BYTES = 2 * 1024 * 1024;
-const FILE_DRAFTS_MAX_TOTAL_BYTES = 6 * 1024 * 1024;
 
 function optionalBoolean(value, field) {
   if (value === undefined) return;
@@ -251,53 +248,6 @@ function validateTransferPayload(ctx, value) {
     if (sourceKind === "segment") source.memberIndex = value.source.memberIndex;
   }
 
-  const rawFileDrafts = value.fileDrafts ?? [];
-  const historicalFileCount = new Set(tabs.flatMap(tab => (tab.pageHistory?.entries ?? [tab])
-    .filter(page => page.kind === "file" && page.projectId && page.path)
-    .map(page => JSON.stringify([page.projectId, page.path])))).size;
-  if (!Array.isArray(rawFileDrafts) || rawFileDrafts.length > Math.max(FILE_DRAFT_MAX_COUNT, historicalFileCount)) {
-    throw new TypeError("fileDrafts exceed the transferred file history");
-  }
-  const fileDrafts = [];
-  const fileDraftKeys = new Set();
-  let fileDraftBytes = 0;
-  for (const draft of rawFileDrafts) {
-    if (!isPlainObject(draft)) throw new TypeError("Invalid file draft");
-    boundedString(draft.key, "fileDraft.key", 16 * 1024, true);
-    if (fileDraftKeys.has(draft.key)) throw new TypeError("Duplicate file draft key");
-    fileDraftKeys.add(draft.key);
-    let normalizedValue;
-    if (typeof draft.value === "string") {
-      normalizedValue = draft.value;
-    } else if (isPlainObject(draft.value)) {
-      if (
-        typeof draft.value.draft !== "string"
-        || typeof draft.value.baselineContent !== "string"
-        || !Number.isFinite(draft.value.baselineMtime)
-      ) {
-        throw new TypeError("Invalid fileDraft.value");
-      }
-      normalizedValue = {
-        draft: draft.value.draft,
-        baselineContent: draft.value.baselineContent,
-        baselineMtime: draft.value.baselineMtime,
-      };
-    } else {
-      throw new TypeError("Invalid fileDraft.value");
-    }
-    const draftBytes = typeof normalizedValue === "string"
-      ? Buffer.byteLength(normalizedValue, "utf8")
-      : serializedBytes(normalizedValue, "fileDraft.value");
-    if (draftBytes > FILE_DRAFT_MAX_BYTES) {
-      throw new TypeError("fileDraft.value is too large");
-    }
-    fileDraftBytes += serializedBytes(normalizedValue, "fileDraft.value");
-    if (fileDraftBytes > FILE_DRAFTS_MAX_TOTAL_BYTES) {
-      throw new TypeError("fileDrafts are too large");
-    }
-    fileDrafts.push({ key: draft.key, value: normalizedValue });
-  }
-
   const rawChats = value.chats ?? [];
   const chatLimit = Math.max(3, new Set(tabs.flatMap(tab =>
     [...(tab.sessionHistory?.entries ?? []), ...(tab.pageHistory?.entries ?? [tab])].flatMap(entry => entry.sessionId ? [entry.sessionId] : []),
@@ -342,7 +292,8 @@ function validateTransferPayload(ctx, value) {
     records.push(record);
   }
 
-  const payload = { tabs, source, fileDrafts, chats };
+  // A page of version 1.16.1 reads the list of file drafts; the window that gets a tab finds them stored.
+  const payload = { tabs, source, fileDrafts: [], chats };
   return { payload, records };
 }
 

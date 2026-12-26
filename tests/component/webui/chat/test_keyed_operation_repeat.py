@@ -1,7 +1,7 @@
-"""A request repeated with its own key, while the first still holds the slot.
+"""A request repeated with its own key, while the first still has the branch.
 
-The run slot is where a second operation on a branch is refused. A repeat
-of the operation that holds it (the same rewind or revert with its
+Taking the branch is where a second operation on it is refused. A repeat
+of the operation that has it (the same rewind or revert with its
 idempotency key) is not a second operation: it waits for the first and
 returns the same result, through the real action handlers. A different
 key on that branch is still refused, and a send repeated with its
@@ -19,6 +19,7 @@ import pytest
 
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+from tests.support.claims import give_back, have
 
 
 @pytest.fixture
@@ -31,14 +32,11 @@ def world(tmp_path, monkeypatch):
         raising=False,
     )
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
-    # The head mirror and context figures are the page's; nothing here reads them.
-    monkeypatch.setattr(server, "_set_active_head", lambda *_a, **_k: None)
+    # The context figures are the page's; nothing here reads them.
     monkeypatch.setattr(server, "refresh_context_stats", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_broadcast", lambda *_a, **_k: None)
     yield store
-    with server._running_tasks_lock:
-        for key in [key for key in server._run_slots if key[0].startswith("s-repeat")]:
-            server._run_slots.pop(key, None)
+    give_back()
 
 
 def _three_turns(store, tmp_path, session_id):
@@ -55,7 +53,7 @@ def _three_turns(store, tmp_path, session_id):
         })
         journal.backup_before_edit(f"a{number}", str(target))
         target.write_text(f"v{number}\n", encoding="utf-8")
-        journal.commit_after_edit(f"a{number}", str(target), operation="edit")
+        journal.commit_after_edit(f"a{number}", str(target), operation="edit", after=target.read_bytes())
         store.append_message(session_id, {
             "id": f"a{number}", "role": "assistant", "content": f"a{number}",
             "predecessor": f"u{number}",
@@ -98,7 +96,7 @@ def test_the_same_rewind_twice_returns_one_result(world, tmp_path, monkeypatch):
     session_id = "s-repeat-rewind"
     target = _three_turns(world, tmp_path, session_id)
     plan = plan_rewind(session_id, "u2")
-    # Paused holding the run slot, before the store's own locks.
+    # Paused with the branch taken, before the store's own locks.
     entered, release = _pause_first(monkeypatch, rewind, "rewind_to")
     with ThreadPoolExecutor(max_workers=3) as executor:
         first = executor.submit(_post_rewind, session_id, plan, plan["idempotency_key"])
@@ -150,10 +148,10 @@ def test_the_same_revert_twice_returns_one_result(world, tmp_path, monkeypatch):
     journal = CheckpointStore(world._session_dir(session_id))
     journal.backup_before_edit(turn_id, str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(turn_id, str(target), operation="edit")
+    journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     from openprogram.runtime.conversation.rewinds import revert
 
-    # Paused holding the run slot, before the store's own locks.
+    # Paused with the branch taken, before the store's own locks.
     entered, release = _pause_first(monkeypatch, revert, "revert_turn")
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(_revert, session_id, turn_id, "undo-1")
@@ -177,7 +175,7 @@ def test_a_repeated_send_is_answered_as_that_send(world, monkeypatch):
 
     session_id = "s-repeat-send"
     world.create_session(session_id, "main", title="send")
-    assert server._try_reserve_run(session_id, "first-turn", key="send:req-1")
+    assert have(session_id, "first-turn", key="send:req-1")
     try:
         for request_id, code in (("req-1", "request_pending"), ("req-2", "run_active")):
             ws = _WebSocket()
@@ -201,21 +199,4 @@ def test_a_repeated_send_is_answered_as_that_send(world, monkeypatch):
             # Only a send refused for another's turn is queued to send again.
             assert ("retry_query" in data) is (code == "run_active")
     finally:
-        server._release_run_reservation(session_id, "first-turn")
-
-
-def test_a_repeat_whose_first_attempt_just_ended_is_not_refused(monkeypatch):
-    """The first attempt can end between the refusal and the look for the
-    slot carrying its key; the repeat then asks again and takes the slot."""
-    from openprogram.interfaces.server.server_runtime import session_lifecycle
-
-    answers = [{"code": "run_active", "kind": "rewind", "error": "busy"}, None]
-    monkeypatch.setattr(session_lifecycle, "_reserve_operation_once",
-                        lambda *args, **kwargs: answers.pop(0))
-    monkeypatch.setattr(session_lifecycle, "_outwait_finishing", lambda *args: False)
-    monkeypatch.setattr(session_lifecycle, "keyed_slot", lambda *args: None)
-
-    assert session_lifecycle.reserve_operation("s-repeat-ended", "rewind", "owner", key="k") is None
-    # Something else in the way, with no slot for this key, is still refused.
-    answers[:] = [{"code": "run_active", "kind": "reply", "error": "busy"}] * 2
-    assert session_lifecycle.reserve_operation("s-repeat-ended", "rewind", "owner", key="k")["code"] == "run_active"
+        give_back(session_id, "first-turn")

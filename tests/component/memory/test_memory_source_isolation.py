@@ -444,7 +444,7 @@ def test_an_owner_authorized_wake_and_its_reply_are_not_memory_sources(tmp_path,
 
 
 @pytest.mark.parametrize("extra", [
-    {"automation": "handoff"}, {"automation": "automatic_goal"}, {"automation": "live_control"},
+    {"automation": "handoff"}, {"automation": "automatic_goal"}, {"source": "live_control_followup", "automation": "live_control"},
     {"origin": "agent_delivery"}, {"steering": True, "origin": "agent", "message_origin": "agent_delivery"},
 ])
 def test_machine_origin_is_never_promoted_by_owner_permissions(memory, monkeypatch, extra):

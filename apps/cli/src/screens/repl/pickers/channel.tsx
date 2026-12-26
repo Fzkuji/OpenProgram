@@ -138,7 +138,7 @@ export function buildChannelPicker(
           // an empty SessionDB row.
           const targetConvId = conversationId ?? `local_${randomLocalId()}`;
           const okMsg =
-            tr(`✅ Bound this conversation to ${chosenChannel}:${it.value}. `, `✅ 已将此会话绑定到 ${chosenChannel}:${it.value}。`) +
+            tr(`✅ Bound this conversation to ${chosenChannel}:${it.value}. `, `✅ 已将此对话绑定到 ${chosenChannel}:${it.value}。`) +
             tr(`Every inbound message lands here. Tweak via /bindings.`, '所有收到的消息都会进入这里。用 /bindings 调整。');
           // Detect overwrite ahead of time. Server's attach() does
           // return ``replaced`` so we *would* learn post-hoc — but
@@ -189,14 +189,14 @@ export function buildChannelPicker(
     // — useful for "I want all my wechat replies in this TUI session".
     const items: PickerItem<string>[] = [
       {
-        label: tr('Bind ALL inbound to this conversation', '将所有收到的消息绑定到此会话'),
+        label: tr('Bind ALL inbound to this conversation', '将所有收到的消息绑定到此对话'),
         description: conversationId
-          ? tr(`Every ${chosenChannel}:${chosenAccount} message → current chat`, `${chosenChannel}:${chosenAccount} 的所有消息 → 当前会话`)
-          : tr(`Every ${chosenChannel}:${chosenAccount} message → a fresh chat (auto-created)`, `${chosenChannel}:${chosenAccount} 的所有消息 → 新会话（自动创建）`),
+          ? tr(`Every ${chosenChannel}:${chosenAccount} message → current chat`, `${chosenChannel}:${chosenAccount} 的所有消息 → 当前对话`)
+          : tr(`Every ${chosenChannel}:${chosenAccount} message → a fresh chat (auto-created)`, `${chosenChannel}:${chosenAccount} 的所有消息 → 新对话（自动创建）`),
         value: '__catchall__',
       },
       {
-        label: tr('Bind a specific peer to this conversation', '将特定对象绑定到此会话'),
+        label: tr('Bind a specific peer to this conversation', '将特定对象绑定到此对话'),
         description: tr('You will be prompted for the peer id (wxid_xxx etc.)', '接下来需要输入对象 ID（wxid_xxx 等）'),
         value: '__peer__',
       },
@@ -228,7 +228,7 @@ export function buildChannelPicker(
             // SessionDB row.
             const targetConvId = conversationId ?? `local_${randomLocalId()}`;
             const okMsg =
-              tr(`✅ Bound ${chosenChannel}:${chosenAccount} (catch-all) → current conversation. `, `✅ 已将 ${chosenChannel}:${chosenAccount}（全部消息）绑定到当前会话。`) +
+              tr(`✅ Bound ${chosenChannel}:${chosenAccount} (catch-all) → current conversation. `, `✅ 已将 ${chosenChannel}:${chosenAccount}（全部消息）绑定到当前对话。`) +
               tr(`Channel worker will route every inbound message here.`, '渠道 Worker 会将收到的每条消息转到这里。');
             const existing = findExistingAlias(
               sessionAliasesRef.current,
@@ -286,7 +286,7 @@ export function buildChannelPicker(
           }
           const targetConvId = conversationId ?? `local_${randomLocalId()}`;
           const okMsg =
-            tr(`✅ Bound ${chosenChannel}:${chosenAccount}:${peerId} → current conversation.`, `✅ 已将 ${chosenChannel}:${chosenAccount}:${peerId} 绑定到当前会话。`);
+            tr(`✅ Bound ${chosenChannel}:${chosenAccount}:${peerId} → current conversation.`, `✅ 已将 ${chosenChannel}:${chosenAccount}:${peerId} 绑定到当前对话。`);
           const existing = findExistingAlias(
             sessionAliasesRef.current,
             chosenChannel ?? '', chosenAccount ?? '', peerId,

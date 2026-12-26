@@ -97,7 +97,7 @@ computer_use(type="screen", display="2", action="click", args={"x": 640, "y": 41
 <tr><th scope="row">Pixels only</th><td><code translate="no">get_state</code> is a screenshot of one display, the main one without <code translate="no">display</code>. <code translate="no">x</code>,<code translate="no">y</code> are pixels of the last screenshot of that display; every acting call returns a new one.</td></tr>
 <tr><th scope="row">Actions</th><td><code translate="no">click</code>, <code translate="no">type_text</code>, <code translate="no">press_key</code>, <code translate="no">scroll</code>, <code translate="no">drag</code>, <code translate="no">hover</code>, <code translate="no">wait</code>, plus <code translate="no">list_displays</code>, <code translate="no">zoom</code> and <code translate="no">paste</code></td></tr>
 <tr><th scope="row">Real input</th><td>The pointer moves where you see it, and keys and text go to the front application. A call holds this computer: other calls on it wait. If OpenProgram ends unexpectedly in the middle of a step, the keys and buttons it holds down are released.</td></tr>
-<tr><th scope="row">Left out</th><td>Applications you refused and OpenProgram's windows are not in the screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass permissions)</td></tr>
+<tr><th scope="row">Left out</th><td>Applications you refused and OpenProgram's windows are not in the screenshots, and a step on them is refused (OpenProgram's are allowed in Bypass permissions and in what Live Control does)</td></tr>
 </tbody>
 </table>
 <h2 id="several-steps-code-and-a-new-agent">Several steps and code</h2>
@@ -364,7 +364,7 @@ computer_use(lab:*)       everything on device lab</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">OpenProgram's own windows</th><td>Only in modes showing approval cards, where the agent could answer its own card; Bypass permissions operates them</td></tr>
+<tr><th scope="row">OpenProgram's own windows</th><td>Only in modes showing approval cards, where the agent could answer its own card; Bypass permissions and Live Control operate them</td></tr>
 <tr><th scope="row">On <code translate="no">screen</code></th><td>A pointer step on a refused application or an OpenProgram window; a key or text step while one of them is in front, or, with <code translate="no">computer_use.refuse_password_fields</code> on, into a password field. Screenshots leave them out.</td></tr>
 <tr><th scope="row">Secure keyboard input on macOS</th><td>Does not type; the keys would not arrive</td></tr>
 <tr><th scope="row"><code translate="no">computer_use.refused_apps</code></th><td>Your list of names or bundle ids; on Windows, the program (<code translate="no">chrome</code>), its Start menu name (<code translate="no">Google Chrome</code>) or its application id</td></tr>

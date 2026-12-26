@@ -1,10 +1,10 @@
-"""The ``chat`` action: admission, reservation and turn execution.
+"""The ``chat`` action: admission, claim and turn execution.
 
 :func:`handle_chat` runs the turn as a sequence of phases. Parsing lives in
 ``turn_request``, the ``/skill`` expansion in ``turn_skill``, local builtin
-commands in ``turn_local_command`` and the running-task hand-off and run
-thread in ``turn_launch``; this module keeps the session, reservation,
-run-config and admission phases.
+commands in ``turn_local_command`` and the hand-off to the run in
+``turn_launch``; this module keeps the session, claim, run-config and
+admission phases.
 """
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ import logging
 import json
 import time
 import uuid
+from contextlib import nullcontext
 
 from openprogram.interfaces.server.caller import authority_of
+from openprogram.runtime.conversation.run_control.priority import note_user_waiting, sending
 from openprogram.runtime.events import turn_performance
 from openprogram.state import disk_room
 from openprogram.state.store.session.conversation_work import run_for_conversation
@@ -51,8 +53,7 @@ from .turn_skill import _is_skill_command
 from .turn_skill import _skill_model_text
 from .turn_local_command import _run_local_command
 from .turn_launch import _AdmittedTurn
-from .turn_launch import _publish_running_task
-from .turn_launch import _start_run_thread
+from .turn_launch import _launch
 
 _log = logging.getLogger(__name__)
 
@@ -166,7 +167,7 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
     if not _is_skill_command(req.text) and not await _run_local_command(ws, req):
         return
     # A conversation lane continues its work when its awaiting socket is
-    # cancelled. Keep the reservation, commit and transfer of ownership in
+    # cancelled. Keep the claim, commit and transfer of ownership in
     # the same lifetime. The socket owns only the acknowledgement.
     committed, interrupted = await settle_transition(_reserve_and_commit(ws, _s, req, conv))
     if committed:
@@ -184,7 +185,7 @@ async def _handle_chat(ws, cmd: dict, *, lookup_only: bool = False):
                 turn_performance.acknowledged(turn.session_id, turn.msg_id, received)
         finally:
             # No cancellable await between publishing and starting the
-            # runner. A failed handoff settles the execution and its slot.
+            # runner. A failed handoff settles the execution and its claim.
             try:
                 _, launch_interrupted = await settle_transition(
                     run_for_conversation(req.session_id, _launch, _s, turn))
@@ -207,63 +208,68 @@ async def _refuse_full_disk(ws, session_id: str | None) -> None:
     await _send_chat_error(ws, session_id, disk_room.CODE, disk_room.NOT_SENT, kind=disk_room.CODE, retryable=True)
 
 
-def _launch(_s, turn: _AdmittedTurn) -> None:
-    _publish_running_task(_s, turn)
-    _start_run_thread(_s, turn)
-
-
 async def _reserve_and_commit(ws, _s, req: _ChatRequest, conv: dict):
+    """The admitted turn with its message, or ``None`` when the sender was told
+    why there is none. The branch taken here is the turn's from then on;
+    without a turn it is given back before the sender hears of it."""
+    from openprogram.runtime.conversation.production_driver import AgentDriverError
     from openprogram.runtime.execution.store import ExecutionConflict
     from openprogram.state.store.session.branch_config import BranchConfigConflict
 
-    msg_id = await _reserve_run(ws, _s, req)
-    if msg_id is None:
-        return
-    if not await _admit_skill_command(ws, _s, req, msg_id):
-        return
+    committed = None
     try:
-        run_cfg, effective_permission = await run_for_conversation(req.session_id,
-            _save_run_config, _s, req, conv, msg_id,
-        )
+        # Until its turn is admitted, a Goal's next turn gives way to it. A
+        # message on another branch supersedes nothing that waits for this one.
+        with nullcontext() if req.side_branch_id else sending(req.session_id):
+            msg_id = await _reserve_run(ws, _s, req)
+            if msg_id is None:
+                return None
+            try:
+                committed = await _commit(ws, _s, req, conv, msg_id)
+            finally:
+                if committed is None:
+                    await run_for_conversation(req.session_id, req.claim.release)
     except BranchConfigConflict:
         await _send_chat_error(ws, req.session_id, "branch_config_conflict",
                                "The selected branch changed. Reload it before sending.")
-        return
-    except Exception as exc:
-        if not disk_room.refused_write(exc):
-            raise
-        await _refuse_full_disk(ws, req.session_id)
-        return
-    try:
-        await _persist_turn_attachments(_s, req, msg_id)
-    except MessageRefused:
-        # A file could not be kept because its conversation is gone: the sender hears that.
-        await run_for_conversation(req.session_id, _refuse_deleted, _s, req.session_id, msg_id)
-        raise
-    from openprogram.runtime.conversation.production_driver import AgentDriverError
-    try:
-        turn, user_msg = await run_for_conversation(req.session_id,
-            _admit_and_commit, _s, ws, req, conv, msg_id, run_cfg, effective_permission,
-        )
     except ExecutionConflict as exc:
-        # Another worker can win the durable request key after the local
-        # slot was reserved. A repeat must never turn into a new send.
+        # Another worker can win the durable request key after the branch was
+        # taken here. A repeat must never turn into a new send.
         request_id = client_request_id_of(req.cmd)
         if exc.code != "request_admitted" or not request_id:
             raise
         if not await _send_repeat_refusal(ws, _s, req.session_id, req.cmd, req.client_request_fingerprint):
             await send_refusal(ws, req.session_id, pending_send())
-        return
     except AgentDriverError as refused:
         # Admission refused the input (too large, a bad image): the turn
         # ends with that reason, not a bare ``handler_error``. Nothing was
-        # written and the reservation is already released (``_admit_turn``).
+        # written.
         if refused.code == disk_room.CODE:
             await _refuse_full_disk(ws, req.session_id)
-            return
-        await _send_chat_error(ws, req.session_id, refused.code, str(refused),
-                               kind=refused.code)
-        return
+        else:
+            await _send_chat_error(ws, req.session_id, refused.code, str(refused), kind=refused.code)
+    except Exception as exc:
+        if not disk_room.refused_write(exc):
+            raise
+        await _refuse_full_disk(ws, req.session_id)
+    return committed
+
+
+async def _commit(ws, _s, req: _ChatRequest, conv: dict, msg_id: str):
+    if not await _admit_skill_command(ws, _s, req, msg_id):
+        return None
+    run_cfg, effective_permission = await run_for_conversation(req.session_id,
+        _save_run_config, _s, req, conv, msg_id,
+    )
+    try:
+        await _persist_turn_attachments(_s, req, msg_id)
+    except MessageRefused:
+        # A file could not be kept because its conversation is gone: the sender hears that.
+        await run_for_conversation(req.session_id, _refuse_deleted, _s, req.session_id)
+        raise
+    turn, user_msg = await run_for_conversation(req.session_id,
+        _admit_and_commit, _s, ws, req, conv, msg_id, run_cfg, effective_permission,
+    )
     return turn, user_msg, effective_permission
 
 
@@ -271,7 +277,7 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
                       run_cfg, effective_permission):
     """Admit the turn together with its user message; ``(turn, user_msg)``."""
     # Deleted while the attachments were stored: nothing is admitted in it.
-    _refuse_deleted(_s, req.session_id, msg_id)
+    _refuse_deleted(_s, req.session_id)
     _backfill_title(req)
     parsed, local_authority, surface_context, release_surface = (
         _capture_turn_inputs(_s, ws, req, msg_id)
@@ -279,10 +285,7 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
     try:
         user_msg = _build_user_msg(req, msg_id, parsed, local_authority)
     except BaseException:
-        # As the steps around it: a failure gives back the surface and the
-        # run reservation, which would otherwise refuse every later send.
         release_surface(surface_context)
-        _s._release_run_reservation(req.session_id, msg_id)
         raise
     turn = _admit_turn(
         _s, req, conv, msg_id, run_cfg, effective_permission,
@@ -290,22 +293,19 @@ def _admit_and_commit(_s, ws, req: _ChatRequest, conv: dict, msg_id: str,
     )
     # The deletion marks the conversation before it lists the work to stop:
     # a turn admitted after that list is ended here.
-    _refuse_deleted(_s, req.session_id, msg_id, turn)
+    _refuse_deleted(_s, req.session_id, turn)
     _announce_user_message(_s, req, turn)
     return turn, user_msg
 
 
-def _refuse_deleted(_s, session_id: str, msg_id: str, turn: _AdmittedTurn | None = None) -> None:
-    """End the admitted ``turn``, give back the run slot and raise when the
-    conversation was deleted since ``refusal_before_open``."""
+def _refuse_deleted(_s, session_id: str, turn: _AdmittedTurn | None = None) -> None:
+    """End the admitted ``turn`` and raise when the conversation was deleted
+    since ``refusal_before_open``."""
     if not _s._session_deleted(session_id):
         return
-    try:
-        if turn is not None:
-            turn.release_surface_bindings(turn.surface_context)
-            turn.adapter.fail_admission(turn.admission, reason_code="cancel.session")
-    finally:
-        _s._release_run_reservation(session_id, msg_id)
+    if turn is not None:
+        turn.release_surface_bindings(turn.surface_context)
+        turn.adapter.fail_admission(turn.admission, reason_code="cancel.session")
     with _s._sessions_lock:
         _s._sessions.pop(session_id, None)
     _s._remove_deleted_session_files(session_id)
@@ -358,8 +358,8 @@ def _open_session(_s, req: _ChatRequest) -> dict:
     session_id = req.session_id = conv["id"]
 
     # Project binding MUST happen before the first DB write below (the
-    # title backfill / run-config / _append_msg all update_session with
-    # create_if_missing=True, which would materialise the session repo
+    # title backfill / run-config / append_user_message all update_session
+    # with create_if_missing=True, which would materialise the session repo
     # at the home root). create_session is the only path that can place
     # the repo inside the project (<project>/.openprogram/sessions/<id>/),
     # so when the composer sent the picker's project_id with the first
@@ -435,13 +435,10 @@ async def _resolve_side_branch(ws, req: _ChatRequest) -> bool:
 
 
 async def _reserve_run(ws, _s, req: _ChatRequest) -> str | None:
-    """Reserve the session's run slot; the turn's message id, or ``None``."""
-    # Run-active guard — the last unguarded HEAD-moving entry point
-    # (fn-form dispatch, retry/edit, checkout, merge, rewind all check
-    # _is_run_active already). Without it, two clients racing on one
-    # session dispatch two turns that _append_msg + advance the same
-    # HEAD concurrently and interleave the conversation chain. The
-    # frontend routes to either its queue or the explicit ``steer`` action
+    """Take the branch of the message; the turn's message id, or ``None``."""
+    # The last unguarded HEAD-moving entry point: without it, two clients
+    # racing on one session would admit two turns that advance the same HEAD.
+    # The frontend routes to either its queue or the explicit ``steer`` action
     # when it knows a run is active; this covers the race window it cannot
     # see. A concurrent ordinary ``chat`` remains a queue fallback, never an
     # implicit steer, so the user's selected running-message mode stays exact.
@@ -449,58 +446,30 @@ async def _reserve_run(ws, _s, req: _ChatRequest) -> str | None:
     msg_id = uuid.uuid4().hex
     # A duplicate of this request is never queued as a new send.
     request_id = client_request_id_of(req.cmd)
-    key = {"key": f"send:{request_id}"} if request_id else {}
-    from openprogram.state.store.session.files.session_lock import SessionLockTimeout
-    if req.side_branch_id:
-        # A branch that is not selected has its own slot: one turn on it at
-        # a time, whatever the selected branch is doing.
-        try:
-            reserved = await run_for_conversation(session_id, lambda: _s._try_reserve_branch_run(
-                session_id, req.side_branch_id, msg_id, **key))
-        except SessionLockTimeout as exc:
-            await _send_locked_refusal(ws, _s, req, exc, branch_id=req.side_branch_id)
-            return None
-        if not reserved:
-            if await _send_repeat_refusal(ws, _s, req.session_id, req.cmd, req.client_request_fingerprint):
-                return None
-            await _send_chat_error(
-                ws, session_id, "run_active", _s.RUN_ACTIVE_ERROR,
-                retry_query=req.text, display="chat", branch_id=req.side_branch_id,
-            )
-            return None
+    named = {"branch_id": req.side_branch_id} if req.side_branch_id else {}
+    refusal, req.claim = await run_for_conversation(session_id, lambda: _s.reserve_operation(
+        session_id, "reply", msg_id, key=f"send:{request_id}" if request_id else None,
+        on_repeat="refuse", fingerprint=req.client_request_fingerprint, **named))
+    if refusal is None:
         return msg_id
-    from openprogram.runtime.conversation.run_control.priority import note_user_waiting, sending
-    with sending(session_id):
-        try:
-            reserved = await run_for_conversation(
-                session_id, lambda: _s._try_reserve_run(session_id, msg_id, **key))
-        except SessionLockTimeout as exc:
-            await _send_locked_refusal(ws, _s, req, exc)
+    await run_for_conversation(session_id, _refuse_deleted, _s, session_id)
+    locked = refusal["code"] == "conversation_locked"
+    if not locked:
+        if await _send_repeat_refusal(ws, _s, session_id, req.cmd, req.client_request_fingerprint):
             return None
-        if reserved:
-            return msg_id
-        if await _send_repeat_refusal(ws, _s, req.session_id, req.cmd, req.client_request_fingerprint):
-            return None
-        # Leave no gap between the active send and its queue hint.
-        note_user_waiting(session_id, True)
-    await _send_chat_error(
-        ws, session_id, "run_active", _s.RUN_ACTIVE_ERROR,
-        retry_query=req.text, display="chat",
-    )
+        if not named:
+            # Leave no gap between the active send and its queue hint.
+            note_user_waiting(session_id, True)
+    if locked:
+        # Nothing runs that the message could queue behind, so it is not
+        # answered ``run_active``. The client keeps the text to send again.
+        _log.warning("send to %s not started: the conversation is locked by %s", session_id, refusal.get("holder"))
+        await _send_chat_error(ws, session_id, refusal["code"], refusal["error"],
+                               retry_query=req.text, display="chat", retryable=True, **named)
+    else:
+        await _send_chat_error(ws, session_id, "run_active", _s.RUN_ACTIVE_ERROR,
+                               retry_query=req.text, display="chat", **named)
     return None
-
-
-async def _send_locked_refusal(ws, _s, req: _ChatRequest, exc, **extra) -> None:
-    """The conversation's lock was not had in time: nothing runs that the
-    message could queue behind, so it is not answered ``run_active``. The
-    client keeps the text to send again (``retry_query``)."""
-    from openprogram.interfaces.server.server_runtime.run_slots import locked_refusal
-    refusal = locked_refusal(exc.waited, exc.holder)
-    _log.warning("send to %s not started: %s", req.session_id, exc)
-    await _send_chat_error(
-        ws, req.session_id, refusal["code"], refusal["error"],
-        retry_query=req.text, display="chat", retryable=True, **extra,
-    )
 
 
 async def _fingerprint_of(cmd: dict) -> str | None:
@@ -562,19 +531,15 @@ async def _send_repeat_refusal(ws, _s, session_id: str | None, cmd: dict, finger
 
 
 async def _admit_skill_command(ws, _s, req: _ChatRequest, msg_id: str) -> bool:
-    """Expand a ``/skill`` message inside the turn's reservation.
+    """Expand a ``/skill`` message once the turn has its branch.
 
     An unknown, ambiguous or blocked skill ends the turn with a local
     reply; it never becomes a model turn about the failure.
     """
-    try:
-        refusal = await run_for_conversation(req.session_id, _expand_skill_command, req)
-    except BaseException:
-        await run_for_conversation(req.session_id, _s._release_run_reservation, req.session_id, msg_id)
-        raise
+    refusal = await run_for_conversation(req.session_id, _expand_skill_command, req)
     if refusal is None:
         return True
-    await run_for_conversation(req.session_id, _s._release_run_reservation, req.session_id, msg_id)
+    await run_for_conversation(req.session_id, req.claim.release)
     code, content = refusal
     await ws.send_text(json.dumps({
         "type": "chat_response",
@@ -593,72 +558,66 @@ async def _admit_skill_command(ws, _s, req: _ChatRequest, msg_id: str) -> bool:
 def _save_run_config(_s, req: _ChatRequest, conv: dict, msg_id: str):
     """Persist the session and its run settings; ``(run_cfg, permission)``."""
     session_id = req.session_id
-    _refuse_deleted(_s, session_id, msg_id)
-    try:
-        from openprogram.runtime.conversation.session_settings.session_config import (
-            permission_from_config,
-            project_defaults,
-            save_session_run_config,
-        )
-        # This is an accepted message, not an unsent composer draft. Persist
-        # its session before saving settings so a first-turn Bypass selection
-        # (and other run settings) survives refresh without a project binding.
-        from openprogram.runtime.context.session_database import default_db
-        session_db = default_db()
-        from openprogram.interfaces.server.branch_settings import (
-            check_branch, branch_guard, prepare_initial_guard, materialized_guard,
-        )
-        from openprogram.interfaces.server.server_runtime.private_chats import session_fields
-        if req.initial_branch_id is None:
-            req.initial_branch_id = prepare_initial_guard(session_id, req.cmd)
+    _refuse_deleted(_s, session_id)
+    from openprogram.runtime.conversation.session_settings.session_config import (
+        permission_from_config,
+        project_defaults,
+        save_session_run_config,
+    )
+    # This is an accepted message, not an unsent composer draft. Persist
+    # its session before saving settings so a first-turn Bypass selection
+    # (and other run settings) survives refresh without a project binding.
+    from openprogram.runtime.context.session_database import default_db
+    session_db = default_db()
+    from openprogram.interfaces.server.branch_settings import (
+        check_branch, branch_guard, prepare_initial_guard, materialized_guard,
+    )
+    from openprogram.interfaces.server.server_runtime.private_chats import session_fields
+    if req.initial_branch_id is None:
+        req.initial_branch_id = prepare_initial_guard(session_id, req.cmd)
+    req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
+    check_branch(session_id, req.cmd)
+    creating = not session_db.is_created(session_id)
+    if creating:
+        session_db.create_session(session_id, req.agent_id or _s._default_agent_id(),
+                                  project_id=req.project_id, **session_fields(req.cmd.get("private")))
+        _bind_draft_channel(_s, req)
         req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
-        check_branch(session_id, req.cmd)
-        creating = not session_db.is_created(session_id)
-        if creating:
-            session_db.create_session(session_id, req.agent_id or _s._default_agent_id(),
-                                      project_id=req.project_id, **session_fields(req.cmd.get("private")))
-            _bind_draft_channel(_s, req)
-            req.cmd = materialized_guard(session_id, req.cmd, req.initial_branch_id)
-        if req.agent_invocation is not None:
-            from ..agent_invocation import persist_agent_invocation
-            persist_agent_invocation(session_id, req.agent_invocation, conv,
-                                     branch_id=req.side_branch_id)
-        # The composer's values are stored on the branch the message goes to.
-        # The Agent is not: it changes only through the Agent switch. A
-        # /skill's tool whitelist is not either: it is this turn's alone.
-        # A branch whose permission is versioned keeps it; the composer's
-        # legacy mode would only be masked by it.
-        stored = session_db.get_session(session_id) or {}
-        if creating:
-            # The reservation predates the first branch. Record the identity
-            # from the same settings snapshot that admission validates.
-            req.initial_branch_id = stored.get("active_branch_id")
-        if req.side_branch_id:
-            from openprogram.state.store.session.branch_config import config_for_branch
-            stored = config_for_branch(stored, req.side_branch_id)
-        run_cfg = save_session_run_config(
-            session_id,
-            # web_search stored as INTENT (not expanded into a list) so
-            # the session always follows the live tool set.
-            web_search=req.web_search_flag,
-            thinking_effort=req.thinking_effort,
-            permission_mode=None if stored.get("permission_state") else req.permission_mode,
-            service_tier=req.service_tier,
-            additional_working_dirs=req.additional_working_dirs,
-            sandbox_enabled=req.sandbox_flag,
-            **({"branch_id": req.side_branch_id} if req.side_branch_id else branch_guard(req.cmd)),
-        )
-        if req.knowledge is not None:
-            from openprogram.runtime.conversation.session_settings import knowledge
-            session_db.update_branch_config(session_id, req.side_branch_id or None,
-                                            {knowledge.FIELD: knowledge.as_choice(req.knowledge)})
-        # Inside the guard: a failure here would otherwise keep the run
-        # reservation, and every send would be refused until it went stale.
-        effective_permission = permission_from_config(
-            run_cfg, default=project_defaults(session_id).get("permission_mode"))
-    except BaseException:
-        _s._release_run_reservation(session_id, msg_id)
-        raise
+    if req.agent_invocation is not None:
+        from ..agent_invocation import persist_agent_invocation
+        persist_agent_invocation(session_id, req.agent_invocation, conv,
+                                 branch_id=req.side_branch_id)
+    # The composer's values are stored on the branch the message goes to.
+    # The Agent is not: it changes only through the Agent switch. A
+    # /skill's tool whitelist is not either: it is this turn's alone.
+    # A branch whose permission is versioned keeps it; the composer's
+    # legacy mode would only be masked by it.
+    stored = session_db.get_session(session_id) or {}
+    if creating:
+        # The claim predates the first branch. Record the identity
+        # from the same settings snapshot that admission validates.
+        req.initial_branch_id = stored.get("active_branch_id")
+    if req.side_branch_id:
+        from openprogram.state.store.session.branch_config import config_for_branch
+        stored = config_for_branch(stored, req.side_branch_id)
+    run_cfg = save_session_run_config(
+        session_id,
+        # web_search stored as INTENT (not expanded into a list) so
+        # the session always follows the live tool set.
+        web_search=req.web_search_flag,
+        thinking_effort=req.thinking_effort,
+        permission_mode=None if stored.get("permission_state") else req.permission_mode,
+        service_tier=req.service_tier,
+        additional_working_dirs=req.additional_working_dirs,
+        sandbox_enabled=req.sandbox_flag,
+        **({"branch_id": req.side_branch_id} if req.side_branch_id else branch_guard(req.cmd)),
+    )
+    if req.knowledge is not None:
+        from openprogram.runtime.conversation.session_settings import knowledge
+        session_db.update_branch_config(session_id, req.side_branch_id or None,
+                                        {knowledge.FIELD: knowledge.as_choice(req.knowledge)})
+    effective_permission = permission_from_config(
+        run_cfg, default=project_defaults(session_id).get("permission_mode"))
     if req.side_branch_id:
         # The live mirror shows the selected branch; this turn's branch is another.
         if req.tools_flag is not None:
@@ -714,26 +673,16 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
     # content blocks (providers have no document-block support here).
     attachments = req.attachments
     if attachments:
-        try:
-            # Attachment decoding, hashing, and filesystem access are all
-            # synchronous.  Keep the operation one sequential unit so the
-            # durable admission/ACK order is unchanged, but do not block the
-            # WebSocket event loop while a browser upload is being copied.
-            req.text = await _persist_attachments_async(
-                req.session_id, attachments, req.text, named_here=req.from_owner,
-            )
-            attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
-        except BaseException:
-            await run_for_conversation(
-                req.session_id, _s._release_run_reservation, req.session_id, msg_id)
-            raise
+        # Attachment decoding, hashing, and filesystem access are all
+        # synchronous.  Keep the operation one sequential unit so the
+        # durable admission/ACK order is unchanged, but do not block the
+        # WebSocket event loop while a browser upload is being copied.
+        req.text = await _persist_attachments_async(
+            req.session_id, attachments, req.text, named_here=req.from_owner,
+        )
+        attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
     elif req.from_owner and "@json" in req.text:
-        try:
-            req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
-        except BaseException:
-            await run_for_conversation(
-                req.session_id, _s._release_run_reservation, req.session_id, msg_id)
-            raise
+        req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
     req.user_attachments = attachments
     if req.recording_images:
         attachments = (attachments or []) + req.recording_images
@@ -773,25 +722,17 @@ def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
     Returns ``(parsed, local_authority, surface_context, release_bindings)``.
     """
     session_id = req.session_id
-    try:
-        parsed = _s._parse_chat_input(req.text)
-    except BaseException:
-        _s._release_run_reservation(session_id, msg_id)
-        raise
+    parsed = _s._parse_chat_input(req.text)
 
-    try:
-        from openprogram.state.authority import normalize_authority
-        _local_authority = normalize_authority(authority_of(getattr(ws, "scope", None)))
-        # A client with no one behind it (``openprogram --print`` in a
-        # pipeline) says so, and the turn runs as one nobody answers: an
-        # operation that would ask is refused at once and the question tool
-        # is not offered, instead of the turn waiting on an approval card.
-        # It can only narrow the sender's authority, never widen it.
-        if req.cmd.get("interaction") == "non-interactive":
-            _local_authority = {**_local_authority, "interaction": "non-interactive"}
-    except BaseException:
-        _s._release_run_reservation(session_id, msg_id)
-        raise
+    from openprogram.state.authority import normalize_authority
+    _local_authority = normalize_authority(authority_of(getattr(ws, "scope", None)))
+    # A client with no one behind it (``openprogram --print`` in a
+    # pipeline) says so, and the turn runs as one nobody answers: an
+    # operation that would ask is refused at once and the question tool
+    # is not offered, instead of the turn waiting on an approval card.
+    # It can only narrow the sender's authority, never widen it.
+    if req.cmd.get("interaction") == "non-interactive":
+        _local_authority = {**_local_authority, "interaction": "non-interactive"}
 
     # The renderer's surface reference is only a hint. Resolve it against
     # this authenticated websocket and capture a server-owned binding before
@@ -800,11 +741,7 @@ def _capture_turn_inputs(_s, ws, req: _ChatRequest, msg_id: str):
         capture as _capture_surface,
         release_bindings as _release_surface_bindings,
     )
-    try:
-        surface_context = _capture_surface(req.surface_ref, ws, session_id=session_id)
-    except BaseException:
-        _s._release_run_reservation(session_id, msg_id)
-        raise
+    surface_context = _capture_surface(req.surface_ref, ws, session_id=session_id)
     return parsed, _local_authority, surface_context, _release_surface_bindings
 
 
@@ -883,7 +820,6 @@ def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
     a client draws them only while that branch is selected. Context usage
     goes on the conversation's mirror only while the turn's branch is the
     selected one; the person may switch away while it runs."""
-    from openprogram.interfaces.server.server_runtime.run_slots import SELECTED
     branch_id = side_branch_id or branch_id
 
     def _on_agent_event(env: dict) -> None:
@@ -897,18 +833,9 @@ def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
                 env = {**env, "data": data}
         if branch_id and isinstance(env.get("data"), dict):
             env = {**env, "data": {**data, "branch_id": branch_id}}
-        selected = not side_branch_id and _s._slot_location(session_id, msg_id) in (SELECTED, None)
-        if not selected:
-            # A turn on another branch: its context usage is that branch's,
-            # not the selected one's.
-            if data.get("type") == "context_usage":
-                return
-            if hasattr(_s, "_broadcast_envelope"):
-                _s._broadcast_envelope(env)
-            else:
-                _s._broadcast(json.dumps(env, default=str))
-            return
         if data.get("type") == "context_usage":
+            if side_branch_id or (branch_id and _s._selected_branch(session_id) not in (None, branch_id)):
+                return  # that branch's, not the selected one's
             try:
                 _record_context_usage(
                     session_id, msg_id, conv, data.get("usage") or {},
@@ -921,10 +848,7 @@ def _agent_event_sink(_s, session_id: str, msg_id: str, conv: dict,
                     "failed to record in-flight context stats for %s", session_id,
                 )
             return
-        if hasattr(_s, "_broadcast_envelope"):
-            _s._broadcast_envelope(env)
-        else:
-            _s._broadcast(json.dumps(env, default=str))
+        _s._broadcast(json.dumps(env, default=str))
     return _on_agent_event
 
 
@@ -1035,9 +959,9 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
     from openprogram.runtime.permissions.rule import load_merged_rules
-    # The branch the turn was admitted on: its slot names it. The turn
+    # The branch the turn was admitted on: its claim names it. The turn
     # writes there whatever the person selects while it runs.
-    admitted = req.side_branch_id or _s._slot_branch(session_id, msg_id) or req.initial_branch_id
+    admitted = req.claim.branch_id or req.initial_branch_id
     _adapter = CanonicalAgentAdapter(
         event_sink=_agent_event_sink(_s, session_id, msg_id, conv, req.side_branch_id, admitted),
     )
@@ -1069,8 +993,8 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
             admission=None,
             surface_context=surface_context,
             release_surface_bindings=_release_surface_bindings,
-            response_format=req.response_format,
             execution_id="",
+            claim=req.claim,
             side_branch_id=req.side_branch_id,
             branch_from=_request.branch_from if req.side_branch_id else None,
             branch_id=admitted,
@@ -1097,12 +1021,11 @@ def _admit_turn(_s, req: _ChatRequest, conv: dict, msg_id: str, run_cfg,
     except BaseException as error:
         turn_error = error if isinstance(error, Exception) else None
         _release_surface_bindings(surface_context)
-        _s._release_run_reservation(session_id, msg_id)
         # No turn is admitted in a conversation that is gone.
-        _refuse_deleted(_s, session_id, msg_id)
+        _refuse_deleted(_s, session_id)
         if turn_error is not None and disk_room.refused_write(turn_error):
             from openprogram.runtime.conversation.production_driver import AgentDriverError
-            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT) from turn_error
+            raise AgentDriverError(disk_room.CODE, disk_room.NOT_SENT, zh=disk_room.NOT_SENT_ZH) from turn_error
         raise
     if _request.run_note:
         # ``--print`` on the Worker: note what its requests send, for the
@@ -1121,7 +1044,7 @@ def _write_user_message(_s, turn: _AdmittedTurn, user_msg: dict) -> None:
         # message goes on the branch it was sent to, not the one now shown.
         _append_side_branch_message(turn, user_msg, turn.branch_id)
     else:
-        _s._append_msg(turn.conv, user_msg, strict=True)
+        _s.append_user_message(turn.conv, user_msg)
 
 
 def _announce_user_message(_s, req: _ChatRequest, turn: _AdmittedTurn) -> None:
@@ -1141,7 +1064,6 @@ def _announce_user_message(_s, req: _ChatRequest, turn: _AdmittedTurn) -> None:
     except BaseException:
         turn.adapter.fail_admission(turn.admission, reason_code="chat_event_failed")
         turn.release_surface_bindings(turn.surface_context)
-        _s._release_run_reservation(session_id, msg_id)
         raise
 
 
@@ -1249,8 +1171,7 @@ async def _join_and_read(ws, session_id: str):
     try:
         publisher.hold(ws, session_id)
         db = default_db()
-        head = await run_for_conversation(session_id, lambda: (db.get_session(session_id) or {}).get("head_id"))
-        view = await run_for_conversation(session_id, turn_index.get_view, db, session_id, head)
+        view = await run_for_conversation(session_id, turn_index.get_view, db, session_id)
         turns, window = await run_for_conversation(
             session_id, publisher.read_for_holder, db, session_id, view, reader.first_read)
     except asyncio.CancelledError:

@@ -88,52 +88,44 @@ const SESSION_MAPS = ["composerDrafts", "composerSettingsBySession", "pendingPro
   "agentSettingsBySession", "boundAgentBySession", "runningTasks", "trees", "tokens", "contextWindow", "heads",
   "transcriptReadStatus", "messageOrder", "rowsByView", "overlaysByView", "heldFramesByView", "stepExpansion"];
 
-for (const [path, remove] of [
-  ["one by one", (ids) => ids.forEach((id) => store().removeConversation(id))],
-  ["together", (ids) => store().batchRemoveConversations(ids)],
-]) {
-  test(`removing conversations ${path} leaves nothing of theirs, listed or not`, async () => {
-    const { useAppActivity } = await import("../../lib/chat/run/app-activity.ts");
-    const { useOtherBranchRuns } = await import("../../lib/chat/run/other-branch-runs.ts");
-    const { readSessionDraftState } = await import("../../lib/chat/send/session-draft-persistence.ts");
-    const all = ["gone", "unlisted", "kept"];
-    for (const id of ["gone", "kept"]) store().upsertConversation({ id, title: id });
-    const seeded = Object.fromEntries(SESSION_MAPS.map((field) => [field, Object.fromEntries(all.map((id) => [id, {}]))]));
-    Object.assign(seeded, {
-      messageOrder: Object.fromEntries([...all, subAgentChatKey("gone", "j")].map((id) => [id, [`${id}:row`]])),
-      executionUpdateOrders: Object.fromEntries(all.map((id) => [`e-${id}`, { sessionId: id, messageIds: [] }])),
-      pendingDecisions: all.map((id) => ({ id: `w-${id}`, sessionId: id })),
-      currentSessionId: "gone", activeChatKey: "gone",
-    });
-    useSessionStore.setState(seeded);
-    for (const id of all) useAppActivity.getState().set(id, { state: "tool" });
-    useOtherBranchRuns.setState({ runs: Object.fromEntries(all.map((id) => [id, {}])), applied: Object.fromEntries(all.map((id) => [id, { frames: {} }])) });
-    const membership = store().membershipVersion;
-    let writes = 0;
-    const stop = [useSessionStore, useAppActivity, useOtherBranchRuns].map((s) => s.subscribe(() => { writes += 1; }));
-
-    remove(["gone", "unlisted"]);
-    if (path === "together") assert.equal(writes, 3, "one write in each store, however many go");
-
-    for (const field of SESSION_MAPS) assert.deepEqual(Object.keys(store()[field]), ["kept"], field);
-    assert.deepEqual(Object.keys(store().executionUpdateOrders), ["e-kept"]);
-    assert.deepEqual(store().pendingDecisions.map((d) => d.sessionId), ["kept"]);
-    assert.deepEqual([store().currentSessionId, store().activeChatKey], [null, null]);
-    assert.equal(store().membershipVersion, membership + 1);
-    assert.deepEqual(Object.keys(useAppActivity.getState().bySession), ["kept"]);
-    assert.deepEqual(Object.keys(useOtherBranchRuns.getState().runs), ["kept"]);
-    assert.deepEqual(Object.keys(useOtherBranchRuns.getState().applied), ["kept"]);
-    const saved = readSessionDraftState();
-    assert.deepEqual([saved.composerDrafts, saved.composerSettingsBySession, saved.pendingProjectsByChat].map(Object.keys),
-      [["kept"], ["kept"], ["kept"]]);
-
-    writes = 0;
-    remove(["gone", "unlisted"]);
-    assert.equal(writes, 0, "removing them again changes nothing");
-    stop.forEach((off) => off());
-    store().removeConversation("kept");
+test("removing conversations leaves nothing of theirs, listed or not", async () => {
+  const { useAppActivity } = await import("../../lib/chat/run/app-activity.ts");
+  const { useOtherBranchRuns } = await import("../../lib/chat/run/other-branch-runs.ts");
+  const { readSessionDraftState } = await import("../../lib/chat/send/session-draft-persistence.ts");
+  const all = ["gone", "unlisted", "kept"];
+  for (const id of ["gone", "kept"]) store().upsertConversation({ id, title: id });
+  const seeded = Object.fromEntries(SESSION_MAPS.map((field) => [field, Object.fromEntries(all.map((id) => [id, {}]))]));
+  Object.assign(seeded, {
+    messageOrder: Object.fromEntries([...all, subAgentChatKey("gone", "j")].map((id) => [id, [`${id}:row`]])),
+    executionUpdateOrders: Object.fromEntries(all.map((id) => [`e-${id}`, { sessionId: id, messageIds: [] }])),
+    pendingDecisions: all.map((id) => ({ id: `w-${id}`, sessionId: id })),
+    currentSessionId: "gone", activeChatKey: "gone",
   });
-}
+  useSessionStore.setState(seeded);
+  for (const id of all) useAppActivity.getState().set(id, { state: "tool" });
+  useOtherBranchRuns.setState({ runs: Object.fromEntries(all.map((id) => [id, {}])), applied: Object.fromEntries(all.map((id) => [id, { frames: {} }])) });
+  const remove = () => ["gone", "unlisted"].forEach((id) => store().removeConversation(id));
+
+  remove();
+
+  for (const field of SESSION_MAPS) assert.deepEqual(Object.keys(store()[field]), ["kept"], field);
+  assert.deepEqual(Object.keys(store().executionUpdateOrders), ["e-kept"]);
+  assert.deepEqual(store().pendingDecisions.map((d) => d.sessionId), ["kept"]);
+  assert.deepEqual([store().currentSessionId, store().activeChatKey], [null, null]);
+  assert.deepEqual(Object.keys(useAppActivity.getState().bySession), ["kept"]);
+  assert.deepEqual(Object.keys(useOtherBranchRuns.getState().runs), ["kept"]);
+  assert.deepEqual(Object.keys(useOtherBranchRuns.getState().applied), ["kept"]);
+  const saved = readSessionDraftState();
+  assert.deepEqual([saved.composerDrafts, saved.composerSettingsBySession, saved.pendingProjectsByChat].map(Object.keys),
+    [["kept"], ["kept"], ["kept"]]);
+
+  let writes = 0;
+  const stop = [useSessionStore, useAppActivity, useOtherBranchRuns].map((s) => s.subscribe(() => { writes += 1; }));
+  remove();
+  assert.equal(writes, 0, "removing them again changes nothing");
+  stop.forEach((off) => off());
+  store().removeConversation("kept");
+});
 
 test("a selector for an empty view or id reads nothing and has a stable empty map", () => {
   assert.equal(selectRow(null, "x")(store()), undefined);

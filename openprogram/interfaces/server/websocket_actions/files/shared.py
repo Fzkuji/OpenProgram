@@ -7,7 +7,7 @@ Wire format::
     out: {"type": "project_file_tree_result",
           "data": {"project_id", "path",
                    "entries": [{"name", "type": "file"|"dir", "size", "mtime"}],
-                   "snapshot_id", "next_cursor", "total", "error"?}}
+                   "snapshot_id", "next_cursor", "total", "watch", "error"?}}
 
     in:  {"action": "project_file_search", "project_id": "...", "path": "",
           "query": "needle", "mode"?: "contains", "type"?: "all",
@@ -20,14 +20,8 @@ Wire format::
 
     in:  {"action": "project_file_read", "project_id": "...", "path": "src/x.py"}
     out: {"type": "project_file_read_result",
-          "data": {"project_id", "path", "content"?, "size", "mtime", "revision"?,
+          "data": {"project_id", "path", "content"?, "size", "mtime", "watch", "revision"?,
                    "truncated"?, "binary"?, "too_large"?, "error"?}}
-
-    in:  {"action": "project_file_write", "project_id": "...",
-          "path": "src/x.py", "content": "...", "expected_mtime"?: 123.4}
-    out: {"type": "project_file_write_result",
-          "data": {"project_id", "path", "ok"?, "mtime"?, "revision"?,
-                   "conflict"?: true, "error"?}}
 
     in:  {"action": "project_file_create", "project_id": "...",
           "path": "src/new.py", "kind": "file"|"dir"}
@@ -55,6 +49,9 @@ Wire format::
     # Opens the OS file manager selecting the entry; never blocks,
     # launch failures come back as ``error``, never raised.
 
+``watch`` is the key under which topic "files" tells that the folder or the
+file changed (``host.file_changes``).
+
 ``path`` is always project-relative ("" = project root). Directory entries are
 sorted dirs-first, then files, each alphabetically (case-insensitive), and
 are paginated at 100 entries. Directory and recursive project search pages
@@ -67,11 +64,6 @@ It skips ignored build directories and never follows symlinks. Dotfiles are
 included. Reads are capped at 1 MB (beyond → no content,
 ``too_large``) and binary files (NUL byte in the first 8 KiB) return
 ``binary`` instead of content.
-
-Writes are text-only (utf-8), capped at 5 MB, require the parent
-directory to exist (no mkdir), and — when ``expected_mtime`` is given —
-refuse with ``conflict`` if the on-disk mtime differs (or the file is
-gone), so the UI can offer a reload instead of clobbering.
 
 Every path — including the HTTP ``/files/raw`` route in server.py —
 goes through :func:`_resolve`, which rejects unknown projects, any
@@ -94,6 +86,8 @@ from builtins import open
 
 from openprogram.host._platform.filesystem import filesystem_path, renamed_by_windows, resolved_path
 
+from .reasons import OUTSIDE, Refusal
+
 _FILE_OPENER = open
 
 
@@ -102,10 +96,6 @@ def _open(path, *args, **kwargs):
 
 # Hard cap on a single text read — the panel shows sources, not dumps.
 _READ_MAX_BYTES = 1_000_000  # 1 MB
-_BINARY_SNIFF_BYTES = 8192
-# Writes come from the in-browser editor; 5 MB is far past any file a
-# human edits in a textarea.
-_WRITE_MAX_BYTES = 5_000_000  # 5 MB
 _IDENTITY_DIGEST_MAX_BYTES = 256 * 1024
 # Editable text reads are capped at 1 MB; their baseline digest must cover
 # the same range. Mutation witnesses stay separately bounded below.
@@ -122,33 +112,43 @@ _QUERY_SNAPSHOT_TTL = 300.0
 _SEARCH_MAX_ENTRIES = 200_000
 
 
-def _resolve(project_id: str, path: str) -> tuple[str | None, str | None]:
-    """Resolve a project-relative path without importing an action module."""
-    path = path or ""
-    if os.path.isabs(path):
-        return None, "path escapes project root"
+def _project_info(project_id: str) -> tuple[str | None, str | None, Refusal | None]:
+    """The project's folder and name, or why there is none on this computer."""
     from openprogram.state.store.project import project_store as _projects
-    proj = _projects.get_project(project_id)
-    if proj is None or not proj.path:
-        return None, f"unknown project {project_id!r}"
-    if not _projects.folder_is_here(proj):
+
+    project = _projects.get_project(project_id)
+    if project is None or not getattr(project, "path", None):
+        return None, None, Refusal(f"unknown project {project_id!r}", "NOT_FOUND")
+    if not _projects.folder_is_here(project):
         # A path of the machine that keeps the folder names another file here (``remote`` reads it there).
-        return None, "project location unavailable: the folder is on another machine"
-    if not getattr(proj, "is_default", False):
+        return None, None, Refusal("project location unavailable: the folder is on another machine",
+                                   "PROJECT_LOCATION_UNAVAILABLE")
+    if not getattr(project, "is_default", False):
         from openprogram.state.store.project.location import (
             bound_execution_state, refresh_project_location,
         )
         refresh_project_location(project_id)
-        proj = _projects.get_project(project_id) or proj
-        state = bound_execution_state(proj)
+        project = _projects.get_project(project_id) or project
+        state = bound_execution_state(project)
         if state is not None:
-            return None, f"project location unavailable: {state}"
+            return None, None, Refusal(f"project location unavailable: {state}", "PROJECT_LOCATION_UNAVAILABLE")
+    root = os.path.realpath(os.path.expanduser(project.path))
+    return root, getattr(project, "name", None) or project_id, None
+
+
+def _resolve(project_id: str, path: str) -> tuple[str | None, Refusal | None]:
+    """Resolve a project-relative path without importing an action module."""
+    path = path or ""
+    if os.path.isabs(path):
+        return None, OUTSIDE
+    root, _name, error = _project_info(project_id)
+    if error:
+        return None, error
     if renamed := renamed_by_windows(path):
-        return None, renamed
-    root = os.path.realpath(os.path.expanduser(proj.path))
+        return None, Refusal(renamed, "INVALID_REQUEST")
     target = resolved_path(os.path.join(root, path))
     if not _inside(target, root):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     return target, None
 
 
@@ -157,22 +157,22 @@ def _inside(target: str, root: str) -> bool:
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _resolve_entry(project_id: str, path: str) -> tuple[str | None, str | None]:
+def _resolve_entry(project_id: str, path: str) -> tuple[str | None, Refusal | None]:
     """Resolve the parent while retaining the selected final directory entry."""
     if not isinstance(path, str) or os.path.isabs(path) or "\x00" in path:
-        return None, "path escapes project root"
+        return None, OUTSIDE
     root, error = _resolve(project_id, "")
     if error or root is None:
         return None, error
     # Decided on the name as it was asked for: ``abspath`` drops a dot or space at its end.
     if renamed := renamed_by_windows(path):
-        return None, renamed
+        return None, Refusal(renamed, "INVALID_REQUEST")
     lexical = os.path.abspath(os.path.join(root, path))
     if lexical == root:
         return root, None
     parent = resolved_path(os.path.dirname(lexical))
     if not _inside(parent, root):
-        return None, "path escapes project root"
+        return None, OUTSIDE
     return os.path.join(parent, os.path.basename(lexical)), None
 
 
@@ -274,18 +274,7 @@ def _identity_matches(actual: dict, expected: dict) -> bool:
 def _mutation_states(project_id: str, action: str, payload: dict) -> tuple[dict, dict]:
     path = str(payload.get("path") or "")
     before = {"path": path, "source": _identity(project_id, path)}
-    if action == "project_file_write":
-        digest = payload.get("content_sha256")
-        if not isinstance(digest, str):
-            raw = str(payload.get("content") or "").encode("utf-8")
-            digest = hashlib.sha256(raw).hexdigest()
-        after = {"path": path, "target": {
-            "exists": True, "kind": "file", "digest": digest,
-        }}
-        byte_length = payload.get("content_byte_length")
-        if isinstance(byte_length, int) and byte_length >= 0:
-            after["target"]["size"] = byte_length
-    elif action == "project_file_create":
+    if action == "project_file_create":
         kind = payload.get("kind")
         after = {"path": path, "target": {"exists": True, "kind": kind,
                                                "digest": hashlib.sha256(b"").hexdigest()
@@ -315,19 +304,12 @@ def _canonical_mutation_payload(payload: dict) -> dict:
         if isinstance(value, str):
             normalized = posixpath.normpath(value.replace("\\", "/"))
             canonical[field] = "" if normalized == "." else normalized
-    if isinstance(canonical.get("content"), str):
-        raw = canonical.pop("content").encode("utf-8")
-        canonical["content_sha256"] = hashlib.sha256(raw).hexdigest()
-        canonical["content_byte_length"] = len(raw)
     return canonical
 
 
 def _mutation_state_matches(project_id: str, action: str, payload: dict,
                             state: dict, *, after: bool) -> bool:
     path = str(payload.get("path") or "")
-    if action == "project_file_write":
-        actual = _identity(project_id, path)
-        return _identity_matches(actual, state.get("target", {})) if after else _identity_matches(actual, state.get("source", {}))
     if action == "project_file_create":
         actual = _identity(project_id, path)
         return _identity_matches(actual, state.get("target", {})) if after else not actual.get("exists")
@@ -357,55 +339,13 @@ def _same_entry_in_another_case(path: str, destination: str, source: dict, targe
             and _identity_matches(target, source))
 
 
-def _normalise_mutation_result(result: dict) -> dict:
+def _normalise_result(result: dict) -> dict:
+    """The answer of a file action with its ``status``, and the ``error_code`` its refusal carries."""
     result = dict(result)
-    if result.get("status") == "recovery_required":
-        return result
-    if result.get("ok"):
-        result.setdefault("status", "ready")
-        return result
-    if result.get("conflict"):
-        result.setdefault("status", "conflict")
-        result.setdefault("error_code", "CONFLICT")
-        return result
-    if result.get("error"):
-        result.setdefault("status", "error")
-        message = str(result["error"]).lower()
-        if ("must be" in message or "required" in message
-                or "escapes" in message or "invalid" in message):
-            code = "INVALID_REQUEST"
-        elif "permission" in message:
-            code = "PERMISSION"
-        elif ("does not exist" in message or "unknown project" in message
-              or "not a " in message):
-            code = "NOT_FOUND"
-        elif "already exists" in message or "changed on disk" in message:
-            code = "CONFLICT"
-        else:
-            code = "IO_ERROR"
-        result.setdefault("error_code", code)
-        if code == "CONFLICT":
-            result["status"] = "conflict"
-    return result
-
-
-def _normalise_file_result(result: dict) -> dict:
-    """Give non-mutating file replies one stable terminal shape."""
-    result = dict(result)
-    if result.get("error"):
-        result.setdefault("status", "error")
-        message = str(result["error"]).lower()
-        if ("must be" in message or "required" in message
-                or "escapes" in message or "invalid" in message):
-            code = "INVALID_REQUEST"
-        elif "permission" in message:
-            code = "PERMISSION"
-        elif ("not found" in message or "does not exist" in message
-              or "unknown project" in message or "not a " in message):
-            code = "NOT_FOUND"
-        else:
-            code = "IO_ERROR"
-        result.setdefault("error_code", code)
+    error = result.get("error")
+    if error or result.get("conflict"):
+        code = result.setdefault("error_code", getattr(error, "code", "IO_ERROR") if error else "CONFLICT")
+        result.setdefault("status", "conflict" if code == "CONFLICT" else "error")
     else:
         result.setdefault("status", "ready")
     return result
@@ -443,11 +383,11 @@ def _owner_process_alive(row: dict) -> bool:
     return _process_alive(pid) and process_started_as(pid, start, process_start_identity) is not False
 
 
-def _invalidate_size_samples(project_id, payload, result):
+def _tell_written(project_id, payload, result):
     if result.get('ok'):
-        from .metadata import invalidate_cached_sizes
-        invalidate_cached_sizes(project_id, [payload.get('path', ''),
-                                            *([payload['new_path']] if 'new_path' in payload else [])])
+        from .metadata import files_written
+        files_written(project_id, [payload.get('path', ''),
+                                   *([payload['new_path']] if 'new_path' in payload else [])])
 
 
 def _durable_file_action(project_id: str, action: str, key: object,
@@ -456,7 +396,7 @@ def _durable_file_action(project_id: str, action: str, key: object,
     if not isinstance(key, str) or not key:
         with _workspace_mutation_lock(project_id):
             result = fn()
-            _invalidate_size_samples(project_id, payload, result)
+            _tell_written(project_id, payload, result)
             return result
     from openprogram.state.store.file_operations import (
         FileOperationConflict, default_file_operation_store, fingerprint,
@@ -534,11 +474,11 @@ def _durable_file_action(project_id: str, action: str, key: object,
                               "error": "file operation state cannot be reconciled safely"}
                     terminal = "recovery_required"
                 store.finish(operation_id, result, status=terminal, phase=terminal)
-                result = _normalise_mutation_result(result)
+                result = _normalise_result(result)
                 result["operation_id"] = operation_id
                 return result
-            result = _normalise_mutation_result(result)
-            _invalidate_size_samples(project_id, payload, result)
+            result = _normalise_result(result)
+            _tell_written(project_id, payload, result)
             store.complete(operation_id, result)
             result = dict(result)
             result["operation_id"] = operation_id

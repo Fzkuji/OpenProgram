@@ -10,14 +10,18 @@ import logging
 import platform
 import threading
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
+    OWN_PREFIX,
     SENSITIVE_BUNDLES,
     hidden_from_capture,
 )
 
 from .frames import Frame, FrameRing, diff_box
+
+if TYPE_CHECKING:
+    from .elements import WindowTarget
 
 _log = logging.getLogger(__name__)
 
@@ -150,6 +154,13 @@ def _select_display(displays: list[Any], display_id: int | None = None, target_a
     return next((d for d in displays if d.main), displays[0])
 
 
+def _own_main_window(window: Any) -> bool:
+    """A window of OpenProgram like any application's, not the bar, the border or a hint over the screen."""
+    owner = window.owningApplication()
+    return (owner is not None and str(owner.bundleIdentifier() or "").lower().startswith(OWN_PREFIX)
+            and int(window.windowLayer()) == 0)
+
+
 def _default_capture(
     display_id: int | None = None,
     *,
@@ -177,6 +188,7 @@ def _default_capture(
             target.size,
             scale,
             hidden=hidden,
+            kept=_own_main_window,
             cursor=False,
         )
         jpeg, w, h = mac_capture.jpeg_with_size(image, quality=0.8)
@@ -185,6 +197,47 @@ def _default_capture(
         jpeg, w, h = _png_to_jpeg(png_bytes)
     effective_scale = w / max(1.0, target.size[0])
     return jpeg, w, h, target.id, target.origin, effective_scale
+
+
+def _shows(captured: tuple[Any, ...], window: WindowTarget) -> bool:
+    """Whether a picture of a display is of the display the window is on."""
+    _jpeg, width, height, _display, (left, top), scale = captured
+    x, y = window.bounds[0] + window.bounds[2] / 2.0, window.bounds[1] + window.bounds[3] / 2.0
+    return scale <= 0 or left <= x < left + width / scale and top <= y < top + height / scale
+
+
+def _window_picture(window: WindowTarget, refused: frozenset[str]):
+    """``(captured, display area)`` of one window that others cover, with the app's menus and sheets over it."""
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import capture as mac_capture
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+
+    displays = screen_backend().displays()
+    if not displays:
+        return None
+    x, y, width, height = window.bounds
+    display = next((d for d in displays if d.contains((x + width / 2.0, y + height / 2.0))), displays[0])
+    display_area = (*display.origin, *display.size)
+    if not window.group:
+        # On another Space, which only a capture of the window itself reaches.
+        png_bytes, scale = mac_backend().capture_window(window.pid, window.bounds, window_id=window.window_id)
+        if png_bytes is None:
+            return None
+        jpeg, w, h = _png_to_jpeg(png_bytes)
+        return (jpeg, w, h, display.id, (x, y), scale), display_area
+    left, top = max(window.area[0], display.origin[0]), max(window.area[1], display.origin[1])
+    right = min(window.area[0] + window.area[2], display.origin[0] + display.size[0])
+    bottom = min(window.area[1] + window.area[3], display.origin[1] + display.size[1])
+    if right - left < 1 or bottom - top < 1:
+        return None
+    long_edge = max(right - left, bottom - top) * display.backing
+    image = mac_capture.display_image(
+        display.id, display.size, min(1.0, MAX_CAPTURE_LONG_EDGE / long_edge) * display.backing,
+        hidden=lambda owner: hidden_from_capture(owner.bundle, owner.name, refused=refused),
+        region=(left - display.origin[0], top - display.origin[1], right - left, bottom - top),
+        only=lambda one: int(one.windowID()) in window.group)
+    jpeg, w, h = mac_capture.jpeg_with_size(image, quality=0.8)
+    return (jpeg, w, h, display.id, (left, top), w / (right - left)), display_area
 
 
 def _capture_here(display_id: int | None, *, target_app: str | None, refused: frozenset[str]):
@@ -212,6 +265,7 @@ class ScreenStream:
         capture_fn: Callable[[], tuple[bytes, int, int, int, tuple[float, float], float] | None] | None = None,
         on_frame: Callable[[Frame], None] | None = None,
         should_capture: Callable[[], bool] | None = None,
+        target_window: Callable[[], WindowTarget | None] | None = None,
     ) -> None:
         self.ring = ring
         self.active_fps = max(0.2, active_fps)
@@ -224,11 +278,15 @@ class ScreenStream:
         )
         self._on_frame = on_frame
         self._should_capture = should_capture
+        # The window the steps go to; the picture is of it alone while others cover it.
+        self._target_window = target_window
+        self._capturing = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._busy_until = 0.0
         self._thread: threading.Thread | None = None
         self._prev_jpeg: bytes | None = None
+        self._prev_place: tuple[Any, ...] | None = None
         self.last_error: str | None = None
 
     def mark_active(self, hold_s: float = 4.0) -> None:
@@ -253,27 +311,69 @@ class ScreenStream:
 
     def step_once(self) -> Frame | None:
         """Capture one frame and push it only if changed (or first frame)."""
-        captured = self._capture_fn()
+        with self._capturing:
+            frame = self._capture(only_changed=True)
+        return self._told(frame)
+
+    def capture_now(self) -> Frame | None:
+        """A picture that is taken from now on, whether it differs from the last one or not; None if there is none."""
+        try:
+            with self._capturing:
+                frame = None if self._stop.is_set() else self._capture(only_changed=False)
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"[:240]
+            return None
+        return self._told(frame)
+
+    def _picture(self) -> tuple[Any, WindowTarget | None, tuple[float, float, float, float] | None]:
+        """``(captured, window, display area)``: of the display, or of the target window when that does not show it."""
+        window = captured = None
+        try:
+            window = self._target_window() if self._target_window is not None else None
+        except Exception:
+            _log.debug("the target window could not be found", exc_info=True)
+        if window is None or not window.covered:
+            captured = self._capture_fn()
+        if window is not None and (window.covered or captured is not None and not _shows(captured, window)):
+            try:
+                if found := _window_picture(window, self.refused):
+                    return found[0], window, found[1]
+            except Exception:
+                _log.debug("the target window could not be captured alone", exc_info=True)
+        return captured or self._capture_fn(), None, None
+
+    def _capture(self, *, only_changed: bool) -> Frame | None:
+        captured, window, display_area = self._picture()
         if captured is None:
             return None
         jpeg, width, height, did, origin, scale = captured
+        # The same picture at another place is a new one: points on it lead elsewhere.
+        place = (did, tuple(origin), scale, window.key if window is not None else None)
         frac, rect = diff_box(self._prev_jpeg, jpeg)
         if self._prev_jpeg is not None and rect is None:
-            return None
-        self._prev_jpeg = jpeg
-        logical_size = (width / scale, height / scale) if scale > 0 else None
-        frame = self.ring.push(
+            if only_changed and place == self._prev_place:
+                return None
+            rect = (0, 0, width, height)
+        self._prev_jpeg, self._prev_place = jpeg, place
+        return self.ring.push(
             jpeg=jpeg,
             width=width,
             height=height,
             display_id=did,
             origin=origin,
             scale=scale,
-            logical_size=logical_size,
+            logical_size=(width / scale, height / scale) if scale > 0 else None,
+            app_name=window.app_name if window is not None else None,
             changed=True,
             changed_rect=rect,
             changed_fraction=frac,
+            window=window,
+            display_area=display_area,
         )
+
+    def _told(self, frame: Frame | None) -> Frame | None:
+        if frame is None:
+            return None
         if self._on_frame is not None:
             try:
                 self._on_frame(frame)

@@ -16,7 +16,7 @@
 <tr><th scope="row">Export over HTTP and CLI</th><td>Refused</td><td><code translate="no">routes/files/export.py</code></td></tr>
 <tr><th scope="row">Backup archive</th><td>Folder left out, and in <code translate="no">harnesses.db</code> the title and first message of the outside agents' sessions it ran in</td><td><code translate="no">operations/backup.py</code></td></tr>
 <tr><th scope="row">Copy to other computers</th><td>Left out</td><td><code translate="no">operations/mesh/session_sync.py</code></td></tr>
-<tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/lifecycle.py</code></td></tr>
+<tr><th scope="row">Executions, file history, container</th><td>Removed by the ordinary deletion</td><td><code translate="no">websocket_actions/session/deletion.py</code></td></tr>
 <tr><th scope="row">Commands and their output</th><td>Stopped and removed at the end</td><td><code translate="no">processes.db</code></td></tr>
 <tr><th scope="row">Continuation that waits for a usage limit</th><td>Removed at the end. Ids and times, no text</td><td><code translate="no">limit_continuations.json</code></td></tr>
 <tr><th scope="row">Snapshots of the project around its commands</th><td>Its changes, and the contents only they name, are removed at the end; when that fails, within a day. What another conversation recorded in the folder at the same time stays</td><td><code translate="no">project-snapshots/</code></td></tr>
@@ -45,6 +45,7 @@
 <tr><th scope="row">The window has no connection</th><td>Sent when the connection is back</td></tr>
 <tr><th scope="row">The terminal leaves it, or ends</th><td>Sent at once for a chat started there, also when the program gets a signal. Without an answer it says that the Worker deletes the chat later</td></tr>
 <tr><th scope="row">A <code translate="no">--print --private</code> call has written its output</th><td>Deleted by the Worker that ran the turn, or by the calling process when it ran the turn itself (<code translate="no">print_mode/print_private.py</code>). While the call waits it says that it has the chat open, also after a Worker restart</td></tr>
+<tr><th scope="row"><code translate="no">openprogram sessions delete</code></th><td>Deleted by the Worker, or by the calling process when none runs. Either way its traces and the chats started from it go too</td></tr>
 <tr><th scope="row">The Worker starts</th><td>Windows and terminals connect again and name what they show; those chats go on. The others are deleted 5 minutes after the start</td></tr>
 <tr><th scope="row">24 hours without a turn</th><td>Deleted, unless a turn is running or a window has it open</td></tr>
 <tr><th scope="row">On a touch phone</th><td>Its tab stays after Back. Projects lists it under Open private chats, where it is opened again or ended (<code translate="no">components/phone/phone-private-chats.tsx</code>)</td></tr>

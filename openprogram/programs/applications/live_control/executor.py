@@ -6,32 +6,52 @@ from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 import logging
 import os
+import subprocess
 import threading
 import time
 from typing import Any, Awaitable, Callable, Literal
 
-from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-    hidden_from_capture,
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import (
+    NotDispatched,
+    own_windows_operable,
 )
-from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import MacScreen
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
+    holds_secrets,
+)
+from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import _DOCK_LAYER, MacScreen, Owner
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
 from . import own_page
 from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
-from .elements import ElementTracker, ResolvedTarget
+from .elements import ElementTracker, ResolvedTarget, WindowTarget, _default_active_window, mac_window
 from .frames import Frame, crop_jpeg
 from .killswitch import LIVE_CONTROL_EVENT_TAG
 from .macos_capture import read_refused_apps
-from .programs import Program, ProgramApprovals
+from .pages import Pages
+from .programs import Program, ProgramRules
 
 _log = logging.getLogger(__name__)
 
 InputMode = Literal["dry-run", "background", "drive"]
 LOCK_WAIT_SECONDS = 3.0
+# How long an app that is opened may take to show its window or to come to the front, and one that starts first.
+OPEN_SECONDS = 5.0
+START_SECONDS = 20.0
 # A key or a button that is held stays down between steps. It is let go this long after the last step, and at the
 # latest this long after it was pressed: a model that forgot it would change what the user types and clicks.
 HOLD_IDLE_SECONDS = 30.0
 HOLD_LONGEST_SECONDS = 300.0
+# With the real mouse, a step waits until the user's hand has been off the mouse and the keyboard for this long, and
+# the user is told of it when that takes longer.
+HAND_REST_SECONDS = 1.0
+HAND_TOLD_SECONDS = 2.0
+_USER_ACTED_ERROR = "user_acted: the user has just used the mouse or the keyboard; nothing was sent. Look at the screen now and go on"
+_USER_TOOK_ERROR = ("user_acted: the user took the mouse or the keyboard during this step, so it may be done in part. "
+                    "Look at the screen now and go on")
+# How long after a step a window that its app opens is taken as opened by it.
+OPENED_BY_STEP_SECONDS = 5.0
+# How far a window may have moved since the picture the step was read from.
+MOVED_PT = 3.0
 _SCREEN_BUSY_ERROR = "screen_busy: another agent is operating this; nothing was sent"
 
 
@@ -39,6 +59,7 @@ class _Stopped(Exception):
     """Pause, stop or a mode change came while the step waited; nothing was sent."""
 
 
+_MENU_ROLES = frozenset({"AXMenuItem", "AXMenuBarItem"})
 _MODIFIER_FLAGS: dict[str, int] = {
     "shift": 0x20000,
     "ctrl": 0x40000,
@@ -94,7 +115,7 @@ def _is_protected_bundle(
 ) -> bool:
     if pid is not None and pid == os.getpid():
         return True
-    return hidden_from_capture(bundle, name, refused=refused)
+    return holds_secrets(bundle, name, refused=refused)
 
 
 def _select_target_window_row(
@@ -102,7 +123,7 @@ def _select_target_window_row(
     pid: int,
     cursor: tuple[float, float] | None,
 ) -> dict[str, Any] | None:
-    """Pick the topmost layer-0 on-screen window of ``pid`` containing ``cursor`` (or first layer-0 window)."""
+    """The topmost ordinary window of ``pid`` for keys, the one containing ``cursor`` first."""
     candidates: list[dict[str, Any]] = []
     for row in rows:
         if int(row.get("kCGWindowOwnerPID", -1)) != pid:
@@ -126,6 +147,26 @@ def _select_target_window_row(
             if bx <= cx < bx + bw and by <= cy < by + bh:
                 return row
     return candidates[0]
+
+
+def _row_at(rows: list[dict[str, Any]], pid: int, point: tuple[float, float], among: tuple[int, ...] = (),
+            ) -> dict[str, Any] | None:
+    """What of ``pid`` lies at ``point``, at any layer: a window, a menu, the Dock; only one of ``among`` if given."""
+    for row in rows:
+        bounds = row.get("kCGWindowBounds") or {}
+        left, top = float(bounds.get("X", 0) or 0), float(bounds.get("Y", 0) or 0)
+        if (int(row.get("kCGWindowOwnerPID", -1)) == pid and float(row.get("kCGWindowAlpha", 1) or 0) > 0
+                and left <= point[0] < left + float(bounds.get("Width", 0) or 0)
+                and top <= point[1] < top + float(bounds.get("Height", 0) or 0)
+                and (not among or int(row.get("kCGWindowNumber", 0) or 0) in among)):
+            return row
+    return None
+
+
+class _MainWindow(Owner):
+    """OpenProgram where the step goes to its main window, which is operated like any program's."""
+
+    own = False
 
 
 class LiveExecutor:
@@ -166,21 +207,33 @@ class LiveExecutor:
         self._sending = 0
         self._hold_check: asyncio.TimerHandle | None = None
         self.let_go = ""
-        self.on_holds_ended: Callable[[], None] | None = None
-        # Set by the session: which programs may be operated, the question about one, what the user is told,
-        # and for how long the mouse and the keyboard have not been used.
-        self.programs: ProgramApprovals | None = None
-        self.ask_program: Callable[[Program], Awaitable[bool]] | None = None
+        # Set by the session: which programs may not be operated, what the user is told, and for how
+        # long the mouse and the keyboard have not been used.
+        self.programs: ProgramRules | None = None
+        # The pages of OpenProgram's own browser; None where the session has none.
+        self.pages: Pages | None = None
         self.on_notice: Callable[[str, str], None] | None = None
         self.quiet_seconds: Callable[[], float] = lambda: float("inf")
+        self.acted_seconds: Callable[[], float] = lambda: float("inf")
+        # The real mouse is shared with the user: whether a step waits for their hand, and whether one was cut short
+        # by it.
+        self.yielding = False
+        self._gave_way = False
         # Returns while a window shows the session; a step is not sent before.
         self.watched: Callable[[], Awaitable[Any]] | None = None
         self._open_screen()
+        # The window the steps go to, with the windows its app had when it was chosen; the capture and the list of
+        # controls ask for it from their own threads.
+        self._target: tuple[int, int, frozenset[int]] | None = None
+        self._target_guard = threading.RLock()
+        if elements is not None:
+            elements.follow(self)
         self._last_pid: int | None = None
         self._last_window_id: int | None = None
         self._last_cursor: tuple[float, float] | None = None
-        self._pending_inspect_jpeg: bytes | None = None
-        self._pending_inspect_rect: tuple[int, int, int, int] | None = None
+        # The app the user worked in at the last step, and whether a new instruction has come since.
+        self._used_pid: int | None = None
+        self._new_task = False
 
     def _open_screen(self) -> None:
         self._screen = MacScreen(event_tag=LIVE_CONTROL_EVENT_TAG)
@@ -191,36 +244,251 @@ class LiveExecutor:
             self.on_notice(code, app)
 
     def _program_for(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> Program | None:
-        """The program a step would operate, for the question asked before the first one; None to let the step
+        """The program a step would operate, for the rules of the user; None to let the step
         itself say why it is refused."""
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
 
+        if cmd.verb == "open":
+            return self._program_named(str(cmd.args["app"]))
         screen = screen_backend()
         if self.target_app:
             return Program(0, self.target_app, self.target_app)
         owner = None
         if "ref" in cmd.args:
-            window = self.elements.peek_window() if self.elements is not None else None
+            window = self.elements.peek_window(str(cmd.args["ref"])) if self.elements is not None else None
             if window is None or self._is_protected(window.bundle, window.pid, window.app_name):
                 return None
             return Program(window.pid, window.app_name or window.bundle, f"pid:{window.pid}", (window.bundle,))
-        if cursor is not None:
-            owner = screen.owner_at(cursor)
-        elif self.mode != "drive" and self._last_pid is not None and hasattr(screen, "_owner"):
-            owner = screen._owner(self._last_pid)
+        if cursor is not None and frame is not None and frame.window is not None:
+            owner = self._owner_of(screen, frame.window.pid)
+        elif cursor is not None:
+            owner = self._owner_at(screen, cursor)
+        elif self.mode != "drive" and (last := self._app_before(screen)) is not None and hasattr(screen, "_owner"):
+            owner = screen._owner(last)
+        elif self.mode != "drive" and (found := self._window_in_use(screen)) is not None:
+            owner = found[0]
         else:
             owner = screen.front()
-        if owner is None or owner.own or self._is_protected(owner.bundle, owner.pid, owner.name):
+        if owner is None or self._is_protected(owner.bundle, owner.pid, owner.name):
             return None
-        if own_page.mac_page_at(cursor, owner) if cursor is not None else (
-                self.mode == "drive" and own_page.mac_page_in_use(owner)):
+        if owner.own and (cursor is not None or self.mode == "drive" and not self._keys_go_to_main_window(owner)):
             return None
         return Program(owner.pid, owner.name or owner.bundle, f"pid:{owner.pid}", (owner.bundle,))
 
+    def _program_named(self, name: str) -> Program | None:
+        """The app ``open`` names, running or not; None when there is none or it must not be operated."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+
+        info = mac_backend().app_info(name)
+        if not info["installed"] or info["refused"] or self._is_protected(info["bundle_id"], None, info["name"]):
+            return None
+        return Program(0, info["name"], name, (info["bundle_id"],))
+
+    def task_over(self) -> None:
+        """The work is done: the next keys go to the app of the last step only while the user has not left it."""
+        self._new_task = True
+
+    def give_way(self) -> bool:
+        """The user has taken the mouse or the keyboard: end the step that is being sent and let go of what is held.
+        The steps after it wait for the hand to rest. Called for each movement, so it does this once."""
+        if self.mode != "drive" or self._gave_way or not (self.held or self._sending):
+            return False
+        self._gave_way = True
+        self.release_all()
+        return True
+
+    async def _hand_rests(self) -> bool:
+        """Wait until the user's hand is off the mouse and the keyboard. False: the session or the step has ended."""
+        if self.quiet_seconds() >= HAND_REST_SECONDS:
+            return True
+        epoch, begun, told = self._epoch, time.monotonic(), False
+        self.yielding = True
+        try:
+            while self.mode == "drive" and (left := HAND_REST_SECONDS - self.quiet_seconds()) > 0:
+                if self._should_stop() or self._epoch != epoch:
+                    return False
+                if not told and time.monotonic() - begun >= HAND_TOLD_SECONDS:
+                    told = True
+                    self._notice("user_active")
+                await asyncio.sleep(min(0.1, left))
+            return not self._should_stop() and self._epoch == epoch
+        finally:
+            self.yielding = False
+            if told:
+                self._notice("")
+
+    def _app_before(self, screen: Any) -> int | None:
+        """The app of the last step, which keys go on to; None once it has ended or the user has gone to another."""
+        with self._target_guard:
+            if self._last_pid is not None and hasattr(screen, "_owner"):
+                owner = screen._owner(self._last_pid)
+                ended = not owner.bundle and not owner.name
+                if ended or self._new_task and (
+                        found := self._window_in_use(screen)) is not None and found[0].pid != self._used_pid:
+                    self._last_pid = self._last_cursor = self._target = None
+            self._new_task = False
+            return self._last_pid
+
+    def _keys_unclear(self, screen: Any, frame: Frame | None) -> str:
+        """Why the first keys of an instruction are not sent: the picture is of what the user looks at, and the work
+        before was in another app behind it. Either can be meant, and the model knows which."""
+        with self._target_guard:
+            if not self._new_task or self._last_pid is None or frame is None or frame.window is not None:
+                return ""
+            found, before = self._window_in_use(screen), screen._owner(self._last_pid)
+            if found is None or found[0].pid in (self._last_pid, None) or found[0].pid != self._used_pid or not (
+                    before.name or before.bundle):
+                return ""
+            return (f"target_unclear: the picture shows {found[0].name}, and the last step was in {before.name}; "
+                    "open or click the one that is meant, then send the keys")
+
+    def _note_app(self, screen: Any, pid: int, window_id: int = 0) -> None:
+        """A step goes to ``pid``: to its window ``window_id``, or to no window of its own."""
+        with self._target_guard:
+            self._last_pid, self._new_task = pid, False
+            found = self._window_in_use(screen) if hasattr(screen, "_owner") else None
+            self._used_pid = found[0].pid if found is not None else None
+            if window_id and self.follows_windows:
+                if self._target is None or self._target[:2] != (pid, window_id):
+                    self._target = pid, window_id, self._known_windows(pid)
+            elif self._target is not None and self._target[0] != pid:
+                self._target = None
+
+    def _note_step(self, screen: Any, comp: Any, pid: int, window_id: int) -> None:
+        """A background step goes to ``window_id`` of ``pid``, or with 0 to a menu, the Dock or an icon of it."""
+        with self._target_guard:
+            before = self._target[1] if self._target is not None and self._target[0] == pid else 0
+            if not window_id or window_id != before:
+                shown = self._windows_of(pid)
+                if window_id and (listed := comp.window_ids(pid)) and window_id not in listed:
+                    # A sheet belongs to the window it lies on.
+                    window_id = next((one for one in shown if one in listed), window_id)
+                window_id = window_id or before or next(iter(shown), 0)
+            if window_id:
+                self._note_app(screen, pid, window_id)
+            else:
+                # The Dock or an icon in the menu bar takes no keys: they go to the window in use.
+                self._last_pid = self._last_cursor = self._target = None
+                self._new_task = False
+
+    @staticmethod
+    def _windows_of(pid: int) -> list[int]:
+        """The ordinary windows of ``pid`` on screen, front to back, without its small hints."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+
+        _, _, cg, _ = _frameworks()
+        rows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or []
+        return [int(row.get("kCGWindowNumber", 0) or 0) for row in rows
+                if _select_target_window_row([row], pid, None) is not None
+                and float(row["kCGWindowBounds"]["Width"]) >= 80 and float(row["kCGWindowBounds"]["Height"]) >= 60]
+
+    @classmethod
+    def _known_windows(cls, pid: int) -> frozenset[int]:
+        """The windows ``pid`` has now, on every Space: none of them was opened by the steps that follow."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+
+        return frozenset(cls._windows_of(pid)) | mac_backend().window_ids(pid)
+
+    @property
+    def follows_windows(self) -> bool:
+        """Whether steps go to a window that need not be in front."""
+        return self.mode == "background"
+
+    def target_window(self, frame: Frame | None = None) -> WindowTarget | None:
+        """The window the steps go to, for the picture and the list of controls; None: the one in front, which is what
+        the user looks at when a new instruction comes. For a ``frame`` of one window it is that window."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+
+        if not self.follows_windows:
+            return None
+        if frame is not None and frame.window is not None:
+            return self.window_now(frame.window)
+        with self._target_guard:
+            if self._new_task or self._target is None:
+                chosen = _default_active_window(frame, self.target_app) if self.target_app else None
+                if chosen is None:
+                    return None
+                self._target = *chosen.key, self._known_windows(chosen.pid)
+            pid, window_id, known = self._target
+            if new := [one for one in self._windows_of(pid) if one not in known]:
+                # A menu or a sheet belongs to the window it was opened in; a window of its own takes the work over.
+                listed = mac_backend().window_ids(pid)
+                if opened := [one for one in new if one in listed]:
+                    if self._sending or time.monotonic() - self._last_step < OPENED_BY_STEP_SECONDS:
+                        window_id = opened[0]
+                    self._target = pid, window_id, known | set(opened)
+            window = mac_window(pid, window_id)
+            if window is None and (left := self._windows_of(pid)):
+                # It was closed: the work goes on in the app's next one.
+                self._target = pid, left[0], self._known_windows(pid)
+                window = mac_window(pid, left[0])
+            if window is None or self._is_protected(window.bundle, pid, window.app_name):
+                self._target = None
+                return None
+            return window
+
+    def window_now(self, window: WindowTarget) -> WindowTarget | None:
+        """A window that was seen before, as it is now; None once it is closed."""
+        return mac_window(window.pid, window.window_id)
+
+    def _shown_window(self, frame: Frame | None) -> WindowTarget | None:
+        """The window ``frame`` shows alone, as it is now; None for a picture of the display."""
+        if frame is None or frame.window is None:
+            return None
+        now, then = self.window_now(frame.window), frame.window
+        if now is None or max(abs(now.bounds[axis] - then.bounds[axis]) for axis in range(4)) > MOVED_PT:
+            raise NotDispatched("target_changed: this window was moved or closed after the picture; look again")
+        return now
+
+    @staticmethod
+    def _owner_of(screen: Any, pid: int) -> Any:
+        """The program of a window; OpenProgram's main window is one like any other."""
+        owner = screen._owner(pid)
+        return _MainWindow(owner.pid, owner.bundle, owner.name) if owner.own else owner
+
+    def _owner_at(self, screen: Any, point: tuple[float, float]) -> Any:
+        """The app a step at ``point`` reaches. OpenProgram's main window is an app's like any other. Its bar is
+        not: a background step is sent to an app, so it reaches what the pictures show below the bar; the real
+        mouse stops at the bar."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import hit_row
+
+        owner = screen.owner_at(point)
+        if owner is None or not owner.own or not hasattr(screen, "_owner"):
+            return owner
+
+        def own(pid: int) -> bool:
+            return screen._owner(pid).own
+
+        def over_the_screen(row: dict[str, Any]) -> bool:
+            return int(row.get("kCGWindowLayer", 0) or 0) != 0 and own(int(row.get("kCGWindowOwnerPID", -1)))
+
+        _, _, cg, _ = _frameworks()
+        rows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or []
+        row = hit_row((row for row in rows if self.mode == "drive" or not over_the_screen(row)), point, own=own)
+        if row is None or over_the_screen(row):
+            return owner
+        return self._owner_of(screen, int(row.get("kCGWindowOwnerPID", -1)))
+
+    def _window_in_use(self, screen: Any) -> tuple[Any, int] | None:
+        """``(owner, window id)`` of the window the user works in: the first one below OpenProgram's own."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+
+        _, _, cg, _ = _frameworks()
+        for row in cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or []:
+            pid = int(row.get("kCGWindowOwnerPID", -1))
+            if _select_target_window_row([row], pid, None) is None:
+                continue
+            owner = screen._owner(pid)
+            if not owner.own and not own_page.mac_page_titled(
+                    pid, str(row.get("kCGWindowName") or ""), owner.bundle, owner.name):
+                return owner, int(row.get("kCGWindowNumber", 0) or 0)
+        return None
+
     async def _program_refused(self, cmd: Command, frame: Frame | None,
                                cursor: tuple[float, float] | None) -> ExecResult | None:
-        """Ask before the first step in a program; the refusal when the user or a rule does not allow it."""
-        if self.programs is None or self.ask_program is None or cmd.verb not in MUTATING or cmd.verb == "release":
+        """The refusal of a step in a program that a rule of the user does not allow."""
+        if self.programs is None or cmd.verb not in MUTATING or cmd.verb == "release":
             return None
         places = [cursor]
         if cmd.verb == "drag":
@@ -234,23 +502,19 @@ class LiveExecutor:
 
     async def _place_refused(self, cmd: Command, frame: Frame | None,
                              cursor: tuple[float, float] | None) -> ExecResult | None:
-        epoch = self._epoch
-        program = await asyncio.to_thread(self._program_for, cmd, frame, cursor)
-        if program is None or self.programs is None or self.ask_program is None:
+        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
+
+        try:
+            program = await asyncio.to_thread(self._program_for, cmd, frame, cursor)
+        except ComputerUseError:
+            return None  # the step meets the same obstacle and says so
+        if program is None or self.programs is None:
             return None
-        decision = await asyncio.to_thread(self.programs.decide, program)
-        if decision == "ask":
-            decision = "allow" if await self.ask_program(program) else "deny"
-        if self.let_go and not self._should_stop():
-            # The question took longer than the keys may be held.
-            return self._hold_ended()
-        if self._epoch != epoch or self._should_stop():
-            return ExecResult(ok=False, via="permission", error="stopped", cursor=cursor)
-        if decision == "allow":
+        if await asyncio.to_thread(self.programs.allowed, program):
             return None
         self._notice("not_allowed", program.name)
-        return ExecResult(ok=False, via="permission", cursor=cursor,
-                          error=f"refused: the user has not allowed operating {program.name}")
+        return ExecResult(ok=False, via="permission", cursor=cursor, error=(
+            f"refused: a permission rule of the user does not allow operating {program.name}"))
 
     def _drive_screen(self, probe: Any) -> MacScreen:
         screen = self._screen
@@ -321,15 +585,6 @@ class LiveExecutor:
             raise ValueError("drive mode requires explicit drive_consent=True")
         self.release_all()
         self.mode = mode
-
-    def consume_pending_inspect(self) -> tuple[bytes, tuple[int, int, int, int]] | None:
-        jpeg = self._pending_inspect_jpeg
-        rect = self._pending_inspect_rect
-        self._pending_inspect_jpeg = None
-        self._pending_inspect_rect = None
-        if jpeg is not None and rect is not None:
-            return jpeg, rect
-        return None
 
     def _held_modifier_flags(self) -> int:
         flags = 0
@@ -508,8 +763,6 @@ class LiveExecutor:
         held = ", ".join(sorted(self.held))
         self.release_all()
         self.let_go = held
-        if self.on_holds_ended is not None:
-            self.on_holds_ended()
         if self.mode != "dry-run":
             self._notice("hold_ended", held)
 
@@ -526,9 +779,24 @@ class LiveExecutor:
             self.let_go = ""
         elif cmd.verb in MUTATING and self.let_go:
             return self._hold_ended()
+        shared = self.mode == "drive" and cmd.verb in MUTATING and cmd.verb not in ("page", "release")
+        if shared:
+            begun = time.monotonic()
+            if not await self._hand_rests():
+                return ExecResult(ok=False, via="hid", error="stopped")
+            # A press or a key of theirs may have changed what this step was meant for; a movement has not.
+            changed = self.acted_seconds() < HAND_REST_SECONDS + (time.monotonic() - begun)
+            if self._gave_way or changed:
+                self._gave_way = False
+                return ExecResult(ok=False, via="hid", error=_USER_ACTED_ERROR)
         held_before = bool(self.held)
         try:
-            return await self._execute(cmd, frame)
+            with own_windows_operable():
+                res = await self._execute(cmd, frame)
+            if shared and self._gave_way and not self._should_stop():
+                self._gave_way = False
+                return ExecResult(ok=False, via=res.via, error=_USER_TOOK_ERROR, cursor=res.cursor)
+            return res
         finally:
             self._last_step = time.monotonic()
             if not held_before:
@@ -575,9 +843,10 @@ class LiveExecutor:
             ih = max(1, min(max(1, frame.height - iy), int(round(h))))
             rect = (ix, iy, iw, ih)
             cropped = crop_jpeg(frame.jpeg, rect) or frame.jpeg
-            self._pending_inspect_jpeg = cropped
-            self._pending_inspect_rect = rect
             return ExecResult(ok=True, via="inspect", inspect_rect=rect, inspect_jpeg=cropped)
+
+        if verb == "page":
+            return await self._page(cmd)
 
         cursor: tuple[float, float] | None = None
         if "x" in cmd.args and "y" in cmd.args:
@@ -624,10 +893,26 @@ class LiveExecutor:
             return self._hold_ended()
         self._sending += 1
         try:
-            run = self._exec_drive if self.mode == "drive" else self._exec_background
+            run = self._exec_open if verb == "open" else (
+                self._exec_drive if self.mode == "drive" else self._exec_background)
             return await asyncio.to_thread(run, cmd, frame, cursor)
         finally:
             self._sending -= 1
+
+    async def _page(self, cmd: Command) -> ExecResult:
+        """A step in a page of OpenProgram's own browser, which needs neither the screen nor the mouse."""
+        if self.mode == "dry-run":
+            return ExecResult(ok=True, via="dry-run")
+        if self.pages is None:
+            return ExecResult(ok=False, via="page", error="the built-in browser is not available here")
+        if self.watched is not None:
+            await self.watched()
+        if self._should_stop():
+            return ExecResult(ok=False, via="page", error="stopped")
+        done = await asyncio.to_thread(self.pages.run, cmd)
+        # An error can carry the page as it is now; its first line says what went wrong.
+        return ExecResult(ok=done.ok, via="page", error=None if done.ok else done.text.split("\n", 1)[0][:500],
+                          observed={"page": done.text})
 
     def _pointer(self) -> tuple[float, float]:
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
@@ -636,17 +921,20 @@ class LiveExecutor:
     def _is_protected(self, bundle: str, pid: int | None = None, name: str = "") -> bool:
         return _is_protected_bundle(bundle, pid, name, refused=self.refused)
 
-    def _check_safe_target(self, screen: Any, point: tuple[float, float] | None) -> str | None:
-        if screen.secure_input() or screen.focus_is_password():
+    def _check_safe_target(self, screen: Any, point: tuple[float, float] | None, *, keys: bool = False) -> str | None:
+        """Why a step at ``point``, or one that sends ``keys``, must not be sent, or None."""
+        if keys and (screen.secure_input() or screen.focus_is_password()):
+            self._notice("password")
             return "refused: password field or secure keyboard entry is active"
         if point is not None:
-            owner = screen.owner_at(point)
-            if owner is not None and (owner.own or self._is_protected(owner.bundle, owner.pid, owner.name)):
+            owner = self._owner_at(screen, point)
+            if owner is not None and not owner.own and self._is_protected(owner.bundle, owner.pid, owner.name):
+                self._notice("protected", owner.label)
                 return f"refused: target application {owner.label} is protected"
-            if own_page.mac_page_at(point, owner):
-                self._notice("covered", owner.name)
-                return ("covered: OpenProgram's own page lies over this point; use another place, or ask the user to "
-                        "move its window aside")
+            if owner is not None and owner.own:
+                self._notice("covered", owner.label)
+                return ("covered: the Live Control bar lies over this point; use another place or the keyboard, or "
+                        "ask the user to move it aside")
         return None
 
     def _refuse_front(self, probe: Any) -> str | None:
@@ -654,12 +942,119 @@ class LiveExecutor:
         front = probe.front()
         if front is None:
             return None
-        if front.own or self._is_protected(front.bundle, front.pid, front.name):
-            return "protected_target_window"
-        if own_page.mac_page_in_use(front):
-            self._notice("own_page", front.name)
-            return "own_page: OpenProgram's own page has the keyboard; click the window the keys are for first"
+        if front.own:
+            return None if self._keys_go_to_main_window(front) else "protected_target_window"
+        if self._is_protected(front.bundle, front.pid, front.name):
+            return self._protected(front.label)
         return None
+
+    @staticmethod
+    def _keys_go_to_main_window(front: Any) -> bool:
+        """Whether OpenProgram's main window has the keyboard, and not its bar, where the user types."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+
+        _, ax, _, _ = _frameworks()
+        program = ax.AXUIElementCreateApplication(front.pid)
+        ax.AXUIElementSetMessagingTimeout(program, own_page.ADDRESS_SECONDS)
+        code, window = ax.AXUIElementCopyAttributeValue(program, "AXFocusedWindow", None)
+        if code != 0 or window is None:
+            return False
+        # Only a window with a title bar has this button; the bar and the hints have none.
+        code, button = ax.AXUIElementCopyAttributeValue(window, "AXCloseButton", None)
+        return code == 0 and button is not None
+
+    def _protected(self, app: str) -> str:
+        """The error of a step for a protected app, which the user is told of too."""
+        self._notice("protected", app)
+        return "protected_target_window"
+
+    def _exec_open(self, cmd: Command, _frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
+        """Open an app, or its window; it comes to the front only in ``drive``. The keys that follow go to it."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
+        from openprogram.runtime.permissions.refusal import Refused
+
+        mode, epoch, name = self.mode, self._epoch, str(cmd.args["app"])
+        via, screen = "hid" if mode == "drive" else "ax+pid", screen_backend()
+        machine = locks.machine_key("local")
+        with self._held_lock_guard:
+            already_held = self._held_stack is not None
+
+        def window_of(pid: int) -> int:
+            """The window for the steps that follow, on this Space first; 0 while there is none."""
+            _, _, cg, _ = _frameworks()
+            rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
+            row = _select_target_window_row(rows, pid, None) or next(iter(comp.windows_elsewhere(pid)), None)
+            return int(row.get("kCGWindowNumber", 0) or 0) if row is not None else 0
+
+        def ready(pid: int) -> bool:
+            if mode == "drive":
+                front = screen.front()
+                return front is not None and front.pid == pid
+            return window_of(pid) > 0
+
+        def go_on() -> None:
+            if self._should_stop() or self._epoch != epoch or self.mode != mode:
+                raise _Stopped()
+
+        def bring(*app: str) -> None:
+            go_on()
+            subprocess.run(["/usr/bin/open", *([] if mode == "drive" else ["-g"]), *app],
+                           check=False, capture_output=True, timeout=20)
+
+        def wait(reached: Callable[[], Any], seconds: float) -> bool:
+            deadline = time.monotonic() + seconds
+            while not reached():
+                go_on()
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.1)
+            return True
+
+        try:
+            comp = mac_backend()
+            wanted = locks.Locks(exclusive=(machine,)) if mode == "drive" else locks.Locks(
+                shared=(machine,), exclusive=(locks.application_key("local", comp.app_key(name) or name.lower()),))
+            with nullcontext() if already_held else self._hold(wanted, epoch=epoch, mode=mode):
+                info = comp.app_info(name)
+                if info["refused"] or self._is_protected(info["bundle_id"], None, info["name"]):
+                    return ExecResult(ok=False, via=via, error=self._protected(info["name"]), cursor=cursor)
+                self._check_named(name, info)
+                # What the app driver starts is kept out of the front for a while, so for the front it is started here.
+                starts = mode == "drive" and info["installed"] and not info["running"]
+                if starts:
+                    bring("-b", info["bundle_id"])
+                    if not wait(lambda: comp.app_key(info["bundle_id"]), START_SECONDS):
+                        return ExecResult(ok=False, via=via, error=f"open_failed: {info['name']} did not start",
+                                          cursor=cursor)
+                app = comp.resolve_app(info["bundle_id"] if starts else name, launch=not starts)
+                pid, bundle = int(app.processIdentifier()), str(app.bundleIdentifier() or "")
+                label = str(app.localizedName() or "") or name
+                if not starts and (mode == "drive" or not ready(pid)):
+                    # A running app without a window opens one when it is opened again.
+                    bring(*(["-b", bundle] if bundle else ["-a", label]))
+                if not wait(lambda: ready(pid), START_SECONDS if starts else OPEN_SECONDS):
+                    error = (f"open_failed: {label} did not come to the front" if mode == "drive"
+                             else f"no_target_window: {label} is open but shows no window here")
+                    return ExecResult(ok=False, via=via, error=error, cursor=cursor, needs_drive=mode != "drive")
+                go_on()
+                self._note_app(screen, pid, window_of(pid) if mode != "drive" else 0)
+                self._last_cursor = None
+                return ExecResult(ok=True, via=via, cursor=cursor, observed={"pid": pid})
+        except locks.Busy:
+            return ExecResult(ok=False, via=via, error=_SCREEN_BUSY_ERROR, cursor=cursor)
+        except _Stopped:
+            return ExecResult(ok=False, via=via, error="stopped", cursor=cursor)
+        except (ComputerUseError, Refused, OSError, subprocess.SubprocessError) as exc:
+            return ExecResult(ok=False, via=via, error=str(exc), cursor=cursor)
+
+    def _check_named(self, name: str, info: dict[str, Any]) -> None:
+        """Nothing is started that was not asked about, whatever kept the question from being put."""
+        if self.programs is not None and not self.programs.allowed(
+                Program(0, info["name"], name, (info["bundle_id"],))):
+            raise NotDispatched(f"refused: a permission rule of the user does not allow operating {info['name']}")
 
     def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
         from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
@@ -689,11 +1084,11 @@ class LiveExecutor:
                     probe = screen_backend()
                     if cursor is None and (err := self._refuse_front(probe)):
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
-                    if err := self._check_safe_target(probe, cursor):
+                    key = str(cmd.args["key"])
+                    if err := self._check_safe_target(probe, cursor, keys=key != "mouse"):
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
 
                     driver = self._drive_screen(probe)
-                    key = str(cmd.args["key"])
                     if key == "mouse":
                         btn = str(cmd.args.get("button") or "left")
                         pt = cursor or driver.pointer()
@@ -726,12 +1121,19 @@ class LiveExecutor:
                     cursor = resolved.screen_point
                     self._last_cursor = cursor
                     self._emit_cue(self.target_app or "Desktop", cursor, verb)
+                elif cursor is not None and (shown := self._shown_window(frame)) is not None and shown.covered:
+                    # A picture from before the real mouse: what it shows is not what lies there.
+                    return ExecResult(ok=False, via="hid", error="target_changed", cursor=cursor)
                 probe = screen_backend()
+                if cursor is None and verb != "release" and frame is not None and frame.window is not None and (
+                        (front := self._window_in_use(probe)) is None or front[0].pid != frame.window.pid):
+                    # The same for keys: they go to the program in front, and the picture shows another.
+                    return ExecResult(ok=False, via="hid", error="target_changed", cursor=cursor)
                 # A key or a button that is down goes up whatever is in front now.
                 if verb != "release":
                     if cursor is None and (err := self._refuse_front(probe)):
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
-                    if err := self._check_safe_target(probe, cursor):
+                    if err := self._check_safe_target(probe, cursor, keys=verb in ("type", "press")):
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
 
                 driver = self._drive_screen(probe)
@@ -796,10 +1198,13 @@ class LiveExecutor:
         start_epoch = self._epoch
         try:
             screen = screen_backend()
-            if err := self._check_safe_target(screen, cursor):
+            verb = cmd.verb
+            keys = verb in ("type", "press")
+            # A point of a picture of one window is in that window, whatever covers it.
+            shown = frame.window if frame is not None and cursor is not None else None
+            if err := self._check_safe_target(screen, None if shown else cursor, keys=keys):
                 return ExecResult(ok=False, via="ax+pid", error=err, cursor=cursor)
 
-            verb = cmd.verb
             if verb == "hold":
                 self.held.add(str(cmd.args["key"]))
                 return ExecResult(ok=True, via="ax+pid", cursor=cursor)
@@ -815,16 +1220,17 @@ class LiveExecutor:
             has_ref = "ref" in cmd.args
             ref_str = str(cmd.args["ref"]) if has_ref else ""
             ref_entry = self.elements.peek_entry(ref_str) if (has_ref and self.elements is not None) else None
-            ref_window = self.elements.peek_window() if (has_ref and self.elements is not None) else None
+            ref_window = self.elements.peek_window(ref_str) if (has_ref and self.elements is not None) else None
             if has_ref and (ref_entry is None or ref_window is None):
                 return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
 
             pid: int | None = None
             target_bundle = ""
             target_name = ""
+            keys_window = 0
             owner_before_pid: int | None = None
-            if cursor is not None:
-                owner_before = screen.owner_at(cursor)
+            if cursor is not None and shown is None:
+                owner_before = self._owner_at(screen, cursor)
                 if owner_before is not None:
                     owner_before_pid = owner_before.pid
             if self.target_app:
@@ -838,24 +1244,37 @@ class LiveExecutor:
                 pid = ref_window.pid
                 target_bundle = ref_window.bundle
                 target_name = ref_window.app_name
+            elif shown is not None:
+                pid = shown.pid
             elif cursor is not None:
-                owner = screen.owner_at(cursor)
+                owner = self._owner_at(screen, cursor)
                 if owner is not None:
                     pid = owner.pid
                     owner_before_pid = owner.pid
                     target_bundle = owner.bundle
                     target_name = owner.name
+            if pid is None and (unclear := self._keys_unclear(screen, frame)):
+                return ExecResult(ok=False, via="ax+pid", error=unclear, cursor=cursor)
             if pid is None:
-                pid = self._last_pid
+                pid = self._app_before(screen)
+            if pid is None and (found := self._window_in_use(screen)) is not None:
+                owner, keys_window = found
+                pid, target_bundle, target_name = owner.pid, owner.bundle, owner.name
+                if self.programs is not None and not self._is_protected(target_bundle, pid, target_name) and (
+                        not self.programs.allowed(Program(pid, target_name or target_bundle, f"pid:{pid}",
+                                                          (target_bundle,)))):
+                    # Another window came to the front after the rules were asked about the one before.
+                    return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
             if pid is None:
-                return ExecResult(ok=False, via="ax+pid", error="no_target_process", cursor=cursor)
+                return ExecResult(ok=False, via="ax+pid", cursor=cursor,
+                                  error="no_target_process: open the app or click its window first")
 
             if (not target_bundle or not target_name) and hasattr(screen, "_owner"):
                 owner_info = screen._owner(pid)
                 target_bundle = target_bundle or (getattr(owner_info, "bundle", "") or "")
                 target_name = target_name or (getattr(owner_info, "name", "") or "")
             if self._is_protected(target_bundle, pid, target_name):
-                return ExecResult(ok=False, via="ax+pid", error="protected_target_window", cursor=cursor)
+                return ExecResult(ok=False, via="ax+pid", error=self._protected(target_name), cursor=cursor)
 
             app_key = self._app_lock_key(comp, pid)
             exclusive = [locks.application_key("local", app_key)]
@@ -867,6 +1286,9 @@ class LiveExecutor:
                 if self._should_stop() or self._epoch != start_epoch or self.mode != "background":
                     raise _Stopped()
                 resolved_ref: ResolvedTarget | None = None
+                shown = self._shown_window(frame) if shown is not None else None
+                if shown is not None and shown.pid != pid:
+                    return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
                 if has_ref:
                     resolved_ref = self._resolve_ref_target(ref_str, frame)
                     if not resolved_ref.ok or resolved_ref.screen_point is None:
@@ -876,7 +1298,8 @@ class LiveExecutor:
                     cursor = resolved_ref.screen_point
                     self._last_cursor = cursor
                     self._emit_cue(self.target_app or target_name or "Desktop", cursor, verb)
-                if err := self._check_safe_target(screen, cursor):
+                    shown = resolved_ref.window
+                if err := self._check_safe_target(screen, None if shown else cursor, keys=keys):
                     return ExecResult(ok=False, via="ax+pid", error=err, cursor=cursor)
                 if self.target_app:
                     app_after = comp.resolve_app(self.target_app, launch=False)
@@ -889,36 +1312,46 @@ class LiveExecutor:
                         else str(self.target_app or "")
                     )
                     if self._is_protected(bundle_after, pid, name_after):
-                        return ExecResult(ok=False, via="ax+pid", error="protected_target_window", cursor=cursor)
+                        return ExecResult(ok=False, via="ax+pid", error=self._protected(name_after), cursor=cursor)
                     if cursor is not None and owner_before_pid is not None:
-                        owner_after = screen.owner_at(cursor)
+                        owner_after = self._owner_at(screen, cursor)
                         if owner_after is None or owner_after.pid != owner_before_pid:
                             return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
-                elif cursor is not None and not has_ref:
-                    owner_after = screen.owner_at(cursor)
+                elif cursor is not None and not has_ref and shown is None:
+                    owner_after = self._owner_at(screen, cursor)
                     if owner_after is None:
                         if owner_before_pid is not None:
                             return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
                     elif owner_after.pid != pid:
                         return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
                     elif self._is_protected(owner_after.bundle, owner_after.pid, owner_after.name):
-                        return ExecResult(ok=False, via="ax+pid", error="protected_target_window", cursor=cursor)
+                        return ExecResult(ok=False, via="ax+pid", error=self._protected(owner_after.label), cursor=cursor)
 
-                self._last_pid = pid
                 _, _, cg, _ = _frameworks()
                 rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
-                win_row = _select_target_window_row(rows, pid, cursor or self._last_cursor)
-                wid = (
-                    resolved_ref.window_id
-                    if (resolved_ref is not None and resolved_ref.window_id)
-                    else (int(win_row.get("kCGWindowNumber", 0) or 0) if win_row is not None else 0)
-                )
-                if win_row is not None and own_page.mac_page_titled(
-                        pid, str(win_row.get("kCGWindowName") or ""), target_bundle, target_name):
-                    self._notice("own_page", target_name)
-                    return ExecResult(ok=False, via="ax+pid", cursor=cursor,
-                                      error="own_page: this window shows OpenProgram's own page; click another first")
+                if keys:
+                    target = self._target
+                    wid = target[1] if target is not None and target[0] == pid and self.window_now(
+                        WindowTarget(pid, target[1])) is not None else 0
+                    win_row = None if wid else _select_target_window_row(
+                        [row for row in rows if not keys_window or row.get("kCGWindowNumber") == keys_window],
+                        pid, self._last_cursor)
+                else:
+                    assert cursor is not None
+                    # The bar lies over everything, and steps pass it.
+                    # A window on another Space has no row here, and what lies at that place is another one.
+                    win_row = None if shown is not None and not shown.group else _row_at(
+                        [row for row in rows if not int(row.get("kCGWindowLayer", 0) or 0)
+                         or not hasattr(screen, "_owner") or not screen._owner(pid).own],
+                        pid, cursor, shown.group if shown is not None else ())
+                    wid = shown.window_id if shown is not None else 0
+                    if shown is None and resolved_ref is not None and resolved_ref.window_id:
+                        wid, win_row = resolved_ref.window_id, None
+                if win_row is not None:
+                    wid = int(win_row.get("kCGWindowNumber", 0) or 0)
                 held_flags = self._held_modifier_flags()
+                layer = int(win_row.get("kCGWindowLayer", 0) or 0) if win_row is not None else 0
+                self._note_step(screen, comp, pid, wid if win_row is None or 0 <= layer < _DOCK_LAYER else 0)
 
                 blocker_fn = getattr(comp, "background_blocker", None)
                 if verb in ("type", "press"):
@@ -957,6 +1390,20 @@ class LiveExecutor:
                         comp.press_in(pid, _chord_string(cmd.args["keys"]), window_id=wid, flags=held_flags)
                     return ExecResult(ok=True, via="ax+pid", cursor=cursor, observed={"pid": pid})
 
+                simple = verb == "click" and int(cmd.args["count"]) == 1 and not held_flags
+                button = str(cmd.args["button"]) if verb == "click" else ""
+                element = ref_entry.ax_element if ref_entry is not None and ref_entry.raw_role in _MENU_ROLES else None
+                if simple and button != "middle" and (
+                        element is not None or wid <= 0 or not 0 <= layer < _DOCK_LAYER):
+                    # A menu, the menu bar, the Dock, an icon: no window takes a click for it, but it can be pressed.
+                    menu = button == "right"
+                    pressed = (comp.press(element, menu=menu) if element is not None
+                               else comp.press_at(pid, cursor, menu=menu))
+                    return ExecResult(
+                        ok=pressed, via="ax+pid", cursor=cursor, needs_drive=not pressed,
+                        observed={"pid": pid} if pressed else {},
+                        error=None if pressed else f"not_pressed: nothing of {target_name or 'the app'} at this point "
+                                                   "can be pressed in the background")
                 if wid <= 0:
                     return ExecResult(
                         ok=False,
@@ -992,7 +1439,7 @@ class LiveExecutor:
                 elif verb == "drag":
                     start = self._map_point(cmd.args["x1"], cmd.args["y1"], frame)
                     end = self._map_point(cmd.args["x2"], cmd.args["y2"], frame)
-                    if err := self._check_safe_target(screen, end):
+                    if err := self._check_safe_target(screen, None if shown else end):
                         return ExecResult(ok=False, via="ax+pid", error=err, cursor=start)
                     comp.drag_points(pid, wid, start, end)
                     cursor = end

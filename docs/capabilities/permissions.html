@@ -1,30 +1,29 @@
 <title>Tool permissions</title>
 <meta name="description" content="Modes, rules, identity limits, approvals, Sandbox, deleted files, macOS access and refusals for tool calls.">
 <h1>Tool permissions</h1>
-<p>Out of the box, safe read-only calls run immediately, while side-effect calls go through background Auto classification without normal-operation popups.</p>
+<p>Out of the box, calls run, and fixed rules ask you about the dangerous ones.</p>
 <h2 id="modes">Modes</h2>
 <table class="grid">
 <thead><tr><th scope="col">Mode</th><th scope="col">Never needs a decision</th><th scope="col">Other calls</th><th scope="col">Tools that change things</th></tr></thead>
 <tbody>
-<tr><th scope="row">Auto (default)</th><td class="run">Runs</td><td class="review">Model reviews</td><td class="review">Model reviews</td></tr>
+<tr><th scope="row">Auto (default)</th><td class="run">Runs</td><td class="run">Runs</td><td class="ask">Runs; asks if dangerous</td></tr>
 <tr><th scope="row">Bypass permissions</th><td class="run">Runs</td><td class="run">Runs</td><td class="run">Runs</td></tr>
 <tr><th scope="row">Manual</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="ask">Asks you</td></tr>
 <tr><th scope="row">Plan</th><td class="run">Runs</td><td class="ask">Asks you</td><td class="deny">Refused</td></tr>
 </tbody></table>
-<p class="note">Never needs a decision: safe read tools and a few calls that only look at state.</p>
+<p class="note">Never needs a decision: safe read tools, a few calls that only look at state, and commands that only read, such as <code translate="no">ls</code>, <code translate="no">grep</code> or <code translate="no">git status</code>.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Topic</th><th scope="col">Detail</th></tr></thead>
 <tbody>
-<tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles the four in this order.</td></tr>
+<tr><th scope="row">Pick</th><td>Web, App: bottom of the message box. Terminal: <code translate="no">/permissions</code>; <code translate="no">Shift+Tab</code> cycles Auto, Manual, Plan, Bypass permissions.</td></tr>
 <tr><th scope="row">Which applies</th><td>The current branch's own mode, else its project's default, else Settings <code translate="no">tools.default_permission_mode</code>, else Auto. Every turn uses it, attended or not.</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>Stored as <code translate="no">bypass</code>, the word <code translate="no">--permission</code> and project settings files use. Does not override explicit deny or ask rules, <a href="#messages-an-agent-sends-for-you">held messages</a>, plugin restrictions or identity limits.</td></tr>
-<tr><th scope="row">Auto</th><td>Fixed rules, no model call: reads, edits inside the working directories and ordinary commands run. A known-dangerous command (sudo, recursive delete, forced push, hard reset, web content piped into a shell, formatting a drive, starting a program as administrator, deleting registry keys), an edit outside the working directories and a destructive connected-service tool ask you.</td></tr>
-<tr><th scope="row">Auto with model review</th><td>The table above shows <code translate="no">tools.auto_mode_review</code> set to <code translate="no">model</code>: the calls the rules do not settle go to a model review, and a review that cannot run refuses the call.</td></tr>
-<tr><th scope="row">Approval left unanswered</th><td>Refused after five minutes; the card is taken back. An answer sent after that does nothing and says so.</td></tr>
+<tr><th scope="row">Auto</th><td>Fixed rules, no model call: reads, edits inside the working directories and ordinary commands run. A known-dangerous command (sudo, recursive delete, forced push, discarding all uncommitted Git work, <code translate="no">terraform destroy</code> or <code translate="no">DROP DATABASE</code>, web content piped into a shell, formatting a drive, starting a program as administrator, deleting registry keys, deleting remote branches or a repository, publishing a package, shutting down the computer), a file change outside the working directories or to a protected file (<code translate="no">.env</code>, <code translate="no">.git</code>, shell startup files), a destructive connected-service tool, installing, enabling or uninstalling a plugin, discarding a worktree and a delete operation of <code translate="no">framework</code> ask you. Files a patch or document translation writes and commands typed into a terminal count alike.</td></tr>
+<tr><th scope="row">Auto with model review</th><td><code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code>: a model reviews the calls the rules do not settle; when it cannot, the call is refused.</td></tr>
 <tr><th scope="row">Injection-like wording in a page or file</th><td>The model gets a notice in front of the content. No permission changes, unless <code translate="no">security.injection_keywords_escalate</code> is on: then the conversation counts as having read suspicious content, and the two rows below apply. A secret in what was read, and external text copied into an outbound call, are acted on either way.</td></tr>
 <tr><th scope="row">Auto after suspicious web or file content</th><td>With model review, a fetch or a command that only fetches is reviewed with that content in front of the reviewer; by rules a fetch asks. A command that sends something out (a request body, a file, a remote shell) and a message sent for you ask you.</td></tr>
 <tr><th scope="row">Bypass after suspicious content</th><td>Nothing asks. Sending a secret out is still refused.</td></tr>
-<tr><th scope="row">Conversation in Claude Code, Codex or another outside agent</th><td>Auto: reads and ordinary commands and edits run; a destructive or risky command (sudo, recursive delete, forced push) asks you. Bypass: nothing asks. A mode changed while the agent works applies from its next request, and Bypass takes back a card that is waiting.</td></tr>
+<tr><th scope="row">Conversation in Claude Code, Codex or another outside agent</th><td>Auto runs and asks about the same calls as for OpenProgram's own agent, and about a command or file the agent does not name. Bypass: only your rules ask; a deny or ask rule for commands or files also asks when the agent does not name the command or file. A mode changed while the agent works applies from its next request, and Bypass takes back a card that is waiting.</td></tr>
 <tr><th scope="row">Manual</th><td>App access is asked on first touch and can be allowed for the conversation.</td></tr>
 <tr><th scope="row">Plan</th><td>Changing tools are also hidden from the model; allow and ask rules do not reach them. Approving <code translate="no">exit_plan_mode</code> returns to the mode selected before.</td></tr>
 <tr><th scope="row">Accept edits</th><td>Older mode. A conversation stored with it keeps it, shown as a fifth row only while current.</td></tr>
@@ -33,10 +32,11 @@
 <ol>
 <li><strong>Who is speaking.</strong> Anyone but the owner is <a href="#what-identity-limits">limited</a>, whatever the mode. Never fires for you.</li>
 <li><strong>Read-only references.</strong> A write into a <a href="references.html">reference</a> you did not mark writable is refused, whatever the mode.</li>
+<li><strong>Policies and the firewall.</strong> Those of your organization, if any, and the check that keeps secrets in.</li>
 <li><strong>Your rules.</strong> Empty by default. Global, project and conversation rules merge; <code translate="no">deny</code> beats <code translate="no">ask</code> beats <code translate="no">allow</code>. Deny applies in every mode. Plan is checked after deny and before ask and allow. When a Program is run with the <code translate="no">program</code> tool, a rule can name either of them.</li>
 <li><strong>The mode.</strong></li>
 </ol>
-<p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it. That happens only under Manual, Plan, an Auto fallback or an ask rule.</p>
+<p class="note">A call that would ask with no one to answer (a schedule, a sub-agent, an always-on turn) is refused, and the refusal says how to allow it.</p>
 <h2 id="what-identity-limits">What identity limits</h2>
 <table class="stack fixed">
 <thead><tr><th scope="col">Who</th><th scope="col">Gets</th></tr></thead>
@@ -57,8 +57,8 @@
 <tr><th scope="row">Question card</th><td>Each question sits above its control. Multiple questions and form fields submit together with <strong>Submit answers</strong>; answers stay paired with their questions. Skipping tells the model it went unanswered.</td></tr>
 <tr><th scope="row">Discuss</th><td>What you write goes to the model in place of an answer, and it responds in the same turn. The card keeps your text.</td></tr>
 <tr><th scope="row">Message box</th><td>Stays available for ordinary messages.</td></tr>
-<tr><th scope="row"><strong>Allow this conversation</strong></th><td>Saves the rule in this session only. Offered today for <a href="computer-use.html#approval"><code translate="no">computer_use</code></a>; the rule names the application, the whole screen or your Chrome or Edge and covers everything done there, page scripts included. An application name containing <code translate="no">*</code>, <code translate="no">?</code> or <code translate="no">[</code>, or ending in <code translate="no">:*</code>, is only ever allowed once. A machine you set up is operated without asking; a target that cannot be found when the call is decided goes through the mode instead.</td></tr>
-<tr><th scope="row"><strong>Always allow</strong></th><td>When offered, saves the exact supported operation rule in the current project. One-shot requests offer no persistent approval.</td></tr>
+<tr><th scope="row"><strong>Allow this conversation</strong></th><td>Saves the rules the card names in this session only. For <a href="computer-use.html#approval"><code translate="no">computer_use</code></a> the rule names the application, the whole screen or your Chrome or Edge and covers everything done there, page scripts included. An application name containing <code translate="no">*</code>, <code translate="no">?</code> or <code translate="no">[</code>, or ending in <code translate="no">:*</code>, is only ever allowed once. A machine you set up is operated without asking; a target that cannot be found when the call is decided goes through the mode instead.</td></tr>
+<tr><th scope="row"><strong>Always allow</strong></th><td>Saves the rules the card names in the current project. A command gets one rule for each part that is still asked about: <code translate="no">mkdir a &amp;&amp; echo x &gt; a/b &amp;&amp; ls a</code> keeps <code translate="no">bash(mkdir:*)</code> and <code translate="no">bash(echo x &gt; a/b)</code>. A destructive command such as <code translate="no">rm -rf ~</code>, a message sent for you and a call an Ask rule names can only be allowed once.</td></tr>
 </tbody></table>
 <details>
 <summary>Delivery, waiting and file freshness</summary>
@@ -107,10 +107,13 @@
 <ul>
 <li>A submitted rule clears only after a project-specific server confirmation. Failed or unconfirmed saves keep the input and show a status. Success updates other open views of that project.</li>
 <li>The next operation in an authenticated interactive owner session reads current rules, including changes made mid-turn. Authorized operations keep their authorization; approval waits still need an answer; admitted sub-agents keep their captured policy.</li>
-<li>Removing a rule affects future authorization, not what already ran.</li>
 <li>Windows paths: forward slashes avoid escaping ambiguity, as in <code translate="no">read(C:/Users/me/project/**)</code>. Ordinary backslashes in drive paths are preserved. The syntax escapes its own characters with <code translate="no">\\</code>, <code translate="no">\(</code> and <code translate="no">\)</code>. JSON configuration adds JSON's own backslash escaping.</li>
 <li>A path rule matches however the same file is written: either slash, a short name, a link to the folder. Deny and Ask rules ignore letter case and also catch a relative path from the working directory; Allow rules compare the full path in the case stored on disk. A network share is written <code translate="no">//server/share/**</code>, or pasted with backslashes throughout.</li>
-<li>When commands run in PowerShell, a command containing <code translate="no">{</code>, <code translate="no">}</code> or <code translate="no">,</code> matches an Allow rule only by its exact text, as <strong>Always allow</strong> saves it. Deny and Ask rules read it as usual.</li>
+<li>An Allow rule for commands is checked for each command of a line: <code translate="no">npm test &amp;&amp; git push</code> runs when a rule covers each of them. Commands that only read need no rule. A rule such as <code translate="no">bash(git:*)</code> never covers a command that writes its output to a file.</li>
+<li>A line with a substitution, a here-document, a loop or other syntax that is not taken apart, and in PowerShell one with <code translate="no">{</code>, <code translate="no">}</code> or <code translate="no">,</code>, matches an Allow rule only by its exact text, as <strong>Always allow</strong> saves it. Deny and Ask rules read such a line as usual.</li>
+<li>In a saved rule <code translate="no">[*]</code>, <code translate="no">[?]</code> and <code translate="no">[[]</code> stand for the characters <code translate="no">*</code>, <code translate="no">?</code> and <code translate="no">[</code> themselves.</li>
+<li>A Deny or Ask rule for <code translate="no">edit</code> or <code translate="no">write</code> that names a file holds for every tool that writes it: with <code translate="no">edit(**/.env)</code> denied, <code translate="no">apply_patch</code> and <code translate="no">echo x &gt; .env</code> are refused. With <code translate="no">read(**/.env)</code> denied, <code translate="no">cat .env</code> asks in every mode.</li>
+<li>Deny and Ask rules for commands hold for text typed into a terminal too.</li>
 <li>A command from another agent's <code translate="no">PowerShell</code> or <code translate="no">cmd</code> tool is read as that shell reads it, also when OpenProgram's own commands run in Git Bash. A Deny rule <code translate="no">bash(rm -rf *)</code> then also holds for <code translate="no">Remove-Item -Recurse -Force</code> and <code translate="no">rd /s /q</code>, also behind <code translate="no">if exist x</code>, <code translate="no">call</code> or <code translate="no">for … do</code>.</li>
 <li>A <code translate="no">cmd</code> command that names its program by a variable, as in <code translate="no">%x% /s y</code>, is asked about when a Deny or Ask rule for <code translate="no">rm</code>, <code translate="no">mv</code> or <code translate="no">cp</code> exists.</li>
 <li>On Windows, a Deny or Ask rule for <code translate="no">git</code> also holds for <code translate="no">git.exe</code>, <code translate="no">git.cmd</code>, the program's full path, and the command inside <code translate="no">cmd /c</code> or <code translate="no">powershell -Command</code>. An Allow rule covers only the command as written.</li>
@@ -184,7 +187,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <tr><th scope="row">Shell</th><td>PowerShell. Git Bash and its tools cannot start inside while a Git Bash runs outside, so a git hook that is a shell script fails.</td></tr>
 <tr><th scope="row">Cannot start</th><td>For example on a FAT or exFAT drive, or in a folder that belongs to another account: the command does not run, and its result says why.</td></tr>
 <tr><th scope="row">Your files</th><td>Get a temporary integrity label, which is removed 5 seconds to 10 minutes after the last program of the sandbox in the project ended, when OpenProgram ends, or after a crash at its next start. Access rights stay as they are. The first command in a large project waits for the labels: about 2 seconds for 10,000 files.</td></tr>
-<tr><th scope="row">Programs you build</th><td>Until the labels are gone, a program newly built in the project runs with the same limits when you start it. A background command keeps them for as long as it runs, a language server until 15 minutes after its last use.</td></tr>
+<tr><th scope="row">Programs you build</th><td>Until the labels are gone, a program newly built in the project runs with the same limits when you start it. A background command keeps them for as long as it runs, a language server until it stops, 15 minutes after its last use or sooner.</td></tr>
 </tbody></table>
 </details>
 <details>

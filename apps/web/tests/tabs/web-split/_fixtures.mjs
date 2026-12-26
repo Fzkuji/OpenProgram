@@ -83,9 +83,6 @@ export function createWebSplitContext() {
           calls.push(["session", snapshot.activeChatKey, options.persist]);
           return true;
         },
-        applyFileDrafts(snapshot) {
-          calls.push(["files", snapshot.length]);
-        },
         applyBridge(snapshot) {
           calls.push(["bridge", snapshot.liveIds.length]);
         },

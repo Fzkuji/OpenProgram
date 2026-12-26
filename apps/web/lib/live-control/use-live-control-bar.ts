@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useDesktopBridge } from "@/lib/desktop/use-desktop-bridge";
 import { useApplicationList } from "@/lib/net/application-list";
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { onStartupReady } from "@/lib/net/startup-ready";
-import { useSessionStore } from "@/lib/session-store";
 import { liveControlEnabled } from "./live-control-application";
 import { useLiveControlStore } from "./live-control-store";
+import { toggleLiveControl } from "./toggle-live-control";
 
 let cachedServerSupport: boolean | null = null;
 let supportPromise: Promise<boolean> | null = null;
@@ -64,20 +64,9 @@ export function useLiveControlAvailable(): boolean {
   return enabled && (desktopSupported || serverSupported);
 }
 
-/**
- * Live Control menu toggle bound to the in-chat store.
- * Passes the currently active persisted conversation `sessionId` (ignoring
- * provisional `local_*` drafts) so the backend associates the live session
- * with the active chat.
- */
+/** Live Control menu toggle bound to the in-chat store. */
 export function useLiveControlBar(_shown: boolean): { available: boolean; open: boolean; toggle(): void } {
   const available = useLiveControlAvailable();
   const active = useLiveControlStore((s) => s.active);
-  const toggle = useCallback(() => {
-    const store = useSessionStore.getState();
-    const rawId = (store.currentSessionId ?? "").trim();
-    const sessionId = rawId && !rawId.startsWith("local_") ? rawId : undefined;
-    void useLiveControlStore.getState().toggle(sessionId);
-  }, []);
-  return { available, open: active, toggle };
+  return { available, open: active, toggle: toggleLiveControl };
 }

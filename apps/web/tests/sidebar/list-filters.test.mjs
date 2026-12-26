@@ -34,10 +34,10 @@ test("the list shows only what runs, needs the user or is unread, each chat in o
 
 test("by state there is a section for each state, the most urgent first", () => {
   const content = new ConversationView(listView({ ...query, groupBy: "state" })).sync(table);
-  const sections = listSections(content, { ...query, groupBy: "state", locale: "en",
-    labels: { waiting: "Waiting", failed: "Failed", working: "Running", completed: "Done" } });
+  const sections = listSections(content, { ...query, groupBy: "state", text: (en) => en,
+    labels: { completed: "Done" } });
   assert.deepEqual(sections.map(({ label, rows }) => [label, rows.map(({ id }) => id).sort()]),
-    [["Waiting", ["wait"]], ["Failed", ["fail"]], ["Running", ["run", "runnew"]], ["Done", ["idle", "new", "seen"]]]);
+    [["Waiting for you", ["wait"]], ["Failed", ["fail"]], ["Running", ["run", "runnew"]], ["Done", ["idle", "new", "seen"]]]);
 });
 
 test("by project, a pinned chat carries its project card in Pinned and stays inside whole-pinned projects", () => {

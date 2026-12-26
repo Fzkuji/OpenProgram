@@ -7,27 +7,18 @@ import pytest
 
 from openprogram.programs.applications.live_control import (
     macos_capture,
-    planner as planner_mod,
     realtime as realtime_mod,
     service as service_mod,
     session as session_mod,
 )
-from openprogram.programs.applications.live_control.decider import LocalDecider
+from openprogram.programs.applications.live_control.codex_voice import voice_prompt
 from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
 from openprogram.programs.applications.live_control.frames import Frame, FrameRing
 from openprogram.programs.applications.live_control.killswitch import KillSwitch
-from openprogram.programs.applications.live_control.planner import (
-    LivePlanner,
-    PlannerConfig,
-    classify_needs_drive,
-    system_prompt_for_mode,
-)
 from openprogram.programs.applications.live_control.realtime import (
     RealtimeLiveSession,
-    realtime_prompt_for_mode,
     realtime_tools_for_mode,
 )
-from openprogram.programs.applications.live_control.safety import SafetyGate
 from openprogram.programs.applications.live_control.service import LiveControlService
 from openprogram.programs.applications.live_control.session import LiveControlError, LiveControlSession
 from openprogram.state import settings as settings_mod
@@ -135,82 +126,17 @@ def test_missing_permissions_block_all_three_modes(monkeypatch, mode, capability
     asyncio.run(scenario())
 
 
-def test_background_delivery_failure_returns_needs_drive_without_hid_and_protects_sensitive():
-    # Allowed needs_drive cases (only in background mode):
-    assert classify_needs_drive("background", "no_target_window") is True
-    assert classify_needs_drive("background", "The window is on another Space, where macOS does not deliver keys") is True
-    assert classify_needs_drive("background", "This is the system file dialog (Open or Save). call open_file") is True
-
-    # Protected apps and password fields NEVER offer drive takeover:
-    assert classify_needs_drive("background", "protected_target_window") is False
-    assert classify_needs_drive("background", "protected_front_app") is False
-    assert classify_needs_drive("background", "refused: target focused field is AXSecureTextField") is False
-    assert classify_needs_drive("background", "password field refused") is False
-    assert classify_needs_drive("background", "screen_busy: another agent is operating this") is False
-
-    # Non-background modes never emit needs_drive:
-    assert classify_needs_drive("dry-run", "no_target_window") is False
-    assert classify_needs_drive("drive", "no_target_window") is False
-
-    # End-to-end planner check: background failure emits needs_drive without switching mode or firing HID.
-    hid_calls: list[str] = []
-    events: list[tuple[str, dict]] = []
-    ring = FrameRing()
-    ring.push(jpeg=b"\xff\xd8\xff", width=320, height=200, scale=1.0)
-    executor = LiveExecutor(mode="background")
-
-    async def fake_execute(cmd, _frame):
-        return ExecResult(ok=False, via="ax+pid", error="no_target_window")
-
-    executor.execute = fake_execute  # type: ignore[method-assign]
-    executor._hid_mouse = lambda *a, **kw: hid_calls.append("mouse")  # type: ignore[method-assign]
-
-    async def fake_stream(_model, _sys, _user, _frame, _max_tokens):
-        yield "click 100 100\n"
-        yield 'done "finished"\n'
-
-    planner = LivePlanner(
-        model_ref="test/m",
-        ring=ring,
-        executor=executor,
-        gate=SafetyGate(LocalDecider(), live=True),
-        decider=LocalDecider(),
-        killswitch=KillSwitch(),
-        config=PlannerConfig(max_turns=1, verify_done=False),
-        stream_fn=fake_stream,
-        on_event=lambda kind, data: events.append((kind, data)),
-    )
-
-    asyncio.run(planner.run("click button"))
-    assert executor.mode == "background"
-    assert hid_calls == []
-    executed = [data for kind, data in events if kind == "command.executed"]
-    assert executed and executed[0].get("needs_drive") is True
-    needs_drive_events = [data for kind, data in events if kind == "mode.needs_drive"]
-    assert len(needs_drive_events) == 1
-
-
-def test_guide_mode_realtime_tools_exclude_act_and_prompts_follow_mode():
-    guide_tools = realtime_tools_for_mode("dry-run")
-    guide_names = {tool["name"] for tool in guide_tools}
-    assert "act" not in guide_names
-    assert "annotate" in guide_names
-    assert "say" in guide_names
-    assert guide_names <= {"annotate", "say", "handoff"}
-
-    # Even when handoff is in the base tools list, guide mode keeps only annotate/say/handoff.
-    with_handoff = [*realtime_mod.TOOLS, {"type": "function", "name": "handoff", "parameters": {}}]
-    assert {t["name"] for t in realtime_tools_for_mode("dry-run", with_handoff)} == {"annotate", "say", "handoff"}
-
-    bg_names = {tool["name"] for tool in realtime_tools_for_mode("background")}
-    assert "act" in bg_names
-
-    # Prompts differ by mode and realtime reuses system_prompt_for_mode rules.
-    assert "annotate" in system_prompt_for_mode("dry-run").lower()
-    assert "background" in system_prompt_for_mode("background").lower()
-    assert "annotate" in realtime_prompt_for_mode("dry-run").lower()
-    assert "act(" not in realtime_prompt_for_mode("dry-run")
-    assert "without stealing focus" in realtime_prompt_for_mode("background").lower()
+def test_guide_mode_realtime_tools_operate_nothing_and_prompts_follow_mode():
+    guide = {"annotate", "overlay", "remain_silent"}
+    assert {tool["name"] for tool in realtime_tools_for_mode("dry-run")} == guide
+    from openprogram.programs.applications.live_control import host
+    expected = guide | {"background_agent", "quick_step"}
+    assert {t["name"] for t in realtime_tools_for_mode("drive")} == expected
+    if host.system() == "darwin":
+        expected.add("window_steps")
+    assert {t["name"] for t in realtime_tools_for_mode("background")} == expected
+    assert "annotate" in voice_prompt("dry-run") and "background_agent" not in voice_prompt("dry-run")
+    assert "background_agent" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
 
     # RealtimeLiveSession connects with mode-scoped tools & prompt.
     captured: dict[str, object] = {}
@@ -244,8 +170,6 @@ def test_guide_mode_realtime_tools_exclude_act_and_prompts_follow_mode():
             backend=CaptureBackend(),
             ring=FrameRing(),
             executor=LiveExecutor(mode="dry-run"),
-            gate=SafetyGate(LocalDecider(), live=False),
-            decider=LocalDecider(),
             killswitch=KillSwitch(),
         )
         await rt.start()
@@ -253,8 +177,7 @@ def test_guide_mode_realtime_tools_exclude_act_and_prompts_follow_mode():
 
     asyncio.run(run_rt())
     connected_names = {t["name"] for t in captured["tools"]}
-    assert "act" not in connected_names
-    assert {"annotate", "say"} <= connected_names
+    assert connected_names == guide
 
 
 def test_mode_switch_waits_for_in_flight_command_to_finish():
@@ -266,14 +189,14 @@ def test_mode_switch_waits_for_in_flight_command_to_finish():
             start_input_tap=False,
         )
         # Simulate an in-flight command executing.
-        sess._on_planner_event("command.executing", {"active": True})
+        sess._on_voice_event("command.executing", {"active": True})
         sess.set_mode("dry-run")
         # Mode has not switched mid-command yet.
         assert sess.mode == "background"
         assert sess.executor.mode == "background"
 
         # Once the current command finishes, the deferred mode switch applies.
-        sess._on_planner_event("command.executing", {"active": False})
+        sess._on_voice_event("command.executing", {"active": False})
         assert sess.mode == "dry-run"
         assert sess.executor.mode == "dry-run"
         await sess.stop()
@@ -310,6 +233,9 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
         def front(self):
             return self.owner
 
+        def _owner(self, _pid):
+            return self.owner
+
         def secure_input(self):
             return False
 
@@ -335,6 +261,15 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
 
         def _attr(self, _el, attr):
             return self.focused_role if attr == "AXRole" else ""
+
+        def press_at(self, _pid, _point, *, menu=False):
+            return False
+
+        def window_ids(self, _pid):
+            return {row["kCGWindowNumber"] for row in cg_rows}
+
+        def windows_elsewhere(self, _pid):
+            return []
 
         def _has_file_panel(self, _pid):
             return self.file_panel
@@ -371,7 +306,7 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     # 1. Off-screen window -> needs_drive=True, zero HID events.
     cg_rows.clear()
     res_off = asyncio.run(ex.execute(Command("click", {"x": 100, "y": 100, "button": "left", "count": 1}, "click 100 100"), frame))
-    assert not res_off.ok and res_off.needs_drive is True and res_off.error == "no_target_window"
+    assert not res_off.ok and res_off.needs_drive is True and res_off.error.startswith("not_pressed")
     assert hid_posts == []
 
     cg_rows.append({
@@ -388,7 +323,6 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     res_keys = asyncio.run(ex.execute(Command("type", {"text": "hello"}, 'type "hello"'), frame))
     assert not res_keys.ok and res_keys.needs_drive is True
     assert "background_keys_unreachable" in (res_keys.error or "")
-    assert classify_needs_drive("background", res_keys.error) is True
     assert fake_comp.posted == [] and hid_posts == []
 
     # 3. System file dialog open (type and click) -> needs_drive=True, zero HID events.
@@ -397,7 +331,6 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     res_dlg_key = asyncio.run(ex.execute(Command("type", {"text": "hello"}, 'type "hello"'), frame))
     assert not res_dlg_key.ok and res_dlg_key.needs_drive is True
     assert "system_file_dialog" in (res_dlg_key.error or "")
-    assert classify_needs_drive("background", res_dlg_key.error) is True
     res_dlg_click = asyncio.run(ex.execute(Command("click", {"x": 100, "y": 100, "button": "left", "count": 1}, "click 100 100"), frame))
     assert not res_dlg_click.ok and res_dlg_click.needs_drive is True
     assert "system_file_dialog" in (res_dlg_click.error or "")
@@ -418,22 +351,3 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     res_prot = asyncio.run(ex.execute(Command("click", {"x": 100, "y": 100, "button": "left", "count": 1}, "click 100 100"), frame))
     assert not res_prot.ok and res_prot.needs_drive is False
     assert "protected" in (res_prot.error or "")
-
-
-def test_session_dismiss_needs_drive_clears_snapshot_and_emits_event():
-    events: list[tuple[str, dict]] = []
-    sess = LiveControlSession(
-        mode="background",
-        planner_model="test/m",
-        start_capture=False,
-        start_input_tap=False,
-    )
-    sess._on_planner_event("mode.needs_drive", {"command": "type \"hi\"", "error": "system_file_dialog"})
-    assert sess.snapshot()["needs_drive"] is not None
-
-    orig_signal = sess._signal
-    sess._signal = lambda kind, **data: (events.append((kind, data)), orig_signal(kind, **data))  # type: ignore[method-assign]
-    assert sess.dismiss_needs_drive() is True
-    assert sess.snapshot()["needs_drive"] is None
-    assert any(kind == "mode.needs_drive_dismissed" for kind, _ in events)
-    assert sess.dismiss_needs_drive() is False

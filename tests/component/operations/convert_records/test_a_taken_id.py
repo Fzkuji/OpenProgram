@@ -57,7 +57,7 @@ def test_what_names_it_names_the_new_one(state: Path, copied_first: bool) -> Non
     log = next(folder(state, "copied").glob("agents/*.jsonl"))
     whole = log.read_text(encoding="utf-8")
     assert '"metadata":{"source":"web","display":"normal"}' in whole
-    log.write_text("\n".join(_with_a_card(line, card) for line in whole.splitlines()) + "\n", encoding="utf-8")
+    log.write_text("\n".join(_with_a_card(line, card) for line in whole.splitlines()) + "\n", encoding="utf-8", newline="\n")
     take(state, "helpers")
     first = "copied" if copied_first else "helpers"
     assert states(convert_some(state, first=[first], seconds=0)) == {first: "converted"}

@@ -32,6 +32,7 @@ import binascii
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, Mapping, Optional
 
@@ -294,8 +295,6 @@ def _decide(namespaced: str, req, args: dict):
     return permission_decision(agent_tool, req, args)
 
 
-#: How long a view's call waits for its approval before it is refused.
-APPROVAL_TIMEOUT_SECONDS = 300.0
 _PRODUCER = "mcp_app"
 
 
@@ -307,18 +306,16 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
     asks a live approval on it (``permissions.approvals.live``): the same
     ``question.asked`` card, answered through ``execution.wait.answer``. The
     execution ends with the answer. Returns ``allow``, ``deny`` or
-    ``cancelled`` (timeout). "This conversation" and "always" are written as
-    the same exact rules a turn's card writes.
+    ``cancelled`` (the wait was closed). "This conversation" and "always" are kept as
+    the rules the card names, as a turn's card does it.
     """
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution import default_store
     from openprogram.runtime.execution.attempts import AttemptStore
     from openprogram.runtime.execution.model import ExecutionStatus
-    from openprogram.runtime.permissions.approvals.approval import (
-        _persist_always_allow_rule, _persist_session_allow_rule,
-    )
+    from openprogram.runtime.permissions.approvals.approval import save_allow_rules
     from openprogram.runtime.permissions.approvals.live import LiveOwner, ask_live_approval
-    from openprogram.runtime.permissions.rule import exact_rule_for_call
+    from openprogram.runtime.permissions.policy import kept_rules
 
     store = default_store()
     revision = store.create_revision(manifest={"entrypoint": "mcp_app_call", "tool": namespaced})
@@ -330,23 +327,19 @@ def _ask_approval(session_id: str, server: str, namespaced: str, args: dict) -> 
                                           expected_execution_version=reserved.status_version)
     outcome = "cancelled"
     try:
-        exact = exact_rule_for_call(namespaced, args) is not None
+        kept = kept_rules(namespaced, args)
         decision = ask_live_approval(
             LiveOwner(session_id=session_id, execution_id=execution.execution_id,
                       attempt_id=attempt.attempt_id, generation=int(attempt.generation),
                       producer_id=f"{_PRODUCER}:{attempt.attempt_id}", store=store),
             tool=namespaced, arguments=args,
-            prompt=f"允许执行 {namespaced}？",
-            detail=json.dumps(args, ensure_ascii=False, indent=2, default=str)[:4000],
-            reason=f"The {server} view in this conversation asks to run it.",
-            allowed_scopes=("once", "session", "always") if exact else ("once",),
-            publish=emit_ws_frame, timeout=APPROVAL_TIMEOUT_SECONDS,
+            view_of=server, kept_rules=kept,
+            allowed_scopes=("once", "session", "always") if kept else ("once",),
+            publish=emit_ws_frame,
         )
         outcome = decision.outcome
-        if decision.allowed and decision.scope == "session":
-            _persist_session_allow_rule(session_id, namespaced, args)
-        elif decision.allowed and decision.scope == "always":
-            _persist_always_allow_rule(session_id, namespaced, args)
+        if decision.allowed:
+            save_allow_rules([session_id], kept, decision.scope)
     finally:
         current = store.get_execution(execution.execution_id)
         try:
@@ -398,11 +391,17 @@ async def call_from_app(session_id: str, server: str, tool_name: str,
         text = verdict.refusal.text if verdict.refusal is not None else f"{namespaced} is not allowed here"
         raise AppCallRefused("permission_denied", text)
     if verdict.outcome != "allow":
-        answer = await asyncio.to_thread(_ask_approval, session_id, server, namespaced, arguments)
+        # A thread of its own: cards nobody answers would hold those the Worker shares.
+        thread = ThreadPoolExecutor(1)
+        try:
+            answer = await asyncio.get_running_loop().run_in_executor(
+                thread, _ask_approval, session_id, server, namespaced, arguments)
+        finally:
+            thread.shutdown(wait=False)
         if answer == "deny":
             raise AppCallRefused("user_declined", f"{namespaced} did not run: the person declined it.")
         if answer != "allow":
-            raise AppCallRefused("approval_timeout", f"{namespaced} did not run: nobody answered its approval.")
+            raise AppCallRefused("approval_cancelled", f"{namespaced} did not run: its approval was closed unanswered.")
     try:
         result = await client.call_tool(tool_name, arguments)
     except Exception as exc:  # noqa: BLE001 — the server's failure goes back to the view

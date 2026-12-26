@@ -410,6 +410,7 @@ export function HarnessModels() {
                   <div className={`${local.modelIdentity} flex items-center gap-2.5 min-w-0`}>
                     <ProviderIcon id="antigravity-color" size={20} />
                     <div className="flex min-w-0 flex-col gap-[2px]">
+                      {/* one language: a product's name */}
                       <span className={local.agentName}>Antigravity CLI (agy)</span>
                       <div className={local.modelStatus}>{text("Not installed", "未安装")}</div>
                     </div>

@@ -4,7 +4,6 @@
 import { useState } from "react";
 import type { Routine } from "@/lib/chat/conversation-work";
 import { navigate } from "@/lib/nav/navigate";
-import { updatedTime } from "../../debugger/debugger-presentation";
 import type { ActivityPageProps, ActivityPanelContext } from "./activity-page-types";
 import { Calendar, Copy } from "lucide-react";
 import { activityGoneFrame, ActivityPageFrame } from "./activity-page";
@@ -13,6 +12,7 @@ import { ActivityActionRow, ActivityDetail, ActivityKeyValue, ActivityNote, Acti
 import { RunList } from "../runs/run-list";
 import { Glyph } from "../running-rows";
 import { routineRunLabel, routineSchedule } from "../running-format";
+import { dateText } from "@/lib/i18n/format";
 
 const taskGlyph = (task: Routine | undefined) => <Glyph name={task?.type === "webhook" ? "link" : "calendar"} tone="plan" large />;
 
@@ -41,7 +41,7 @@ export function TaskDetails({ task, context }: { task: Routine; context: Activit
       {body ? <ActivityKeyValue label={task.reminder ? text("Reminder", "提醒") : text("Task", "任务")} value={body} /> : null}
       {task.command ? <ActivityKeyValue label={text("Command", "命令")} value={task.command} mono /> : null}
       {task.notes ? <ActivityKeyValue label={text("Notes", "备注")} value={task.notes} /> : null}
-      <ActivityKeyValue label={text("Created", "创建时间")} value={updatedTime(task.created_at)} />
+      <ActivityKeyValue label={text("Created", "创建时间")} value={dateText(text, task.created_at, "dayTime")} />
       <ActivityKeyValue label={text("Task ID", "任务 ID")} value={task.id} />
     </ActivityDetail>
   </>;

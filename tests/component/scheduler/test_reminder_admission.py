@@ -9,10 +9,10 @@ import pytest
 from tests.component.execution.control.test_stop_by_request import (
     SESSION, _admit, _stop, _submit, _world,
 )
-from tests.component.webui.chat.test_send_after_result import slots  # noqa: F401
 from tests.component.scheduler.test_reminders import (
     _event, _patch_delivery, _reminder, scheduler_env,  # noqa: F401
 )
+from tests.support.claims import give_back, owners, placed
 
 
 @contextmanager
@@ -98,42 +98,45 @@ def test_independent_and_recurring_reminders_keep_their_own_lifetime(reminder_wo
 
 
 @pytest.mark.parametrize("scenario", ["missing", "stopped", "queued", "queue_cleared", "archived"])
-def test_waiting_wake_revalidates_at_slot_handoff(reminder_world, monkeypatch, scenario):
-    """The lock only becomes available after the conflicting action has happened."""
+def test_waiting_wake_revalidates_when_it_is_given_the_branch(reminder_world, monkeypatch, scenario):
+    """The branch only becomes free after the conflicting action has happened."""
     from openprogram.programs.tools.planning.goal.chat import note_user_waiting
-    from openprogram.runtime.conversation import run_control
-    from openprogram.runtime.conversation.run_control import run_slot
+    from openprogram.runtime.execution import ExecutionStatus, branch_holder
     from openprogram.runtime.scheduler import reminders
 
     store, _ = reminder_world
     turn = _admit(store, "req-1")
+    if scenario in {"queue_cleared", "archived"}:
+        for target in (ExecutionStatus.RUNNING, ExecutionStatus.COMPLETED):
+            turn = store.transition_execution(turn.execution_id, expected_version=turn.status_version, target=target)
     with _origin("deleted" if scenario == "missing" else turn.execution_id):
         payload = _fire(_reminder(wake=True))
     session = {"agent_id": "main"}
-    monkeypatch.setattr(reminders, "_session", lambda _sid: session)
-    monkeypatch.setattr(reminders, "_POLL_S", 0)
+    given, sent, looks = [], [], []
+    give = branch_holder._give
+
+    def gives(claim, branch_id):
+        other = give(claim, branch_id)
+        if other is None:
+            given.append(claim)
+        return other
+
+    def current(sid):
+        # Asked before each look and once the branch is given: the conflicting action comes in between.
+        looks.append(sid)
+        if given and len(looks) == 2 and scenario == "stopped":
+            _submit(_stop())
+        if given and scenario == "queue_cleared":
+            note_user_waiting(sid, True)
+            note_user_waiting(sid, False)
+        if given and scenario == "archived":
+            session["archived"] = True
+        return session
+
+    monkeypatch.setattr(branch_holder, "_give", gives)
+    monkeypatch.setattr(reminders, "_session", current)
     monkeypatch.setattr(reminders, "WAKE_WAIT_S", 1)
-    monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: False)
-    sent, acquired, released = [], [], []
     monkeypatch.setattr(reminders, "_send_to_channel", lambda _, text: sent.append(text))
-
-    class Slot:
-        def reserve(self, sid, owner):
-            assert sid == SESSION
-            acquired.append(owner)
-            if scenario == "stopped":
-                _submit(_stop())
-            if scenario == "queue_cleared":
-                note_user_waiting(sid, True)
-                note_user_waiting(sid, False)
-            if scenario == "archived":
-                session["archived"] = True
-            return True
-
-        def release(self, sid, owner):
-            released.append(owner)
-
-    monkeypatch.setattr(run_slot, "_port", Slot())
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
     monkeypatch.setattr(CanonicalAgentAdapter, "admit",
                         lambda *a, **kw: pytest.fail("an obsolete wake reached admission"))
@@ -143,41 +146,22 @@ def test_waiting_wake_revalidates_at_slot_handoff(reminder_world, monkeypatch, s
         reminders._wake(payload, session)
     finally:
         note_user_waiting(SESSION, False)
-    assert acquired == released
-    assert len(acquired) == (0 if scenario in {"missing", "queued"} else 1)
+    assert not owners(SESSION)
+    assert len(given) == (0 if scenario in {"missing", "queued"} else 1)
     assert sent == ["⏰ Stand up and stretch"]
 
 
-def test_pending_wake_is_interrupted_only_by_its_foreground_owner(slots, monkeypatch):
-    from openprogram.interfaces.server.server_runtime import session_lifecycle
-    from openprogram.runtime.conversation import run_control
-    from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.scheduler import reminders
+def test_pending_wake_is_interrupted_only_by_its_foreground_owner(reminder_world, monkeypatch):
+    from openprogram.interfaces.server import server
+    from openprogram.runtime.conversation.run_control import priority
 
-    sid = "s-finishing"
-    assert slots._try_reserve_run(sid, "old")
-    slots._set_branch_run_execution(sid, "old", execution_id="running", status_version=2)
-    session = {"agent_id": "main"}
-    monkeypatch.setattr(reminders, "_session", lambda _: session)
-    monkeypatch.setattr(reminders, "_POLL_S", 0)
-    monkeypatch.setattr(reminders, "WAKE_WAIT_S", 1)
-    calls = []
-
-    def busy(session_id):
-        calls.append(session_id)
-        if len(calls) > 1:
-            return False
-        assert not session_lifecycle._release_session_occupancy_for_execution(
-            {"session_id": sid, "execution_id": "stale"})
-        assert session_lifecycle._release_session_occupancy_for_execution(
-            {"session_id": sid, "execution_id": "running"})
-        return True
-
-    monkeypatch.setattr(run_control, "is_turn_running", busy)
-    monkeypatch.setattr(owner_turn, "start_owner_turn",
-                        lambda *a, **k: pytest.fail("a wake resumed after Stop"))
-    reminders._wake(_event(session_id=sid, wake=True).payload, session)
-    assert calls == [sid]
+    placed(SESSION, "old", "running")
+    with priority.pending_wake(SESSION, "wake", lambda: True) as give_up:
+        server._tell_stopped({"session_id": SESSION, "execution_id": "stale"})
+        assert not give_up()
+        server._tell_stopped({"session_id": SESSION, "execution_id": "running"})
+        assert give_up()
+    give_back(SESSION)
 
 
 @pytest.mark.parametrize("target, should_wake", [

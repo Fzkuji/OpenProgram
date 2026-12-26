@@ -59,7 +59,7 @@
 <tr><th scope="row">打开子文件夹</th><td>无 token 的文件夹，若最近带 token 的祖先属于已不在记录位置的项目，项目移到该祖先（<code translate="no">reattach_enclosing_project</code>）。不读主目录及其祖先。</td></tr>
 <tr><th scope="row">同级移动</th><td>找到一个项目后，同一旧父目录下其他缺失项目在新父目录下尝试，名字一致时继续往外层（<code translate="no">follow_sibling_moves</code>）。只有找到项目自己的 token 才接受：一次 Locate 修好整个目录。</td></tr>
 <tr><th scope="row">修复入口</th><td>项目菜单、项目页和文件树，共用 <code translate="no">lib/projects/project-location.ts</code>。记录路径上身份不同，或旧记录无法校验（云同步文件夹 inode 会变）：显示路径后一键确认。Locate 打开选择器。</td></tr>
-<tr><th scope="row">文件树刷新</th><td>窗口重新聚焦时重列已展开文件夹，最多每 3 秒一次，不重算大小，走同一位置检查。</td></tr>
+<tr><th scope="row">文件树刷新</th><td>已展开文件夹在<a href="../../runtime/reliability/change-notification.zh.html#files">有变化</a>时重列，窗口重新聚焦时也重列，最多每 3 秒一次，不重算大小，走同一位置检查。</td></tr>
 </tbody>
 </table>
 

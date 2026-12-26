@@ -4,21 +4,23 @@ import { memo, useEffect, useState, useSyncExternalStore, type ReactNode, type R
 import { ChevronDown } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import { presentTool } from "@/components/chat/messages/execution/tool-presentation";
+import { doingOf, doingWords } from "@/components/chat/messages/execution/doing";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
 import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
+import { isCompacting } from "@/lib/chat/run/run-operation";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
 import { MINUTES, useNow } from "@/lib/clock/use-now";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
+import { agoText, type Text } from "@/lib/i18n/format";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { agentName, gatewayModel, listedModel } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
 import { useSessionStore } from "@/lib/session-store";
-import type { ConvSummary } from "@/lib/session-store";
+import type { AssistantBlock, ConvSummary } from "@/lib/session-store";
+import { conversationState, stateWords } from "@/lib/session-store/conversation-state";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
 import { readCachedLocalHarnesses } from "@/lib/session-store/session-ui-snapshot";
@@ -27,7 +29,6 @@ import { readAheadOfOpening } from "@/lib/tabs/navigation/preload-session";
 import { MovesOn } from "../moves";
 import styles from "../sidebar.module.css";
 import { useWideList } from "../use-wide-list";
-import { activityState } from "./activity";
 import { labelFor, type LegacyConv } from "./helpers";
 import { StateDot } from "./state-dot";
 
@@ -77,7 +78,8 @@ interface Glance {
   reply: string;
   started_at?: number | null;
   completed_at?: number | null;
-  tool?: { name: string; input: string } | null;
+  /** Of an answer that is being written, its open calls and its last block; else null. */
+  now?: AssistantBlock[] | null;
   steps?: { title: string; done: number; total: number; current: string } | null;
   question?: string;
 }
@@ -174,7 +176,7 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   // No chats at all: nothing to point at either.
   if (!id) return null;
   return (
-    <section aria-label={text("Conversation details", "会话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
+    <section aria-label={text("Conversation details", "对话详情")} className={`rail-open-only rail-open-width @container ${styles.detail}`}
       data-session-detail={id ?? ""} data-folded={folded || undefined} data-flip="detail" data-wide-list={wide}>
       <MovesOn form={String(folded)} />
       <Details id={id} folded={folded} low={low} />
@@ -187,18 +189,16 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
   );
 });
 
-/** What the app a chat is answered in is doing, when the server named no call. */
-function appDoing(activity: AppActivity | undefined, text: (en: string, zh: string) => string): string | undefined {
-  if (activity?.state === "waiting") return activity.tasks?.[0]?.label || text("Waiting for a background task", "等待后台任务");
-  if (activity?.state === "tool" && activity.tool) {
-    const { title, target } = presentTool(activity.tool, undefined, text);
-    return [title, target].filter(Boolean).join(" ");
-  }
-  return undefined;
+/** What a running chat is doing: `now` is its answer's, `activity` what the
+ *  app it is answered in tells. Nothing when what runs is on another branch. */
+function doingIn(now: AssistantBlock[] | null | undefined, activity: AppActivity | undefined, compacting: boolean, text: Text): string {
+  if (!now && !compacting && activity?.state === "waiting") return activity.tasks?.[0]?.label || text("Waiting for a background task", "等待后台任务");
+  const blocks = now ?? (activity && (activity.tool ? [{ type: "tool" as const, tool: activity.tool, state: "running" as const }] : []));
+  return blocks || compacting ? doingWords(doingOf(blocks ?? [], { compacting }), text) : "";
 }
 
 function Details({ id, folded, low }: { id: string; folded: boolean; low: boolean }) {
-  const { t, text, locale } = useTranslation();
+  const { t, text } = useTranslation();
   const nameOf = useMachineName();
   const conv = useSessionStore((s) => s.conversations[id]) as LegacyConv | undefined;
   const task = useSessionStore((s) => s.runningTasks[id]);
@@ -206,7 +206,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const machine = useMachines((s) => findMachine(s.items, conv?.machine_id ?? LOCAL_ID));
   const isRunning = () => runningConversations().has(id);
   const running = useSyncExternalStore(subscribeRunningConversations, isRunning, isRunning);
-  const state = conv ? activityState(conv, running) : null;
+  const state = conversationState(conv ?? {}, running);
   // What the list knows shows at once; the rest follows, and is kept for the next look.
   // A page that has just loaded draws the kept list before it is connected: it asks once it is.
   const connected = useSessionStore((s) => s.wsStatus === "open");
@@ -225,17 +225,13 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const now = useNow(running && started ? ELAPSED_CADENCE : MINUTES, started ? started * 1000 : 0);
   if (!conv) return null;
 
-  const words = { needs_input: t("sidebar.needs_input"), working: text("Running", "运行中"), failed: t("sidebar.failed"), unread: t("sidebar.unread") };
-  const tool = running && data?.tool ? presentTool(data.tool.name, data.tool.input, text) : null;
-  const doing = !running ? undefined
-    : task?.op_kind === "compact" || task?.phase === "compact" ? text("Compacting the context", "正在压缩上下文")
-    : tool ? [tool.title, tool.target].filter(Boolean).join(" ")
-    : appDoing(activity, text) ?? (data ? text("Thinking", "正在思考") : undefined);
+  // One that waits says that and its question; only one that works is doing something.
+  const doing = state === "working" ? doingIn(data?.now, activity, isCompacting(task), text) : "";
   const took = !running && data?.started_at && data.completed_at && data.completed_at - data.started_at >= 1
     ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
   const time = running
     ? started ? formatElapsed(Math.max(0, now / 1000 - started), text) : ""
-    : formatRelativeTime(activityTs(conv), locale === "zh" ? "zh" : "en", now / 1000);
+    : agoText(text, activityTs(conv), now);
   const local = !conv.machine_id || conv.machine_id === LOCAL_ID;
   const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : "";
   // A chat synced from an app is that app's too, while it runs there.
@@ -244,7 +240,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   const place = [nameOf(local ? { id: LOCAL_ID, name: "", enabled: true } : machine, conv.machine_id ?? ""), conv.project].filter(Boolean).join(" › ");
   const turns = data?.turns ? text(`${data.turns} ${data.turns === 1 ? "turn" : "turns"}`, `${data.turns} 轮`) : "";
   const about = [model, agent, also && also !== agent && text(`also in ${also}`, `也在 ${also} 里`)].filter(Boolean).join(" · ");
-  const word = state ? words[state] : "";
+  const word = state === "idle" ? "" : stateWords(state, text);
   const status = [word, time, took].filter(Boolean).join(" · ");
   const now_ = steps?.current || doing;
   const titleText = decodeHtmlEntities(labelFor(conv, t("sidebar.untitled")));
@@ -260,7 +256,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
     <>
       <div className={styles.detailHead}>
         <span className="flex size-[16px] shrink-0 items-center justify-center">
-          {state ? <StateDot state={state} diameter={8} /> : <i aria-hidden="true" className="size-[6px] rounded-full bg-text-muted opacity-50" />}
+          {state !== "idle" ? <StateDot state={state} diameter={8} /> : <i aria-hidden="true" className="size-[6px] rounded-full bg-text-muted opacity-50" />}
         </span>
         <span
           className="truncate font-medium text-text-primary"
@@ -274,7 +270,7 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
       </div>
       {low ? null : <div className={styles.detailBody} inert={folded}>
         <div className={styles.detailStatus} data-flip="detail:status">
-          <div className={DETAIL_LINE} data-detail-state={state ?? "idle"}>
+          <div className={DETAIL_LINE} data-detail-state={state}>
             {/* Away in the first line, it leaves its room: what stands after it stays. */}
             {folded ? <span aria-hidden="true" className={`${styles.detailTime} invisible`}>{status}</span> : when}
             {now_ ? <span className="truncate" data-detail-doing="">{now_}</span> : null}

@@ -8,9 +8,10 @@ import type { ActivityRun } from "@/lib/net/execution/activity-runs-client";
 import type { ActivityMark, RunListProps } from "../pages/activity-page-types";
 import { axisFor, barOf, tickOf, type ActivityAxis } from "../pages/activity-page-geometry";
 import { ActivityDayRow, ActivityDetail, ActivityInListReact, ActivityKeyValue, ActivityRow, ActivityShowMore, useActivityRowStore } from "../pages/activity-page-row";
-import { cleanRunTitle, clockTime, dayName, runOutcome, runStatusLine, runTitle } from "../pages/activity-run-wording";
+import { cleanRunTitle, clockTime, runOutcome, runStatusLine, runTitle } from "../pages/activity-run-wording";
 import { RunInsides } from "./run-insides";
 import { runRowId, useActivityRuns } from "./use-activity-runs";
+import { dayText } from "@/lib/i18n/format";
 
 const AUTO_OPEN = new Set(["failed", "check-failed", "waiting", "running"]);
 
@@ -69,7 +70,7 @@ export function RunList({ source, context, before, renderInside, onAxis, reportN
     const wait = waitOf(run);
     const outcome = runOutcome(run, Boolean(wait));
     const call = outcome === "running" && run.execution_id ? (context.processes.calls ?? []).filter(item => item.execution_id === run.execution_id && item.status === "running").at(-1) : undefined;
-    const doing = call ? (call.name === "agent" ? text("Waiting for a sub-agent", "等待子代理") : `${text("Running", "正在运行")} ${call.description || call.name}`) : undefined;
+    const doing = call ? (call.name === "agent" ? text("Waiting for a sub-agent", "等待子 Agent") : `${text("Running", "正在运行")} ${call.description || call.name}`) : undefined;
     const look = runStatusLine(run, outcome, { now, text, waitingLabel: wait?.waitLabel, doing });
     const mark: ActivityMark = run.is_report || run.started_at === null
       ? { kind: "tick", ...tickOf(0, axis), tone: "muted" }
@@ -81,7 +82,7 @@ export function RunList({ source, context, before, renderInside, onAxis, reportN
       if (run.is_report) return <ActivityDetail><ActivityKeyValue label={text("Report", "报告")} value={cleanRunTitle(run.reply, text)} /></ActivityDetail>;
       return <RunInsides rowId={rowId} run={run} events={events[rowId]} context={context} axis={axis} />;
     };
-    const day = start !== null ? dayName(start, text, now) : previousDay;
+    const day = start !== null ? dayText(text, start, now) : previousDay;
     let dayRow = null;
     if (day !== null && day !== previousDay) {
       previousDay = day;

@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -27,7 +28,8 @@ def record(name: str, home: Path) -> dict:
 
 
 def _scrub(text: str) -> str:
-    """Drop this machine's paths, which reach a recording through stack traces."""
+    """Drop this machine's paths, which reach a recording through stack traces, and what names the machine."""
+    text = re.sub(r'"host": \{"id": [^{}]*\}', '"host": {"name": "recorder", "system": "macos"}', text)
     return text.replace(str(Path(__file__).resolve().parents[3]), "<repository>").replace(sys.base_prefix, "<python>")
 
 

@@ -3,134 +3,6 @@ from __future__ import annotations
 from .. import server as state
 
 
-def _append_msg(conv: dict, msg: dict, *, strict: bool = False) -> None:
-    """Append ``msg`` to ``conv``: in-memory mirror + SessionDB.
-
-    Single source of truth path for non-dispatcher webui writes (run /
-    create / error / system messages). Dispatcher already writes
-    user+assistant rows itself; this helper covers everything else.
-
-    Order matters:
-      1. ``_raw_advance_head`` mutates ``conv["messages"]`` and
-         ``conv["head_id"]`` so existing readers see it immediately.
-      2. SessionDB.append_message persists for cross-process readers.
-      3. SessionDB.set_head bumps the active leaf — without this,
-         the next read would walk back from the old head and miss the
-         just-appended row.
-
-    Failures in steps 2-3 are logged but non-fatal; the in-memory
-    mirror stays consistent for display. The store is the source of
-    truth — mirror rows never sync back (context/compaction.md §5).
-
-    ``strict`` is for a user message that starts a turn: a store failure
-    is raised after the mirror is put back, so the caller can refuse the
-    turn instead of running one whose message is gone on reload.
-    """
-    # Streaming-resume: if a placeholder with this id already lives
-    # in ``conv["messages"]`` (e.g. ``run.py`` wrote a status=running
-    # row before kicking off the function, and now we're back with
-    # the final reply), update the existing entry in place instead of
-    # appending a duplicate. The on-disk side handles its own
-    # dedup — ``SessionStore.append_message`` is idempotent on id
-    # and the final reply uses ``SessionNodeWriter.update()`` to patch
-    # the persisted node.
-    # Dispatcher completion advances the durable head without updating this
-    # server's conversation mirror. Resolve an ordinary user append before
-    # advance_head fills in a predecessor from that potentially stale mirror.
-    # Explicit predecessors, including None for a root fork, remain exact.
-    if msg.get("role") == "user" and "predecessor" not in msg and conv.get("id"):
-        from openprogram.runtime.context.session_database import default_db
-        session = default_db().get_session(conv["id"]) or {}
-        msg["predecessor"] = session.get("head_id") or "ROOT"
-
-    if strict:
-        _prior_messages = list(conv.get("messages") or [])
-        _prior_head = conv.get("head_id")
-    _existing_idx = -1
-    if msg.get("id"):
-        for _i, _existing in enumerate(conv.get("messages") or []):
-            if _existing.get("id") == msg["id"]:
-                _existing_idx = _i
-                break
-    if _existing_idx >= 0:
-        conv["messages"][_existing_idx] = {**conv["messages"][_existing_idx], **msg}
-        conv["head_id"] = msg["id"]
-    else:
-        state._raw_advance_head(conv, msg)
-    cid = conv.get("id")
-    msg_id = msg.get("id")
-    if not cid or not msg_id:
-        return
-    try:
-        from openprogram.runtime.context.session_database import default_db
-        db = default_db()
-        if db.get_session(cid) is None:
-            create_kwargs = {}
-            # Channel binding + presentational fields — these no longer
-            # live in the _sessions dict, so pull from the message itself
-            # or from run-config fields still on the dict.
-            for fld in ("source", "peer_display"):
-                v = msg.get(fld)
-                if v:
-                    create_kwargs[fld] = v
-            # Per-session run config — these used to be written via
-            # save_session_run_config which create_session'd a ghost row
-            # even when the user never sent a real message. Now folded
-            # into the same create_session call as the first message so
-            # SessionDB only ever holds rows for sessions with content.
-            for fld in (
-                "tools_override", "thinking_effort",
-                "permission_mode", "sandbox_enabled",
-            ):
-                v = conv.get(fld)
-                if v is not None:
-                    create_kwargs[fld] = v
-            db.create_session(cid, msg.get("agent_id") or state._default_agent_id(), **create_kwargs)
-        # Ensure ROOT node + user caller=ROOT for session DAG.
-        if msg.get("role") == "user":
-            try:
-                from openprogram.state.store.session.nodes import Call as _C, ROLE_USER as _RU
-                from openprogram.state.store import SessionNodeWriter as _GS
-                _ROOT_ID = "ROOT"
-                if not db.message_exists(cid, _ROOT_ID):
-                    # The root marker is no branch's message: a conversation
-                    # whose earlier messages were written without it keeps
-                    # its branch where it is, and this message continues it.
-                    _GS(db, cid, advance_head=False).append(_C(
-                        id=_ROOT_ID, role=_RU, output="",
-                        metadata={"display": "root"},
-                    ))
-                # The predecessor was resolved before mirror mutation above,
-                # or supplied explicitly by the caller (None means a root fork).
-                _pred = msg.get("predecessor")
-                _umeta = {k: v for k, v in msg.items()
-                          if k not in {"id", "role", "content", "timestamp",
-                                       "predecessor"}
-                          and v is not None}
-                # The conv edge is the top-level Call field (Decision 1):
-                # a real prior turn's reply id, or ROOT explicitly for a
-                # first turn / root-level fork.
-                _GS(db, cid).append(_C(
-                    id=msg_id,
-                    role=_RU,
-                    output=msg.get("content") or "",
-                    caller=_ROOT_ID,
-                    predecessor=_pred or _ROOT_ID,
-                    metadata=_umeta,
-                ))
-            except Exception:
-                db.append_message(cid, msg)
-        else:
-            db.append_message(cid, msg)
-        db.set_head(cid, msg_id)
-    except Exception as e:
-        state._log(f"_append_msg: SessionDB write failed for {cid}/{msg_id}: {e}")
-        if strict:
-            conv["messages"] = _prior_messages
-            conv["head_id"] = _prior_head
-            raise
-
-
 def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, exec_runtime=None):
     """Broadcast chat & exec token usage stats to frontend: the numbers of the ring.
 
@@ -241,11 +113,25 @@ def _resolve_context_window(provider_name, model) -> int | None:
     return model_ref_window(str(model) if model else None, provider_name or None)
 
 
-def _build_context_occupancy(session_id, conv, *, measured_total=None,
+def _counted_head(session_id: str) -> str | None:
+    """The message a count of the selected branch ends at: the head, or the
+    message that a reply still being written answers. That reply grows under
+    the same id, so a count of it would not hold."""
+    from openprogram.runtime.context.session_database import default_db
+
+    head_id = state._selected_head(session_id)
+    node = default_db().get_node(session_id, head_id) if head_id else None
+    if node is not None and node.predecessor and (node.metadata or {}).get("status") == "running":
+        return node.predecessor
+    return head_id
+
+
+def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=None,
                              window=None, estimated_total=None,
                              request_input_estimate=None, offset=None,
                              running_turn=False, store=False) -> dict:
-    """``{window, total_used, basis, estimated[, offset]}`` for a session.
+    """``{window, total_used, basis, estimated[, offset]}`` for a session,
+    at ``head_id`` or, without one, at the selected branch's end.
 
     Falls back to the last broadcast record when the estimate cannot be
     computed (a brand-new session with no branch yet, a DB read failure),
@@ -264,10 +150,7 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
     try:
-        head_id = (conv or {}).get("head_id")
-        if store and not head_id:
-            from openprogram.runtime.context.session_database import default_db
-            head_id = (default_db().get_session(session_id) or {}).get("head_id")
+        head_id = head_id or _counted_head(session_id)
         key = (_cs.breakdown_key(session_id, head_id, window)
                if running_turn and conv is not None and estimated_total is None else None)
         known_key, known_rows = (conv or {}).get("_turn_context_rows") or (None, None)
@@ -299,12 +182,12 @@ def _build_context_occupancy(session_id, conv, *, measured_total=None,
                 snapshot, occ, running_turn=running_turn,
                 request_estimate=request_input_estimate,
             )
-            finalized["head_id"] = conv.get("head_id")
+            finalized["head_id"] = head_id
             finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
             conv["_last_context_breakdown"] = finalized
             if store and estimated_total is None and rows is None:
                 from openprogram.runtime.context.token_accounting import context_record
-                context_record.write(session_id, head_id, {**finalized, "head_id": head_id})
+                context_record.write(session_id, head_id, finalized)
         return occupancy
     except Exception:
         prev = (conv or {}).get("_last_context_stats") or {}
@@ -351,7 +234,7 @@ def _branch_at_head(conv, head_id) -> dict | None:
     branch ends at: the conversation's own model then answers.
     """
     conv = conv or {}
-    if not head_id or not conv.get("id") or head_id == conv.get("head_id"):
+    if not head_id or not conv.get("id"):
         return None
     from openprogram.state.store.session.branch_config import (
         BranchConfigConflict, config_for_branch,
@@ -360,6 +243,8 @@ def _branch_at_head(conv, head_id) -> dict | None:
         from openprogram.runtime.context.session_database import default_db
         row = default_db().get_session(conv["id"]) or {}
     except Exception:
+        return None
+    if head_id == row.get("head_id"):
         return None
     active = row.get("active_branch_id")
     for branch_id, ref in (row.get("branch_refs") or {}).items():
@@ -505,7 +390,7 @@ def session_context_stats(
         conv.get("_context_rev") or 0
     )
     if prev.get("context_usage_version") == 2 and prev.get("basis") in ("measured", "estimated") and (
-        head_id is None or head_id == conv.get("head_id")
+        head_id is None or head_id == state._selected_head(session_id)
     ) and same_rev:
         out = {k: prev[k] for k in
                 ("window", "total_used", "basis", "estimated", "offset", "_context_rev")
@@ -516,7 +401,8 @@ def session_context_stats(
         return out
     return state._build_context_occupancy(
         session_id,
-        {**conv, "head_id": head_id or conv.get("head_id")},
+        dict(conv),
+        head_id=head_id,
         window=window,
         estimated_total=estimated_total,
     )

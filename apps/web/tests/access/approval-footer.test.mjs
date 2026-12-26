@@ -125,19 +125,16 @@ test("a phone writes the name of the icon button only: the other buttons hold th
 });
 
 test("the Worker's tool approval wording is shown in the reader's language", async () => {
-  await mounted({ ...decision, prompt: "允许执行 bash？", tool: "bash", args: { command: "echo verified" } }, async ({ host }) => {
-    assert.match(host.textContent, /Run this command\?/);
-    assert.doesNotMatch(host.textContent, /允许执行/);
-  });
-  await mounted({ ...decision, prompt: "允许执行 report？", tool: "program", args: { program: "report" } }, async ({ host }) => {
-    assert.match(host.textContent, /Run report\?/);
-  });
-  await mounted({ ...decision, prompt: "允许执行 agent？", tool: "agent", args: { description: "Scout" } }, async ({ host }) => {
-    assert.match(host.textContent, /Run agent\?/);
-  });
-  // Any other prompt is the asker's own words and stays as written.
-  await mounted({ ...decision, prompt: "Allow this command?", tool: "bash", args: { command: "ls" } }, async ({ host }) => {
-    assert.match(host.textContent, /Allow this command\?/);
+  const words = { prompt: "Run this command?", promptZh: "允许执行这条命令？", reason: "Asked first.", reasonZh: "需要先询问。" };
+  for (const tool of ["bash", "bash:sandbox-escalation"]) {
+    await mounted({ ...decision, ...words, tool, args: { command: "echo verified" } }, async ({ host }) => {
+      assert.match(host.textContent, /Run this command\?.*Asked first\./s);
+      assert.doesNotMatch(host.textContent, /允许执行|需要先询问/);
+    });
+  }
+  // A plan is shown as written.
+  await mounted({ ...decision, prompt: "Approve this plan?", tool: "exit_plan_mode", args: {}, detail: "1. Build it" }, async ({ host }) => {
+    assert.match(host.textContent, /Approve this plan\?.*1\. Build it/s);
   });
 });
 
@@ -297,7 +294,7 @@ test("failed submission leaves the actual answer and error visible in the output
 
 
 test("persistent approval scopes are visible and submit their exact scope", async () => {
-  for (const [scope, label] of [["always", "Always allow"], ["always_path", "Always allow this path"]]) {
+  for (const [scope, label] of [["session", "Allow this conversation"], ["always", "Always allow"]]) {
     await mounted({ ...decision, allowedScopes: ["once", scope] }, async ({ button, frames }) => {
       assert.ok(button(label));
       await act(async () => button(label).click());
@@ -306,6 +303,6 @@ test("persistent approval scopes are visible and submit their exact scope", asyn
   }
   await mounted({ ...decision, allowedScopes: ["once"] }, async ({ button }) => {
     assert.equal(button("Always allow"), undefined);
-    assert.equal(button("Always allow this path"), undefined);
+    assert.equal(button("Allow this conversation"), undefined);
   });
 });

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 import asyncio
-import json
 import uuid
 
 from fastapi import Request
@@ -71,7 +70,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
 
     # Only this branch is held: a turn on another branch keeps running.
     target = named or session.get("active_branch_id")
-    refusal, owners = _s.reserve_branches_operation(
+    refusal, held = _s.reserve_branches_operation(
         session_id, [target] if target else [], "branch", f"agent-{uuid.uuid4().hex}")
     if refusal is not None:
         return 409, {"error": refusal.get("error") or "A turn is running on this branch.",
@@ -84,7 +83,7 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
     except BranchConfigConflict as exc:
         return 409, {"error": "branch_config_conflict", "code": exc.code, "message": str(exc)}
     finally:
-        _s.release_branches_operation(session_id, owners)
+        _s.release_branches_operation(held)
     if selected:
         with _s._sessions_lock:
             conv = _s._sessions.get(session_id)
@@ -95,10 +94,6 @@ def _switch(session_id: str, agent_id: str, guard: dict | None = None) -> tuple[
             except Exception:
                 _log.debug("closing runtime of session %s failed", session_id, exc_info=True)
         always_on.join(session_id)
-        _s._broadcast(json.dumps({
-            "type": "session_updated",
-            "data": {"id": session_id, "agent_id": row.get("agent_id"), "active_branch_id": row.get("active_branch_id")},
-        }))
         if model["provider"] and model["id"]:
             emit_ws_frame({"type": "provider_changed", "data": _s._get_provider_info(session_id)})
     return 200, {"session_id": session_id, "agent_id": row.get("agent_id"),

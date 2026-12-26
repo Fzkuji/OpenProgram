@@ -391,23 +391,6 @@ export async function run(testContext) {
   );
 
 
-  (testContext.fileDraft = { draft: "edited", baselineContent: "base", baselineMtime: 4 });
-
-  testContext.fileDrafts.set("project:file.txt", testContext.fileDraft);
-
-  (testContext.fileSnapshot = testContext.snapshotFileDrafts(["project:file.txt", "project:missing.txt"]));
-
-  testContext.fileDrafts.delete("project:file.txt");
-
-  testContext.fileDrafts.set("project:missing.txt", testContext.fileDraft);
-
-  testContext.applyFileDraftSnapshot(testContext.fileSnapshot);
-
-  testContext.assert.deepEqual(testContext.fileDrafts.get("project:file.txt"), testContext.fileDraft);
-
-  testContext.assert.equal(testContext.fileDrafts.has("project:missing.txt"), false);
-
-
   delete globalThis.window.openprogramDesktop;
 
   testContext.values.clear();

@@ -6,6 +6,8 @@ import { queueComposerPrompt } from "@/lib/chat/composer-inbox";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { followSavedDrafts } from "@/lib/live-control/saved-draft";
+import { toggleLiveControl } from "@/lib/live-control/toggle-live-control";
 import { useSessionStore } from "@/lib/session-store";
 import { openNewChat, openSession } from "@/lib/tabs/navigation/open-session";
 import type { DesktopBridge, QuickEntryDeliverPayload } from "./bridge-api";
@@ -50,6 +52,8 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
     showCenterSurface();
   });
 
+  if (bridge.liveControl) followSavedDrafts();
+
   bridge.liveControl?.onOpenSession?.((payload) => {
     const sid = (payload?.sessionId || "").trim();
     if (!sid) return;
@@ -59,9 +63,7 @@ export function subscribeQuickEntry(bridge: DesktopBridge): void {
 
   bridge.liveControl?.onToggleInline?.(() => {
     showCenterSurface();
-    const rawId = (useSessionStore.getState().currentSessionId ?? "").trim();
-    const sessionId = rawId && !rawId.startsWith("local_") ? rawId : undefined;
-    void useLiveControlStore.getState().toggle(sessionId);
+    toggleLiveControl();
   });
 
   bridge.liveControl?.onFloatingExited?.(() => {

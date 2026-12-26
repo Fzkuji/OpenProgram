@@ -90,7 +90,7 @@ def test_opening_a_conversation_with_a_stored_count_reads_it(store, counting):
     from openprogram.interfaces.server.websocket_actions.session.load import _context_stats_for_load
 
     context_record.write(SESSION, "a99", _breakdown(), db=store)
-    conv = {"id": SESSION, "head_id": "a99"}
+    conv = {"id": SESSION}
     srv._sessions[SESSION] = conv
     try:
         stats, refresh = _context_stats_for_load(conv, "a99")
@@ -106,7 +106,7 @@ def test_opening_one_without_a_stored_count_counts_after_the_load(store, countin
     from openprogram.interfaces.server import server as _server  # noqa: F401 - imported before its actions
     from openprogram.interfaces.server.websocket_actions.session.load import _context_stats_for_load
 
-    _stats, refresh = _context_stats_for_load({"id": SESSION, "head_id": "a99"}, "a99")
+    _stats, refresh = _context_stats_for_load({"id": SESSION}, "a99")
     assert refresh is True
 
 

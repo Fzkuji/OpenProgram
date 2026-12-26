@@ -144,7 +144,6 @@ def test_live_control_drive_blocks_refused_apps_and_dev_app(monkeypatch):
         for owner in (
             screen_mod.Owner(701, "com.example.vault", "Vault"),
             screen_mod.Owner(702, "com.example.chat", "Signal"),
-            screen_mod.Owner(703, "ai.openprogram.desktop.dev", "OpenProgram Dev"),
         ):
             current_owner[0] = owner
             res_click = await ex.execute(parse_line("click 100 120"), frame)
@@ -226,10 +225,60 @@ def test_live_control_background_blocks_refused_apps_by_name_or_bundle(monkeypat
         res_bundle = await ex.execute(parse_line("click 100 100"), frame)
         assert res_bundle.ok is False and "protected" in (res_bundle.error or "")
 
-        # Refused for OpenProgram Dev app
-        target_state.update(bundle="ai.openprogram.desktop.dev", name="OpenProgram Dev")
-        res_dev = await ex.execute(parse_line('type "hello"'), frame)
-        assert res_dev.ok is False and res_dev.error == "protected_target_window"
         assert not clicked
 
     asyncio.run(scenario())
+
+
+def test_only_the_bar_is_passed_over_and_openprograms_main_window_is_operated(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks
+
+    owners = {
+        1: screen_mod.Owner(1, "ai.openprogram.desktop", "OpenProgram"),
+        2: screen_mod.Owner(2, "com.apple.TextEdit", "TextEdit"),
+        3: screen_mod.Owner(3, "com.1password.1password", "1Password"),
+    }
+    whole = {"X": 0, "Y": 0, "Width": 800, "Height": 600}
+    shown = [(1, 3), (2, 0)]  # program and level: the bar floats over TextEdit
+    cg = SimpleNamespace(
+        kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda *_args: [
+            {"kCGWindowOwnerPID": pid, "kCGWindowBounds": whole, "kCGWindowLayer": level, "kCGWindowAlpha": 1}
+            for pid, level in shown])
+    monkeypatch.setattr(frameworks, "_frameworks", lambda: (None, None, cg, None))
+    notices = []
+    screen = SimpleNamespace(
+        owner_at=lambda _point: owners[1], _owner=lambda pid, name="": owners[pid],
+        secure_input=lambda: False, focus_is_password=lambda: False)
+    executor = LiveExecutor(mode="background")
+    executor.on_notice = lambda code, app="": notices.append((code, app))
+    monkeypatch.setattr(screen_mod, "backend", lambda: screen)
+    point, click = (10.0, 10.0), parse_line("click 10 10")
+
+    assert executor._check_safe_target(screen, point) is None
+    assert executor._program_for(click, None, point).name == "TextEdit"
+    executor.mode = "drive"
+    assert executor._check_safe_target(screen, point).startswith("covered")
+    assert executor._program_for(click, None, point) is None
+    # The main window in front, alone and below the bar.
+    shown[:] = [(1, 0), (2, 0)]
+    assert executor._check_safe_target(screen, point) is None
+    assert executor._program_for(click, None, point).name == "OpenProgram"
+    executor.mode = "background"
+    shown.insert(0, (1, 3))
+    assert executor._program_for(click, None, point).name == "OpenProgram"
+    shown[:] = [(1, 3), (3, 0)]
+    assert "1Password is protected" in executor._check_safe_target(screen, point)
+    assert [code for code, _app in notices] == ["covered", "protected"]
+
+
+def test_openprogram_is_an_app_like_another_for_live_control_only(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base
+
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
+    own = ("ai.openprogram.desktop", "OpenProgram")
+    apps = base.RefusedApps(frozenset({"ai.openprogram.desktop"}))
+    assert apps.hits(*own)
+    with base.own_windows_operable():
+        assert not apps.hits(*own) and apps.hits("com.apple.passwords")
+    assert protected_bundles.hidden_from_capture(*own) and not protected_bundles.holds_secrets(*own)

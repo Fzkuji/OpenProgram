@@ -4,18 +4,20 @@
 a hook (``if``) is a permission rule of Claude Code, which the permissions
 part reads. ``permissions`` in turn sits below ``tool_calls``, which records
 the files of a tool that does not name them; an approved call runs inside
-that record. The runtime's assembly (``openprogram.runtime.lower_layers``)
+that record. ``execution`` and ``security`` sit below ``permissions`` too: the
+words of an approval card are made of the facts a wait keeps, and the firewall
+judges the files that a call names. The runtime's assembly (``openprogram.runtime.lower_layers``)
 registers the providers when the runtime loads, and each imports its module
 when it is called.
 """
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-LINKS = frozenset({"rule_fits", "recorded_files"})
+LINKS = frozenset({"rule_fits", "recorded_files", "card_fields", "written_targets"})
 
 _providers: dict[str, Callable[..., Any]] = {}
 
@@ -43,4 +45,14 @@ def recorded_files(tool: Any, args: Any) -> contextlib.AbstractAsyncContextManag
     return contextlib.nullcontext(SimpleNamespace(result=None)) if provider is None else provider(tool, args)
 
 
-__all__ = ["LINKS", "recorded_files", "register", "rule_fits"]
+def card_fields(request: Mapping[str, Any]) -> dict[str, Any]:
+    """The words of the approval card of ``request``, in English and Chinese."""
+    return _providers["card_fields"](request)
+
+
+def written_targets(tool_name: str, args: Any) -> list[str]:
+    """The files a call writes, as its arguments name them."""
+    return _providers["written_targets"](tool_name, args)
+
+
+__all__ = ["LINKS", "card_fields", "recorded_files", "register", "rule_fits", "written_targets"]

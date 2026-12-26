@@ -18,6 +18,7 @@ from openprogram.runtime.execution import AttemptStore, ExecutionStore, RuntimeC
 from openprogram.runtime.execution.driver import DriverRegistry
 from openprogram.runtime.execution.model import CommandStatus, ExecutionStatus
 from tests.support.conversations import put_in_project
+from tests.support.claims import give_back
 
 
 class _WebSocket:
@@ -118,7 +119,6 @@ class _Tools:
                             tool_name="first",
                             args={},
                             on_event=lambda _event: None,
-                            timeout=self.wait_timeout,
                         )
                 finally:
                     self.wait_finished.set()
@@ -268,7 +268,7 @@ def real_agent_chat(tmp_path, monkeypatch):
     monkeypatch.setattr(
         server,
         "_get_or_create_session",
-        lambda *_args, **_kwargs: {"id": session_id, "messages": []},
+        lambda *_args, **_kwargs: {"id": session_id},
     )
     monkeypatch.setattr(chat_actions.turn, "_db_agent_id", lambda _session_id: "main")
     monkeypatch.setattr(
@@ -379,13 +379,7 @@ def real_agent_chat(tmp_path, monkeypatch):
         while not (harness.cut_off or run_control.is_worker_stopping()) and server._is_run_active(session_id):
             assert time.monotonic() < deadline, "a turn of this test never ended"
             threading.Event().wait(0.01)
-        with server._running_tasks_lock:
-            running = server._running_tasks.get(session_id)
-            thread = running.get("thread") if isinstance(running, dict) else None
-        if thread is not None:
-            thread.join(timeout=30.0)
-        with server._running_tasks_lock:
-            server._running_tasks.pop(session_id, None)
+        give_back(session_id)
         if previous_provider is None:
             api_registry._registry.pop(api_name, None)
             api_registry._original_registry.pop(api_name, None)
@@ -488,7 +482,7 @@ def _question_action(harness, action: str, question_id: str, **payload):
         command_payload = {
             "wait_id": question.id,
             "generation": question.wait_generation,
-            "reason": None,
+            "reason": payload.get("reason"),
         }
     else:
         raise AssertionError(f"unsupported question action: {action}")

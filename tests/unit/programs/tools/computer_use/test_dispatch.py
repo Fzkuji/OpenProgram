@@ -1,13 +1,16 @@
 """The tool and its one path to a target: checked steps reach the provider, and the model reads by machine."""
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 from openprogram.models.providers.types import AgentToolResult, TextContent
 from openprogram.programs import _is_available_agent_tool, get_agent_tool
 from openprogram.programs._authoring import guides
 from openprogram.runtime.agent.tool_execution import ToolReturn
-from openprogram.programs.tools.computer_use.computer_use.routing import dispatch
+from openprogram.programs.tools.computer_use.computer_use.routing import dispatch, locks
 from openprogram.programs.tools.computer_use.computer_use import errors, tool
 from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.tool import computer_use
@@ -319,3 +322,73 @@ def test_action_guide_shows_the_family_guide_and_the_note_again(monkeypatch):
     assert '<guide name="computer_use.screen">' in result.text
     assert "Note: device=lab shows pixels only" in result.text
     assert '<guide name="computer_use.note.lab screen">' in cu_type_guides.guide({"device": "lab", "type": "screen"})
+
+
+# -- a hold: steps that wait for the user's words -----------------------------------
+
+@pytest.fixture
+def held_conversation():
+    yield "held"
+    dispatch.set_hold("held", None)
+
+
+def test_a_held_step_waits_outside_the_locks_and_then_goes_out(held_conversation, monkeypatch, tmp_path):
+    monkeypatch.setattr(locks, "_root", lambda: tmp_path)
+    keys = locks.Locks(exclusive=("machine/test",))
+    free, sent, said = [], [], iter([None, "wait", None])
+
+    def wait():
+        if next(said) == "wait":
+            # The call gives its lock back, so another agent takes it meanwhile.
+            with locks.held(keys, seconds=5):
+                free.append(True)
+
+    def act(subject, steps, call):
+        for number, (action, _) in enumerate(steps, 1):
+            if number > 1 and not call.goes_on(action):
+                break
+            sent.append(action)
+        with pytest.raises(locks.Busy), locks.held(keys, seconds=0.1):
+            pass
+        return ToolReturn(text="done")
+
+    provider = FakeProvider("window", act=act)
+    provider.lock = lambda subject, steps: keys
+    dispatch.set_hold(held_conversation, wait)
+    result = dispatch.run_steps(provider, {}, [("click", {}), ("get_state", {}), ("press_key", {}), ("scroll", {})],
+                                Call(held_conversation, "a"))
+    assert result.text == "done" and free == [True] and sent == ["click", "get_state", "press_key", "scroll"]
+
+
+def test_what_a_hold_says_is_the_answer_and_the_rest_is_not_sent(held_conversation):
+    sent = []
+
+    def act(subject, steps, call):
+        for number, (action, _) in enumerate(steps, 1):
+            if number > 1 and not call.goes_on(action):
+                break
+            sent.append(action)
+        return ToolReturn(text=f"{len(sent)} of {len(steps)} steps done.")
+
+    provider = FakeProvider("window", act=act)
+    answers = iter([None, "Not sent: read what the user added."])
+    dispatch.set_hold(held_conversation, lambda: next(answers))
+    result = dispatch.run_steps(provider, {}, [("click", {}), ("click", {})], Call(held_conversation, "a"))
+    assert sent == ["click"] and not result.is_error
+    assert result.text == "Not sent: read what the user added.\n\n1 of 2 steps done."
+
+    dispatch.set_hold(held_conversation, lambda: "stop")
+    result = dispatch.run_steps(provider, {}, [("click", {})], Call(held_conversation, "a"))
+    assert result.text == "stop" and result.json_data["action_dispatched"] is False and sent == ["click"]
+    # Another conversation is not held, and a call that is stopped does not wait on.
+    dispatch.run_steps(provider, {}, [("click", {})], Call("free", "a"))
+    assert sent == ["click", "click"]
+    known = threading.Event()
+    dispatch.set_hold(held_conversation, lambda: known.wait(5) and None)
+    result = dispatch.run_steps(provider, {}, [("click", {})],
+                                Call(held_conversation, "a", deadline=time.monotonic() + 0.1))
+    assert result.text.startswith("TIMEOUT:") and len(sent) == 2
+    known.set()
+    for thread in threading.enumerate():
+        if thread.name == "computer-use-hold":
+            thread.join(5)

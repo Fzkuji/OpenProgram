@@ -142,8 +142,9 @@ def test_typing_indicator_passes_its_thread(monkeypatch) -> None:
 
 def test_a_channel_turn_remembers_its_thread(monkeypatch) -> None:
     from openprogram.interfaces.channels.inbound import _conversation
+    from openprogram.runtime.execution.branch_holder import Claim
     seen: list = []
-    monkeypatch.setattr(_conversation, "_reserve_run_slot", lambda *a, **kw: True)
+    monkeypatch.setattr(_conversation, "take", lambda session_id, **_work: Claim(session_id))
     monkeypatch.setattr(_conversation, "_run_turn_body",
                         lambda **kw: seen.append(_active_turns.get("s-wired")))
     _conversation._run_session_turn(

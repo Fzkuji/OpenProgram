@@ -6,6 +6,7 @@ returns a session ID, and this tool reaches that session until it ends.
 from __future__ import annotations
 
 from openprogram.programs._host.runtime import function
+from openprogram.runtime.permissions import tool_profiles
 
 DESCRIPTION = (
     "Write characters to a command session that bash returned (`Process running "
@@ -52,3 +53,8 @@ def write_stdin(session_id: str, chars: str = "", yield_time_ms: int | None = No
     finally:
         record_left_running()  # What the session did to the files since the last look.
     return session_result(reply)
+
+
+tool_profiles.register("write_stdin", tool_profiles.ToolProfile(
+    later_call=lambda args: tool_profiles.typed_command(args.get("chars")),
+))

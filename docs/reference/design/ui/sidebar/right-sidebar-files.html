@@ -105,7 +105,7 @@
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Shown</th></tr></thead>
 <tbody>
 <tr><th scope="row">File</th><td>Byte count.</td></tr>
-<tr><th scope="row">Visible folder</th><td>One <code translate="no">project_folder_size</code> request per folder (<code translate="no">measure</code>): the saved sample, or else one walk of at most a second that the server saves, finished or not. Asked again only after Refresh or a Files change, never chunk by chunk. A shared queue runs two at once. States: cached, scanning, complete, partial, canceled, error. Search-excluded folders such as <code translate="no">.cache</code> and <code translate="no">node_modules</code> still have metadata and sizes.</td></tr>
+<tr><th scope="row">Visible folder</th><td>One <code translate="no">project_folder_size</code> request per folder (<code translate="no">measure</code>): the saved sample, or else one walk of at most a second that the server saves, finished or not. Asked again only after Refresh or an operation in the tree, never chunk by chunk. A shared queue runs two at once. States: cached, scanning, complete, partial, canceled, error. Search-excluded folders such as <code translate="no">.cache</code> and <code translate="no">node_modules</code> still have metadata and sizes.</td></tr>
 <tr><th scope="row">In the list</th><td>The number alone, without <code translate="no">≈</code> or <code translate="no">≥</code>.</td></tr>
 <tr><th scope="row">Still counting</th><td>The existing number keeps updating and slowly varies in grey brightness; normal again when counting stops. No added text or icons.</td></tr>
 <tr><th scope="row">No value yet</th><td>Blank, no dash.</td></tr>
@@ -204,10 +204,12 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Situation</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
+<tr><th scope="row">A folder on screen changes</th><td>The Worker tells, whoever wrote, and that folder alone is listed again, without recounting sizes. See <a href="../../runtime/reliability/change-notification.html#files">files on screen</a>.</td></tr>
 <tr><th scope="row">Window regains focus</th><td>Re-lists open folders, at most every three seconds, without recounting sizes.</td></tr>
-<tr><th scope="row">Any refresh</th><td>Keeps the selected path, expanded directories and loaded pages; old rows stay while it is pending.</td></tr>
+<tr><th scope="row">Any refresh</th><td>Keeps the selected path, expanded directories and loaded pages; old rows, the scroll position and an open name editor stay while it is pending.</td></tr>
 <tr><th scope="row">Collapsed parent</th><td>Stays closed even if descendants were expanded; reopening restores them.</td></tr>
-<tr><th scope="row">Directory or page fails</th><td>Automatic retries stop. The path and an explicit Retry show, never fictitious entries.</td></tr>
+<tr><th scope="row">Directory or page fails</th><td>Rows already listed stay. The folder is listed again by itself, after 1 s and then at growing intervals up to 30 s.</td></tr>
+<tr><th scope="row">Expanded folder is gone</th><td>It leaves the tree and is not asked for again.</td></tr>
 <tr><th scope="row">Project folder unavailable</th><td>The reason and the repair replace the listing: confirm the folder at the recorded place, or Locate. See <a href="../workspace/project-location.html">project location</a>.</td></tr>
 <tr><th scope="row">Contracts kept</th><td>Workspace scope, cancellation, stale-response isolation, draft protection, server-side idempotent changes, metadata and size-cache permissions. The framework never touches file contents or decides permissions.</td></tr>
 </tbody>

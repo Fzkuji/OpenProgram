@@ -100,27 +100,8 @@ def _raise_provider_error(msg) -> None:
     # LLMError so the dispatcher's exception path
     # renders the red error bubble with taxonomy,
     # same as a synchronously-raised failure.
-    from openprogram.models.providers.failures.errors import (
-        ErrorReason, LLMError,
-    )
-    _reason_val = getattr(msg, "error_reason", None)
-    try:
-        _reason = (ErrorReason(_reason_val)
-                   if _reason_val else ErrorReason.UNKNOWN)
-    except ValueError:
-        _reason = ErrorReason.UNKNOWN
-    raise LLMError(
-        message=(getattr(msg, "error_message", "") or
-                 "provider returned an error"),
-        reason=_reason,
-        retryable=bool(
-            getattr(msg, "error_retryable", None) or False),
-        retry_after_s=getattr(
-            msg, "error_retry_after_s", None),
-        provider=getattr(msg, "provider", None),
-        model=getattr(msg, "model", None),
-        failure=getattr(msg, "error_cause", None),
-    )
+    from openprogram.models.providers.failures.errors import LLMError
+    raise LLMError.of_reply(msg, getattr(msg, "error_message", "") or "provider returned an error")
 
 
 def _record_turn_end(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_out,

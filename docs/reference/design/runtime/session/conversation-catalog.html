@@ -30,7 +30,8 @@
 <tbody>
 <tr><th scope="row">Ordinary writing</th><td><code translate="no">update(record)</code> brings the record to the disk first, also what other processes wrote to it, and then writes the row. An older stamp never replaces a newer one.</td></tr>
 <tr><th scope="row">Comparison</th><td>After a power failure or with a restored backup the record is older than its row, and that rule would keep the wrong row. <code translate="no">compare()</code> holds the lock of each record and replaces every row that differs, whatever its stamp. It runs once a week, when <code translate="no">compared</code> is empty, and after a backup was restored.</td></tr>
-<tr><th scope="row">Followers</th><td><code translate="no">changes(stamp)</code> gives the rows any process changed since, and the ids that are gone. A gone id is kept for 30 days.</td></tr>
+<tr><th scope="row">Followers</th><td><code translate="no">changes(stamp)</code> gives the rows any process changed since, and the ids that are gone. A gone id is kept for 30 days. The server tells its clients <a href="../../ui/sidebar/session-list-scale.html#change">from this log</a>.</td></tr>
+<tr><th scope="row">Counting</th><td><code translate="no">shown()</code> gives the ids of the listed rows that have a title or a message, and <code translate="no">shown_by_project()</code> how many of them name each project, archived ones apart.</td></tr>
 </tbody>
 </table>
 

@@ -1,7 +1,7 @@
 """Regression: retrying a user turn must isolate the new branch.
 
 Simulates the exact webui flow: WS chat pre-persists the user node
-(server._append_msg shape), dispatcher runs with
+(server.append_user_message shape), dispatcher runs with
 user_already_persisted=True, then POST /api/chat/retry forks a sibling
 user message (interfaces/server/routes/chat_branches._fork_user_turn_and_run +
 persistence.save_messages) and re-runs. Assert:
@@ -37,7 +37,7 @@ def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SessionStore
 
 
 def _persist_user(db: SessionStore, sid: str, uid: str, text: str) -> None:
-    """Mirror of webui server._append_msg's SessionDB writes."""
+    """Mirror of webui server.append_user_message's SessionDB writes."""
     from openprogram.state.store.session.nodes import Call, ROLE_USER
     from openprogram.state.store import SessionNodeWriter
 
@@ -73,7 +73,7 @@ def _run_turn(sid: str, uid: str, text: str, reply: str) -> list[dict]:
 
 def _retry_fork(db: SessionStore, sid: str, src_id: str, new_id: str) -> None:
     """Mirror of _fork_user_turn_and_run's fork path DB writes:
-    _append_msg appends the sibling user node, then explicitly moves
+    append_user_message appends the sibling user node, then explicitly moves
     HEAD (append itself only advances on chain extension)."""
     src = next(m for m in db.get_messages(sid) if m["id"] == src_id)
     db.append_message(sid, {

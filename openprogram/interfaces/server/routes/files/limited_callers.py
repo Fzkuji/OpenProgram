@@ -14,6 +14,7 @@ WebSocket's file actions name a project and a path inside it, and
 """
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
@@ -56,11 +57,15 @@ def refuse_home_project(request: Request, project_id: object) -> None:
 
 
 def refuse_outside_projects(request: Request) -> None:
-    """A dependency of a route with the parameters ``path``, ``project_id`` and ``session_id``: 403 when a limited
-    caller names a file it may not read. What it may read, the route itself still checks as for the owner."""
+    """A dependency of a route with a ``path`` and, of ``project_id``, ``root`` and ``session_id``, those it knows: 403
+    when a limited caller names a file it may not read. What it may read, the route itself still checks as for the owner.
+
+    A name in the address that the route does not take decides nothing here either: it would vouch for another file
+    than the one the route reads."""
     if not _is_limited(request):
         return
-    asked = request.query_params
+    taken = inspect.signature(request.scope["endpoint"]).parameters
+    asked = {name: value for name, value in request.query_params.items() if name in taken}
     if asked.get("project_id"):
         refuse_home_project(request, asked["project_id"])
         return

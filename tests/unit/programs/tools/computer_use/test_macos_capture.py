@@ -46,6 +46,7 @@ def _install_fake_frameworks(
     apps_provider,
     content_error=None,
     image_result="fake-cg-image",
+    windows=(),
     encode_returns=None,
 ):
     filter_calls: list[list] = []
@@ -89,7 +90,8 @@ def _install_fake_frameworks(
         if content_error is not None:
             cb(None, content_error)
             return
-        cb(SimpleNamespace(displays=lambda: list(displays), applications=apps_provider), None)
+        cb(SimpleNamespace(displays=lambda: list(displays), applications=apps_provider,
+                           windows=lambda: list(windows)), None)
 
     def capture_image(content_filter, cfg, cb):
         capture_calls.append({
@@ -241,6 +243,8 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
         monkeypatch,
         displays=[disp],
         apps_provider=lambda: list(all_apps),
+        windows=[SimpleNamespace(name=name, owningApplication=lambda app=app: app, windowLayer=lambda level=level: level)
+                 for name, app, level in (("bar", own_dev, 3), ("main", own_dev, 0), ("vault", vault, 0))],
     )
 
     refused_list = ["com.example.Vault", "Signal"]
@@ -267,6 +271,8 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
     assert lc_result[0] == b"\xff\xd8-fake-jpeg"
     assert (lc_result[1], lc_result[2]) == (1440, 900)
     assert filter_calls[-1] == expected_excluded
+    # Live Control sees OpenProgram's main window and not its bar; the two other pictures show neither.
+    assert [[window.name for window in call["filter"].excepted] for call in capture_calls] == [[], ["main"]]
     assert capture_calls[-1]["cursor"] is False
 
     # 3. Workflow recording Capture._screenshot (marks CGImage before JPEG encoding)

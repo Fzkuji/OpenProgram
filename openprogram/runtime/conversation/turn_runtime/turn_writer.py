@@ -36,9 +36,8 @@ def mark_session_finished(db, session_id: str, *, failed: bool = False, stopped:
     was ``stopped``; unread unless on screen.
 
     The sidebar shows an unread dot (red for a failure) for a conversation
-    whose turn ended while nobody was looking at it. Every client gets the
-    one-row update so the dot appears live. A ``quiet`` turn that succeeded
-    (``TurnRequest.quiet_finish``) leaves the dot as it is.
+    whose turn ended while nobody was looking at it. A ``quiet`` turn that
+    succeeded (``TurnRequest.quiet_finish``) leaves the dot as it is.
 
     ``own_msg_id`` names the turn that ended. While another turn of the
     conversation still runs (one on another branch, or one queued behind
@@ -50,27 +49,9 @@ def mark_session_finished(db, session_id: str, *, failed: bool = False, stopped:
     status = "failed" if failed else "idle" if stopped else "done"
     if not failed and own_msg_id and _another_turn_runs(session_id, own_msg_id):
         status = "running"
-    data: dict[str, Any] = {"id": session_id, "status": status}
     if failed or not quiet:
-        mark = unread_fields(not interface_link.session_on_screen(session_id))
-        data.update(mark)
-        fields.update(mark)
+        fields.update(unread_fields(not interface_link.session_on_screen(session_id)))
     db.update_session(session_id, status=status, **fields)
-    data.update(_last_words(db, session_id))
-    try:
-        interface_link.broadcast({"type": "session_updated", "data": data})
-    except Exception:
-        _log.warning("failed to broadcast finished status for %s", session_id, exc_info=True)
-
-
-def _last_words(db, session_id: str) -> dict[str, Any]:
-    """How the row now ends: a list that shows who spoke last has the reply's words with the dot."""
-    try:
-        row = db.listed_session(session_id) or {}
-    except Exception:
-        _log.debug("the row of %s not read", session_id, exc_info=True)
-        return {}
-    return {key: row[key] for key in ("last", "updated_at") if row.get(key)}
 
 
 def _another_turn_runs(session_id: str, own_msg_id: str) -> bool:
@@ -90,12 +71,7 @@ def mark_session_unread(db, session_id: str) -> bool:
 
     if interface_link.session_on_screen(session_id):
         return False
-    mark = unread_fields()
-    db.update_session(session_id, **mark)
-    try:
-        interface_link.broadcast({"type": "session_updated", "data": {"id": session_id, **mark}})
-    except Exception:
-        _log.warning("failed to broadcast unread for %s", session_id, exc_info=True)
+    db.update_session(session_id, **unread_fields())
     return True
 
 _ROOT_ID = "ROOT"

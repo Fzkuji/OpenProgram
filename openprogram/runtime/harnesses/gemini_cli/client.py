@@ -42,6 +42,7 @@ from typing import Optional
 
 from openprogram.runtime.harnesses.codex.client import AppServerError, ProcessPool
 from openprogram.runtime.harnesses.deepseek.client import AcpServer
+from openprogram.runtime.harnesses.failure import not_installed, not_started
 from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
@@ -290,14 +291,14 @@ class GeminiAcpServer(AcpServer):
 def start_acp_server(extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None) -> GeminiAcpServer:
     binary = binary_path()
     if binary is None:
-        raise AppServerError("Gemini CLI is not installed on this computer.")
+        raise AppServerError(**not_installed("Gemini CLI", "gemini-cli"))
     server = GeminiAcpServer([binary, "--acp", *(extra_args or [])], env={**_path_env(binary), **(env or {})})
     try:
         server.start()
     except (AppServerError, OSError) as exc:
         tail = server.stderr_tail().splitlines()[-1:] if server.stderr_tail() else []
         server.kill()
-        raise AppServerError(f"Gemini CLI did not start: {tail[0] if tail else exc}") from exc
+        raise AppServerError(**not_started("Gemini CLI", tail[0] if tail else exc)) from exc
     return server
 
 

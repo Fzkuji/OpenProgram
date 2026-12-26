@@ -285,6 +285,9 @@ required-environments = [
     "sys_platform == 'linux' and platform_machine == 'aarch64'",
 ]
 
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+
 [tool.setuptools.packages.find]
 # Every package lives under openprogram/, the Server and CLI applications
 # included (openprogram/interfaces/{server,cli}/). Core agentic functions such

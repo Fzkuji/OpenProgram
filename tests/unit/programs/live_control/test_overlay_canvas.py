@@ -193,18 +193,10 @@ def test_session_overlay_persistence_in_place_update_context_and_model_switch():
         assert hero["color"] == "#f59e0b"
         assert hero["text"] == "福"
 
-        # 3. Planner context includes active overlay items for multi-turn follow-ups.
-        ctx = session._format_overlay_context(_sample_frame())
-        assert ctx is not None
-        assert 'id="hero"' in ctx
-        assert "size=180" in ctx
-        assert "福" in ctx
-
-        # 4. Live planner model switch updates both session and planner cleanly.
+        # 3. The model that is shown can be switched while it runs.
         switched = session.set_planner_model("google-vertex/gemini-4-neon")
         assert switched == "google-vertex/gemini-4-neon"
         assert session.planner_model == "google-vertex/gemini-4-neon"
-        assert session.planner.model_ref == "google-vertex/gemini-4-neon"
         await asyncio.sleep(0)
         while not q.empty():
             ev = q.get_nowait()
@@ -212,10 +204,9 @@ def test_session_overlay_persistence_in_place_update_context_and_model_switch():
         assert any(k == "model.changed" and d.get("planner_model") == "google-vertex/gemini-4-neon" for k, d in events)
         session.unsubscribe(sub)
 
-        # 5. Clear removes all overlay items.
+        # 4. Clear removes all overlay items.
         session.apply_overlay({"op": "clear"})
         assert session.snapshot()["annotations"] == []
-        assert session._format_overlay_context(_sample_frame()) is None
         clear_active(session.id)
 
     asyncio.run(scenario())

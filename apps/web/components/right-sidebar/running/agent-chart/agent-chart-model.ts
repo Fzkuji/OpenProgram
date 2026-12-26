@@ -6,8 +6,12 @@
  *  Pure, so the node tests can load it. */
 import type { ActivityRun, ActivityRunEvent, ActivitySubAgentEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { Translate } from "../pages/activity-page-types";
-import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, durationWords, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
+import { attemptLabel, cleanRunTitle, clockTime, decodeEntityText, eventLabel, firstLine, runOutcome, runRowId, runTitle, stepTitle, type ActivityRunOutcome } from "../pages/activity-run-wording.ts";
+import { runningCommand } from "../../../chat/messages/execution/doing.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
+import { formatElapsed } from "../../../../lib/format-utils/elapsed-text.ts";
+import { dateText } from "../../../../lib/i18n/format.ts";
+import { stateWords } from "../../../../lib/session-store/conversation-state.ts";
 import { COLUMN_WIDTH, MAX_COLUMNS } from "./panel-widths.ts";
 
 export * from "./panel-widths.ts";
@@ -116,8 +120,8 @@ export interface ChartOptions {
   text: Translate;
   now: number;
   waitOf: (run: ActivityRun) => { waitLabel: string; question: string; answerLabel?: string } | null;
-  /** What a run's reply is doing while it goes, as the conversation streams it. */
-  livePhase?: (run: ActivityRun) => LivePhase | null;
+  /** What a run's reply is doing while it goes, in words, where the conversation has a copy of it. */
+  doing?: (run: ActivityRun) => string | undefined;
   hasActions: (run: ActivityRun) => boolean;
   /** Calls under way that have no saved step yet. */
   liveCalls: (run: ActivityRun) => { id: string; at: number; label: string }[];
@@ -125,11 +129,6 @@ export interface ChartOptions {
   nextWake: { at: number; line: string; strong?: boolean } | null;
   earlier: number;
 }
-
-/** What a reply under way is doing when no call is running. */
-/** What a reply under way is doing; a tool it runs is named by its command, or else by the step's own words. */
-export type LivePhase = { kind: "thinking" } | { kind: "writing" } | { kind: "retrying"; attempt: number; max?: number }
-  | { kind: "tool"; command?: string; step?: string };
 
 interface Topic { key: string; title: string; order: number | null; hidden?: boolean }
 
@@ -271,17 +270,9 @@ function stepRows(run: ActivityRun, parent: ChartNode, end: number, options: Cha
   return rows.reverse();
 }
 
-/** A command as the line names it: the program and what it works on, without its options or what follows it. */
-export function shortCommand(label: string): string {
-  // A part that only sets up where or how the rest runs is not what runs.
-  const parts = label.split(/\s*(?:&&|\|\||;|\|)\s*/).filter(Boolean);
-  const first = parts.find(part => !/^(?:cd|pushd|export|source|set|\.)(?:\s|$)/.test(part)) ?? parts[0] ?? label;
-  const words = first.split(/\s+/).filter(word => !/^-./.test(word));
-  return words.join(" ") || label;
-}
-
-/** What a run under way is doing now, in a few words: the newest call
- *  running, else its sub-agents, else its reply. */
+/** What a run under way is doing now, in a few words: what only the run
+ *  knows, else what its reply is doing; without a copy of the reply, the
+ *  newest call or program running. */
 function doingNow(run: ActivityRun, options: ChartOptions): string {
   const { text } = options;
   switch (run.execution_status) {
@@ -289,20 +280,12 @@ function doingNow(run: ActivityRun, options: ChartOptions): string {
     case "cancelling": return text("Stopping…", "正在停止…");
     case "pausing": return text("Pausing…", "正在暂停…");
   }
-  const phase = options.livePhase?.(run) ?? null;
-  if (phase?.kind === "retrying") return phase.max ? text(`Retrying (${phase.attempt}/${phase.max})`, `重试中（${phase.attempt}/${phase.max}）`) : text(`Retrying (${phase.attempt})`, `重试中（第 ${phase.attempt} 次）`);
-  const calls = options.liveCalls(run);
-  if (calls.length) {
-    const newest = calls.reduce((a, b) => (b.at > a.at ? b : a));
-    return `${text("Running", "正在运行")} ${shortCommand(newest.label)}`;
-  }
-  if (phase?.kind === "tool" && phase.command) return `${text("Running", "正在运行")} ${shortCommand(phase.command)}`;
-  if (phase?.kind === "tool" && phase.step) return phase.step;
   const subs = listOf(run.steps).filter(event => event.kind === "subagent" && event.ended_at === null && !event.never_started).length;
   if (subs) return text(`Running ${subs} sub-agent${subs > 1 ? "s" : ""}`, `${subs} 个子 Agent 在运行`);
-  if (phase?.kind === "writing") return text("Writing the reply", "正在写回复");
-  if (phase?.kind === "thinking") return text("Thinking", "正在思考");
-  return text("Working", "正在工作");
+  const doing = options.doing?.(run);
+  if (doing) return doing;
+  const calls = options.liveCalls(run);
+  return calls.length ? runningCommand(calls.reduce((a, b) => (b.at > a.at ? b : a)).label, text) : text("Working", "正在工作");
 }
 
 const COMMANDS = new Set(["bash", "shell", "exec_command"]);
@@ -335,17 +318,17 @@ function messageLine(run: ActivityRun, outcome: ReturnType<typeof runOutcome>, w
   const { text, now } = options;
   const started = run.started_at;
   const join = (...parts: string[]) => parts.filter(Boolean).join(" · ");
-  const took = started !== null && run.ended_at !== null ? durationWords(run.ended_at - started, text) : "";
+  const took = started !== null && run.ended_at !== null ? formatElapsed(run.ended_at - started, text) : "";
   const tagged = (word: string, strong = false) => ({ line: join(word, took), strong });
   switch (outcome) {
     case "waiting": {
       const since = momentOf(run);
-      return { line: join(wait?.waitLabel || text("Waiting for you", "等你"), since !== null ? durationWords(Math.max(0, now - since), text) : ""), strong: true };
+      return { line: join(wait?.waitLabel || stateWords("needs_input", text), since !== null ? formatElapsed(Math.max(0, now - since), text) : ""), strong: true };
     }
-    case "running": return { line: join(doingNow(run, options), run.execution_status !== "queued" && started !== null ? durationWords(Math.max(0, now - started), text) : ""), strong: true };
+    case "running": return { line: join(doingNow(run, options), run.execution_status !== "queued" && started !== null ? formatElapsed(Math.max(0, now - started), text) : ""), strong: true };
     case "paused": {
       const last = momentOf(run);
-      return { line: join(text("Paused", "已暂停"), started !== null && last !== null ? durationWords(Math.max(0, last - started), text) : ""), strong: true };
+      return { line: join(text("Paused", "已暂停"), started !== null && last !== null ? formatElapsed(Math.max(0, last - started), text) : ""), strong: true };
     }
     case "failed": return tagged(text("Failed", "失败"), true);
     case "check-failed": return tagged(text("Check failed", "检查失败"), true);
@@ -439,7 +422,7 @@ function markFolds(node: ChartNode) {
 function topicLine(messages: ChartNode[], text: Translate): { line: string; strong: boolean } {
   const count = text(`${messages.length} message${messages.length > 1 ? "s" : ""}`, `${messages.length} 条消息`);
   const outcomes = new Set(messages.map(message => message.outcome));
-  if (outcomes.has("waiting")) return { line: `${text("Waiting for you", "等你")} · ${count}`, strong: true };
+  if (outcomes.has("waiting")) return { line: `${stateWords("needs_input", text)} · ${count}`, strong: true };
   if (outcomes.has("running")) return { line: `${text("Running", "正在运行")} · ${count}`, strong: true };
   if (outcomes.has("paused")) return { line: `${text("Paused", "已暂停")} · ${count}`, strong: true };
   return { line: count, strong: false };
@@ -466,11 +449,8 @@ const dayKey = (seconds: number) => new Date(seconds * 1000).toDateString();
 
 /** A date short enough for the time column: it sits left of the bars. */
 function shortDay(seconds: number, text: Translate, now: number): string {
-  const day = new Date(seconds * 1000);
-  const month = text("short", "numeric") as "short" | "numeric";
-  return day.getFullYear() === new Date(now * 1000).getFullYear()
-    ? day.toLocaleDateString([], { month, day: "numeric" })
-    : day.toLocaleDateString([], { year: "2-digit", month: "numeric", day: "numeric" });
+  const thisYear = new Date(seconds * 1000).getFullYear() === new Date(now * 1000).getFullYear();
+  return dateText(text, seconds, thisYear ? text("day", "narrow") as "day" | "narrow" : "narrowYear");
 }
 
 function separator(newer: number, older: ActivityRun, text: Translate, now: number): { day: string | null; idle: string | null } | null {
@@ -538,7 +518,7 @@ const taskOf = (event: ActivityRunEvent): string | null =>
 /** How a sub-agent went, after its name on its row: how long it took, with
  *  a word only when it went wrong. One still going is told by its pulsing glyph. */
 function subAgentLine(event: ActivitySubAgentEvent, text: Translate, now: number): { line: string; strong: boolean; live?: boolean } {
-  const took = durationWords((event.ended_at ?? now) - event.at, text);
+  const took = formatElapsed((event.ended_at ?? now) - event.at, text);
   if (event.never_started) return { line: text("Never started", "没有启动"), strong: true };
   if (event.failed) return { line: `${text("Failed", "失败")} · ${took}`, strong: true };
   if (event.ended_at === null) return { line: took, strong: true, live: true };

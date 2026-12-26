@@ -55,7 +55,7 @@ def _seed_three_turns(
         _append(store, sid, user_id, "user", predecessor)
         journal.backup_before_edit(assistant_id, str(target))
         target.write_text(f"v{number}\n", encoding="utf-8")
-        journal.commit_after_edit(assistant_id, str(target), operation="edit")
+        journal.commit_after_edit(assistant_id, str(target), operation="edit", after=target.read_bytes())
         _append(store, sid, assistant_id, "assistant", user_id)
         assistants.append(assistant_id)
         predecessor = assistant_id
@@ -97,7 +97,7 @@ def test_file_apply_failure_rolls_back_and_does_not_move_head(
     second.write_text("before\n", encoding="utf-8")
     journal.backup_before_edit(assistants[-1], str(second))
     second.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(assistants[-1], str(second), operation="edit")
+    journal.commit_after_edit(assistants[-1], str(second), operation="edit", after=second.read_bytes())
     original_apply = CheckpointStore._apply_state
 
     def fail_second(self, path, state, backup_dir, transaction_id,
@@ -141,7 +141,7 @@ def test_stale_folded_plan_writes_no_planned_file_and_keeps_head(
                 journal.backup_before_edit(assistants[-1], str(added))
                 added.write_text("late-after\n", encoding="utf-8")
                 journal.commit_after_edit(
-                    assistants[-1], str(added), operation="edit",
+                    assistants[-1], str(added), operation="edit", after=added.read_bytes(),
                 )
             yield
 
@@ -177,7 +177,7 @@ def test_rewind_keeps_sibling_nodes_and_points_out_of_active_plan(store, tmp_pat
     sibling_journal = CheckpointStore(store._session_dir("s-sibling"))
     sibling_journal.backup_before_edit("fork-a", str(sibling_file))
     sibling_file.write_text("sibling-after\n", encoding="utf-8")
-    sibling_journal.commit_after_edit("fork-a", str(sibling_file), operation="edit")
+    sibling_journal.commit_after_edit("fork-a", str(sibling_file), operation="edit", after=sibling_file.read_bytes())
     sibling_receipt = sibling_journal.list_mutations("fork-a")
     store.set_head("s-sibling", "a3")
 
@@ -272,7 +272,7 @@ def test_mixed_interrupted_intent_is_automatically_rolled_back(store, tmp_path):
     second.write_text("before\n", encoding="utf-8")
     journal.backup_before_edit(assistants[-1], str(second))
     second.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(assistants[-1], str(second), operation="edit")
+    journal.commit_after_edit(assistants[-1], str(second), operation="edit", after=second.read_bytes())
     turn_ids = list(reversed(assistants))
     plan = journal.plan_rewind_operation(turn_ids)
     first.write_text("v0\n", encoding="utf-8")
@@ -300,7 +300,7 @@ def test_fresh_public_session_open_recovers_prepared_rewind_before_head_use(
     second.write_text("before\n", encoding="utf-8")
     journal.backup_before_edit(assistants[-1], str(second))
     second.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit(assistants[-1], str(second), operation="edit")
+    journal.commit_after_edit(assistants[-1], str(second), operation="edit", after=second.read_bytes())
     turn_ids = list(reversed(assistants))
     plan = journal.plan_rewind_operation(turn_ids)
     first.write_text("v0\n", encoding="utf-8")

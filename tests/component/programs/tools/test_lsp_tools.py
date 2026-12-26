@@ -21,6 +21,7 @@ import time
 
 import pytest
 
+from openprogram.host._platform.process_ownership import ProcessTreeOwner
 from openprogram.programs.tools.code.lsp import shared
 # The impl functions are the tool bodies as plain Python; the
 # @function-wrapped names are AgentTool objects for LLM dispatch.
@@ -116,14 +117,15 @@ FAKE_SERVER = textwrap.dedent('''
 def fake_server(tmp_path):
     script = tmp_path / "fake_language_server.py"
     script.write_text(FAKE_SERVER)
-    process = subprocess.Popen(
+    tree = ProcessTreeOwner()
+    process = tree.popen(
         [sys.executable, str(script)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
     spec = ServerSpec(language_id="python", binary="fake",
                       arguments=(), install_hint="none", extensions=(".py",))
-    server = LanguageServer(spec, str(tmp_path), process)
+    server = LanguageServer(spec, str(tmp_path), process, tree)
     server.initialize()
     yield server
     server.stop()
@@ -325,6 +327,7 @@ class _StubServer:
         self.result = result
         self.sent: list[tuple[str, dict]] = []
         self.diagnostics: list[dict] = []
+        self.last_used_at = time.monotonic()
 
     def open_file(self, path):
         return lsp_client.path_to_uri(path)

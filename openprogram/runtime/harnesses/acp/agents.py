@@ -46,9 +46,7 @@ class AcpAgent:
     env: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     #: Variables the person named whose value is not on this computer (a restored backup has none).
     missing_env: tuple[str, ...] = ()
-    #: What the person does to sign in, for a turn the agent refuses with ``auth_required``.
-    sign_in: str = "Sign in with the agent's own command"
-    #: That command alone, and what to enter once it runs.
+    #: The command the person signs in with, and what to enter once it runs.
     sign_in_command: str = ""
     sign_in_then: str = ""
     #: Sign-ins the agent wants chosen with ``authenticate`` before a session, in order, each with
@@ -71,33 +69,28 @@ class AcpAgent:
 
 BUILT_IN: dict[str, AcpAgent] = {agent.id: agent for agent in (
     AcpAgent(
-        "grok", "Grok Build", "grok", ("agent", "stdio"),
-        sign_in="Run `grok login` in a terminal",
-        sign_in_command="grok login", auth_methods=(("xai.api_key", "XAI_API_KEY"), ("cached_token", "")),
+        "grok", "Grok Build", "grok", ("agent", "stdio"), sign_in_command="grok login",
+        auth_methods=(("xai.api_key", "XAI_API_KEY"), ("cached_token", "")),
         aliases=("grok build", "grok-build", "grok cli"),
         install="Install Grok Build (`grok`, https://x.ai/cli) and run `grok login` once before delegating to it.",
     ),
     AcpAgent(
-        "opencode", "OpenCode", "opencode", ("acp",), sign_in="Run `opencode auth login` in a terminal",
-        sign_in_command="opencode auth login",
+        "opencode", "OpenCode", "opencode", ("acp",), sign_in_command="opencode auth login",
         aliases=("open code", "opencode cli"),
         install="Install OpenCode (`opencode`, https://opencode.ai) before delegating to it.",
     ),
     AcpAgent(
-        "pi", "Pi", "pi-acp", sign_in="Run `pi` in a terminal and enter `/login`",
-        sign_in_command="pi", sign_in_then="/login",
+        "pi", "Pi", "pi-acp", sign_in_command="pi", sign_in_then="/login",
         aliases=("pi agent", "pi-acp", "pi coding agent"), has_version=False,
         install="Install Pi (`pi`) and its ACP adapter (`npm install -g pi-acp`) before delegating to it.",
     ),
     AcpAgent(
-        "goose", "Goose", "goose", ("acp",), sign_in="Run `goose configure` in a terminal",
-        sign_in_command="goose configure",
+        "goose", "Goose", "goose", ("acp",), sign_in_command="goose configure",
         aliases=("goose cli",),
         install="Install Goose (`goose`) and run `goose configure` once before delegating to it.",
     ),
     AcpAgent(
-        "copilot", "GitHub Copilot CLI", "copilot", ("--acp",), sign_in="Run `copilot login` in a terminal",
-        sign_in_command="copilot login",
+        "copilot", "GitHub Copilot CLI", "copilot", ("--acp",), sign_in_command="copilot login",
         aliases=("github copilot", "github-copilot", "copilot cli", "github copilot cli"),
         install="Install GitHub Copilot CLI (`npm install -g @github/copilot`) and run `copilot login` once "
                 "before delegating to it.",
@@ -228,10 +221,8 @@ def find(agent_id: str) -> Optional[AcpAgent]:
 
 #: Agents with an engine of their own here that run on another machine as any ACP agent does.
 ON_MACHINES: dict[str, AcpAgent] = {agent.id: agent for agent in (
-    AcpAgent("gemini-cli", "Gemini CLI", "gemini", ("--acp",), sign_in="Run `gemini` in a terminal",
-             sign_in_command="gemini"),
-    AcpAgent("hermes", "Hermes", "hermes", ("acp",), sign_in="Run `hermes setup` in a terminal",
-             sign_in_command="hermes setup"),
+    AcpAgent("gemini-cli", "Gemini CLI", "gemini", ("--acp",), sign_in_command="gemini"),
+    AcpAgent("hermes", "Hermes", "hermes", ("acp",), sign_in_command="hermes setup"),
 )}
 
 

@@ -189,7 +189,7 @@ export function PlanDialog({ board, onPlan, onClose }: {
       description={board.coordinator
         ? text("The agent that coordinates this board gets this too and adds the tasks for it.", "协调这个看板的 Agent 会收到这些内容，并为它添加任务。")
         : text("An agent splits the work into tasks, starts them and follows them in a conversation of its own. You accept the results.",
-          "Agent 把工作拆成任务、启动并跟踪它们，有自己的会话。结果由你验收。")}
+          "Agent 把工作拆成任务、启动并跟踪它们，有自己的对话。结果由你验收。")}
       submitLabel={text("Plan", "开始规划")}
       canSubmit={Boolean(goal.trim())}
       onSubmit={() => onPlan(goal.trim(), agent)}

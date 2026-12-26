@@ -38,11 +38,3 @@ export function PanelNote({ title, lines, tone = 'muted', onClose, onRetry }: {
     </Box>
   );
 }
-
-/** `3s`, `12m`, `2h 5m`. */
-export function elapsedText(startedAt: number, now: number): string {
-  const seconds = Math.max(0, Math.round(now - startedAt));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
-}

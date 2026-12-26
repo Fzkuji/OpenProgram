@@ -4,6 +4,8 @@ The platform backend is faked: nothing here reads or operates a real window.
 """
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from openprogram.host import machines
@@ -15,6 +17,7 @@ from openprogram.programs.tools.computer_use.computer_use.contract import Call
 from openprogram.programs.tools.computer_use.computer_use.desktop import backends
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base, tree
 from openprogram.programs.tools.computer_use.computer_use.providers.window import provider as desktop
+from openprogram.programs.tools.computer_use.computer_use.providers import unchanged
 from openprogram.programs.tools.computer_use.computer_use.providers.window import agents as window_agents
 from openprogram.programs.tools.computer_use.computer_use.providers.window import platforms as window_platforms
 
@@ -71,6 +74,7 @@ def computer(monkeypatch):
     for name in ("_acted", "_seen"):
         monkeypatch.setattr(window_agents, name, {})
     monkeypatch.setattr(desktop, "_rule_names", {})
+    monkeypatch.setattr(unchanged, "_seen", {})
     return fake
 
 
@@ -880,3 +884,55 @@ def test_macos_foreground_delivery_takes_exclusive_machine_lock_upfront_for_sing
     assert not result.is_error
     assert len(fg_calls) == 1 and fg_calls[0][1] == "press_key"
     assert "foreground" in result.text.lower()
+
+
+# ----------------------------------------------------------------- steps that change nothing
+
+def _window_picture(tick: bool = False) -> bytes:
+    """A window of 1200 x 800 pixels with a checkbox, ticked or not."""
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", (1200, 800), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((600, 400, 614, 414), outline="gray")
+    if tick:
+        draw.line((603, 407, 606, 411, 612, 403), fill=(0, 90, 200), width=2)
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def test_a_step_that_changed_nothing_says_so_and_is_not_sent_a_third_time(computer, monkeypatch):
+    shown = {"picture": _window_picture(), "tree": tree.NO_CHANGES}
+    monkeypatch.setattr(computer, "get_state", lambda session, app, **_:
+                        base.Observation(shown["tree"], shown["picture"], app, window_id=7))
+    app, subject, click = _app(), {"app": "Notes"}, [("click", {"element": 3})]
+    app.get_state(subject, {}, _call())
+    first = app.act(subject, click, _call())
+    assert unchanged.TEXT in first.text and not first.is_error
+    # A wait, or a look, that shows nothing new does not interrupt the row.
+    assert unchanged.TEXT not in app.act(subject, [("wait", {"seconds": 0})], _call()).text
+    app.get_state(subject, {}, _call())
+    assert unchanged.TEXT in app.act(subject, click, _call()).text
+    before = len(computer.calls)
+    third = app.act(subject, click, _call())
+    assert unchanged.TEXT in third.text and not third.is_error and third.json_data == {"action_dispatched": False}
+    assert len(computer.calls) == before
+    # Another step goes out, and so does the same one once a look shows a change as small as a tick.
+    assert app.act(subject, [("click", {"element": 4})], _call()).text.startswith("Done")
+    app.act(subject, click, _call())
+    app.act(subject, click, _call())
+    shown["picture"] = _window_picture(tick=True)
+    app.get_state(subject, {}, _call())
+    assert app.act(subject, click, _call()).text.startswith("Done")
+
+
+def test_a_change_in_the_picture_or_in_the_tree_alone_is_a_change(computer, monkeypatch):
+    shown = {"picture": _window_picture(), "tree": tree.NO_CHANGES}
+    monkeypatch.setattr(computer, "get_state", lambda session, app, **_:
+                        base.Observation(shown["tree"], shown["picture"], app, window_id=7))
+    app, subject, click = _app(), {"app": "Notes"}, [("click", {"element": 3})]
+    app.get_state(subject, {}, _call())
+    shown["picture"] = _window_picture(tick=True)
+    assert unchanged.TEXT not in app.act(subject, click, _call()).text
+    shown["tree"] = "+ 4 button"
+    assert unchanged.TEXT not in app.act(subject, click, _call()).text

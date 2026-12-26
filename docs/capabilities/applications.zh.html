@@ -59,7 +59,7 @@
 <thead class="sr"><tr><th scope="col">作用域</th><th scope="col">实例</th></tr></thead>
 <tbody>
 <tr><th scope="row">全局</th><td>当前 owner 共用一个实例</td></tr>
-<tr><th scope="row">项目</th><td>每个项目一个，业务数据分开。打开时使用选中的项目；更改会话项目不会重新绑定。没有当前项目时，单个已保存绑定直接复用；首次使用或多个绑定时打开选择器，也可选新文件夹。</td></tr>
+<tr><th scope="row">项目</th><td>每个项目一个，业务数据分开。打开时使用选中的项目；更改对话项目不会重新绑定。没有当前项目时，单个已保存绑定直接复用；首次使用或多个绑定时打开选择器，也可选新文件夹。</td></tr>
 </tbody>
 </table>
 <p class="next">示例：<a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/applications/calculator">计算器</a>、<a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/applications/pdf_editor">PDF 编辑器</a>（读取、批注和整理项目里的 PDF，只在你要求摘要时使用模型）、<a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/applications/auto_research">Auto Research</a>（一次跑研究项目的一项任务：领域综述、想法、论文检查、参考文献核查、评审和会议清单）</p>
@@ -209,7 +209,7 @@ print(status(job["id"]))</code></pre>
 <tbody>
 <tr><th scope="row">需要装 OpenProgram 吗？</th><td>不需要：导出物自带 Python 和 OpenProgram（会议：287 MB）。每次启动从这台电脑的 OpenProgram 设置取模型和语音；导出物里没有密钥。</td></tr>
 <tr><th scope="row">它的数据</th><td><code translate="no">~/Library/Application Support/OpenProgram Applications/&lt;id&gt;</code>，与 App 的数据分开</td></tr>
-<tr><th scope="row">会话</th><td>应用打开的会话显示在侧边面板里，可以继续提问</td></tr>
+<tr><th scope="row">对话</th><td>应用打开的对话显示在侧边面板里，可以继续提问</td></tr>
 <tr><th scope="row">不能导出</th><td>声明了 <code translate="no">chat</code> 或项目范围的应用：菜单里没有导出</td></tr>
 <tr><th scope="row">用终端</th><td><code translate="no">openprogram programs export meeting --output 文件夹</code></td></tr>
 <tr><th scope="row">其他系统</th><td><code translate="no">--format dir</code> 写出带 <code translate="no" data-claim="example">run.sh</code> 和 <code translate="no" data-claim="example">run.cmd</code> 的文件夹。在 Windows 上运行后一个文件：应用在自己的窗口里打开，不留下控制台窗口，数据在 <code translate="no">%LOCALAPPDATA%\OpenProgram Applications\&lt;id&gt;</code></td></tr>
@@ -222,12 +222,12 @@ print(status(job["id"]))</code></pre>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">动作</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">open</code></th><td>项目作用域接受 <code translate="no">project_id</code>。把实例关联到调用的会话。返回要使用的 <code translate="no">instance_id</code> 和 <code translate="no">digest</code>；更新后旧 digest 被拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">open</code></th><td>项目作用域接受 <code translate="no">project_id</code>。把实例关联到调用的对话。返回要使用的 <code translate="no">instance_id</code> 和 <code translate="no">digest</code>；更新后旧 digest 被拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">observe</code></th><td>实例状态和最近运行</td></tr>
 <tr><th scope="row"><code translate="no">act</code></th><td>声明的 Agent 可见操作和稳定的 <code translate="no">request_key</code></td></tr>
 <tr><th scope="row"><code translate="no">status</code>、<code translate="no">cancel</code>、<code translate="no">answer</code></th><td>运行必须属于该实例</td></tr>
 <tr><th scope="row"><code translate="no">save</code></th><td>声明 <code translate="no">storage.app</code> 时使用期望的存储版本</td></tr>
-<tr><th scope="row"><code translate="no">release</code></th><td>移除会话关联，保留实例、数据和运行中的操作。隐藏视图同样不停止操作。</td></tr>
+<tr><th scope="row"><code translate="no">release</code></th><td>移除对话关联，保留实例、数据和运行中的操作。隐藏视图同样不停止操作。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -235,7 +235,7 @@ print(status(job["id"]))</code></pre>
 <tbody>
 <tr><th scope="row">名称</th><td><code translate="no">&lt;id&gt;__&lt;operation&gt;</code>，字母、数字、<code translate="no">_</code>、<code translate="no">-</code> 以外的字符替换为 <code translate="no">_</code>：<code translate="no">local_notes__summarize</code></td></tr>
 <tr><th scope="row">输入</th><td>操作输入放在 <code translate="no">input</code>，项目作用域加 <code translate="no">project_id</code>。等待运行并返回。等待提问的运行返回其 id，供 <code translate="no">status</code>、<code translate="no">answer</code> 或 <code translate="no">cancel</code> 使用。</td></tr>
-<tr><th scope="row">暴露</th><td>和 <code translate="no">resource</code> 一样需要审批。deferred：模型只看到名称，需要时用 <code translate="no">tool_search</code> 加载 schema。应用在会话中打开也不加载：目录注明它已打开，由模型按名字加载入口。</td></tr>
+<tr><th scope="row">暴露</th><td>和 <code translate="no">resource</code> 一样需要审批。deferred：模型只看到名称，需要时用 <code translate="no">tool_search</code> 加载 schema。应用在对话中打开也不加载：目录注明它已打开，由模型按名字加载入口。</td></tr>
 <tr><th scope="row"><code translate="no">agent: false</code></th><td>没有入口</td></tr>
 </tbody>
 </table>

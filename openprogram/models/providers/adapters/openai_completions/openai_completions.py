@@ -774,9 +774,7 @@ async def stream_simple(
                         recovery.refund("transport", transport_reserved)
                 break
             except (_sdk().APIError, StreamIdleTimeout) as e:
-                _, retryable = classify_error(
-                    e, http_status=getattr(e, "status_code", None),
-                )
+                _, retryable = classify_error(e)
                 # "Committed" means user-visible output (text / tool calls).
                 # Thinking-only content is safe to discard and regenerate —
                 # xAI reasoning models routinely die mid-thinking with a

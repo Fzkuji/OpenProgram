@@ -39,7 +39,7 @@ USAGE_ZH = """\
 EMPTY = ("No routine is saved yet. After a piece of work in a conversation, /routine save writes down its inputs, steps "
          "and checks, so that it can be run again with other inputs.")
 
-EMPTY_ZH = ("还没有保存的 routine。在会话中完成一项工作后，/routine save 会记下它的输入、步骤和检查，"
+EMPTY_ZH = ("还没有保存的 routine。在对话中完成一项工作后，/routine save 会记下它的输入、步骤和检查，"
             "以后可以用别的输入再次运行。")
 
 SAVE = """\
@@ -164,7 +164,7 @@ def scheduled(saved: Any, words: list[str], *, command: str = "/routine") -> str
     upcoming = tr(f" Next run: {when:%a %Y-%m-%d %H:%M %Z}.", f"下次运行：{when:%Y-%m-%d %H:%M %Z}。") if when else ""
     return tr(f"{title} runs on `{task['cron']}`, each time in a conversation of its own.{upcoming} "
               f"Pause or change it on Tasks > Scheduled; {command} schedule {saved.leaf} off ends it.",
-              f"{title} 按 `{task['cron']}` 运行，每次使用一个新会话。{upcoming}"
+              f"{title} 按 `{task['cron']}` 运行，每次使用一个新对话。{upcoming}"
               f"可以在“任务 > 定时”中暂停或更改；{command} schedule {saved.leaf} off 取消定时。")
 
 

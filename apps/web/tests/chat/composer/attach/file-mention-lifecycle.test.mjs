@@ -7,7 +7,7 @@ import { parseHTML } from 'linkedom';
 import { installLoader } from '../../../_support/load.mjs';
 const rootURL = new URL('../../../../', import.meta.url);
 installLoader({ stubs: {
-    '@/lib/i18n': 'export const useTranslation=()=>({text:x=>x});',
+    '@/lib/i18n': 'export const useTranslation=()=>({text:x=>x}); export const translateText=(en)=>en;',
     '@/components/files/file-type-icon': 'export const FileTypeIcon=()=>null;',
     '@/components/solar-icons': 'export const SolarIcon=()=>null;',
     '@/components/center-tabs/strip/tab-favicon': 'export const TabFavicon=()=>null;',

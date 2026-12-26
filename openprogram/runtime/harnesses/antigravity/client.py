@@ -33,6 +33,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.runtime.harnesses.failure import not_installed, not_started
+
 APP = Path("/Applications/Antigravity.app")
 #: How long the app is waited for after it is opened.
 START_SECONDS = 60.0
@@ -41,8 +43,9 @@ LANGUAGE_SERVER = "exa.language_server_pb.LanguageServerService"
 
 
 class AntigravityError(Exception):
-    def __init__(self, message: str, *, status_code: Optional[int] = None, error_code: str = "") -> None:
+    def __init__(self, message: str, *, status_code: Optional[int] = None, error_code: str = "", zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.status_code = status_code
         self.error_code = error_code
 
@@ -169,14 +172,14 @@ def running(wait: float = START_SECONDS) -> tuple[int, str]:
     if sys.platform == "win32":
         exe = _windows_exe()
         if exe is None:
-            raise AntigravityError("Antigravity is not installed")
+            raise AntigravityError(**not_installed("Antigravity", "antigravity"))
         try:
             _launch_windows(exe)
         except OSError as exc:
-            raise AntigravityError(f"Antigravity did not start: {exc}") from exc
+            raise AntigravityError(**not_started("Antigravity", exc)) from exc
     else:
         if not APP.is_dir():
-            raise AntigravityError("Antigravity is not installed")
+            raise AntigravityError(**not_installed("Antigravity", "antigravity"))
         subprocess.run(["open", "-g", "-a", str(APP)], check=False, capture_output=True, timeout=30)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
@@ -184,7 +187,7 @@ def running(wait: float = START_SECONDS) -> tuple[int, str]:
         if known is not None:
             return known
         time.sleep(0.5)
-    raise AntigravityError("Antigravity did not start")
+    raise AntigravityError(**not_started("Antigravity"))
 
 
 def _post(port: int, token: str, service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
@@ -247,7 +250,7 @@ def create(*, title: Optional[str] = None, model: Optional[str] = None) -> str:
     conversation = answer.get("conversation") if isinstance(answer.get("conversation"), dict) else {}
     cid = str(conversation.get("id") or "")
     if not cid:
-        raise AntigravityError("Antigravity did not start a conversation")
+        raise AntigravityError("Antigravity did not start a conversation", zh="Antigravity 没有开始对话")
     return cid
 
 

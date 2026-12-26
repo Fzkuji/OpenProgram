@@ -10,7 +10,7 @@ import { parseHTML } from "linkedom";
 
 const base = new URL("../../../", import.meta.url);
 const mocks = {
-  "@/lib/i18n": "export const useTranslation = () => ({ text: (en) => en });",
+  "@/lib/i18n": "export const useTranslation = () => ({ text: (en) => en }); export const translateText = (en) => en;",
   "@/components/animated-icons": "export const SearchIcon = () => null; export const XIcon = () => null;",
   "@/lib/runtime-bridge/dom/markdown-render": "export const typesetMath = () => {};",
 };

@@ -77,9 +77,9 @@ export function OfficeWindow() {
   };
 
   const kinds: { kind: OfficeKind; title: string; detail: string }[] = [
-    { kind: "docx", title: text("Document", "文档"), detail: "Word · .docx" },
-    { kind: "xlsx", title: text("Spreadsheet", "表格"), detail: "Excel · .xlsx" },
-    { kind: "pptx", title: text("Presentation", "演示文稿"), detail: "PowerPoint · .pptx" },
+    { kind: "docx", title: text("Document", "文档"), detail: "Word · .docx" }, // one language: a product's name
+    { kind: "xlsx", title: text("Spreadsheet", "表格"), detail: "Excel · .xlsx" }, // one language: a product's name
+    { kind: "pptx", title: text("Presentation", "演示文稿"), detail: "PowerPoint · .pptx" }, // one language: a product's name
   ];
 
   return <ManagePage>

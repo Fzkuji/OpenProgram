@@ -20,6 +20,15 @@ const HEAD = "A command you left running in the background has ended.";
 const OUTPUT = "\nLast output:\n";
 const FOOTER = "\nAct on this if it matters for the user's request; otherwise reply briefly.";
 
+/** One notice after another in the message of a turn that tells several ends
+ *  (an MCP call's notice opens in its own words and is not drawn). */
+const NEXT = /(?<=\nAct on this if it matters for the user's request; otherwise reply briefly\.)\n\n(?=An? (?:command|MCP tool call) you left running in the background has ended\.\n)/;
+
+/** Every background command's end the message tells of. */
+export function readBackgroundExits(content: string): BackgroundExit[] {
+  return content.split(NEXT).map(readBackgroundExit).filter((exit) => exit !== null);
+}
+
 export function readBackgroundExit(content: string): BackgroundExit | null {
   if (!content.startsWith(HEAD)) return null;
   // A command may span lines; the status line always follows it.

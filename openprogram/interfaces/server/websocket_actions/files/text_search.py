@@ -58,8 +58,10 @@ def search_text(project_id: str, cmd: dict, superseded: Callable[[], bool]) -> d
         root = remote.full(path or "")
     else:
         found, problem = _resolve(project_id, path or "")
-        if found is None or not os.path.isdir(found):
-            return refused("NOT_FOUND", problem or "project path not found or is not a directory")
+        if problem:
+            return refused(problem.code, problem)
+        if not os.path.isdir(found):
+            return refused("NOT_FOUND", "project path not found or is not a directory")
         root = found
     try:
         with cancel_scope(_Superseded(superseded)):

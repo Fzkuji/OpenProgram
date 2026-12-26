@@ -264,8 +264,8 @@ test("a finished turn marks a background chat unread, never the one on screen", 
   tabs().openSessionTab("shown", "shown");
   useSessionStore.setState({ currentSessionId: "shown" });
   window.location.pathname = "/s/shown";
-  handleSessionUpdated({ id: "background", status: "done", unread: true });
-  handleSessionUpdated({ id: "shown", status: "failed", unread: true });
+  handleSessionUpdated({ id: "background", title: "background", status: "done", unread: true });
+  handleSessionUpdated({ id: "shown", title: "shown", status: "failed", unread: true });
   const convs = useSessionStore.getState().conversations;
   assert.equal(convs.background.unread, true);
   assert.equal(convs.background.status, "done");
@@ -288,7 +288,7 @@ test("a chat in a hidden window keeps its dot until the window comes back", (t) 
   window.location.pathname = "/s/open";
 
   windowVisibilityChanged();
-  handleSessionUpdated({ id: "open", status: "done", unread: true });
+  handleSessionUpdated({ id: "open", title: "open", status: "done", unread: true });
 
   assert.deepEqual(sent, [{ action: "set_window_hidden", hidden: true }]);
   assert.equal(useSessionStore.getState().conversations.open.unread, true);

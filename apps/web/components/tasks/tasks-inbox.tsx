@@ -18,7 +18,7 @@ import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { ManageEmptyState, ManagePage, ManageRow, ManageSubnav, ManageSummary, managePageStyles as shared } from "@/components/ui/manage-page";
 import { groupPending, openPendingItem, type PendingItem } from "@/lib/agents/pending-inbox";
 import { useTranslation } from "@/lib/i18n";
-import { pendingWhen } from "./inbox-format";
+import { agoText } from "@/lib/i18n/format";
 import type { TasksHeader } from "./tasks-tabs";
 
 type InboxFilter = "all" | "approval" | "finding" | "done";
@@ -77,7 +77,7 @@ export function TasksInbox({
           item.task_id ? text("Scheduled task", "定时任务") : item.agent_name,
           secondaryTitle,
           item.body.split("\n")[0],
-          pendingWhen(item.at, text),
+          agoText(text, item.at),
         ].filter(Boolean).join(" · ")}
         onClick={() => openPendingItem(item)}
         actions={<ChevronRight size={14} aria-hidden className="text-text-muted" />}
@@ -95,7 +95,7 @@ export function TasksInbox({
     <ManagePage>
       {header({
         toolbar: items.length > 0
-          ? <ManageSummary>{text(`${items.length} need you`, `${items.length} 项等你处理`)}</ManageSummary>
+          ? <ManageSummary>{text(`${items.length} need you`, `${items.length} 项需要你处理`)}</ManageSummary>
           : undefined,
         actions: onRefresh ? [
           {
@@ -125,7 +125,7 @@ export function TasksInbox({
         {items.length === 0 ? (
           <ManageEmptyState
             icon={<InboxIcon size={20} />}
-            title={text("Nothing waiting", "没有等你处理的事")}
+            title={text("Nothing waiting", "没有需要你处理的事")}
             description={text(
               "Decisions and findings from always-on Agents and scheduled tasks show up here until you deal with them.",
               "常驻 Agent 和定时任务要你决定的事和新发现会列在这里，处理完或看过就消失。",

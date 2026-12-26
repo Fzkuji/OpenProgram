@@ -8,6 +8,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { text } = require("../app-language");
 
 const DISMISSED = 126;
 
@@ -40,8 +41,8 @@ function packageInstaller({
     child.on("error", (error) => resolve(error.message));
     child.on("close", (code) => {
       if (code === 0) resolve(null);
-      else if (code === DISMISSED) resolve("The password was not given, so nothing was installed.");
-      else resolve(said.trim().split("\n").at(-1) || `The package could not be installed (code ${code}).`);
+      else if (code === DISMISSED) resolve(text("The password was not given, so nothing was installed.", "没有输入密码，因此未安装任何内容。"));
+      else resolve(said.trim().split("\n").at(-1) || text(`The package could not be installed (code ${code}).`, `无法安装软件包（代码 ${code}）。`));
     });
   });
 }

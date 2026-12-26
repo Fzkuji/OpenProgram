@@ -6,7 +6,7 @@
  * a single 588-line file; split into:
  *   - types.ts          CatalogState / Source / SortKey
  *   - helpers.ts        slugFromUrl / hasStats / fmtCount /
- *                       relTime / hostname
+ *                       hostname
  *   - catalog-list.tsx  grid + search + sort of one source's entries
  *   - index.tsx         this file — the source list + install plumbing
  */

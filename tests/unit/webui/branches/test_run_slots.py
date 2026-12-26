@@ -1,8 +1,6 @@
-"""One run-slot table per conversation branch, and the durable operation records.
+"""Claims shared between workers, refusals, and the durable operation records.
 
-The selected branch's slot and every other branch's slot are entries of one
-table; ``_running_tasks`` and ``_branch_running_tasks`` are views of it. An
-operation's record outlives its process only as a cancelled one, and a
+An operation's record outlives its process only as a cancelled one, and a
 conversation-wide operation (a rewind that restores files) makes new
 executions of that conversation wait for it.
 """
@@ -14,48 +12,44 @@ import os
 import pytest
 
 from openprogram.interfaces.server.server_runtime.run_slots import (
-    SELECTED,
-    BranchSlots,
-    SelectedSlots,
     branch_running_refusal,
     busy_refusal,
-    cancel_event,
-    forget_operation,
-    new_slot,
 )
 from openprogram.state.store.session import operations
 
 
-def test_both_views_read_and_write_one_table():
-    table: dict = {}
-    selected, branches = SelectedSlots(table), BranchSlots(table)
-    selected["s1"] = {"msg_id": "a"}
-    branches[("s1", "branch_b")] = {"msg_id": "b"}
-    branches[("s2", "branch_c")] = {"msg_id": "c"}
+def test_a_claim_is_mirrored_to_the_other_workers_as_it_is(monkeypatch):
+    """What another worker reads of a claim is that claim, with the worker's id."""
+    from openprogram.interfaces.server.server_runtime import run_slots
+    from openprogram.runtime.execution.branch_holder import Claim
 
-    assert table == {("s1", SELECTED): {"msg_id": "a"}, ("s1", "branch_b"): {"msg_id": "b"},
-                     ("s2", "branch_c"): {"msg_id": "c"}}
-    assert list(selected) == ["s1"] and len(selected) == 1
-    assert sorted(branches) == [("s1", "branch_b"), ("s2", "branch_c")] and len(branches) == 2
-    assert "s2" not in selected and ("s1", "branch_b") in branches
-    # The branch view never reaches the selected slot.
-    assert ("s1", SELECTED) not in branches
-    with pytest.raises(KeyError):
-        branches[("s1", SELECTED)] = {}
-    assert selected.pop("s1")["msg_id"] == "a" and ("s1", SELECTED) not in table
-    assert not selected and branches
+    stored: dict = {}
 
+    class Backend:
+        def set(self, _namespace, key, raw, **_options):
+            stored[key] = raw
 
-def test_a_slot_is_an_operation_with_a_stop():
-    slot = new_slot("compact_1", "compact")
-    assert (slot["op_kind"], slot["op_version"], slot["op_scope"], slot["_reserved"]) == (
-        "compact", 1, "branch", True)
-    event = cancel_event(slot["op_id"])
-    assert event is not None and not event.is_set()
-    forget_operation("s", slot)
-    assert cancel_event(slot["op_id"]) is None
-    with pytest.raises(ValueError):
-        new_slot("x", "dance")
+        def get(self, _namespace, key):
+            return stored.get(key)
+
+        def list_prefix(self, _namespace, prefix):
+            return [key for key in stored if key.startswith(prefix)]
+
+        def publish(self, *_args):
+            pass
+
+    monkeypatch.setattr(run_slots, "get_state_backend_adapter", Backend)
+    monkeypatch.setattr(run_slots, "_cluster_slot_sync_enabled", lambda: True)
+    claim = Claim("s1", "branch_b", owner="msg", kind="retry", execution_id="exec", version=2)
+    run_slots._mirror_slot_put(("s1", "branch_b"), claim)
+    assert run_slots.claims_elsewhere() == [], "its own claims are not another worker's"
+    monkeypatch.setattr(run_slots, "cluster_worker_id", lambda: "another")
+    [seen] = run_slots.claims_elsewhere("s1")
+    for name in ("session_id", "branch_id", "owner", "kind", "scope", "label", "execution_id", "op_id", "version",
+                 "started_at"):
+        assert getattr(seen, name) == getattr(claim, name), name
+    assert seen.worker_id
+    assert run_slots.claims_elsewhere("s2") == []
 
 
 def test_refusals_name_what_runs():

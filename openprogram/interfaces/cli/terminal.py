@@ -18,15 +18,15 @@ from typing import Any, Iterable
 
 from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import decoded
+from openprogram.state.messages.conversation_state import WORDS
 
 MARKS = {
     "needs_input": ("!", "33"), "failed": ("✕", "31"), "working": ("◐", "32"),
     "unread": ("●", "34"), "idle": ("·", "2"), "done": ("✓", "32"),
 }
 ASCII_MARKS = {"needs_input": "!", "failed": "x", "working": "*", "unread": "o", "idle": "-", "done": "+"}
-#: The same states for a screen reader.
-WORDS = {"needs_input": "Needs you", "failed": "Failed", "working": "Running", "unread": "Unread", "idle": "Idle", "done": "Done"}
-_WORDS_ZH = {"needs_input": "等待你处理", "failed": "失败", "working": "正在运行", "unread": "未读", "idle": "空闲", "done": "完成"}
+#: What each mark says to a screen reader.
+_SPOKEN = {**WORDS, "done": ("Done", "完成")}
 _SPIN, _ASCII_SPIN = "◐◓◑◒", "|/-\\"
 #: Seconds between two frames of a live line.
 TICK = 0.25
@@ -208,7 +208,7 @@ class Style:
     def mark(self, state: str) -> str:
         glyph, code = MARKS[state]
         if self.words:
-            return f"{tr(WORDS[state], _WORDS_ZH[state])}:"
+            return f"{tr(*_SPOKEN[state])}:"
         return self.paint(glyph if self.unicode else ASCII_MARKS[state], code)
 
     def spin(self, frame: int) -> str:
@@ -468,6 +468,6 @@ class Steps:
 
 
 __all__ = [
-    "ASCII_MARKS", "MARKS", "WORDS", "Live", "Steps", "Style", "ago", "can_animate", "cells", "clip", "clock",
+    "ASCII_MARKS", "MARKS", "Live", "Steps", "Style", "ago", "can_animate", "cells", "clip", "clock",
     "enable_ansi", "fit", "is_tty", "say", "set_screen_reader", "style", "table",
 ]

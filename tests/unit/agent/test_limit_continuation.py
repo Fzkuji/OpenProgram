@@ -9,6 +9,7 @@ import pytest
 
 from openprogram.runtime.conversation import limit_continuation as limits
 from openprogram.runtime.execution.model import ExecutionStatus
+from tests.support.claims import stand_in
 
 SID = "conversation"
 
@@ -56,9 +57,6 @@ class _Store:
     def list_for_session(self, _sid):
         return [SimpleNamespace(execution_id=run[0]) for run in self.runs]
 
-    def list_nonterminal(self, *, session_id):
-        return [object()] if self.busy else []
-
     def admission_execution_id(self, _sid, key):
         return "exec-" + key.replace(":", "-")
 
@@ -68,7 +66,6 @@ def world(tmp_path, monkeypatch):
     import openprogram.runtime.conversation.production_driver as driver
     import openprogram.runtime.conversation.run_control as run_control
     import openprogram.runtime.execution as execution
-    from openprogram.runtime.conversation.run_control import run_slot
 
     db, store, admitted = _Db(), _Store(), []
 
@@ -80,7 +77,7 @@ def world(tmp_path, monkeypatch):
             admitted.append(kwargs)
             return SimpleNamespace(execution_id="new", status_version=0)
 
-        async def activate(self, _admission):
+        async def activate(self, _admission, *, on_activated=None):
             return None
 
     state = SimpleNamespace(db=db, store=store, admitted=admitted, enabled=True, goal=None, tasks=[])
@@ -94,10 +91,10 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda *_a, **_k: ["branch rules"])
     monkeypatch.setattr("openprogram.runtime.scheduler_link.scheduled_tasks", lambda: state.tasks)
     monkeypatch.setattr(driver, "CanonicalAgentAdapter", Adapter)
-    monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: False)
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: store.busy)
     monkeypatch.setattr(run_control, "is_worker_stopping", lambda: False)
     monkeypatch.setattr(execution, "default_store", lambda: store)
-    monkeypatch.setattr(run_slot, "_port", None)
+    stand_in(monkeypatch)
     return state
 
 
@@ -211,6 +208,8 @@ def test_a_cancel_and_the_setting_keep_it_from_starting_and_asking_starts_it(wor
     ({"source": "agent_spawn"}, "helper"),
     ({"background": True, "speaker_id": "runtime/always_on"}, "check_in"),
     ({"source": "cli"}, "one_shot"),
+    ({"source": "api"}, "one_shot"),
+    ({"source": "mesh"}, "one_shot"),
 ])
 def test_a_turn_something_else_goes_on_with_says_so(world, request_fields, why):
     reply = _limit(world, **request_fields)

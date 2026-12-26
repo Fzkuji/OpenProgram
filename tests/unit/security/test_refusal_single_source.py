@@ -36,6 +36,9 @@ ALLOWED: dict[tuple[str, str], str] = {
     (_BROKER, "raise PermissionError('GUI execution attempt is stale or admission is closed')"): _BROKER_WHY,
     ("openprogram/programs/tools/files/_translation.py", "Refused(...)"):
         "the model that translates a file would not take its text; the tool skips that text and says so",
+    **{(f"openprogram/programs/tools/files/{name}.py", "Refused(...)"):
+       "a file that is missing, not read or changed since, or not writable; the model is told why nothing changed"
+       for name in ("_remote", "apply_patch", "changing")},
     ("openprogram/programs/_host/ui/catalog.py", "raise PermissionError('applications cannot write into .git')"):
         "validates an application's own storage path; the model does not call it",
     ("openprogram/programs/_host/framework/interface.py",

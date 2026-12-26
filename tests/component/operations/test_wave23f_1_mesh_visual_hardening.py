@@ -52,11 +52,12 @@ from openprogram.operations.visual_session_manager import (
     reset_visual_session_manager,
 )
 from openprogram.programs.tools.files._remote import (
-    mesh_edit,
+    OnPairedComputer,
     mesh_grep,
     set_mesh_backend_factory,
     set_mesh_uri_auth_context,
 )
+from openprogram.programs.tools.files.changing import Refused as ChangeRefused
 from openprogram.runtime.execution.store import default_store as default_execution_store
 from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import MeshStateStore, get_mesh_state_store, reset_mesh_state_store
@@ -464,7 +465,10 @@ def test_wave23f1_p0_6_p1_12_16_cdp_allowlist_ssrf_xdotool_and_remote_tools(tmp_
             return {"matches": [{"path": "../../etc/passwd", "line": 1, "text": "root"}, {"path": "ok.py", "line": 2, "text": "hit"}]}
 
     set_mesh_backend_factory(lambda _tgt: _TruncBackend())  # type: ignore[arg-type]
-    assert "refusing to edit truncated remote file" in mesh_edit("mesh://peer_b/proj/big.py", "hello", "bye")
+    place = OnPairedComputer()
+    big, _warning = place.locate("mesh://peer_b/proj/big.py", "edit")
+    with pytest.raises(ChangeRefused, match="only its start was sent"):
+        place.read_seen(big)
     grep_out = mesh_grep("hit", "mesh://peer_b/proj")
     assert "ok.py" in grep_out and "/etc/passwd" not in grep_out
 
@@ -473,10 +477,10 @@ def test_wave23f1_p0_6_p1_12_16_cdp_allowlist_ssrf_xdotool_and_remote_tools(tmp_
 
     set_mesh_uri_auth_context({"authority_tier": "subagent", "speaker_kind": "subagent"})
     with pytest.raises(Refused, match="mesh_uri_unauthorized"):
-        mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
+        place.locate("mesh://peer_b/proj/ok.py", "edit")
     set_mesh_uri_auth_context({"authority_tier": "owner", "speaker_kind": "owner", "taint_tier": "untrusted_external"})
     with pytest.raises(Refused, match="mesh_uri_blocked_by_taint"):
-        mesh_edit("mesh://peer_b/proj/ok.py", "a", "b")
+        place.locate("mesh://peer_b/proj/ok.py", "edit")
 
     # DLP active check in scrub_visual_text even when blocked -> "[DLP BLOCKED]"
     get_dlp_engine().set_policy(

@@ -4,8 +4,10 @@ import { decodeHTMLStrict } from "entities";
 import type { ActivityAttemptEvent, ActivityRun, ActivityRunEvent } from "../../../../lib/net/execution/activity-runs-client";
 import type { ActivityTone, Translate } from "./activity-page-types";
 import { browserTitle, presentTool } from "../../../chat/messages/execution/tool-presentation.ts";
+import { waitWords } from "../../../../lib/chat/transcript/model/call-state.ts";
 import { callStep, callTarget } from "../../../../lib/computer-use/computer-use-call.ts";
 import { readableRequest } from "../../debugger/debugger-presentation.ts";
+import { formatElapsed } from "../../../../lib/format-utils/elapsed-text.ts";
 
 /** A run keeps its row when its reply arrives and its id changes to the message's. */
 export const runRowId = (run: ActivityRun) => run.execution_id ?? run.id;
@@ -13,7 +15,8 @@ export const runRowId = (run: ActivityRun) => run.execution_id ?? run.id;
 export type ActivityRunOutcome = "running" | "waiting" | "paused" | "completed" | "nothing-new" | "check-failed" | "skipped" | "missed" | "failed" | "cancelled" | "interrupted" | "unknown";
 
 /** How a run ended. A completed execution still reads its reply: a check
- *  that could not check finishes normally and says so in a tag. */
+ *  that could not check finishes normally and says so in a tag, and a reply
+ *  that failed may stand in an execution that completed. */
 export function runOutcome(run: ActivityRun, waiting: boolean): ActivityRunOutcome {
   if (waiting) return "waiting";
   switch (run.execution_status) {
@@ -30,27 +33,18 @@ export function runOutcome(run: ActivityRun, waiting: boolean): ActivityRunOutco
   if (run.task_outcome === "result") return "completed";
   const reply = run.reply.trim();
   if (/^\[could not check\]/i.test(reply)) return "check-failed";
-  if (/^\[error\]/i.test(reply)) return "failed";
+  if (run.message_status === "failed" || run.message_status === "error") return "failed";
   // With no end saved, what the message says about stopping outranks its tag.
   if (run.message_status === "paused" && run.ended_at === null) return "paused";
   if (/^\[nothing new\]$/i.test(reply)) return "nothing-new";
   if (run.execution_status === "completed") return "completed";
   switch (run.message_status) {
     case "paused": return "paused";
-    case "failed": case "error": return "failed";
     case "cancelled": return "cancelled";
     case "interrupted": return "interrupted";
     case "completed": case "success": case "done": return "completed";
   }
   return run.ended_at !== null ? "completed" : "unknown";
-}
-
-export function durationWords(seconds: number, text: Translate): string {
-  const total = Math.max(0, Math.round(seconds));
-  if (total < 60) return text(`${total}s`, `${total} 秒`);
-  const minutes = Math.floor(total / 60);
-  if (minutes < 60) return text(`${minutes}m ${total % 60}s`, `${minutes} 分 ${total % 60} 秒`);
-  return text(`${Math.floor(minutes / 60)}h ${minutes % 60}m`, `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`);
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -60,15 +54,6 @@ export function clockTime(seconds: number, withSeconds = false): string {
   const date = new Date(seconds * 1000);
   const minutes = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   return withSeconds ? `${minutes}:${pad(date.getSeconds())}` : minutes;
-}
-
-export function dayName(seconds: number, text: Translate, nowSeconds = Date.now() / 1000): string {
-  const day = new Date(seconds * 1000); day.setHours(0, 0, 0, 0);
-  const today = new Date(nowSeconds * 1000); today.setHours(0, 0, 0, 0);
-  const difference = Math.round((today.getTime() - day.getTime()) / 86400000);
-  if (difference === 0) return text("Today", "今天");
-  if (difference === 1) return text("Yesterday", "昨天");
-  return day.toLocaleDateString([], { month: "short", day: "numeric", ...(day.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
 }
 
 /** Decode properly terminated HTML entities (e.g. `&#x20;`) without touching bare `&`. */
@@ -82,7 +67,7 @@ export function decodeEntityText(value: string): string {
 export function cleanRunTitle(value: string | null | undefined, text: Translate): string {
   const cleaned = decodeEntityText(String(value ?? "")).trim()
     .replace(/^\[nothing new\]$/i, text("Nothing new", "无新内容"))
-    .replace(/^\[(could not check|error)\]\s*/i, "")
+    .replace(/^\[could not check\]\s*/i, "")
     .replace(/\*\*/g, "");
   return cleaned || text("No reply saved", "没有保存回复");
 }
@@ -120,10 +105,10 @@ export function runStatusLine(run: ActivityRun, outcome: ActivityRunOutcome, opt
   const start = run.started_at ?? run.ended_at;
   const hour = start !== null ? clockTime(start) : "";
   if (run.is_report) return look([`${text("Report", "报告")} · ${hour}`, run.reply.trim() ? "" : text("no text saved", "没有保存内容")].filter(Boolean).join(" · "));
-  if (outcome === "waiting") return look(options.waitingLabel ?? text("Waiting for your answer", "等你回答"), "warn");
-  if (outcome === "running") return look([options.doing ?? text("Running", "正在运行"), run.started_at !== null ? durationWords(now - run.started_at, text) : ""].filter(Boolean).join(" · "), "run");
+  if (outcome === "waiting") return look(options.waitingLabel ?? waitWords("answer", text), "warn");
+  if (outcome === "running") return look([options.doing ?? text("Running", "正在运行"), run.started_at !== null ? formatElapsed(now - run.started_at, text) : ""].filter(Boolean).join(" · "), "run");
   if (run.task_outcome === "result" && (!run.reply.trim() || run.message_status === "paused")) return look(`${text("Sent you a message", "已发消息")} · ${text("no text saved", "没有保存内容")}`);
-  const took = run.started_at !== null && run.ended_at !== null ? durationWords(run.ended_at - run.started_at, text) : "";
+  const took = run.started_at !== null && run.ended_at !== null ? formatElapsed(run.ended_at - run.started_at, text) : "";
   const when = [hour, took].filter(Boolean).join(" · ");
   const tagged = (word: string) => [word, when].filter(Boolean).join(" · ");
   if (run.reason_code === "wait_declined") return look(tagged(text("Declined", "已拒绝")));

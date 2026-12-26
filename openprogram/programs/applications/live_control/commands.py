@@ -1,9 +1,4 @@
-"""Streaming command DSL parser and coordinate mapping for Live Control.
-
-The planner emits one command per line. ``LineParser`` buffers partial token
-chunks and yields complete ``Command`` or ``Rejected`` objects immediately so
-earlier lines execute while later lines are still streaming.
-"""
+"""The commands of Live Control, one per line, and how their coordinates map to the screen."""
 from __future__ import annotations
 
 import re
@@ -23,7 +18,10 @@ MUTATING = frozenset({
     "press",
     "hold",
     "release",
+    "open",
+    "page",
 })
+_PAGE_REF = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,40}$")
 
 _BUTTONS = frozenset({"left", "right", "middle"})
 _MODIFIERS = frozenset({
@@ -66,7 +64,7 @@ def parse_element_ref(token: str) -> str | None:
 
 @dataclass(frozen=True)
 class Command:
-    """A validated command parsed from one planner output line."""
+    """A validated command parsed from one line."""
 
     verb: str
     args: dict[str, Any] = field(default_factory=dict)
@@ -523,44 +521,49 @@ def parse_line(line: str) -> Command | Rejected | None:
                 return Rejected(stripped, f'{verb} requires one quoted "text" argument')
             return Command(verb, {"text": rest[0]}, stripped)
 
-        if verb == "handoff":
+        if verb == "open":
             if len(rest) != 1 or not rest[0].strip():
-                return Rejected(stripped, 'handoff requires one non-empty quoted "task" argument')
-            return Command("handoff", {"task": rest[0].strip()}, stripped)
+                return Rejected(stripped, 'open requires one quoted "App name" argument')
+            return Command("open", {"app": rest[0].strip()}, stripped)
+
+        if verb == "page":
+            return _parse_page(rest, stripped)
 
         return Rejected(stripped, f"unknown command {verb!r}")
     except ValueError as exc:
         return Rejected(stripped, f"invalid argument: {exc}")
 
 
-class LineParser:
-    """Incrementally parses streamed text deltas into complete command lines."""
-
-    def __init__(self) -> None:
-        self._buf = ""
-
-    def feed(self, chunk: str) -> list[Command | Rejected]:
-        """Consume a text delta and return every complete parsed line."""
-        if not chunk:
-            return []
-        self._buf += chunk
-        out: list[Command | Rejected] = []
-        while "\n" in self._buf:
-            line, self._buf = self._buf.split("\n", 1)
-            parsed = parse_line(line)
-            if parsed is not None:
-                out.append(parsed)
-        return out
-
-    def flush(self) -> list[Command | Rejected]:
-        """Flush any trailing buffered text at end of stream."""
-        if not self._buf.strip():
-            self._buf = ""
-            return []
-        line = self._buf
-        self._buf = ""
-        parsed = parse_line(line)
-        return [parsed] if parsed is not None else []
+def _parse_page(rest: list[str], stripped: str) -> Command | Rejected:
+    """``page ...``: a step in OpenProgram's own browser (``pages.py``)."""
+    op, args = (rest[0].lower() if rest else ""), rest[1:]
+    found: dict[str, Any] | None = None
+    if op in ("tabs", "more", "back", "forward", "reload"):
+        found = {} if not args else None
+    elif op in ("open", "go"):
+        found = {"url": args[0]} if len(args) == 1 else None
+    elif op == "read":
+        found = {} if not args else {"tab": args[0]} if len(args) == 1 else None
+    elif op == "close":
+        found = {"tab": args[0]} if len(args) == 1 else None
+    elif op == "find":
+        found = {"text": args[0]} if len(args) == 1 else None
+    elif op == "click":
+        found = {"element": args[0]} if len(args) == 1 and _PAGE_REF.match(args[0]) else None
+    elif op == "type":
+        submit = len(args) == 3 and args[2].lower() == "submit"
+        found = {"element": args[0], "text": _decode_escapes(args[1]), "submit": submit} if (
+            (len(args) == 2 or submit) and _PAGE_REF.match(args[0])) else None
+    elif op == "press":
+        found = {"keys": _split_chord(args[0])} if len(args) == 1 else None
+    elif op == "scroll":
+        found = {"direction": args[0].lower()} if (
+            len(args) == 1 and args[0].lower() in ("up", "down", "left", "right")) else None
+    if found is None:
+        return Rejected(stripped, 'page requires tabs | open "URL" | go "URL" | read [TAB] | more | find "text" | click REF | '
+                                  'type REF "text" [submit] | press KEY | scroll up|down | back | forward | reload | '
+                                  'close TAB')
+    return Command("page", {"op": op, **found}, stripped)
 
 
 def to_frame_pixels(

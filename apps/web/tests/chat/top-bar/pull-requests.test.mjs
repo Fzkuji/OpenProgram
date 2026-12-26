@@ -361,8 +361,8 @@ test("earlier review comments are read on request", async () => {
 });
 
 test("the repair says where it runs, what it waits for and why it ended", async () => {
-  const note = (change) => repairNote({ ...REPAIR, on: true, status: "active", session_id: "s2", session_title: "Other", ...change }, "s1", () => "1m ago", en);
-  assert.equal(note({ attempts: 1, checked_at: 5 }), "On in “Other” · 1 of 3 attempts · checks read 1m ago");
+  const note = (change) => repairNote({ ...REPAIR, on: true, status: "active", session_id: "s2", session_title: "Other", ...change }, "s1", en);
+  assert.equal(note({ attempts: 1, checked_at: Date.now() / 1000 - 90 }), "On in “Other” · 1 of 3 attempts · checks read 1 min ago");
   assert.match(note({ session_id: "s1", waiting: "conversation" }), /this conversation.*waiting for the conversation/);
   assert.match(note({ on: false, ended: "conversation_deleted" }), /was deleted/);
   assert.match(note({ on: false, ended: "attempts", attempts: 3 }), /after 3 attempts/);

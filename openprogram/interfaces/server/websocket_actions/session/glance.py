@@ -6,27 +6,34 @@ Wire format::
     out: {"type": "session_glance", "data": {"session_id", "request_id", "action",
           "turns": <messages the user sent>,
           "prompt": "<the latest of them>",
-          "reply": "<the end of the latest answer, as plain text>",
+          "reply": "<the end of the latest answer, as plain text, or why it failed>",
           "started_at", "completed_at",
-          "tool": {"name", "input"} | null,      # the call that runs now
+          "now": <blocks as the transcript has them, inputs and text cut> | null,
           "steps": {"title", "done", "total", "current"} | null,
           "question": "<what it waits for>"}}
 
 Everything is read from the selected branch as it is stored, which a reply
-that is being written is too.
+that is being written is too. ``now`` is null unless one is: then its calls
+that are not over and its last block, from which a client says what the reply
+is doing (``components/chat/messages/execution/doing.ts``).
 """
 from __future__ import annotations
 
 import json
 import re
+from itertools import zip_longest
+from typing import Any
 
 from openprogram.host import runtime_facts
+from openprogram.host._platform.language import read, tr
+from openprogram.state.messages.call_state import OPEN
 
 from .load import _session_io
 
 PROMPT_CHARS = 240
 REPLY_CHARS = 360
 TOOL_INPUT_CHARS = 2_000
+NOW_TEXT_CHARS = 80
 #: Rows read at a time from the branch's end, looking for the latest prompt and answer.
 _TAIL = 12
 
@@ -71,22 +78,39 @@ def _latest(db, session_id: str, ids: list[str]) -> tuple[dict | None, dict | No
     reply = None
     for end in range(len(ids), 0, -_TAIL):
         for row in reversed(db.get_messages_by_id(session_id, ids[max(0, end - _TAIL):end])):
-            if row.get("role") == "user":
+            # A notice of the runtime's own (a background command ended) is nobody's message.
+            if row.get("role") == "user" and row.get("display") != "runtime":
                 return row, reply
             if row.get("role") == "assistant" and reply is None:
                 reply = row
     return None, reply
 
 
-def _tool_input(row: dict) -> str:
-    from openprogram.state.store.session.reading.parts import call_of
+def _tool_input(sent: Any) -> str:
+    from openprogram.state.store.session.reading.parts import arguments_of, input_text
 
-    args = call_of(row).seen_input
-    if not isinstance(args, dict):
-        return str(args or "")[:TOOL_INPUT_CHARS]
+    args = arguments_of(sent)
+    if not args:
+        return input_text(sent)[:TOOL_INPUT_CHARS]
     # Still JSON after the cut: a client reads the command or path out of it.
     return json.dumps({key: value[:400] if isinstance(value, str) else value for key, value in args.items()
                        if isinstance(value, (str, int, float, bool))}, ensure_ascii=False)[:TOOL_INPUT_CHARS]
+
+
+def _now(reply: dict | None) -> list[dict] | None:
+    """The calls of a reply that are not over and its last block, while it is being written."""
+    from openprogram.interfaces.server.transcript.blocks import project_blocks
+    from openprogram.interfaces.server.transcript.status import is_open_status
+    from openprogram.state.store.session.reading.parts import blocks_of, call_states_of
+
+    if reply is None or not is_open_status(reply.get("status")):
+        return None
+    stated = zip_longest(blocks_of(reply), call_states_of(reply))
+    drawn, _, _ = project_blocks(str(reply["id"]), [{**block, **(state or {})} for block, state in stated if block])
+    return [{**{key: block[key] for key in ("type", "tool", "state", "reason", "note") if key in block},
+             **({"input": _tool_input(block["input"])} if block["type"] == "tool"
+                else {"text": str(block.get("text") or "")[:NOW_TEXT_CHARS]})}
+            for at, block in enumerate(drawn, 1) if at == len(drawn) or block.get("state") in OPEN]
 
 
 def _counted_steps(title: str, steps: list[tuple[str, str]]) -> dict | None:
@@ -100,22 +124,21 @@ def _counted_steps(title: str, steps: list[tuple[str, str]]) -> dict | None:
     }
 
 
-def _steps(session_id: str, calls: list[dict]) -> dict | None:
+def _steps(session_id: str, reply: dict | None) -> dict | None:
     """The open task's progress, or the list an outside agent keeps with ``todo_write``."""
     runtime_facts.load_programs()
     from openprogram.programs.tools.planning.todo import shared as todo
-    from openprogram.state.store.session.reading.parts import call_of
+    from openprogram.state.store.session.reading.parts import arguments_of, calls_of
 
     task = next((t for t in reversed(todo.load_tasks(session_id)) if t.get("status") == "open"), None)
     if task is not None:
         kept = todo.counted(todo.steps_of(todo.load(session_id), str(task.get("id"))))
         return _counted_steps(str(task.get("title") or ""),
                               [(str(s.get("subject") or ""), str(s.get("status") or "")) for s in kept])
-    for call in reversed(calls):
-        if call.get("function") != "todo_write":
+    for call in reversed(calls_of(reply) if reply else []):
+        if call.name != "todo_write":
             continue
-        args = call_of(call).seen_input
-        items = args.get("todos") if isinstance(args, dict) else None
+        items = arguments_of(call.seen_input).get("todos")
         if isinstance(items, list):
             return _counted_steps("", [(str(i.get("content") or i.get("subject") or ""), str(i.get("status") or ""))
                                        for i in items if isinstance(i, dict)])
@@ -124,14 +147,14 @@ def _steps(session_id: str, calls: list[dict]) -> dict | None:
 
 def _question(session_id: str, *, execution_id: str | None = None) -> str:
     from openprogram.runtime.execution import default_store
-    from openprogram.runtime.execution.waits import DurableWaitStore
+    from openprogram.runtime.execution.waits import DurableWaitStore, shown_request
     from openprogram.state.store.session.reading.text_clip import shorten
 
     for wait in DurableWaitStore(default_store()).list_open(session_id=session_id, execution_id=execution_id):
-        request = wait.request
+        request = shown_request(wait.kind, wait.request)
         questions = request.get("questions") or [{}]
         first = questions[0] if isinstance(questions[0], dict) else {}
-        asked = request.get("prompt") or first.get("question") or first.get("prompt") or request.get("detail")
+        asked = read(request, "prompt") or first.get("question") or first.get("prompt") or request.get("detail")
         if asked:
             return shorten(asked, PROMPT_CHARS)
     return ""
@@ -139,22 +162,20 @@ def _question(session_id: str, *, execution_id: str | None = None) -> str:
 
 def session_glance(db, session_id: str) -> dict:
     """The card's facts about one conversation."""
+    from openprogram.state.messages.failure_text import words_of
+
     ids = db.get_branch_ids(session_id)
     on_branch = set(ids)
     prompt, reply = _latest(db, session_id, ids)
-    calls = [row for row in db.transcript_children(session_id, reply["id"]) if row.get("role") == "tool"] if reply else []
-    # Calls made together start together; an older one still marked running was left so.
-    newest = max((float(row.get("timestamp") or 0) for row in calls), default=0.0)
-    running = next((row for row in reversed(calls) if row.get("status") == "running"
-                    and float(row.get("timestamp") or 0) >= newest - 1), None)
     return {
-        "turns": sum(node.is_user() for node in db.graph(session_id).messages() if node.id in on_branch),
+        "turns": sum(node.is_user() and (node.metadata or {}).get("display") != "runtime"
+                     for node in db.graph(session_id).messages() if node.id in on_branch),
         "prompt": _prompt(str((prompt or {}).get("content") or "")),
-        "reply": _end_of(_plain(str((reply or {}).get("content") or "")), REPLY_CHARS),
+        "reply": _end_of(_plain(tr(*words_of(reply or {}, str((reply or {}).get("content") or "")))), REPLY_CHARS),
         "started_at": (reply or {}).get("started_at"),
         "completed_at": (reply or {}).get("completed_at"),
-        "tool": {"name": str(running.get("function") or ""), "input": _tool_input(running)} if running else None,
-        "steps": _steps(session_id, calls),
+        "now": _now(reply),
+        "steps": _steps(session_id, reply),
         "question": _question(session_id),
     }
 

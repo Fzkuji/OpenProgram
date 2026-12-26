@@ -349,7 +349,7 @@ def _durable_approval_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         },
         policy_snapshot={
             "version": 1, "kind": "approval",
-            "allowed_scopes": ["once", "always", "always_path"],
+            "allowed_scopes": ["once", "always"],
         },
         expires_at=time.time() + 60,
     )
@@ -454,7 +454,7 @@ def test_await_user_approval_consumes_typed_prepublished_wait(tmp_path, monkeypa
     async def _drive():
         return await permissions_approval.await_user_approval(
             req=req, tool_name="bash", args={"command": "ls"},
-            on_event=lambda e: None, timeout=5.0,
+            on_event=lambda e: None,
         )
     try:
         approved, reason, scope = asyncio.run(_drive())
@@ -475,7 +475,7 @@ def test_await_user_approval_requires_prepublished_safe_point() -> None:
     async def _drive():
         return await permissions_approval.await_user_approval(
             req=req, tool_name="bash", args={"command": "ls"},
-            on_event=lambda e: None, timeout=5.0,
+            on_event=lambda e: None,
         )
 
     with pytest.raises(RuntimeError, match="pre-dispatch durable wait"):
@@ -521,7 +521,7 @@ def test_a_yes_to_a_website_is_for_the_site_on_the_card(tmp_path, monkeypatch, p
             named_call=lambda call: tool_profiles.NamedCall(inner, dict(call["input"]), "input")))
     tool = permissions_approval.wrap_with_approval(tool_named(name), req, lambda _event: None, _live=False)
     card = tool._interaction_manifest("call", args)["request_metadata"]
-    assert "a.test (set to ask)" in card["reason"]
+    assert card["asked_sites"] == [("a.test", "computer_use(domain:a.test)")]
     store, service, _execution, _attempt, wait = _durable_approval_wait(
         tmp_path, monkeypatch, tool=name, args=args, card=card)
     _resolve_approval_wait(service, store, wait, {"answer": "允许", "scope": "once"})

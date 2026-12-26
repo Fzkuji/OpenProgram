@@ -19,7 +19,7 @@ const READ_FIELDS = ["history_before", "history_after", "history_around", "histo
 const CLIENT_ONLY_FIELDS = new Set(["timestamp", "streamSeq", "rawType", "autoPreviewFiles"]);
 
 /** Fields a read adds and live frames do not carry until the publisher does. */
-const READ_ONLY_FIELDS = new Set(["rowKind", "origin", "clientRequestId", "continues", "coveredBy", "blockId"]);
+const READ_ONLY_FIELDS = new Set(["tools", "rowKind", "origin", "clientRequestId", "continues", "coveredBy", "blockId"]);
 const READ_ONLY_BLOCK_FIELDS = new Set(["id", "index"]);
 
 export function loadRecordings(directory) {

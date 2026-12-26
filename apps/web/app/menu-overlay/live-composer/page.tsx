@@ -169,6 +169,9 @@ function FloatingLiveComposer() {
         useSessionStore.getState().setComposerInputFor(sid, handoff.draftText);
       }
 
+      // It waits for the sign-in itself. Until then what is typed is already for Live Control, not a message to the chat.
+      // The bar comes up without waiting for it: a session takes a second or two, and the strip shows that it connects.
+      void useLiveControlStore.getState().start(sessionId || undefined, { inFloatingSurface: true });
       await waitForOwnerAuthBootstrap();
       if (cancelled) return;
 
@@ -176,7 +179,6 @@ function FloatingLiveComposer() {
         refreshApplications(),
         sessionId ? loadSessionAgentSettings(sessionId) : Promise.resolve(),
         loadAgentSettings(),
-        useLiveControlStore.getState().start(sessionId || undefined, { inFloatingSurface: true }),
       ]);
       await Promise.race([
         hydrateAll,

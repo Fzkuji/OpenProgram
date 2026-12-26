@@ -5,6 +5,7 @@ import { fileName } from "@/lib/files/prose-file-paths";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { useTranslation } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { fileExtension } from "@/lib/documents/file-formats";
 import type { SplatFileType } from "@sparkjsdev/spark";
 import { isGaussianPlyHeader, modelLoader, plyHeader, splatFormat } from "@/lib/model3d/model-formats";
@@ -184,9 +185,9 @@ export function ModelPreview({ sourceUrl, path, resolveSibling, hideDownload = f
   const name = fileName(path);
   const ext = fileExtension(path).toUpperCase();
   const kindLabel = status.phase === "ready"
-    ? status.kind === "splat" ? text(`Gaussian splat · ${status.count.toLocaleString()} splats`, `高斯泼溅 · ${status.count.toLocaleString()} 个点`)
-      : status.kind === "points" ? text(`Point cloud · ${status.count.toLocaleString()} points`, `点云 · ${status.count.toLocaleString()} 个点`)
-        : text(`${ext} · ${status.count.toLocaleString()} triangles`, `${ext} · ${status.count.toLocaleString()} 个三角面`)
+    ? status.kind === "splat" ? text(`Gaussian splat · ${countText(text, status.count)} splats`, `高斯泼溅 · ${countText(text, status.count)} 个点`)
+      : status.kind === "points" ? text(`Point cloud · ${countText(text, status.count)} points`, `点云 · ${countText(text, status.count)} 个点`)
+        : text(`${ext} · ${countText(text, status.count)} triangles`, `${ext} · ${countText(text, status.count)} 个三角面`)
     : null;
   return (
     <div className="flex h-full min-h-0 flex-col">

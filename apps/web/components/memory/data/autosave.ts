@@ -1,6 +1,7 @@
 /** One serialized writer per document; navigation does not discard in-flight edits. */
 import { errorDetailText } from "../../../lib/net/error-text.ts";
 import type { TopicOrigins } from "../markdown/origin-marks.ts";
+import { translateText } from "../../../lib/i18n/index.ts";
 
 /** The pause before a failed read or save is tried again: 0.5 s doubling to 30 s (as lib/abilities/kept-read.ts). */
 function retryDelay(attempt: number): number {
@@ -86,7 +87,7 @@ export class MemoryDraft {
       if (!this.unsaved) this.storage?.removeItem(this.key);
       else this.storage?.setItem(this.key, JSON.stringify({ content: this.state.content, base: this.state.base, original: this.state.original, unanswered: this.unanswered }));
     } catch {
-      this.publish({ warning: "Local draft storage is unavailable. Keep this page open until saving finishes." });
+      this.publish({ warning: translateText("Local draft storage is unavailable. Keep this page open until saving finishes.", "无法在本地保存草稿。保存完成前请不要关闭此页面。") });
     }
   }
   async load() {
@@ -118,7 +119,7 @@ export class MemoryDraft {
           content: valid ? draft.content : content,
           base: valid ? draft.base : content,
           original: valid ? draft.original ?? draft.base : content,
-          loaded: true, error: valid && draft.base !== content && this.unanswered === undefined ? "This memory changed elsewhere. Review the latest version before retrying." : "",
+          loaded: true, error: valid && draft.base !== content && this.unanswered === undefined ? translateText("This memory changed elsewhere. Review the latest version before retrying.", "这条记忆已在别处更改。请先查看最新版本再重试。") : "",
           // A file held aside opens saying what keeps it out of memory.
           warning: typeof data.warning === "string" ? data.warning : "",
           // What the server answers with is a file it keeps.
@@ -170,7 +171,7 @@ export class MemoryDraft {
       });
       refused = permanent(response.status);
       const result = await response.json() as MemoryFileReply;
-      if (!response.ok) throw new Error(errorDetailText(result.error, "Could not save memory"));
+      if (!response.ok) throw new Error(errorDetailText(result.error, translateText("Could not save memory", "无法保存记忆")));
       this.unanswered = undefined;
       this.saveFailures = 0;
       const saved = typeof result.content === "string" ? result.content : content;

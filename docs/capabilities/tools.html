@@ -8,7 +8,7 @@
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">read</code></th><td>Read file contents. Text that is not UTF-8 is read in the encoding it declares, or on Windows in the system code page, such as GBK; the result names the encoding</td></tr>
-<tr><th scope="row"><code translate="no">write</code></th><td>Create a file or overwrite one wholesale</td></tr>
+<tr><th scope="row"><code translate="no">write</code></th><td>Create a file or overwrite one wholesale, which keeps its line endings and, where it is known, its encoding</td></tr>
 <tr><th scope="row"><code translate="no">edit</code></th><td>String replacement inside a file, which keeps its encoding and line endings</td></tr>
 <tr><th scope="row"><code translate="no">apply_patch</code></th><td>Structured multi-file patches in Codex or OpenClaw format</td></tr>
 <tr><th scope="row"><code translate="no">list</code></th><td>List directory contents</td></tr>
@@ -21,7 +21,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Format</th><th scope="col">In the file window</th></tr></thead>
 <tbody>
-<tr><th scope="row">Supported text</th><td>Preview, then Edit. Autosaves in the encoding the file has; one whose encoding is not known is shown but not saved. <code translate="no">Ctrl/Cmd+S</code> flushes. Switching keeps undo history.</td></tr>
+<tr><th scope="row">Supported text</th><td>Preview, then Edit. Autosaves in the encoding the file has; a text this encoding cannot hold, or a file whose encoding is not known, can be saved as UTF-8. <code translate="no">Ctrl/Cmd+S</code> flushes. Switching keeps undo history.</td></tr>
 <tr><th scope="row">PDF</th><td>Pages, zoom, text search. In a project file: highlights, text notes, ink and image stamps, saved into the PDF.</td></tr>
 <tr><th scope="row">PSD</th><td>Saved composite and layer names, 8-bit RGB. Read-only.</td></tr>
 <tr><th scope="row">TIFF</th><td>First page. Read-only.</td></tr>

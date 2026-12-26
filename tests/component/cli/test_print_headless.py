@@ -604,6 +604,7 @@ def test_a_turn_model_on_an_agent_trial_replaces_the_trial_s_saved_model(monkeyp
     from openprogram.models.providers.catalog import enabled_models
     from openprogram.runtime.conversation import production_driver
     from openprogram.runtime.conversation.turn_admission import turn_input
+    from openprogram.runtime.execution.branch_holder import Claim
     from openprogram.runtime.permissions import rule
 
     monkeypatch.setattr(enabled_models, "use_model_in_process", lambda p, m: True)
@@ -629,13 +630,12 @@ def test_a_turn_model_on_an_agent_trial_replaces_the_trial_s_saved_model(monkeyp
             return types.SimpleNamespace(execution_id="exec-1")
 
     monkeypatch.setattr(production_driver, "CanonicalAgentAdapter", Adapter)
-    server = types.SimpleNamespace(_slot_branch=lambda sid, mid: "b1",
-                                   _release_run_reservation=lambda sid, mid: None)
+    server = types.SimpleNamespace()
     req = _ChatRequest(cmd={}, text="go", session_id="s", agent_id="keeper",
                        thinking_effort=None, tools_flag=None, web_search_flag=None,
                        permission_mode=None, sandbox_flag=None, surface_ref=None,
                        service_tier=None, response_format=None, attachments=None,
-                       turn_model="p/m")
+                       turn_model="p/m", claim=Claim("s", "b1"))
     turn = turn_module._admit_turn(server, req, {}, "m1", None, "default", {"raw": "go"},
                                    {}, None, lambda ctx: None, {})
     assert turn.execution_id == "exec-1"

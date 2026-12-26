@@ -222,6 +222,8 @@ class UserBrowser(Provider):
             for number, (action, step) in enumerate(steps, 1):
                 try:
                     call.check()
+                    if number > 1 and not call.goes_on(action):
+                        break
                 except errors.Timeout:
                     error = errors.Timeout(f"the call ran out of time; steps that took effect: "
                                            f"{', '.join(done) or 'none'}.")

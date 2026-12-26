@@ -10,6 +10,7 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { copyToClipboard } from '../../../utils/clipboard.js';
 import { errorText, plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { PanelNote, type PanelProps } from './panel.js';
+import { dateText } from '../../../../../web/lib/i18n/format.ts';
 import { language, tr } from '../../../i18n.js';
 
 type Way = 'lan' | 'tailnet';
@@ -30,11 +31,10 @@ const ONLY_WHILE_ON = () => tr('The link opens only while this computer is on an
 /** The interface's language, for the words around the messages. */
 const ownLanguage = (): string => language();
 
-const pad = (n: number) => String(n).padStart(2, '0');
 export function untilText(share: Pick<SharedLink, 'expires_at'>): string {
   if (share.expires_at === null) return tr('until you end it', '直到你手动结束');
-  const at = new Date(share.expires_at * 1000);
-  return tr(`until ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`, `至 ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`);
+  const at = dateText(tr, share.expires_at, 'full');
+  return tr(`until ${at}`, `至 ${at}`);
 }
 
 /** The addresses of a link and what its owner should know, as lines of the terminal. */
@@ -75,7 +75,7 @@ function Links({ data, say, close, reload, makeNew, change }: {
         items={[
           ...(url ? [{ label: tr('Copy the address', '复制地址'), description: url, value: 'copy' as const }] : []),
           { label: tr('Show it', '显示地址'), description: tr('the addresses, in the terminal', '在终端中显示地址'), value: 'show' as const },
-          { label: tr('Update the copy', '更新副本'), description: tr('visitors see it as it is now', '访问者会看到会话当前的内容'), value: 'update' as const },
+          { label: tr('Update the copy', '更新副本'), description: tr('visitors see it as it is now', '访问者会看到对话当前的内容'), value: 'update' as const },
           { label: tr('Change access', '更改访问方式'), description: tr('who can open it, how long, the password', '谁可以打开、有效期、密码'), value: 'change' as const },
           { label: tr('End the link', '结束链接'), description: tr('its address stops working and the copy is deleted', '其地址失效，副本会被删除'), value: 'end' as const },
           { label: tr('Back', '返回'), value: 'back' as const },
@@ -93,7 +93,7 @@ function Links({ data, say, close, reload, makeNew, change }: {
     );
   }
   const items: PickerItem<string>[] = [
-    ...(makeNew ? [{ label: tr('Share this conversation', '分享此会话'), description: tr('a link to a copy of it', '生成副本的链接'), value: 'new' }] : []),
+    ...(makeNew ? [{ label: tr('Share this conversation', '分享此对话'), description: tr('a link to a copy of it', '生成副本的链接'), value: 'new' }] : []),
     ...data.shares.map((one) => ({
       label: plainText(one.title) || tr('Untitled', '无标题'),
       description: `${firstUrl(one) ? '' : tr('not reachable now · ', '目前无法访问 · ')}${tr(`opened ${one.views} times`, `打开 ${one.views} 次`)} · ${untilText(one)}`,
@@ -101,7 +101,7 @@ function Links({ data, say, close, reload, makeNew, change }: {
     })),
     ...(data.shares.length > 1 ? [{ label: tr('End all links', '结束所有链接'), value: 'end-all', section: tr('Links', '链接') }] : []),
   ];
-  if (!items.length) return <PanelNote title={tr("Shared links", '分享链接')} lines={[tr('There are none. Send a message first, then /share makes a link to the conversation.', '没有分享链接。请先发送一条消息，然后用 /share 生成会话链接。')]} onClose={close} />;
+  if (!items.length) return <PanelNote title={tr("Shared links", '分享链接')} lines={[tr('There are none. Send a message first, then /share makes a link to the conversation.', '没有分享链接。请先发送一条消息，然后用 /share 生成对话链接。')]} onClose={close} />;
   return (
     <Picker
       key="links"
@@ -191,7 +191,7 @@ export function SharePanel({ sessionId, say, close }: PanelProps) {
       ? <PanelNote title={tr("Shared links", '分享链接')} tone="error" lines={[tr(`Not read: ${error}`, `未能读取：${error}`)]} onClose={close} onRetry={reload} />
       : <PanelNote title={tr("Shared links", '分享链接')} lines={[tr('Loading…', '正在加载…')]} onClose={close} />;
   }
-  if (working) return <PanelNote title={tr("Share this conversation", '分享此会话')} lines={[tr('Making the copy. It goes on when you close this.', '正在生成副本。关闭此面板后仍会继续。')]} onClose={close} />;
+  if (working) return <PanelNote title={tr("Share this conversation", '分享此对话')} lines={[tr('Making the copy. It goes on when you close this.', '正在生成副本。关闭此面板后仍会继续。')]} onClose={close} />;
   if (asksPassword) return <PasswordInput say={say} onSubmit={(value) => { setPassword(value); setAsksPassword(false); }} onCancel={() => setAsksPassword(false)} />;
   if (changing) {
     return <ChangeAccess share={changing} reach={data.reach} say={say} close={() => { setChanging(null); reload(); }} />;
@@ -202,7 +202,7 @@ export function SharePanel({ sessionId, say, close }: PanelProps) {
   if (!reach.lan && !reach.tailnet) {
     return (
       <PanelNote
-        title={tr("Share this conversation", '分享此会话')} tone="error" onClose={() => setMaking(false)} onRetry={reload}
+        title={tr("Share this conversation", '分享此对话')} tone="error" onClose={() => setMaking(false)} onRetry={reload}
         lines={[tr('This computer is on no network a link could be opened from. Connect it to one, or turn on Anywhere in the App under Settings › Devices for your own tailnet.', '本机没有可供打开链接的网络。请连接网络，或在 App 的“设置 › 设备”中为你自己的 tailnet 打开 Anywhere。')]}
       />
     );
@@ -229,7 +229,7 @@ export function SharePanel({ sessionId, say, close }: PanelProps) {
   return (
     <Picker
       key="making"
-      title={tr("Share this conversation · enter changes a choice", '分享此会话 · enter 更改选项')}
+      title={tr("Share this conversation · enter changes a choice", '分享此对话 · enter 更改选项')}
       items={items}
       labelShare={0.3}
       onSelect={({ value }) => {

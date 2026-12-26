@@ -106,7 +106,7 @@ export function AcpAgents() {
         title={text("ACP agents", "ACP Agent")}
         description={text(
           "Run a conversation in any agent that has an Agent Client Protocol server. Grok Build, OpenCode, Pi, Goose and GitHub Copilot CLI are in the Harness menu once installed; add others by their command.",
-          "在任何提供 Agent Client Protocol 服务的 Agent 中运行会话。Grok Build、OpenCode、Pi、Goose 和 GitHub Copilot CLI 安装后即在 Harness 菜单中；其他 Agent 按命令添加。",
+          "在任何提供 Agent Client Protocol 服务的 Agent 中运行对话。Grok Build、OpenCode、Pi、Goose 和 GitHub Copilot CLI 安装后即在 Harness 菜单中；其他 Agent 按命令添加。",
         )}
         action={<Button variant="elevated" size="sm" onClick={() => setForm({})}>{text("Add agent", "添加 Agent")}</Button>}
       >
@@ -180,7 +180,7 @@ export function AcpAgents() {
           title={text(`Remove ${removing.name}?`, `移除 ${removing.name}？`)}
           description={text(
             "It leaves the Harness menu, and the values of its environment variables are deleted here. Chats that ran in it stay; choose another harness to continue them. The agent, its own settings and its sessions stay on this computer.",
-            "它会从 Harness 菜单中消失，这里保存的环境变量值会删除。在它里面运行过的对话会保留，选择其他 Harness 后可以继续。Agent 本身、它自己的设置和会话仍保留在这台电脑上。",
+            "它会从 Harness 菜单中消失，这里保存的环境变量值会删除。在它里面运行过的对话会保留，选择其他 Harness 后可以继续。Agent 本身、它自己的设置和对话仍保留在这台电脑上。",
           )}
           confirmLabel={text("Remove", "移除")}
           destructive
@@ -295,6 +295,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
         >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="acp-name">{text("Name", "名称")}</Label>
+            {/* one language: an example to type */}
             <Input id="acp-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Qwen Code" />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -304,6 +305,7 @@ function AgentForm({ agent, onClose, onSaved }: { agent?: AddedAgent; onClose: (
               className="font-mono"
               value={command}
               onChange={(e) => setCommand(e.target.value)}
+              // one language: an example to type
               placeholder="qwen --acp"
             />
             <FieldDescription>

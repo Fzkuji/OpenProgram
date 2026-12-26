@@ -34,6 +34,7 @@ import { jsonFetch } from "@/lib/net/fetch-client";
 import { prefetchSettings, refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import { HARNESSES_URL } from "@/lib/settings/settings-urls";
 import { useTranslation } from "@/lib/i18n";
+import { countText, dateText, lastDays } from "@/lib/i18n/format";
 
 type AgentRow = Totals & { agent: string; label: string; sessions: number };
 type ModelRow = Totals & { agent: string; model: string };
@@ -61,16 +62,6 @@ const DAYS = 30;
 const REREAD_MS = 10_000;
 /** How long the Undo of a move to the trash stays up. */
 const UNDO_MS = 6_000;
-const DATE_FORMATS = new Map<string, Intl.DateTimeFormat>();
-function formatHarnessDate(ts: number, locale: string): string {
-  const tag = locale === "zh" ? "zh-CN" : "en-US";
-  let fmt = DATE_FORMATS.get(tag);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    DATE_FORMATS.set(tag, fmt);
-  }
-  return fmt.format(new Date(ts * 1000));
-}
 /** The segment that lists the trash. */
 const TRASH = "trash";
 
@@ -103,7 +94,7 @@ export function ThirdPartyHarnessesSection() {
   return (
     <SettingsPage
       title={text("Third-Party Clients", "第三方客户端")}
-      description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看会话与用量。")}
+      description={text("Connect local clients and view their sessions and usage.", "连接本机客户端，查看对话与用量。")}
       bodyClassName={usage.usagePage}
       subnav={
         <ToggleGroup type="single" variant="segmented" value={section} onValueChange={(value) => { if (value) setSection(value); }} aria-label={text("Client settings", "客户端设置")}>
@@ -113,7 +104,7 @@ export function ThirdPartyHarnessesSection() {
             onPointerEnter={() => prefetchSettings(HARNESSES_URL)}
             onFocus={() => prefetchSettings(HARNESSES_URL)}
           >
-            {text("Sessions and Usage", "会话与用量")}
+            {text("Sessions and Usage", "对话与用量")}
           </ToggleGroupItem>
         </ToggleGroup>
       }
@@ -124,7 +115,7 @@ export function ThirdPartyHarnessesSection() {
 }
 
 function HarnessHistory() {
-  const { locale, text } = useTranslation();
+  const { text } = useTranslation();
   const data = useSettingsData<Report>(HARNESSES_URL);
   const [agent, setAgent] = useState("");
   const [query, setQuery] = useState("");
@@ -222,8 +213,8 @@ function HarnessHistory() {
       const keys = moved.map((t) => t.key);
       showToast(
         moved.length === 1
-          ? text("Moved 1 session to Trash", "已将 1 个会话移到回收站")
-          : text(`Moved ${moved.length} sessions to Trash`, `已将 ${moved.length} 个会话移到回收站`),
+          ? text("Moved 1 session to Trash", "已将 1 个对话移到回收站")
+          : text(`Moved ${moved.length} sessions to Trash`, `已将 ${moved.length} 个对话移到回收站`),
         { duration: UNDO_MS, action: { label: text("Undo", "撤销"), run: () => void restoreAll(keys) } },
       );
     }
@@ -246,7 +237,7 @@ function HarnessHistory() {
     }
     await refreshSettings(HARNESSES_URL);
   }
-  const when = (ts: number) => formatHarnessDate(ts, locale);
+  const when = (ts: number) => dateText(text, ts, "dayTime");
   const estimateTip = text("At API list prices, not your subscription bill", "按 API 价格估算，不是订阅账单");
 
   const empty = data && data.agents.every((a) => a.calls === 0);
@@ -265,7 +256,7 @@ function HarnessHistory() {
           title={text("Reading is turned off", "已关闭读取")}
           description={text(
             "Turn on reading above to see their sessions here.",
-            "打开上方的读取开关后，这里会显示它们的会话。",
+            "打开上方的读取开关后，这里会显示它们的对话。",
           )}
         />
       )}
@@ -273,17 +264,17 @@ function HarnessHistory() {
         <ManageEmptyState
           compact
           icon={<Blocks />}
-          title={text("No Claude Code, Codex or Antigravity sessions", "没有 Claude Code、Codex 或 Antigravity 会话")}
+          title={text("No Claude Code, Codex or Antigravity sessions", "没有 Claude Code、Codex 或 Antigravity 对话")}
           description={text(
             `Sessions from the last ${DAYS} days in ~/.claude, ~/.codex and ~/.gemini show here.`,
-            `~/.claude、~/.codex 和 ~/.gemini 里最近 ${DAYS} 天的会话会显示在这里。`,
+            `~/.claude、~/.codex 和 ~/.gemini 里最近 ${DAYS} 天的对话会显示在这里。`,
           )}
         />
       )}
       {data && data.enabled && !empty && (
         <>
           <div className={usage.section}>
-            <h3 className={usage.sectionTitle}>{text(`Last ${DAYS} days`, `最近 ${DAYS} 天`)}</h3>
+            <h3 className={usage.sectionTitle}>{lastDays(text, DAYS)}</h3>
             <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
               {data.agents.map((a) => {
                 const quota = data.quota.find((q) => q.agent === a.agent);
@@ -292,7 +283,7 @@ function HarnessHistory() {
                     <div className="flex items-center gap-2">
                       <ProviderIcon id={ICON[a.agent] ?? a.agent} size={20} />
                       <span className={local.agentName}>{a.label}</span>
-                      <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个会话`)}</span>
+                      <span className={local.agentMeta}>{text(`${a.sessions} sessions`, `${a.sessions} 个对话`)}</span>
                     </div>
                     <div className="mt-2 mb-1 flex flex-wrap gap-x-6 gap-y-2">
                       <div><div className={usage.cardValue}>{fmtNum(a.total_tokens)}</div><div className={usage.cardLabel}>{text("Tokens", "Token")}</div></div>
@@ -324,7 +315,7 @@ function HarnessHistory() {
                         />
                         <div className={usage.cardLabel}>
                           {w.resets_at ? text(`Resets ${when(w.resets_at)}`, `${when(w.resets_at)} 重置`) + " · " : ""}
-                          {quota.credits != null && i === 0 ? text(`Credits ${Math.round(quota.credits).toLocaleString()}`, `点数 ${Math.round(quota.credits).toLocaleString()}`) + " · " : ""}
+                          {quota.credits != null && i === 0 ? text(`Credits ${countText(text, quota.credits, "whole")}`, `点数 ${countText(text, quota.credits, "whole")}`) + " · " : ""}
                           {text(`as of ${when(quota.observed_at)}`, `截至 ${when(quota.observed_at)}`)}
                         </div>
                       </div>
@@ -369,7 +360,7 @@ function HarnessHistory() {
             panelId="harness-sessions"
             end={
               <>
-                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索会话")} className="w-[220px] max-w-full" />
+                <SearchInput value={query} onChange={setQuery} placeholder={text("Search sessions", "搜索对话")} className="w-[220px] max-w-full" />
                 {agent === TRASH ? (
                   <Button variant="ghost" disabled={trashCount === 0} onClick={() => setEmptying(true)}>
                     {text("Empty Trash…", "清空回收站…")}
@@ -384,11 +375,11 @@ function HarnessHistory() {
           />
 
           <div className={usage.section} id="harness-sessions" role="tabpanel">
-            <h3 className={usage.sectionTitle}>{agent === TRASH ? text("Trash", "回收站") : text("Sessions", "会话")}</h3>
+            <h3 className={usage.sectionTitle}>{agent === TRASH ? text("Trash", "回收站") : text("Sessions", "对话")}</h3>
             {agent === TRASH ? (
               <TrashList trash={trash} label={label} onRestore={(t) => void restore(t)} />
             ) : sessions.length === 0 ? (
-              <div className={usage.muted}>{text("No sessions match.", "没有匹配的会话。")}</div>
+              <div className={usage.muted}>{text("No sessions match.", "没有匹配的对话。")}</div>
             ) : (
               <SessionList
                 sessions={sessions}
@@ -413,7 +404,7 @@ function HarnessHistory() {
               title={text("Empty the trash?", "清空回收站？")}
               description={text(
                 `${trashCount} deleted ${trashCount === 1 ? "session is" : "sessions are"} erased for good. This can't be undone.`,
-                `回收站里的 ${trashCount} 个会话会被彻底删除，无法恢复。`,
+                `回收站里的 ${trashCount} 个对话会被彻底删除，无法恢复。`,
               )}
               confirmLabel={text("Empty Trash", "清空回收站")}
               destructive

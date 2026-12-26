@@ -52,7 +52,7 @@ def test_live_output_card_preserves_chat_and_manual_layout(output_bundle, mode):
                     request.fulfill(status=503)
                     return
                 body = b'Preview file body'
-                request.fulfill(body=body, headers={'x-document-revision': hashlib.sha256(body).hexdigest(), 'x-document-version': 'v1'})
+                request.fulfill(body=body, headers={'x-document-revision': hashlib.sha256(body).hexdigest(), 'x-document-version': 'v1', 'x-document-encoding': 'utf-8'})
             elif path == '/api/documents/stat':
                 request.fulfill(json={'version': 'v1'})
             else:

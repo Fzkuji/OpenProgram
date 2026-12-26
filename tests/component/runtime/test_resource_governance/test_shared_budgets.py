@@ -6,6 +6,7 @@ from threading import Barrier
 from types import SimpleNamespace
 
 from openprogram.models.usage.event import UsageEvent
+from openprogram.runtime.execution.store import run_tables
 from openprogram.runtime.execution.store.run_tables import RunTables
 from openprogram.runtime.jobs.resource_governance import build_job_resource_view
 from openprogram.state.subagent_envelope import (
@@ -54,7 +55,10 @@ def _actual(event_id, session, *, tokens=6, cost=0.000006):
 def _reload(governor):
     # The same records read into another process's empty tables.
     ledger = governor.ledger
-    ledger._run_tables = RunTables(ledger.run_tables().records)  # noqa: SLF001
+    records = ledger.run_tables().records
+    ledger._run_tables = RunTables(records)  # noqa: SLF001
+    # A process has one set of tables for a folder of records.
+    run_tables._tables_by_root[str(records.root.resolve())] = ledger._run_tables  # noqa: SLF001
 
 
 def test_destination_usage_includes_all_incoming_work_and_survives_recovery(tmp_path):

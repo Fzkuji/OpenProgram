@@ -226,7 +226,7 @@ function checkPreloadTabTransfer() {
 
   const transfer = exposed.tabTransfer;
   testContext.assert.ok(transfer, "preload must expose tabTransfer");
-  const payload = { tabs: [], source: {}, fileDrafts: [], chats: [] };
+  const payload = { tabs: [], source: {}, chats: [] };
   const token = transfer.prepare(payload);
   testContext.assert.match(token, /^[0-9a-f]{32}$/, "the page mints the token at once");
   testContext.assert.notEqual(transfer.prepare(payload), token, "each prepare has its own token");

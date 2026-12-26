@@ -7,8 +7,11 @@ the new turn needs the Agent engine, so this module is the
 """
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 
 class _NothingCarriedOn:
@@ -34,13 +37,13 @@ def continuation_guard() -> Any:
 
 def start_recovery_turn(store, execution, event):
     """Consume one saved restart intent through ordinary immutable admission."""
-    import asyncio
-    import threading
+    from openprogram.runtime.agent.turns.request import following_request
     from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
     from openprogram.runtime.events import emit_ws_frame
     from openprogram.runtime.execution.recovery import restart
     from openprogram.runtime.execution.recovery.chat_recovery import recovery_state
-    from openprogram.runtime.execution.projections.foreground import active_foreground_task
+    from openprogram.runtime.execution.branch_holder import holder
     from openprogram.runtime.execution.model import ExecutionStatus
 
     data = event.payload
@@ -70,32 +73,34 @@ def start_recovery_turn(store, execution, event):
         state = recovery_state(store, current)
         if not state["can_start_new_turn"]:
             return None
-        # The turn's own branch: the continuation is superseded only by a
-        # foreground turn on the branch it continues, and a turn running on
-        # another branch of the conversation does not hold it back.
+        # The continuation is superseded only by a turn on the branch it
+        # continues; one on another branch does not hold it back.
         branch_id = continuation.branch(execution.session_id, request)
-        foreground = active_foreground_task(store, execution.session_id, selected_branch=branch_id)
-        if foreground and foreground["execution_id"] != new_id:
+        other = holder(store, execution.session_id, branch_id)
+        if other is not None and other.execution_id != new_id:
             return "superseded"
         # What the interrupted turn was carrying on (a chat Goal) decides
         # whether the new turn may continue it, and binds it to the turn.
         refusal = continuation.check(store, execution, new_id, request)
         if refusal is not None:
             return refusal
+        # It answers the same message: the Goal, a comparison, the count of
+        # limit continuations, the note of a run no one watches and a quiet
+        # end go on with it.
+        same = {name: request[name] for name in ("goal_context", "goal_trigger", "goal_previous_execution", "compare",
+                                                 "limit_continuation", "run_note", "quiet_finish") if name in request}
         from openprogram.runtime.permissions.identity import HANDOFF_TURNS
         if request.get("automation") in HANDOFF_TURNS:
             # A chain knows the first turn's message; a second restart keeps it.
-            request["resumes_message_id"] = request.get("resumes_message_id") or request.get("user_msg_id")
-        request.update(
+            same["resumes_message_id"] = request.get("resumes_message_id") or request.get("user_msg_id")
+        request = following_request(
+            request, **same,
             # The last sentence names the prompt's source, as Codex wraps its
             # recovery input in an internal-context tag: the chat hides this
             # turn's prompt, and the model should not read it as the user.
             user_text="Continue the interrupted task using saved conversation history. Inspect actual state before acting. Prior tool results may be unknown; do not assume failure or repeat an external action without confirmation. This note comes from the runtime after a worker restart, not from the user.",
-            user_msg_id=new_id + "_user", user_already_persisted=False,
-            history_override=None, attachments=None, surface_context=None, spawn_caller=None,
-            goal_verification=None, restart_resume=True,
+            user_msg_id=new_id + "_user", restart_resume=True,
         )
-        request.pop("branch_from", None)
         adapter = CanonicalAgentAdapter(store=store, event_sink=emit_ws_frame)
         admission = adapter.admit_payload(
             session_id=execution.session_id, payload=dict(payload, request=request),
@@ -105,52 +110,18 @@ def start_recovery_turn(store, execution, event):
             recovery_from=(current.execution_id, current.status_version),
         )
 
-    owner_msg_id = request["user_msg_id"]
+    def not_started(_activated: Any, error: Exception | None) -> None:
+        latest = store.get_execution(admission.execution_id)
+        if (error is not None and latest is not None and latest.status is ExecutionStatus.FAILED
+                and latest.reason_code == "activation_failed"):
+            restart.not_continued(store, latest)
 
-    def activate():
-        from openprogram.runtime.conversation.run_control import is_worker_stopping, run_slot
-
-        def queued() -> bool:
-            latest = store.get_execution(admission.execution_id)
-            return (
-                latest is not None
-                and latest.status is ExecutionStatus.QUEUED
-                and not latest.current_attempt_id
-            )
-
-        if not queued():
-            return  # Startup's checkpoint consumer owns already recovered admissions.
-        if not run_slot.hold_admitted(
-            execution.session_id,
-            owner_msg_id,
-            execution_id=admission.execution_id,
-            status_version=getattr(admission, "status_version", 0),
-            branch_id=branch_id,
-            runner=threading.current_thread(),
-            still_wanted=lambda: not is_worker_stopping() and queued(),
-        ):
-            return
-        try:
-            asyncio.run(adapter.activate(admission))
-        except Exception:
-            # A concurrent activation/CAS must never fail the winning owner.
-            latest = store.get_execution(admission.execution_id)
-            if latest is None:
-                return
-            if latest.status is ExecutionStatus.QUEUED and latest.current_attempt_id is None:
-                adapter.fail_admission(admission, reason_code="restart_activation_failed")
-                restart.not_continued(store, latest)
-            elif latest.status is ExecutionStatus.FAILED and latest.reason_code == "activation_failed":
-                restart.not_continued(store, latest)
-            return
-        finally:
-            run_slot.finish(execution.session_id, owner_msg_id, execution_id=admission.execution_id)
-            run_slot.release(execution.session_id, owner_msg_id)
-
+    latest = store.get_execution(admission.execution_id)
+    if latest is None or latest.status is not ExecutionStatus.QUEUED or latest.current_attempt_id:
+        return "new_turn_admitted"  # Startup's checkpoint consumer owns already recovered admissions.
     try:
-        threading.Thread(target=activate, name="chat-restart", daemon=True).start()
+        start_turn(adapter, admission, name="chat-restart", last_work=not_started)
     except Exception:
-        adapter.fail_admission(admission, reason_code="restart_activation_failed")
         latest = store.get_execution(admission.execution_id)
         if latest is not None:
             restart.not_continued(store, latest)

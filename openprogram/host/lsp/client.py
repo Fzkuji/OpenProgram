@@ -31,6 +31,8 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from openprogram.host._platform.process_ownership import ProcessTreeOwner
+
 log = logging.getLogger(__name__)
 
 # Enough for pyright to walk a large repo's imports on first open;
@@ -39,6 +41,12 @@ REQUEST_TIMEOUT = 30.0
 # Diagnostics arrive as an unsolicited notification some time after the
 # file is opened. Poll for this long before reporting what we have.
 DIAGNOSTICS_TIMEOUT = 20.0
+# A server nobody used for this long is stopped.
+IDLE_SECONDS = 900.0
+# How many servers are kept. Of more, those unused longest are stopped once
+# they are at rest: unused for longer than any request takes.
+KEPT_MOST = 4
+REST_SECONDS = 2 * REQUEST_TIMEOUT
 
 
 class ServerUnavailable(RuntimeError):
@@ -178,10 +186,11 @@ class LanguageServer:
     """One running language server, spoken to over stdio."""
 
     def __init__(self, spec: ServerSpec, workspace: str,
-                 process: subprocess.Popen) -> None:
+                 process: subprocess.Popen, tree: ProcessTreeOwner) -> None:
         self.spec = spec
         self.workspace = workspace
         self.process = process
+        self.tree = tree  # The process may be a script, the server its child.
         self._lock = threading.Lock()
         self._next_id = 0
         self._responses: dict[str, dict] = {}
@@ -487,16 +496,14 @@ class LanguageServer:
         try:
             self.request("shutdown", {}, timeout=5.0)
             self.notify("exit", {})
-        except Exception:
-            log.debug("LSP shutdown request failed", exc_info=True)
-        try:
-            self.process.terminate()
             self.process.wait(timeout=5)
         except Exception:
-            try:
-                self.process.kill()
-            except Exception:
-                log.debug("LSP process kill failed", exc_info=True)
+            log.debug("LSP server did not end by itself", exc_info=True)
+        self.tree.terminate()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            log.debug("LSP process kill failed", exc_info=True)
         for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
             if pipe is not None:
                 try:
@@ -629,6 +636,8 @@ def get_server(file_path: str) -> LanguageServer:
             result = started
     if duplicate_to_stop is not None:
         duplicate_to_stop.stop()
+    else:
+        end_idle()
     return result
 
 
@@ -639,7 +648,6 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
     # the middle of a Content-Length frame desynchronize the protocol.
     from openprogram.host import sandbox
     from openprogram.host.backend.local import _invocation
-    from openprogram.host._platform.process_ownership import no_window_creation_flags
 
     command = shlex.join([spec.binary, *spec.arguments])
     argv = [spec.binary, *spec.arguments]
@@ -650,6 +658,7 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
         shell = resolve_shell()
         if shell.kind != "wsl-bash":  # a Linux shell finds its own programs by name
             command = shell.program_line(argv)
+    tree = ProcessTreeOwner()
     try:
         args, use_shell, env, sandboxed = _invocation(command, cwd=workspace)
         if sys.platform == "win32":
@@ -665,7 +674,7 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
                 # Git Bash cannot start a batch file with blanks in both its path and an argument.
                 from openprogram.host._platform.terminal import executable_cmd
                 args, use_shell = executable_cmd(argv), False
-        process = subprocess.Popen(
+        process = tree.popen(
             args,
             shell=use_shell,
             cwd=workspace,
@@ -673,11 +682,10 @@ def _start(spec: ServerSpec, workspace: str) -> LanguageServer:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            creationflags=no_window_creation_flags(),
         )
     except Exception as exc:
         raise ServerUnavailable(f"could not start {spec.binary}: {exc}") from exc
-    server = LanguageServer(spec, workspace, process)
+    server = LanguageServer(spec, workspace, process, tree)
     try:
         server.initialize()
     except Exception as exc:
@@ -867,18 +875,19 @@ def sync_warm_file(file_path: str | Path, *, deleted: bool = False) -> int:
     return synced
 
 
-def shutdown_idle_servers(max_idle_s: float) -> list[tuple[str, str]]:
-    """Stop cached language servers idle for at least ``max_idle_s`` seconds."""
-    cutoff = max(0.0, float(max_idle_s))
+def end_idle(at_most: float | None = None) -> list[tuple[str, str]]:
+    """Stop the servers unused for :data:`IDLE_SECONDS`, or ``at_most`` when that is
+    shorter, and those at rest beyond :data:`KEPT_MOST`; their keys."""
+    longest = IDLE_SECONDS if at_most is None else min(IDLE_SECONDS, at_most)
     now = time.monotonic()
-    evicted: list[tuple[tuple[str, str], LanguageServer]] = []
     with _servers_lock:
-        for key, server in list(_servers.items()):
-            if (now - getattr(server, "last_used_at", now)) >= cutoff:
-                evicted.append((key, _servers.pop(key)))
-    for _key, server in evicted:
+        oldest_first = sorted(_servers, key=lambda key: _servers[key].last_used_at)
+        beyond = len(oldest_first) - KEPT_MOST
+        ended = [(key, _servers.pop(key)) for place, key in enumerate(oldest_first)
+                 if now - _servers[key].last_used_at >= (min(longest, REST_SECONDS) if place < beyond else longest)]
+    for _key, server in ended:
         server.stop()
-    return [key for key, _server in evicted]
+    return [key for key, _server in ended]
 
 
 def shutdown_all() -> None:

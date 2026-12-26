@@ -13,7 +13,7 @@ import "../../_support/linkedom-react19.mjs";
 const base = new URL("../../../", import.meta.url);
 const mocks = {
   "@/lib/runtime-bridge/dom/markdown-render": "export const typesetMath=()=>{};",
-  "@/lib/i18n": "export const useTranslation=()=>({text:(en)=>en,t:(key)=>key});",
+  "@/lib/i18n": "export const useTranslation=()=>({text:(en)=>en,t:(key)=>key}); export const translateText=(en)=>en;",
   "@/components/animated-icons": "export const FileTextIcon=()=>null; export const RefreshCwIcon=()=>null; export const SearchIcon=()=>null; export const XIcon=()=>null;",
   "@/components/chat/messages/bubbles/use-action-icon-animation": "export const useActionIconAnimation=()=>({});",
   "@/lib/documents/office-editor": "export const convertOfficeDocument=()=>{throw Error('unexpected office conversion')};",
@@ -39,13 +39,13 @@ const hooks = registerHooks({
 });
 after(() => hooks.deregister());
 
-const replaced = ["window", "document", "HTMLElement", "localStorage", "fetch", "location", "history", "IS_REACT_ACT_ENVIRONMENT"];
+const replaced = ["window", "document", "HTMLElement", "CustomEvent", "localStorage", "fetch", "location", "history", "IS_REACT_ACT_ENVIRONMENT"];
 const originals = Object.fromEntries(replaced.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const { document, window } = parseHTML("<html><body></body></html>");
-window.location = { pathname: "/", search: "" };
+window.location = { pathname: "/", search: "", hash: "", origin: "http://localhost", href: "http://localhost/" };
 window.history = { pushState() {} };
 const storage = new Map();
-Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true,
+Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, CustomEvent: window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true,
   localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } });
 after(() => { for (const key of replaced) { if (originals[key]) Object.defineProperty(globalThis, key, originals[key]); else delete globalThis[key]; } });
 globalThis.fetch = async () => { throw new Error("Unexpected network request in navigation fixture"); };
@@ -55,9 +55,8 @@ const { PersistentFilePanes } = await import("../../../components/center-tabs/fi
 const { DocumentWindow } = await import("../../../components/files/surfaces/document-window.tsx");
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const { documentControllers } = await import("../../../lib/files/document/document-controller-registry.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
-const { setDraftStoreAdapterForTests } = await import("../../../lib/files/drafts/file-drafts.ts");
-after(() => setDraftStoreAdapterForTests(null));
+const toasts = [];
+window.addEventListener("op:toast", event => toasts.push(event.detail.message));
 const props = { projectId: "p", path: "docs/a.md" };
 function reset() { tabs.setState({ tabs: [], activeId: null, groups: [], splitWebTabId: null, fileSectionRequests: {} }); }
 function request(id = tabs.getState().activeId) { return tabs.getState().fileSectionRequests[id]; }
@@ -145,7 +144,7 @@ function documentRecords() {
 function navigation(id) { const current = request(id); return current ? { request: current, consume: sequence => tabs.getState().consumeFileSection(id, sequence) } : undefined; }
 
 test("delayed real document load consumes only after current text renders and repeated intent scrolls again", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   let release;
   const response = new Promise(resolve => { release = resolve; });
   const controller = new DocumentController({ projectId: "p", path: "delayed.md", draftStore: documentRecords(), fetchImpl: () => response });
@@ -154,7 +153,7 @@ test("delayed real document load consumes only after current text renders and re
     await withScrolls(async calls => mounted(async (host, root) => {
       const render = () => root.render(createElement(DocumentWindow, { projectId: "p", path: "delayed.md", sectionNavigation: navigation(id) }));
       await act(render); assert.ok(request(id)); assert.equal(calls.length, 0);
-      await act(async () => { release(new Response("# Loaded", { headers: { "x-document-revision": "a".repeat(64) } })); await controller.load(); });
+      await act(async () => { release(new Response("# Loaded", { headers: { "x-document-revision": "a".repeat(64), "x-document-encoding": "utf-8" } })); await controller.load(); });
       assert.deepEqual(calls.map(call => call.key), ["loaded"]); assert.equal(request(id), undefined);
       tabs.getState().openFileTab("p", "delayed.md", { section: "#loaded" });
       await act(render); assert.deepEqual(calls.map(call => call.key), ["loaded", "loaded"]);
@@ -163,7 +162,7 @@ test("delayed real document load consumes only after current text renders and re
 });
 
 test("requested active alias keeps one real controller and dirty editor bytes while showing preview", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "dirty.md", draftStore: documentRecords(), debounceMs: 60000, maxDebounceMs: 60000 });
   await controller.hydrate({ bytes: "# Disk", revision: "a".repeat(64) }); controller.update("# Unsaved\n\n[local](#unsaved)");
   const aliases = [{ id: "alias-a", kind: "file", projectId: "p", path: "dirty.md" }, { id: "f:p:dirty.md", kind: "file", projectId: "p", path: "dirty.md" }];
@@ -204,12 +203,12 @@ test("a duplicate document opened through page history binds the actual independ
 });
 
 test("retained version local navigation uses that version and cross-file links open current target", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const seen = [];
   const controller = new DocumentController({ projectId: "p", path: "history.md", draftStore: documentRecords(), fetchImpl: async url => {
     seen.push(String(url));
     if (String(url).includes("/history?") || String(url).endsWith("/history")) return new Response(JSON.stringify({ entries: [{ version_id: "v1", actor: "user" }], next_cursor: null }));
-    return new Response("# Retained\n[here](#retained)\n[other](other.md#target)");
+    return new Response("# Retained\n[here](#retained)\n[other](other.md#target)", { headers: { "x-document-encoding": "utf-8" } });
   } });
   await controller.hydrate({ bytes: "# Current", revision: "a".repeat(64) });
   tabs.getState().openSessionTab("owner", "Chat");
@@ -228,20 +227,20 @@ test("retained version local navigation uses that version and cross-file links o
 });
 
 test("a section request for a non-Markdown target terminates with visible status", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "plain.txt", draftStore: documentRecords() });
   await controller.hydrate({ bytes: "plain", revision: "a".repeat(64) });
   tabs.getState().openFileTab("p", "plain.txt", { section: "#missing" }); const id = tabs.getState().activeId;
   try {
     await mounted(async (host, root) => {
       await act(() => root.render(createElement(DocumentWindow, { projectId: "p", path: "plain.txt", sectionNavigation: navigation(id) })));
-      assert.equal(request(id), undefined); assert.ok(host.textContent.includes("Section not found."));
+      assert.equal(request(id), undefined); assert.equal(toasts.pop(), "Section not found.");
     });
   } finally { await controller.close(); }
 });
 
 test("failed document load reports failure and consumes pending intent", async () => {
-  reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+  reset();
   const controller = new DocumentController({ projectId: "p", path: "failed.md", draftStore: documentRecords(), fetchImpl: async () => { throw new Error("Synthetic read failure"); } });
   tabs.getState().openFileTab("p", "failed.md", { section: "#missing" }); const id = tabs.getState().activeId;
   try {
@@ -254,13 +253,13 @@ test("failed document load reports failure and consumes pending intent", async (
 
 for (const delayed of [false, true]) {
   test(`binary Markdown ${delayed ? "loaded asynchronously" : "already loaded"} consumes section intent with visible status`, async () => {
-    reset(); setDraftStoreAdapterForTests(new MemoryDraftStore());
+    reset();
     let release;
     const response = new Promise(resolve => { release = resolve; });
     const path = delayed ? "delayed-binary.md" : "binary.md";
     const bytes = new Uint8Array([0, 1, 2]);
     const controller = new DocumentController({ projectId: "p", path, draftStore: documentRecords(), fetchImpl: () => response });
-    if (!delayed) await controller.hydrate({ bytes, binary: true, revision: "a".repeat(64) });
+    if (!delayed) await controller.hydrate({ bytes, revision: "a".repeat(64) });
     tabs.getState().openFileTab("p", path, { section: "#missing" }); const id = tabs.getState().activeId;
     try {
       await mounted(async (host, root) => {
@@ -271,7 +270,7 @@ for (const delayed of [false, true]) {
         }
         assert.ok(host.textContent.includes("binary file"));
         assert.equal(request(id), undefined);
-        assert.ok(host.textContent.includes("Section not found."));
+        assert.equal(toasts.pop(), "Section not found.");
       });
     } finally { await controller.close(); }
   });

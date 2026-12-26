@@ -11,9 +11,16 @@ from dataclasses import dataclass, field
 import io
 import threading
 import time
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.pictures import luma_grid, pictures_differ
+
+if TYPE_CHECKING:
+    from .elements import WindowTarget
 
 _NUMPY_DISABLED = False
+# The grid on which a new frame is compared with the last one: coarse, for this is done many times a second.
+_GRID = (64, 36)
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,18 @@ class Frame:
     changed_rect: tuple[int, int, int, int] | None = None
     changed_fraction: float = 1.0
     meta: dict = field(default_factory=dict)
+    # Set when the picture shows one window alone, because others cover it; and then the display that window is on.
+    window: WindowTarget | None = None
+    display_area: tuple[float, float, float, float] | None = None
+
+    @property
+    def screen_area(self) -> tuple[float, float, float, float]:
+        """The display the picture is of, as x, y, width and height in screen points."""
+        if self.display_area is not None:
+            return self.display_area
+        scale = self.scale if self.scale > 0 else 1.0
+        width, height = self.logical_size or (self.width / scale, self.height / scale)
+        return (*self.origin, width, height)
 
     def to_screen_point(self, px: float, py: float) -> tuple[float, float]:
         """Map frame pixel coordinates to Quartz global screen points."""
@@ -45,60 +64,6 @@ class Frame:
             )
         scale = self.scale if self.scale > 0 else 1.0
         return (self.origin[0] + px / scale, self.origin[1] + py / scale)
-
-
-def _decode_luma_grid(
-    jpeg: bytes,
-    target_w: int = 64,
-    target_h: int = 36,
-) -> tuple[int, int, int, int, bytes] | None:
-    """Decode JPEG bytes into ``(orig_w, orig_h, gw, gh, raw_luma_bytes)``, with AppKit/Quartz on macOS."""
-    try:
-        import AppKit
-        import Quartz
-    except ImportError:
-        return _pillow_luma_grid(jpeg, target_w, target_h)
-    try:
-
-        nsdata = AppKit.NSData.dataWithBytes_length_(jpeg, len(jpeg))
-        rep = AppKit.NSBitmapImageRep.imageRepWithData_(nsdata)
-        if rep is None:
-            return None
-        cw = int(rep.pixelsWide())
-        ch = int(rep.pixelsHigh())
-        if cw <= 0 or ch <= 0:
-            return None
-        cg_img = rep.CGImage()
-        if cg_img is None:
-            return None
-        gw = max(1, min(target_w, cw))
-        gh = max(1, min(target_h, ch))
-        cs = Quartz.CGColorSpaceCreateDeviceGray()
-        ctx = Quartz.CGBitmapContextCreate(None, gw, gh, 8, gw, cs, 0)
-        if ctx is None:
-            return None
-        Quartz.CGContextDrawImage(ctx, Quartz.CGRectMake(0, 0, gw, gh), cg_img)
-        buf = Quartz.CGBitmapContextGetData(ctx)
-        if buf is None:
-            return None
-        raw = bytes(buf.as_buffer(gw * gh))
-        return cw, ch, gw, gh, raw
-    except Exception:
-        return None
-
-
-def _pillow_luma_grid(jpeg: bytes, target_w: int, target_h: int) -> tuple[int, int, int, int, bytes] | None:
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(jpeg)) as image:
-            width, height = image.size
-            gw, gh = max(1, min(target_w, width)), max(1, min(target_h, height))
-            # A JPEG decodes at a fraction of its size for next to nothing; the grid needs no more.
-            image.draft("L", (gw * 2, gh * 2))
-            return width, height, gw, gh, image.convert("L").resize((gw, gh), Image.Resampling.BOX).tobytes()
-    except Exception:
-        return None
 
 
 def _pillow_crop(jpeg: bytes, rect: tuple[int, int, int, int], quality: float) -> bytes | None:
@@ -153,13 +118,13 @@ def diff_box(
     """Return ``(changed_fraction, bounding_box_in_cur_pixels)`` or ``(0.0, None)``."""
     if prev_jpeg is not None and prev_jpeg == cur_jpeg:
         return 0.0, None
-    cur = _decode_luma_grid(cur_jpeg)
+    cur = luma_grid(cur_jpeg, *_GRID)
     if cur is None:
         return (1.0, (0, 0, 1, 1))
     cw, ch, gw, gh, cur_raw = cur
     if prev_jpeg is None:
         return 1.0, (0, 0, cw, ch)
-    prev = _decode_luma_grid(prev_jpeg)
+    prev = luma_grid(prev_jpeg, *_GRID)
     if prev is None or (prev[0], prev[1], prev[2], prev[3]) != (cw, ch, gw, gh):
         return 1.0, (0, 0, cw, ch)
     prev_raw = prev[4]
@@ -274,6 +239,8 @@ class FrameRing:
         changed: bool = True,
         changed_rect: tuple[int, int, int, int] | None = None,
         changed_fraction: float = 1.0,
+        window: WindowTarget | None = None,
+        display_area: tuple[float, float, float, float] | None = None,
     ) -> Frame:
         """Append a frame and wake any async waiters."""
         with self._lock:
@@ -292,6 +259,8 @@ class FrameRing:
                 app_name=app_name,
                 changed_rect=changed_rect,
                 changed_fraction=changed_fraction,
+                window=window,
+                display_area=display_area,
             )
             self._frames.append(frame)
             waiters = list(self._waiters)
@@ -343,8 +312,5 @@ class FrameRing:
                 if entry in self._waiters:
                     self._waiters.remove(entry)
 
-    async def wait_first(self, timeout: float = 5.0) -> Frame | None:
-        return await self.wait_for(lambda _f: True, timeout=timeout)
 
-    async def wait_change_after(self, min_seq: int, timeout: float = 1.5) -> Frame | None:
-        return await self.wait_for(lambda f: f.seq > min_seq and f.changed, timeout=timeout)
+__all__ = ["Frame", "FrameRing", "crop_jpeg", "diff_box", "pictures_differ"]

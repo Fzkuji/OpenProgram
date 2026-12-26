@@ -31,7 +31,7 @@ Public surface (re-exported here for convenience):
 - **`dev_instance.py`** — The development instance of a source checkout, beside the official App
 - **`fleet.py`** — Cluster-wide worker fleet registry, heartbeat health checks, and graceful drain
 - **`handover.py`** — One worker replaces another with its imports already done
-- **`idle_reaper.py`** — Background reaper sweeping idle LSP and MCP servers, Docker containers, and worktrees
+- **`idle_reaper.py`** — Ends the helper processes nobody uses, and makes the passes that are due now and then
 - **`library_readiness.py`** — Do once per base what its libraries cost a process the first time, on this computer
 - **`lifecycle.py`** — Lifecycle controls for the persistent worker process
 - **`runner.py`** — Foreground run-loop for the persistent worker

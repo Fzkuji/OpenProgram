@@ -372,7 +372,7 @@ def positions_of(entries: list[TurnEntry], first: int) -> dict[str, int]:
 
 @parsed_once()
 @one_reading()
-def build_view(db: Any, session_id: str, conv_head: str | None, tip_from: str | None = None) -> TranscriptView:
+def build_view(db: Any, session_id: str, tip_from: str | None = None) -> TranscriptView:
     """Index a branch from the store. Runs on a worker thread.
 
     The rows are the store's outline: which turn a row belongs to follows from
@@ -404,7 +404,7 @@ def build_view(db: Any, session_id: str, conv_head: str | None, tip_from: str | 
     goal_executions = verification_executions(session_id, {row.get("id") for row in raw_rows})
     all_rows = rows_beside_calls(raw_rows)
     if tip_from is None:
-        head = now.head_id if now is not None and now.head_id else head_or_tip({"head_id": conv_head}, all_rows)
+        head = now.head_id if now is not None and now.head_id else head_or_tip({}, all_rows)
         if head in outline.order and (called := db.get_node(session_id, head)) is not None:
             # A call the outline keeps as an id only belongs to its reply.
             head = called.caller if head in outline.calls.get(called.caller, ()) else head
@@ -455,15 +455,15 @@ def build_view(db: Any, session_id: str, conv_head: str | None, tip_from: str | 
     )
 
 
-def get_view(db: Any, session_id: str, conv_head: str | None = None) -> TranscriptView:
+def get_view(db: Any, session_id: str) -> TranscriptView:
     """The session's view as the conversation stands now: what changed is followed, or the index built again."""
-    return _followed(db, session_id, session_id, lambda: build_view(db, session_id, conv_head))
+    return _followed(db, session_id, session_id, lambda: build_view(db, session_id))
 
 
 def get_sub_agent_view(db: Any, session_id: str, agent_key: str, head_id: str) -> TranscriptView:
     """One sub-agent's branch under its own view key; a read never moves HEAD."""
     return _followed(db, session_id, sub_agent_view_key(session_id, agent_key),
-                     lambda: build_view(db, session_id, None, tip_from=head_id), tip_from=head_id)
+                     lambda: build_view(db, session_id, tip_from=head_id), tip_from=head_id)
 
 
 def _followed(db: Any, session_id: str, key: str, build: Callable[[], TranscriptView], tip_from: str | None = None) -> TranscriptView:

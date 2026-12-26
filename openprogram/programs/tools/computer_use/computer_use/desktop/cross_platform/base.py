@@ -2,12 +2,14 @@
 the small argument helpers, so the tool reads the same on each platform."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import time
 
 from . import audio
-from .protected_bundles import CREDENTIAL_BUNDLES
+from .protected_bundles import CREDENTIAL_BUNDLES, OWN_PREFIX, SENSITIVE_BUNDLES, WINDOWS_PASSWORD_PROGRAMS
 from .tree import Node
 
 MAX_TEXT_CHARS = 5000
@@ -112,26 +114,70 @@ class AudioClip:
 ALWAYS_REFUSED_BUNDLES = CREDENTIAL_BUNDLES
 
 
+# Set where the person was asked about each program, OpenProgram included (Live Control).
+_own_windows: ContextVar[bool] = ContextVar("own_windows_operable", default=False)
+
+
+@contextmanager
+def own_windows_operable():
+    """OpenProgram's own windows are an application like another for the calls made here."""
+    token = _own_windows.set(True)
+    try:
+        yield
+    finally:
+        _own_windows.reset(token)
+
+
+def own_windows_allowed() -> bool:
+    """Whether a call made now may operate OpenProgram's own windows: in Bypass, which shows no approval cards, and
+    in Live Control, in its own steps and in the turn that works for it."""
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    return (_own_windows.get() or getattr(get_turn_request(), "permission_mode", None) == "bypass"
+            or _for_live_control())
+
+
+def _for_live_control() -> bool:
+    from openprogram.runtime.agent.turns.request import get_turn_request
+    from openprogram.runtime.permissions.identity import LIVE_CONTROL
+    return getattr(get_turn_request(), "automation", None) == LIVE_CONTROL
+
+
+def refused_names() -> set[str]:
+    """The applications the owner has listed, and for Live Control password managers: a misheard word must not
+    open one."""
+    from openprogram.state.user.config import read_config
+    listed = (read_config().get("computer_use") or {}).get("refused_apps")
+    names = {str(item).strip().lower() for item in listed} if isinstance(listed, list) else set()
+    if _for_live_control():
+        names |= {name.lower() for name in SENSITIVE_BUNDLES if not name.startswith(OWN_PREFIX)}
+        names |= {name.lower() for name in WINDOWS_PASSWORD_PROGRAMS}
+    return names
+
+
+def password_fields_refused() -> bool:
+    """Whether this call may not type into a password field: the owner's setting, and always for Live Control."""
+    from openprogram.state.user.config import read_config
+    return _for_live_control() or (read_config().get("computer_use") or {}).get("refuse_password_fields") is True
+
+
 class RefusedApps:
     """Which applications this call may not touch.
 
     The owner lists any in ``computer_use.refused_apps``. System credential and
     security applications (``always``) are off limits in every mode. OpenProgram's
     own windows (``own``) are refused in a mode that shows approval cards, where
-    the Agent could answer its own card.
+    the Agent could answer its own card (``own_windows_allowed``).
     """
 
     def __init__(self, own: frozenset[str], always: frozenset[str] = ALWAYS_REFUSED_BUNDLES) -> None:
         from openprogram.runtime.agent.turns.request import get_turn_request
-        from openprogram.state.user.config import read_config
-        listed = (read_config().get("computer_use") or {}).get("refused_apps")
-        self.listed = {str(item).strip().lower() for item in listed} if isinstance(listed, list) else set()
+        self.listed = refused_names()
         self.always = always
         self.own = own
         self.mode = getattr(get_turn_request(), "permission_mode", None)
 
     def _own(self, keys: set[str]) -> bool:
-        if self.mode == "bypass":
+        if own_windows_allowed():
             return False
         if keys & self.own:
             return True
@@ -154,10 +200,9 @@ class RefusedApps:
 
 
 def refuse_password_field(what: str) -> None:
-    """Raise the standard refusal when the owner has turned password fields off."""
+    """Raise the standard refusal where password fields are off (``password_fields_refused``)."""
     from openprogram.runtime.permissions import refusal
-    from openprogram.state.user.config import read_config
-    if (read_config().get("computer_use") or {}).get("refuse_password_fields") is True:
+    if password_fields_refused():
         raise refusal.computer_use_password_field(what)
 
 

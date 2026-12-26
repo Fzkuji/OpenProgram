@@ -97,7 +97,7 @@ type Reply = Pick<WorktreeRow, "results" | "results_at" | "results_in_trash"> & 
 async function act(sessionId: string, action: string, payload: Record<string, unknown>, responseType: string, worktreeId: string): Promise<string | null> {
   const reply = await wsRequest<Reply>(action, payload, responseType, (data) => data.worktree_id === worktreeId, 120000);
   void refreshSessionWorktrees(sessionId);
-  if (!reply) return "No reply from the worker.";
+  if (!reply) return translateText("No reply from the worker.", "后端没有响应。");
   const results = reply.error ? "" : resultsText(reply, translateText);
   if (results) showToast(results, { tone: "warn", duration: 12000, sessionId });
   return reply.error ?? null;
@@ -110,7 +110,7 @@ export async function createBranchWorktree(sessionId: string, branchId: string |
     (data) => data.session_id === sessionId, 120000,
   );
   void refreshSessionWorktrees(sessionId);
-  if (!reply) return "No reply from the worker.";
+  if (!reply) return translateText("No reply from the worker.", "后端没有响应。");
   return reply.error ?? null;
 }
 

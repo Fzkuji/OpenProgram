@@ -27,7 +27,7 @@ from typing import Any, Optional
 from openprogram.runtime.harnesses.acp import agents, client
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError
 from openprogram.runtime.harnesses.deepseek.engine import (
-    DeepSeekHarnessEngine, DshTurn, _content_text, _error_reason, dsh_effort,
+    DeepSeekHarnessEngine, DshTurn, _content_text, dsh_effort,
 )
 from openprogram.runtime.harnesses.gemini_cli.engine import GeminiTurn
 from openprogram.runtime.harnesses.hermes.engine import _arguments, _result_text
@@ -120,13 +120,6 @@ class AcpTurn(GeminiTurn):
             remember_models(self.harness_id, rows, self.machine)
         except Exception:  # noqa: BLE001 - the next session offers them again
             _log.debug("%s models not kept", self.label, exc_info=True)
-
-    def _reason(self, message: str):
-        from openprogram.models.providers.failures.errors import ErrorReason
-        text = message.lower()
-        if "not signed in" in text or "authentication" in text or "log in" in text or "login" in text:
-            return ErrorReason.AUTHENTICATION
-        return _error_reason(message)
 
     def _configure(self, server: AppServer, options: list) -> None:
         """Pick the branch's model and thinking level for the session, where they differ."""
@@ -247,7 +240,7 @@ class AcpTurn(GeminiTurn):
                    if isinstance(o, dict) and o.get("optionId") and o.get("name")]
         allowing = [o for o in choices if o.get("kind") == "allow_once"]
         if len(allowing) > 1 and call.get("kind") in (None, "", "other"):
-            self._ask_choice(message, str(call.get("title") or self.label), choices)
+            self._ask_choice(message, call_id, str(call.get("title") or self.label), choices)
             return
         if not allowing:
             always = next((o for o in choices if o.get("kind") == "allow_always"), None)
@@ -261,7 +254,7 @@ class AcpTurn(GeminiTurn):
                 {key: value for key, value in call.items() if key != "rawInput"})}}}
         DshTurn._answer(self, message)
 
-    def _ask_choice(self, message: dict, question: str, choices: list[dict]) -> None:
+    def _ask_choice(self, message: dict, call_id: str, question: str, choices: list[dict]) -> None:
         """Put a request with several choices to the person as a question; no answer is
         ``cancelled``. No permission mode picks one for them."""
         from openprogram.runtime.permissions.approvals.live import ask_live_questions, live_owner_from
@@ -277,6 +270,7 @@ class AcpTurn(GeminiTurn):
                      "multi": False, "allow_custom": False}],
             publish=self.on_event, cancel_event=self.cancel_event,
             ended=lambda server=self.server: server is None or not server.alive,
+            call=(self.assistant_msg_id, call_id),
         )
         answer = reply.value[0] if reply.outcome == "answered" and reply.value else None
         picked = answer[0] if isinstance(answer, list) and answer else answer

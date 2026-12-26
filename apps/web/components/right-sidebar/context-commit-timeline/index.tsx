@@ -260,7 +260,7 @@ export function ContextCommitTimeline() {
       <div style={{ flex: 1, overflowY: "auto" }}>
         {!sessionId && (
           <div style={{ padding: 14, color: "var(--text-muted)" }}>
-            {text("No active session.", "当前没有活动会话。")}
+            {text("No active session.", "当前没有活动对话。")}
           </div>
         )}
         {sessionId && readSession === sessionId && commits.length === 0 && (

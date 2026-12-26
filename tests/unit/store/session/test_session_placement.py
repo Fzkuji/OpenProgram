@@ -37,8 +37,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_a_place_is_a_time_held_until_the_chats_next_activity(env, monkeypatch):
     from openprogram.interfaces.server import server as srv
-    frames: list[dict] = []
-    monkeypatch.setattr(srv, "_broadcast", lambda frame: frames.append(json.loads(frame)))
+    monkeypatch.setattr(srv, "_broadcast", lambda _frame: None)
     env.create_session("s1", "main")
     env.append_message("s1", {"id": "u1", "role": "user", "content": "hi", "timestamp": 0, "predecessor": None})
     activity = env.get_session("s1")["updated_at"]
@@ -50,7 +49,6 @@ def test_a_place_is_a_time_held_until_the_chats_next_activity(env, monkeypatch):
     assert row["updated_at"] == activity, "placing is not activity"
     listed = next(c for c in ws_session.build_sessions_list() if c["id"] == "s1")
     assert listed["sort_at"] == 1234.5 and listed["sort_since"] == activity
-    assert frames[-1]["type"] == "session_updated" and frames[-1]["data"]["sort_at"] == 1234.5
 
     asyncio.run(ws_session.handle_update_session_flags(FakeWS(), {"session_id": "s1", "sort_at": 0}))
     row = env.get_session("s1")

@@ -1,4 +1,5 @@
 """Behaviour of session logs and run tables after a profile uses them."""
+import pytest
 
 
 def _finished_turn(store, session_id, *, settled=True):
@@ -80,6 +81,40 @@ def test_a_run_closed_by_the_move_needs_no_admission_to_finish_its_job(tmp_path)
     runner._execution_store = store
     runner._governor = ResourceGovernor(UsageLedger(tmp_path / "usage.sqlite3"))
     runner._project_canonical_terminal(closed)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_ended_job_without_its_input_is_closed_unless_it_still_holds_an_admission(tmp_path, monkeypatch, held):
+    from openprogram.models.usage.ledger import UsageLedger
+    from openprogram.runtime.execution.model import ExecutionStatus
+    from openprogram.runtime.execution.store import ExecutionStore
+    from openprogram.runtime.jobs.resource_governance import ResourceGovernor
+    from openprogram.runtime.jobs.runner import shared
+    from openprogram.runtime.jobs.runner.service import JobRunner
+    from openprogram.runtime.jobs.types import Job, JobStatus
+
+    monkeypatch.setattr(shared, "_store_load", lambda session_id, job_id: Job(
+        id=job_id, parent_session_id=session_id, prompt="work", agent_id="helper", status=JobStatus.ERRORED))
+    store = ExecutionStore(tmp_path / "state.sqlite3")
+    revision = store.create_revision(manifest={"entrypoint": "imported"})
+    record = store.create_execution(
+        execution_id="old-job", run_id="old-run", session_id="old-session",
+        revision_id=revision.revision_id,
+    )
+    with store._transaction() as connection:
+        store._transition_execution(
+            connection, record.execution_id, expected_version=record.status_version,
+            target=ExecutionStatus.FAILED, reason_code="agent_runner_error",
+        )
+    runner = object.__new__(JobRunner)
+    runner._execution_store = store
+    runner._governor = ResourceGovernor(UsageLedger(tmp_path / "usage.sqlite3"))
+    if not held:
+        runner._project_canonical_terminal(store.get_execution("old-job"))
+        return
+    runner._governor.admission_fence = lambda _job_id: ("worker", 1)
+    with pytest.raises(RuntimeError, match="no immutable admission"):
+        runner._project_canonical_terminal(store.get_execution("old-job"))
 
 
 def test_a_field_without_a_column_survives_a_node_update(tmp_path):

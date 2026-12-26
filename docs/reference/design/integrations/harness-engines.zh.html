@@ -8,11 +8,11 @@
 <p>用户本人的消息按原文交给智能体。经频道来的消息（包括主人在频道里发的）保留 OpenProgram 的说话人信封，让智能体分得清是谁说的，也没人能冒充主人；智能体自己的 App 里看到的就是信封。</p>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 220" role="img" aria-label="一轮对话照常经过准入、运行槽和流记录。在 run_loop_blocking 处，它要么进入 OpenProgram 的智能体循环，要么进入对话的 Harness 引擎。Codex 引擎通过 JSON-RPC 驱动 codex app-server，把它的条目转成同样的流事件；审批变成在对话里回答的实时等待。">
+<svg class="fig-wide" viewBox="0 0 680 220" role="img" aria-label="一轮对话照常占用分支，经过准入和流记录。在 run_loop_blocking 处，它要么进入 OpenProgram 的智能体循环，要么进入对话的 Harness 引擎。Codex 引擎通过 JSON-RPC 驱动 codex app-server，把它的条目转成同样的流事件；审批变成在对话里回答的实时等待。">
   <defs><marker id="he-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <rect class="tile" x="20" y="80" width="150" height="60" rx="8"/>
   <text class="t-big mid" x="95" y="106">一轮对话</text>
-  <text class="t-soft mid" x="95" y="126">准入、运行槽</text>
+  <text class="t-soft mid" x="95" y="126">占用分支、准入</text>
   <rect class="tile" x="260" y="20" width="160" height="60" rx="8"/>
   <text class="t-big mid" x="340" y="46">智能体循环</text>
   <text class="t-soft mid" x="340" y="66">Harness：OpenProgram</text>
@@ -132,12 +132,19 @@
 <p>这些事件和智能体循环的事件走同一条流记录，所以刷新后仍能看到这一轮；能转发提问的 channel 也会转发 Codex 的审批。</p>
 <p>外部代理发来的授权请求由当前选择的模式回答（<code translate="no">harnesses/permissions.py</code> 的 <code translate="no">live_verdict</code>），不是一律交给人：它自己的模式可能没生效（Claude Code 没有 auto 模式时每次调用都问），也可能在它工作途中被改了。</p>
 <ul>
-<li>Auto 下读取和普通调用直接运行，破坏性或高风险的问人；打开模型审查时，高风险的先审查。</li>
-<li>绕过权限全部放行，并收回正在等待的卡片。</li>
-<li>拒绝规则在任何模式下都拒绝。</li>
+<li>结论与 OpenProgram 自己的 agent 做同一次调用时相同（<a href="../runtime/security/permission-decision.zh.html#outside-agents">权限判定</a>）：Auto 对受保护的文件和工作目录外的文件也会问；打开模型审查时，规则没有定论的调用先审查。</li>
+<li>绕过权限放行规则、身份限制和防火墙都没有拦下的调用，并收回正在等待的卡片。</li>
+<li>拒绝规则在任何模式下都拒绝，写 agent 自己的工具名或 OpenProgram 的工具名都有效。</li>
+<li>没有人能回答时，需要询问的调用直接拒绝，不打开卡片。</li>
 </ul>
 <p>活动中的 Goal 作为说明跟在每条消息后面发给代理（<code translate="no">handoff.with_outside_notes</code>，轮次时机 <code translate="no">outside_notes</code>）。代理没有 Goal 工具，在回复最后一行报告状态。</p>
 <p>授权卡片在请求内容上方显示代理给出的理由；Codex 的补丁还写明本对话内允许后会一并开放写入的文件夹。代理退出，或者自己了结了请求（在 Codex App 里打断、Claude Code 撤回请求），卡片随即撤回。</p>
+<p>请求指明它的调用：Codex 用 <code translate="no">itemId</code>，ACP 用 <code translate="no">toolCallId</code>，Claude Code 用 <code translate="no">tool_use_id</code>。该调用随后与 OpenProgram 自己的调用有相同的<a href="../runtime/session/conversation-record.zh.html">状态</a>：</p>
+<ul>
+<li><code translate="no">live.py</code> 在卡片打开之前把它记录为等待中，在卡片有了结果之后记录为运行中。</li>
+<li>被拒绝的调用以结局 <code translate="no">not_started</code> 和<a href="../runtime/security/permission-decision.zh.html#refusal-contract">拒绝</a>的 details 结束，不论智能体自己用什么词。由用户拒绝时，对话显示<em>已拒绝</em>；由模式、规则或智能体自身拒绝时，显示<em>未获允许</em>。</li>
+<li>命令是否运行以 Codex 自己的词为准。未以 <code translate="no">declined</code> 结束的命令已经运行，用户拒绝的只是其中一部分。因对话轮被停止而以 <code translate="no">declined</code> 结束的命令显示<em>未运行</em>。</li>
+</ul>
 
 <h2 id="threads">线程、机器与切换</h2>
 <table class="stack fixed">
@@ -416,7 +423,8 @@
 
 <h2 id="status">实现状态</h2>
 <p>Codex 已能运行对话，用它自己的模型或 OpenProgram 的模型；Codex App 的对话双向同步。DeepSeek Harness 通过 ACP 运行对话，它 App 里的对话接着各自的会话聊。Gemini CLI 通过 ACP 运行对话，用它自己的登录或模型服务里的密钥；已用模拟的 ACP 服务验证，还没在登录了的 Gemini CLI 上验证。</p>
-<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。</p>
+<p>Claude Code 用用户自己的登录运行对话，Claude App 和终端里的对话接着各自的会话聊。权限请求带有 <code translate="no">tool_use_id</code> 这一点依据 Agent SDK 的协议，尚未在真实请求中看到；没有它时，询问用户期间该调用显示为运行中。</p>
+<p>外部智能体调用 <a href="#host-tools">OpenProgram 自己的工具</a>时，该调用在其命令等待审批期间显示为运行中，被拒绝时显示为失败。</p>
 <p>Antigravity 在用户自己的 App 里运行对话，已在登录了的 App 上验证；也能无头运行 agy，用模拟的 <code translate="no">agy</code> 验证过：测试电脑上没装 agy。</p>
 <p>Cursor 的 CLI 和 Hermes 能运行对话，用模拟程序验证过：测试电脑上 <code translate="no">cursor-agent</code> 没登录，Hermes 没装。</p>
 <p>在其他机器上运行的智能体用 <code translate="no">wsl.exe</code>、<code translate="no">ssh</code> 和智能体的替身验证过，还没有用真实的发行版、主机或登录验证。</p>

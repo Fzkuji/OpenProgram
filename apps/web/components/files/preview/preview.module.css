@@ -5,6 +5,7 @@
 .subtoolbar::-webkit-scrollbar { display: none; }
 .sep { width: 1px; height: 16px; background: var(--border-light); margin: 0 4px; flex-shrink: 0; }
 .meta { color: var(--text-muted); white-space: nowrap; flex-shrink: 0; font-size: var(--fs-xs); }
+.meta + .meta::before { content: "·"; margin-inline: 4px; }
 /* Explicitly scoped subtoolbar controls so unlayered element selectors never
    override Tailwind utilities in JSON trees, outlines, tables, SVG tools, or PDF thumbnails. */
 .subtoolbarButton { border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-muted); padding: 0 8px; height: var(--ui-button-h-sm); display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; flex-shrink: 0; font: inherit; font-size: var(--fs-xs); cursor: pointer; transition: background var(--motion-fast), color var(--motion-fast); }

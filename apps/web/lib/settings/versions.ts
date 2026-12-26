@@ -6,8 +6,7 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { jsonFetch } from "@/lib/net/fetch-client";
 import { QUIET_QUERY, warnOnFailure } from "./quiet-query";
-
-type Text = (en: string, zh: string) => string;
+import { dateText, type Text } from "@/lib/i18n/format";
 
 export interface KeptVersion {
   id: string;
@@ -65,16 +64,8 @@ export function listedVersions(versions: KeptVersion[], showLocal: boolean): Kep
   return listed;
 }
 
-/** "Nov 8, 10:42" in the reader's language; empty when the time is unknown. */
-export function versionDate(seconds: number | null | undefined, text: Text): string {
-  if (!seconds) return "";
-  return new Intl.DateTimeFormat(text("en-US", "zh-CN"), {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
-  }).format(new Date(seconds * 1000));
-}
-
 export function savedEditsTitle(edits: SavedEdits, text: Text): string {
-  const when = versionDate(edits.found_at, text);
+  const when = dateText(text, edits.found_at, "dayTime");
   const files = text(edits.files === 1 ? "1 file" : `${edits.files} files`, `${edits.files} 个文件`);
   return when ? text(`${files}, found ${when}`, `${files}，发现于 ${when}`) : files;
 }

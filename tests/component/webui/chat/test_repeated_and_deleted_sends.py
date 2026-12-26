@@ -30,6 +30,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     real_agent_chat,
 )
 from tests.component.providers.scripted_provider import ScriptedText
+from tests.support.claims import give_back, owners
 
 
 async def _handle(h, text: str, client_request_id: str | None, **fields) -> dict:
@@ -231,7 +232,7 @@ def test_a_repeat_whose_first_attempt_is_refused_is_the_send_that_counts(real_ag
     def refused_once(*args):
         calls.append(None)
         if len(calls) == 1:
-            h.server._release_run_reservation(h.session_id, args[3])
+            give_back(h.session_id, args[3])
             raise AgentDriverError("input_too_large", "refused")
         return original(*args)
 
@@ -308,7 +309,7 @@ def test_a_send_whose_message_could_not_be_written_can_be_sent_again(real_agent_
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patch:
-        patch.setattr(h.server, "_append_msg", full)
+        patch.setattr(h.server, "append_user_message", full)
         refused = _send(h, "do it", "req-1")
     assert (refused["data"]["code"], refused["data"]["retryable"]) == ("disk_full", True)
     assert (_user_texts(h), h.store.list_inputs_for_session(h.session_id)) == ([], [])
@@ -325,9 +326,9 @@ def test_a_repeat_of_a_failed_turn_that_a_retry_replaced_is_that_send(real_agent
     h = real_agent_chat
     first = _send(h, "do it", "req-1")  # no scripted reply: the turn fails
     assert h.store.get_execution(first["data"]["execution_id"]).status is ExecutionStatus.FAILED
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     monkeypatch.setattr(h.server, "_save_session", lambda *_a, **_k: None)
-    monkeypatch.setattr(h.server, "_append_msg", _write(h))
+    monkeypatch.setattr(h.server, "append_user_message", _write(h))
     h.provider.add_response(ScriptedText("done"))
     asyncio.run(chat_branches.post_chat_retry(
         {"session_id": h.session_id, "msg_id": first["data"]["msg_id"]}))
@@ -354,7 +355,7 @@ def _stop_at_the_message(h, monkeypatch, send) -> None:
 
     with monkeypatch.context() as patch:
         patch.setattr(turn, "_append_side_branch_message", stop)
-        patch.setattr(h.server, "_append_msg", stop)
+        patch.setattr(h.server, "append_user_message", stop)
         with contextlib.suppress(_ProcessStopped):
             send()
     assert stopped
@@ -387,7 +388,7 @@ def test_an_edit_cut_off_at_its_message_leaves_the_message_it_edits(real_agent_c
     h.provider.add_response(ScriptedText("earlier reply"))
     _send(h, "earlier", "req-0")
     (original,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     _stop_at_the_message(h, monkeypatch, lambda: _refusal_or_result(
         chat_branches.post_chat_edit, h, msg_id=original["id"], content="edited"))
     assert _user_texts(h) == ["earlier"] and len(h.store.list_inputs_for_session(h.session_id)) == 1
@@ -429,9 +430,9 @@ def test_a_repeated_retry_or_edit_starts_nothing(real_agent_chat, monkeypatch, c
     h.provider.add_response(ScriptedText("one"))
     _send(h, "do it", "req-0")
     (original,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     monkeypatch.setattr(h.server, "_save_session", lambda *_a, **_k: None)
-    monkeypatch.setattr(h.server, "_append_msg", _write(h))
+    monkeypatch.setattr(h.server, "append_user_message", _write(h))
     h.provider.add_response(ScriptedText("two"))
     h.provider.block_calls.add(1)
     route, body = ((chat_branches.post_chat_retry, {}) if content is None
@@ -460,7 +461,7 @@ def test_a_repeated_retry_or_edit_starts_nothing(real_agent_chat, monkeypatch, c
 
 
 def _write(h):
-    def append(_conv, message, **_kwargs):
+    def append(_conv, message):
         h.sessions.append_message(h.session_id, dict(message))
         h.sessions.set_head(h.session_id, message["id"])
     return append
@@ -496,8 +497,9 @@ def test_a_function_run_repeated_over_http_is_that_run(real_agent_chat, monkeypa
     h = real_agent_chat
     started = []
 
-    async def activate(_self, admission, **_kwargs):
+    async def activate(self, admission, **_kwargs):
         started.append(admission.execution_id)
+        self.fail_admission(admission)  # a turn whose end is not stored keeps the branch
         return admission, {"ok": True}
 
     monkeypatch.setattr(CanonicalAgentAdapter, "activate", activate)
@@ -531,7 +533,7 @@ def _refused_as_deleted(h, frame: dict) -> None:
     assert "retry_query" not in frame["data"]
     assert h.provider.call_count == 0
     assert h.store.list_nonterminal(session_id=h.session_id) == []
-    assert h.session_id not in h.server._running_tasks
+    assert not owners(h.session_id)
 
 
 def test_deletion_wins_over_an_existing_receipt(real_agent_chat):  # noqa: F811
@@ -577,9 +579,11 @@ def test_a_deletion_during_a_function_reservation_starts_no_work(real_agent_chat
 
     with contextlib.ExitStack() as deleting:
         def claim(*args, **kwargs):
-            assert reserve(*args, **kwargs) is None
+            answer = reserve(*args, **kwargs)
+            assert answer[0] is None
             if phase == "reserved":
                 deleting.enter_context(h.server._deleting_sessions(h.session_id))
+            return answer
 
         def create(*args, **kwargs):
             assert phase == "created"
@@ -591,7 +595,7 @@ def test_a_deletion_during_a_function_reservation_starts_no_work(real_agent_chat
         monkeypatch.setattr(goals, "start_from_controls", lambda *a, **kw: pytest.fail("started a deleted goal"))
         result = run_agent_method_call(name, {"prompt": "test"}, h.session_id, client_request_id="req-1")
         assert result["status_code"] == 410 and result["code"] == "session_deleted"
-        assert h.session_id not in h.server._running_tasks
+        assert not owners(h.session_id)
         assert not h.store.execution_for_request(h.session_id, "req-1") and not h.provider.call_count
 
 
@@ -624,7 +628,7 @@ def test_an_edit_of_a_conversation_deleted_meanwhile_starts_nothing(real_agent_c
     h.provider.add_response(ScriptedText("one"))
     _send(h, "do it", "req-0")
     (original,) = [m for m in h.sessions.get_messages(h.session_id) if m["role"] == "user"]
-    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id, "messages": []})
+    monkeypatch.setitem(h.server._sessions, h.session_id, {"id": h.session_id})
     owner = h.server if phase == "reserve_operation" else chat
     step = getattr(owner, phase)
 

@@ -36,12 +36,12 @@ await build({
   outfile: join(temp, "page.mjs"),
   bundle: true, packages: "external", format: "esm", platform: "node", jsx: "automatic",
   loader: { ".css": "empty" }, plugins: [{ name: "services", setup(b) {
-    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
+    b.onResolve({ filter: /(?:net\/applications$|net\/application-list|lib\/i18n$|center-tabs-store|use-application-launcher|ui\/folder-picker|animated-icons|^next\/navigation$)/ }, a => ({ path: a.path, namespace: "mock" }));
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ resolveDir: web, contents:
       a.path.endsWith("net/applications") ? 'export const applicationRequest = async (...args) => { globalThis.calls.push(args); return {}; };'
       : a.path.includes("application-list") ? 'export const useApplicationList=()=>globalThis.applicationList; export const refreshApplications=async()=>[];'
       : a.path.includes("i18n") ? 'const text=(en)=>en; export const useTranslation=()=>({text,t:(k)=>k}); export const translateText=text;'
-      : a.path.includes("center-tabs-store") ? 'export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>globalThis.tabs.push(page)})};'
+      : a.path.includes("center-tabs-store") ? 'export const isDraftSession=()=>false; export const chatAckIsActive=()=>false; export const useCenterTabs={getState:()=>({openBuiltinTab:(page)=>globalThis.tabs.push(page)})};'
       : a.path.includes("use-application-launcher") ? 'export const useApplicationLauncher=()=>({launch:async(app)=>{globalThis.launched.push(app.id)},error:"",dialog:null});'
       : a.path.includes("folder-picker") ? 'export const useFolderPicker=()=>({pickFolder:async()=>"",folderPickerDialog:null});'
       : a.path.includes("animated-icons") ? 'const Icon=()=>null; export const BoxesIcon=Icon, FolderOpenIcon=Icon, PlusIcon=Icon, RefreshCwIcon=Icon, SearchIcon=Icon, XIcon=Icon, PanelLeftOpenIcon=Icon;'

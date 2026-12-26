@@ -106,7 +106,7 @@
 <dl class="pairs">
 <dt>Failure</dt><dd>The error folds into the placeholder row or a standalone error node; <code translate="no">head_id</code> moves to the failed turn</dd>
 <dt>Success</dt><dd><code translate="no">persist_assistant_message</code>, then <code translate="no">finalize_turn</code>: head and token update; <code translate="no">after_turn</code> feeds provider usage back; shadow Git turn commit and project auto-commit (<code translate="no">commit_turn_changes</code>); auto-title, usage, snapshot eviction</dd>
-<dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, slot marked finishing, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
+<dt>Close</dt><dd>Runs once the driver has recorded the end of the execution, or at once for a turn without one: conversation status, one result or error <code translate="no">chat_response</code>, queued messages delivered (<a href="runtime/execution/dispatcher-split.html#completion">order</a>)</dd>
 <dt>DAG</dt><dd>User node, assistant placeholder, tool results and Agent method nodes all reach one <code translate="no">SessionNodeWriter</code>. Each write is one transaction of the conversation's record, inside its lock, so concurrent agents never collide</dd>
 </dl>
 

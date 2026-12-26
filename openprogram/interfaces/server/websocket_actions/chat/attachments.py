@@ -5,6 +5,7 @@ import logging
 import asyncio
 
 from openprogram.host._platform.disk_space import is_disk_full
+from openprogram.state.files.text_encoding import holds_text
 
 from .message_input import MessageRefused
 
@@ -51,14 +52,7 @@ def _decoded_kind(raw: bytes, name: str) -> str:
     ext = os.path.splitext(name)[1].lower()
     if ext == ".pdf" or raw[:5] == b"%PDF-":
         return "pdf"
-    head = raw[:8192]
-    if b"\x00" in head:
-        return "binary"
-    try:
-        head.decode("utf-8")
-        return "text"
-    except UnicodeDecodeError:
-        return "binary"
+    return "text" if holds_text(raw) else "binary"
 
 
 def _pdf_count_and_preview(raw: bytes):
@@ -329,13 +323,13 @@ async def _persist_attachments_async(session_id: str, incoming: list,
     except asyncio.CancelledError:
         # The worker may already have created the session copy.  Wait for the
         # bounded operation before propagating cancellation so callers can
-        # safely release the turn reservation and retry the draft.
+        # safely give the branch back and retry the draft.
         while not task.done():
             try:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 # A second cancellation must not release the caller's
-                # reservation while the worker still owns filesystem IO.
+                # claim while the worker still owns filesystem IO.
                 continue
         # Observe the worker result (and any worker exception) before the
         # original cancellation is propagated to the caller.

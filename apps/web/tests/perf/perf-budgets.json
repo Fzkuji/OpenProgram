@@ -3006,15 +3006,14 @@
   "budgets": {
    "start": {
     "bytes_read": {
-     "most": 100260,
-     "least": 100257,
+     "most": 99972,
      "reason": "the conversation index, the bundled applications' descriptions and the project list are read before the port opens",
      "from": {
-      "openprogram/interfaces/server/routes/catalog/applications.py <module>": 61218,
-      "openprogram/extensions/plugins/loader.py _host_version": 20447,
-      "openprogram/models/providers/types.py <module>": 8256,
+      "openprogram/host/_platform/filesystem.py register_web_media_types": 61218,
+      "openprogram/extensions/plugins/loader.py _host_version": 19777,
+      "openprogram/models/providers/types.py <module>": 8192,
       "openprogram/runtime/agent_registry/manager.py _read_index": 5241,
-      "openprogram/host/_platform/filesystem.py read_json_or_none": 3637,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 4051,
       "openprogram/host/_platform/filesystem.py retry_sharing_violation": 489
      }
     },
@@ -3061,21 +3060,20 @@
      }
     },
     "modules": {
-     "most": 1338,
-     "least": 1325,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 1417,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram.interfaces.server": 167,
+      "openprogram.interfaces.server": 213,
       "libraries of openprogram/interfaces/server/server.py": 157,
-      "openprogram.state.store": 80,
-      "openprogram.models.providers": 74,
-      "openprogram.runtime.execution": 61,
-      "openprogram.models.gateway": 59
+      "openprogram.state.store": 92,
+      "openprogram.models.providers": 69,
+      "openprogram.runtime.execution": 62,
+      "libraries of openprogram/models/providers/types.py": 57
      }
     },
     "modules_on_loop": {
-     "most": 85,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 90,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "httptools (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
       "httptools._version (by openprogram/interfaces/server/server.py start_server.<locals>._run)": 1,
@@ -3086,28 +3084,27 @@
      }
     },
     "python_calls": {
-     "most": 1623758,
-     "least": 1620608,
-     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "most": 1820611,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "re/_parser.py Tokenizer.__next": 54599,
-      "re/_parser.py SubPattern.__getitem__": 50778,
-      "re/_parser.py Tokenizer.get": 43114,
-      "python3.13/typing.py get_origin": 43094,
-      "re/_parser.py SubPattern.append": 31366,
-      "python3.13/functools.py _unwrap_partial": 31084
+      "re/_parser.py SubPattern.__getitem__": 69325,
+      "re/_parser.py Tokenizer.__next": 69057,
+      "re/_parser.py Tokenizer.get": 54491,
+      "python3.13/typing.py get_origin": 46812,
+      "re/_parser.py SubPattern.append": 40411,
+      "python3.13/functools.py _unwrap_partial": 36176
      }
     },
     "sql_statements": {
-     "most": 4381,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 4387,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/catalog/catalog.py row_of": 1500,
+      "openprogram/state/store/catalog/catalog.py row_of": 1000,
       "openprogram/state/store/catalog/catalog.py _facts_of": 500,
+      "openprogram/state/store/catalog/texts.py said": 500,
       "openprogram/state/store/record/reading.py item": 500,
-      "openprogram/state/store/record/database.py Database._ready": 252,
-      "openprogram/state/store/catalog/catalog.py _preview": 250,
-      "openprogram/state/store/catalog/catalog.py stamp_of": 250
+      "openprogram/state/store/record/reading.py node_by_n": 500,
+      "openprogram/state/store/record/database.py Database._ready": 252
      }
     }
    },
@@ -3126,38 +3123,36 @@
      }
     },
     "bytes_written": {
-     "most": 36772,
-     "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
+     "most": 40913,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25168,
-      "openprogram/host/_platform/filesystem.py write_json_atomic": 10904,
-      "openprogram/interfaces/server/runtime_management.py _log": 426,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 28193,
+      "openprogram/host/_platform/filesystem.py write_json_atomic": 12446,
       "openprogram/state/memory/store.py _ensure_git_history": 274
      }
     },
     "files_opened": {
-     "most": 308,
-     "least": 306,
+     "most": 255,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "openprogram/models/providers/catalog/metadata.py _read_provider_json": 67,
-      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse": 42,
-      "openprogram/programs/_host/ui/catalog.py package_digest": 29,
+      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse": 50,
       "openprogram/state/memory/store.py _ensure_git_history": 17,
-      "openprogram/state/store/project/registry.py _load": 14,
-      "openprogram/state/memory/runtime/state.py _tracked": 12
+      "openprogram/state/memory/runtime/state.py _tracked": 12,
+      "openprogram/interfaces/server/routes/catalog/programs.py _manifest": 11,
+      "openprogram/programs/_host/identity.py _manifest": 10
      }
     },
     "frame_bytes": {
-     "most": 106442,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 115794,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "sessions_list": 80311,
-      "projects_list": 15343,
-      "session_loaded": 8626,
-      "functions_list": 541,
-      "branches_list": 473,
-      "worker_capabilities": 412
+      "sessions_list": 88745,
+      "projects_list": 15864,
+      "session_loaded": 8912,
+      "worker_capabilities": 588,
+      "functions_list": 538,
+      "branches_list": 473
      }
     },
     "frames": {
@@ -3192,33 +3187,31 @@
      }
     },
     "http_bytes": {
-     "most": 166630,
-     "least": 166628,
+     "most": 88187,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
      "from": {
-      "/api/settings": 63593,
-      "/api/agents": 43849,
-      "/api/sessions/local_00000000-0000-4000-8000-000000000003/context": 24287,
+      "/api/agents": 44145,
       "/api/providers/list": 22106,
-      "/api/commands": 5014,
-      "/api/applications": 4854
+      "/api/commands": 10541,
+      "/api/applications": 4861,
+      "/api/settings": 3107,
+      "/api/skills": 675
      }
     },
     "modules": {
-     "most": 647,
-     "least": 302,
+     "most": 129,
      "reason": "The code that is loaded ahead of its first use goes on while the page asks for its first reads, so how much of it falls into this path depends on the threads: the same code counted 302 and 647. What the Worker loads in all is held by modules_total of warmed_up",
      "from": {
-      "openprogram.programs.tools": 214,
-      "libraries of openprogram/host/security/safe_http.py": 113,
-      "openprogram.programs.applications": 35,
       "openprogram.models.providers": 31,
-      "openprogram.interfaces.server": 28,
-      "openprogram.state.store": 25
+      "openprogram.runtime.context": 16,
+      "libraries of openprogram/interfaces/server/route_table.py": 10,
+      "openprogram.interfaces.server": 10,
+      "openprogram.runtime.commands": 10,
+      "openprogram.runtime.harnesses": 8
      }
     },
     "modules_on_loop": {
-     "most": 23,
+     "most": 18,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
       "anyio._backends (by openprogram/interfaces/server/route_table.py RouteTable.__call__)": 1,
@@ -3236,57 +3229,47 @@
       "openprogram/state/store/session/record_form.py call_of_row": 10
      }
     },
-    "other_processes": {
-     "most": 1,
-     "least": 0,
-     "reason": "the login shell is asked for the search path once",
-     "from": {
-      "zsh (by openprogram/runtime/harnesses/claude_code/client.py _shell_path)": 1
-     }
-    },
     "python_calls": {
-     "most": 789622,
-     "least": 789247,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 487196,
+     "reason": "The page asks for 27 things, two of them new, and its first list of functions reads the tools pull request 57 added.",
      "from": {
-      "re/_parser.py SubPattern.__getitem__": 21041,
-      "re/_parser.py Tokenizer.__next": 20929,
-      "re/_parser.py Tokenizer.get": 16503,
-      "re/_parser.py SubPattern.append": 12759,
-      "python3.13/copy.py deepcopy": 12146,
-      "python3.13/typing.py get_origin": 12095
+      "re/_parser.py Tokenizer.__next": 15144,
+      "re/_parser.py SubPattern.__getitem__": 13843,
+      "_compat/shared.py lenient_issubclass": 12327,
+      "python3.13/copy.py deepcopy": 11867,
+      "re/_parser.py Tokenizer.get": 11671,
+      "re/_parser.py SubPattern.append": 10412
      }
     },
     "sql_statements": {
-     "most": 1349,
+     "most": 1183,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 566,
-      "openprogram/state/store/record/record.py Record._check_features": 251,
-      "openprogram/state/store/record/reading.py items": 68,
-      "openprogram/state/store/session/conversation.py Conversation._select.<locals>.<lambda>": 63,
-      "openprogram/state/store/record/reading.py item": 53,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 49
+      "openprogram/state/store/record/database.py Database.read": 478,
+      "openprogram/state/store/record/record.py Record._check_features": 206,
+      "openprogram/state/store/record/reading.py items": 79,
+      "openprogram/state/store/record/reading.py item": 68,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 56,
+      "openprogram/state/store/session/conversation.py Conversation.read_meta.<locals>.read": 38
      }
     }
    },
    "open_short_cold": {
     "bytes_read": {
-     "most": 8662,
-     "least": 8661,
-     "reason": "its log of 9 KB is read once from the end for the newest turns and once whole, and the prompt's parts for the context",
+     "most": 8694,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
-      "openprogram/state/store/record/database.py Database._folds": 2320,
+      "openprogram/state/store/record/database.py Database._folds": 2352,
       "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/host/_platform/filesystem.py read_json_or_none": 581
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 581
      }
     },
     "bytes_written": {
-     "most": 25168,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 28193,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25168
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 28193
      }
     },
     "files_opened": {
@@ -3302,11 +3285,11 @@
      }
     },
     "frame_bytes": {
-     "most": 8985,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 9272,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "session_loaded": 8626,
-      "chat_response context_stats": 359
+      "session_loaded": 8912,
+      "chat_response context_stats": 360
      }
     },
     "frames": {
@@ -3333,39 +3316,37 @@
      }
     },
     "python_calls": {
-     "most": 41697,
-     "least": 41696,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 39572,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "python3.13/copy.py deepcopy": 5368,
-      "python3.13/copy.py _deepcopy_atomic": 4474,
-      "collections/__init__.py Counter.__init__": 1044,
-      "collections/__init__.py Counter.update": 1044,
-      "python3.13/copy.py _keep_alive": 893,
-      "openprogram/state/store/record/database.py _identity": 880
+      "python3.13/copy.py deepcopy": 5451,
+      "python3.13/copy.py _deepcopy_atomic": 4548,
+      "collections/__init__.py Counter.__init__": 1061,
+      "collections/__init__.py Counter.update": 1061,
+      "python3.13/copy.py _keep_alive": 902,
+      "openprogram/state/store/record/database.py _identity": 892
      }
     },
     "sql_statements": {
-     "most": 718,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 731,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 290,
-      "openprogram/state/store/record/record.py Record._check_features": 144,
-      "openprogram/state/store/record/reading.py items": 50,
-      "openprogram/state/store/record/reading.py item": 39,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 36,
+      "openprogram/state/store/record/database.py Database.read": 294,
+      "openprogram/state/store/record/record.py Record._check_features": 146,
+      "openprogram/state/store/record/reading.py items": 53,
+      "openprogram/state/store/record/reading.py item": 42,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 39,
       "openprogram/state/store/session/conversation.py Conversation.read_meta.<locals>.read": 25
      }
     }
    },
    "open_short_warm": {
     "bytes_read": {
-     "most": 1701,
-     "least": 1684,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 1717,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 1120,
-      "openprogram/host/_platform/filesystem.py read_json_or_none": 581
+      "openprogram/state/store/record/database.py Database._folds": 1136,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 581
      }
     },
     "files_opened": {
@@ -3378,10 +3359,10 @@
      }
     },
     "frame_bytes": {
-     "most": 8941,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 9228,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "session_loaded": 8941
+      "session_loaded": 9228
      }
     },
     "frames": {
@@ -3392,48 +3373,47 @@
      }
     },
     "python_calls": {
-     "most": 13645,
+     "most": 11981,
+     "least": 11900,
      "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
      "from": {
-      "python3.13/copy.py deepcopy": 819,
-      "python3.13/copy.py _deepcopy_atomic": 685,
-      "collections/__init__.py Counter.__init__": 494,
-      "collections/__init__.py Counter.update": 494,
-      "openprogram/state/store/record/database.py _identity": 422,
-      "pathlib/_local.py Path.__init__": 349
+      "python3.13/copy.py deepcopy": 824,
+      "python3.13/copy.py _deepcopy_atomic": 690,
+      "collections/__init__.py Counter.__init__": 503,
+      "collections/__init__.py Counter.update": 503,
+      "openprogram/state/store/record/database.py _identity": 428,
+      "openprogram/state/store/record/database.py _identity_at": 284
      }
     },
     "sql_statements": {
-     "most": 349,
-     "least": 344,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 354,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 140,
-      "openprogram/state/store/record/record.py Record._check_features": 69,
-      "openprogram/state/store/record/reading.py items": 36,
-      "openprogram/state/store/record/reading.py item": 27,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 26,
-      "openprogram/state/store/session/conversation.py Conversation.read_meta.<locals>.read": 18
+      "openprogram/state/store/record/database.py Database.read": 142,
+      "openprogram/state/store/record/record.py Record._check_features": 70,
+      "openprogram/state/store/record/reading.py items": 37,
+      "openprogram/state/store/record/reading.py item": 28,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 28,
+      "openprogram/state/store/session/conversation.py Conversation.read_meta.<locals>.read": 17
      }
     }
    },
    "open_long_cold": {
     "bytes_read": {
-     "most": 9692,
-     "least": 9674,
+     "most": 9644,
      "reason": "fourth batch: records of the Worker's own work, the JSON codec and the keychain and idle-work modules at the start; the code of the first message is loaded ahead of it, so it counts as warmed up",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4294,
-      "openprogram/state/store/record/database.py Database._folds": 3312,
+      "openprogram/state/store/record/database.py Database._folds": 3264,
       "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/host/_platform/filesystem.py read_json_or_none": 619
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read": 619
      }
     },
     "bytes_written": {
-     "most": 25474,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 28500,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 25474
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 28500
      }
     },
     "files_opened": {
@@ -3449,10 +3429,10 @@
      }
     },
     "frame_bytes": {
-     "most": 11830,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
+     "most": 12131,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "session_loaded": 11469,
+      "session_loaded": 11770,
       "chat_response context_stats": 361
      }
     },
@@ -3480,29 +3460,27 @@
      }
     },
     "python_calls": {
-     "most": 837763,
-     "least": 837655,
+     "most": 810649,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/session/conversation.py _Nodes.get": 34354,
-      "openprogram/state/store/session/unread.py UnreadDict.get": 31002,
-      "openprogram/state/store/session/nodes.py Call.is_code": 27006,
+      "openprogram/state/store/session/conversation.py _Nodes.get": 32353,
+      "openprogram/state/store/session/unread.py UnreadDict.get": 29003,
       "openprogram/state/store/session/stored_graph.py _Nodes.get": 24337,
-      "openprogram/state/store/session/nodes.py Call.is_llm": 22338,
+      "openprogram/state/store/session/nodes.py Call.is_code": 23006,
+      "openprogram/state/store/session/nodes.py Call.is_llm": 18338,
       "openprogram/state/store/session/unread.py UnreadDict.__getitem__": 18054
      }
     },
     "sql_statements": {
-     "most": 5901,
-     "least": 5896,
+     "most": 5893,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "openprogram/state/store/record/reading.py bodies": 2334,
       "openprogram/state/store/record/reading.py parts": 2001,
-      "openprogram/state/store/record/database.py Database.read": 414,
+      "openprogram/state/store/record/database.py Database.read": 408,
       "openprogram/state/store/record/reading.py _fill": 333,
       "openprogram/state/store/record/reading.py _sizes": 333,
-      "openprogram/state/store/record/record.py Record._check_features": 206
+      "openprogram/state/store/record/record.py Record._check_features": 203
      }
     }
    },
@@ -3526,10 +3504,10 @@
      }
     },
     "frame_bytes": {
-     "most": 11786,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
+     "most": 12087,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "session_loaded": 11786
+      "session_loaded": 12087
      }
     },
     "frames": {
@@ -3540,11 +3518,10 @@
      }
     },
     "python_calls": {
-     "most": 36734,
-     "least": 36331,
+     "most": 34545,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/session/conversation.py _writes": 4150,
+      "openprogram/state/store/session/conversation.py _writes": 4153,
       "openprogram/state/store/session/conversation.py Conversation._node": 4016,
       "openprogram/state/store/session/conversation.py Conversation._node.<locals>.<genexpr>": 4016,
       "openprogram/state/store/session/kept_nodes.py KeptNodes.get": 4016,
@@ -3599,18 +3576,16 @@
      }
     },
     "modules": {
-     "most": 10,
+     "most": 9,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
       "openprogram.state.store": 7,
-      "openprogram.programs.tools": 2,
-      "openprogram.runtime.conversation": 1
+      "openprogram.programs.tools": 2
      }
     },
     "python_calls": {
-     "most": 242021,
-     "least": 242017,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 248076,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/store/session/graph/layout/_common.py is_root": 19669,
       "openprogram/state/store/session/graph/layout/_common.py ts": 18667,
@@ -3635,17 +3610,17 @@
    },
    "list": {
     "bytes_read": {
-     "most": 64,
+     "most": 48,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 64
+      "openprogram/state/store/record/database.py Database._folds": 48
      }
     },
     "frame_bytes": {
-     "most": 80311,
-     "reason": "150 rows of about 530 bytes",
+     "most": 88745,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "sessions_list": 80311
+      "sessions_list": 88745
      }
     },
     "frames": {
@@ -3656,8 +3631,8 @@
      }
     },
     "python_calls": {
-     "most": 5181,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 4178,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/interfaces/server/server_runtime/app_activity.py current": 400,
       "openprogram/interfaces/server/websocket_actions/session/listing.py build_sessions_page.<locals>.<lambda>": 400,
@@ -3668,14 +3643,13 @@
      }
     },
     "sql_statements": {
-     "most": 12,
+     "most": 9,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 8,
+      "openprogram/state/store/record/database.py Database.read": 6,
       "openprogram/state/store/catalog/catalog.py Catalog.changes.<locals>.<lambda>": 1,
       "openprogram/state/store/catalog/catalog.py Catalog.conversations.<locals>.<lambda>": 1,
-      "openprogram/state/store/catalog/catalog.py Catalog.owners.<locals>.<lambda>": 1,
-      "openprogram/state/store/catalog/derived.py _state": 1
+      "openprogram/state/store/catalog/catalog.py Catalog.shown_by_project.<locals>.<lambda>": 1
      }
     }
    },
@@ -3691,80 +3665,84 @@
      }
     },
     "modules_total": {
-     "most": 3738,
-     "reason": "Small modules of our own that every Worker uses: images a provider refuses are converted before a request, a project's files count only once they are trusted, the readings of the outside agents are kept for the next Worker, and an old conversation can have a new id. No library is loaded more",
+     "most": 3895,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openai": 1021,
-      "openprogram.programs.tools": 232,
-      "openprogram.interfaces.server": 217,
+      "openprogram.programs.tools": 250,
+      "openprogram.interfaces.server": 246,
       "openprogram.models.gateway": 185,
-      "openprogram.state.store": 142,
-      "openprogram.models.providers": 136,
-      "openprogram.runtime.conversation": 84,
-      "mcp": 83,
-      "openprogram.runtime.execution": 77,
+      "openprogram.state.store": 157,
+      "openprogram.models.providers": 138,
+      "mcp": 88,
+      "openprogram.runtime.conversation": 86,
+      "openprogram.runtime.execution": 78,
       "pydantic": 73,
       "openprogram.runtime.agent": 62,
       "openprogram.state.memory": 54,
       "trio": 51,
       "openprogram.operations.self_update": 49,
+      "openprogram.programs.applications": 41,
+      "openprogram.runtime.context": 41,
       "fastapi": 39,
-      "openprogram.runtime.context": 39,
-      "openprogram.programs.applications": 35,
+      "openprogram.host._platform": 33,
       "objc": 32,
       "openprogram.runtime.jobs": 32,
       "Quartz": 31,
       "anyio": 31,
       "httpcore": 31,
-      "openprogram.host._platform": 29,
+      "openprogram.runtime.harnesses": 29,
       "openprogram.models.auth": 28,
       "uvicorn": 28,
+      "openprogram.runtime.permissions": 27,
       "websockets": 26,
       "openprogram.programs._host": 25,
-      "openprogram.runtime.harnesses": 25,
       "starlette": 25,
       "httpx": 22,
       "pydantic_settings": 22,
       "openprogram.models.usage": 21,
-      "openprogram.runtime.permissions": 21,
       "email": 19,
       "yaml": 18,
       "importlib": 16,
+      "openprogram.extensions.mcp": 16,
       "openprogram.operations.worker": 14,
+      "openprogram.runtime.commands": 14,
       "attr": 13,
       "openprogram.operations.mesh": 13,
+      "openprogram.runtime.events": 13,
       "click": 12,
-      "openprogram.host.security": 12,
       "openprogram.interfaces.channels": 12,
       "openprogram.runtime.evals": 12,
-      "openprogram.runtime.events": 12,
+      "openprogram.state.files": 12,
+      "cryptography": 11,
       "h11": 11,
       "jsonschema": 11,
-      "openprogram.runtime.commands": 11,
-      "openprogram.extensions.mcp": 10,
+      "openprogram.host.backend": 11,
+      "openprogram.host.security": 11,
+      "openprogram.models.listing": 11,
+      "openprogram.host.resources": 10,
       "openprogram.runtime.scheduler": 10,
+      "openprogram.runtime.tool_calls": 10,
       "Foundation": 9,
       "openprogram.extensions.plugins": 9,
-      "openprogram.host.backend": 9,
-      "openprogram.host.resources": 9,
-      "openprogram.models.listing": 9,
       "openprogram.runtime.agent_registry": 9,
-      "openprogram.runtime.tool_calls": 9,
+      "openprogram.state.worktree": 9,
       "openprogram.extensions.skills": 8,
       "openprogram.state.facts": 8,
-      "openprogram.state.files": 8,
-      "openprogram.state.worktree": 8,
       "ctypes": 7,
       "httptools": 7,
       "openprogram.operations.telemetry": 7,
       "openprogram.programs._authoring": 7,
+      "openprogram.state.messages": 7,
+      "openprogram.state.secrets": 7,
       "socksio": 7,
       "AppKit": 6,
       "attrs": 6,
       "multiprocessing": 6,
+      "openprogram.host.machines": 6,
+      "openprogram.host.my_devices": 6,
       "openprogram.operations.forge": 6,
       "openprogram.state.safeguards": 6,
-      "openprogram.state.user": 6,
       "referencing": 6,
       "watchfiles": 6,
       "xml": 6,
@@ -3776,17 +3754,16 @@
       "openprogram.host.worker": 5,
       "openprogram.interfaces.a2a": 5,
       "openprogram.operations.utility_host": 5,
-      "openprogram.state.messages": 5,
       "tiktoken": 5,
       "urllib": 5,
       "ScreenCaptureKit": 4,
       "dotenv": 4,
-      "openprogram.host.machines": 4,
       "openprogram.host.sandbox": 4,
       "openprogram.operations.diagnostics": 4,
+      "openprogram.operations.own_computers": 4,
       "openprogram.runtime.ptc": 4,
       "openprogram.runtime.security": 4,
-      "openprogram.state.secrets": 4,
+      "openprogram.state.user": 4,
       "outcome": 4,
       "python_multipart": 4,
       "sortedcontainers": 4,
@@ -3819,6 +3796,7 @@
       "openprogram.interfaces.speech": 2,
       "openprogram.operations.collab": 2,
       "openprogram.runtime.verification": 2,
+      "openprogram.state.knowledge": 2,
       "orjson": 2,
       "rpds": 2,
       "zstandard": 2,
@@ -3826,6 +3804,7 @@
       "_bisect": 1,
       "_blake2": 1,
       "_bz2": 1,
+      "_cffi_backend": 1,
       "_compat_pickle": 1,
       "_compression": 1,
       "_csv": 1,
@@ -3862,10 +3841,12 @@
       "decimal": 1,
       "difflib": 1,
       "email_validator": 1,
+      "filecmp": 1,
       "fqdn": 1,
       "fractions": 1,
       "gc": 1,
       "gettext": 1,
+      "gzip": 1,
       "hashlib": 1,
       "hmac": 1,
       "httpx_aiohttp": 1,
@@ -3882,21 +3863,29 @@
       "openprogram.host": 1,
       "openprogram.host.cancellation": 1,
       "openprogram.host.errors": 1,
+      "openprogram.host.file_changes": 1,
       "openprogram.host.lower_layers": 1,
       "openprogram.host.process_logging": 1,
+      "openprogram.host.project_commands": 1,
       "openprogram.host.runtime_facts": 1,
       "openprogram.host.system_access": 1,
+      "openprogram.host.web_preview": 1,
       "openprogram.interfaces": 1,
       "openprogram.models": 1,
+      "openprogram.models.auto_ref": 1,
       "openprogram.models.catalogue_read": 1,
       "openprogram.models.lower_layers": 1,
       "openprogram.models.part_ports": 1,
       "openprogram.operations": 1,
       "openprogram.operations.audit_outbox": 1,
+      "openprogram.operations.backup": 1,
+      "openprogram.operations.backup_requests": 1,
       "openprogram.operations.forge_plane": 1,
+      "openprogram.operations.import_loading": 1,
       "openprogram.operations.pr_watchdog": 1,
       "openprogram.operations.project_logo": 1,
       "openprogram.operations.project_site": 1,
+      "openprogram.operations.request_redaction": 1,
       "openprogram.operations.sandbox_manager": 1,
       "openprogram.programs": 1,
       "openprogram.runtime": 1,
@@ -3908,6 +3897,7 @@
       "openprogram.runtime.interface_link": 1,
       "openprogram.runtime.lower_layers": 1,
       "openprogram.runtime.maintenance": 1,
+      "openprogram.runtime.permission_link": 1,
       "openprogram.runtime.program_host": 1,
       "openprogram.runtime.scheduler_link": 1,
       "openprogram.runtime.speech_link": 1,
@@ -3922,6 +3912,8 @@
       "openprogram.state.bandit_routing": 1,
       "openprogram.state.code_index": 1,
       "openprogram.state.directory_references": 1,
+      "openprogram.state.disk_reserve": 1,
+      "openprogram.state.disk_room": 1,
       "openprogram.state.event_sink": 1,
       "openprogram.state.extra_packages": 1,
       "openprogram.state.forge_connections": 1,
@@ -3931,6 +3923,7 @@
       "openprogram.state.mesh_use": 1,
       "openprogram.state.object_store": 1,
       "openprogram.state.org_hierarchy": 1,
+      "openprogram.state.output_style": 1,
       "openprogram.state.paths": 1,
       "openprogram.state.playbook_store": 1,
       "openprogram.state.program_directory": 1,
@@ -3988,10 +3981,10 @@
    },
    "search": {
     "bytes_read": {
-     "most": 352,
+     "most": 336,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 352
+      "openprogram/state/store/record/database.py Database._folds": 336
      }
     },
     "files_opened": {
@@ -4016,25 +4009,24 @@
      }
     },
     "python_calls": {
-     "most": 5647,
+     "most": 4728,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "openprogram/host/_platform/json_codec.py _past_64_bits": 286,
       "openprogram/host/_platform/json_codec.py loads": 286,
       "<string> <lambda>": 281,
-      "collections/__init__.py Counter.__init__": 273,
-      "collections/__init__.py Counter.update": 273,
-      "openprogram/state/store/catalog/catalog.py _conversation": 264
-     },
-     "least": 5646
+      "openprogram/state/store/catalog/catalog.py _conversation": 264,
+      "openprogram/state/store/session/session_store/index.py row_of": 264,
+      "collections/__init__.py Counter.__init__": 216
+     }
     },
     "sql_statements": {
-     "most": 160,
+     "most": 157,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 52,
+      "openprogram/state/store/record/database.py Database.read": 50,
       "openprogram/state/store/catalog/search.py Search._ask.<locals>.get": 28,
-      "openprogram/state/store/catalog/catalog.py Catalog.conversation.<locals>.get": 15,
+      "openprogram/state/store/catalog/catalog.py Catalog.conversation.<locals>.get": 16,
       "openprogram/state/store/record/reading.py node_by_n": 14,
       "openprogram/state/store/catalog/texts.py bodies": 7,
       "openprogram/state/store/catalog/texts.py said": 7
@@ -4043,12 +4035,11 @@
    },
    "first_send": {
     "bytes_read": {
-     "most": 40507,
-     "least": 40384,
-     "reason": "the index is read three times and the log is read back after its own writes",
+     "most": 40842,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 17176,
-      "openprogram/state/store/record/database.py Database._folds": 10144,
+      "openprogram/state/store/record/database.py Database._folds": 10560,
       "openprogram/host/resources/background_browser.py _wanted": 5823,
       "openprogram/state/paths.py configured_workdir": 2445,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
@@ -4056,38 +4047,37 @@
      }
     },
     "bytes_written": {
-     "most": 53646,
-     "least": 53645,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
+     "most": 59379,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 53048,
-      "openprogram/runtime/execution/store/run_records.py RunRecords.append_global": 363,
-      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 58755,
+      "openprogram/runtime/execution/store/run_records.py RunRecords.append_global": 364,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 230,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
     },
     "files_opened": {
-     "most": 134,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 135,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 30,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 30,
       "openprogram/state/store/record/database.py Database._flush_journal": 29,
       "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 6,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 6,
       "(outside openprogram)": 5,
       "openprogram/state/paths.py configured_workdir": 5
      }
     },
     "frame_bytes": {
-     "most": 16449,
+     "most": 16057,
      "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
      "from": {
-      "chat_ack": 6400,
+      "chat_ack": 6592,
       "branches_list": 6105,
-      "chat_response context_stats": 1083,
-      "running_task": 1011,
-      "session_updated": 587,
-      "chat_response result": 479
+      "chat_response context_stats": 1082,
+      "running_task": 1015,
+      "chat_response result": 479,
+      "chat_response stream_event": 343
      }
     },
     "frames": {
@@ -4113,15 +4103,15 @@
      }
     },
     "modules": {
-     "most": 37,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 28,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram.programs.tools": 19,
+      "openprogram.programs.tools": 7,
       "libraries of openprogram/state/code_index.py": 5,
       "openprogram.programs.applications": 3,
       "libraries of openprogram/host/resources/background_browser.py": 2,
       "openprogram.host.resources": 2,
-      "libraries of openprogram/programs/tools/web/pdf.py": 1
+      "openprogram.models.providers": 2
      }
     },
     "modules_on_loop": {
@@ -4148,78 +4138,74 @@
      }
     },
     "python_calls": {
-     "most": 297399,
-     "least": 297212,
+     "most": 295719,
      "reason": "the prompt, the tools' schemas and the code index are built for the first time",
      "from": {
-      "python3.13/copy.py deepcopy": 19346,
-      "python3.13/copy.py _deepcopy_atomic": 16322,
-      "collections/__init__.py Counter.__init__": 5640,
-      "collections/__init__.py Counter.update": 5640,
-      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 4777,
-      "pathlib/_local.py Path.__init__": 4075
+      "python3.13/copy.py deepcopy": 20434,
+      "python3.13/copy.py _deepcopy_atomic": 17329,
+      "collections/__init__.py Counter.__init__": 5821,
+      "collections/__init__.py Counter.update": 5821,
+      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 5014,
+      "openprogram/state/store/record/database.py _identity": 4154
      }
     },
     "sql_statements": {
-     "most": 4074,
-     "least": 4067,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 4226,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 1268,
-      "openprogram/state/store/record/record.py Record._check_features": 583,
-      "openprogram/state/store/record/database.py Transaction.sql": 335,
-      "openprogram/state/store/record/reading.py items": 245,
-      "openprogram/state/store/record/reading.py item": 235,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 167
+      "openprogram/state/store/record/database.py Database.read": 1320,
+      "openprogram/state/store/record/record.py Record._check_features": 610,
+      "openprogram/state/store/record/database.py Transaction.sql": 336,
+      "openprogram/state/store/record/reading.py items": 259,
+      "openprogram/state/store/record/reading.py item": 251,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 176
      }
     }
    },
    "send": {
     "bytes_read": {
-     "most": 26941,
-     "least": 26939,
-     "reason": "the index is read two or three times and the log is read back after its own writes",
+     "most": 27529,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 12882,
-      "openprogram/state/store/record/database.py Database._folds": 7792,
+      "openprogram/state/store/record/database.py Database._folds": 8304,
       "openprogram/state/paths.py configured_workdir": 2445,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
       "openprogram/state/project_commit.py is_enabled": 978,
-      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 614
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 690
      }
     },
     "bytes_written": {
-     "most": 56001,
-     "least": 56000,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 61406,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55766,
-      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 61146,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 230,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
     },
     "files_opened": {
-     "most": 85,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 86,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 24,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 24,
       "openprogram/state/store/record/database.py Database._flush_journal": 22,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 6,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 6,
       "openprogram/state/paths.py configured_workdir": 5,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 3
      }
     },
     "frame_bytes": {
-     "most": 5392,
+     "most": 4501,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
       "chat_response context_stats": 1084,
-      "session_updated": 1067,
       "running_task": 1013,
-      "chat_ack": 740,
+      "chat_ack": 916,
       "chat_response result": 479,
-      "changed": 435
+      "changed": 435,
+      "chat_response stream_event": 343
      }
     },
     "frames": {
@@ -4252,85 +4238,81 @@
      }
     },
     "nodes_read": {
-     "most": 27,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 28,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/record_form.py call_of_row": 27
+      "openprogram/state/store/session/record_form.py call_of_row": 28
      }
     },
     "python_calls": {
-     "most": 227116,
-     "least": 227050,
+     "most": 225725,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "python3.13/copy.py deepcopy": 19036,
-      "python3.13/copy.py _deepcopy_atomic": 16048,
-      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 4777,
-      "collections/__init__.py Counter.__init__": 4098,
-      "collections/__init__.py Counter.update": 4098,
-      "pathlib/_local.py Path.__init__": 3359
+      "python3.13/copy.py deepcopy": 20108,
+      "python3.13/copy.py _deepcopy_atomic": 17041,
+      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 5014,
+      "collections/__init__.py Counter.__init__": 4329,
+      "collections/__init__.py Counter.update": 4329,
+      "openprogram/state/store/record/database.py _identity": 3253
      }
     },
     "sql_statements": {
-     "most": 2979,
-     "least": 2967,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 3151,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 974,
-      "openprogram/state/store/record/record.py Record._check_features": 451,
-      "openprogram/state/store/record/database.py Transaction.sql": 243,
-      "openprogram/state/store/record/reading.py items": 191,
-      "openprogram/state/store/record/reading.py item": 177,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 130
+      "openprogram/state/store/record/database.py Database.read": 1038,
+      "openprogram/state/store/record/record.py Record._check_features": 486,
+      "openprogram/state/store/record/database.py Transaction.sql": 244,
+      "openprogram/state/store/record/reading.py items": 209,
+      "openprogram/state/store/record/reading.py item": 193,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 141
      }
     }
    },
    "tool_step": {
     "bytes_read": {
-     "most": 23261,
-     "least": 23212,
-     "reason": "as for a message, and the log read back after the tool's records",
+     "most": 23933,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 8976,
+      "openprogram/state/store/record/database.py Database._folds": 9520,
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 8588,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
       "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 1022,
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 1150,
       "openprogram/state/project_commit.py is_enabled": 978
      }
     },
     "bytes_written": {
-     "most": 56015,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 61420,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55780,
-      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 61160,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 230,
       "openprogram/runtime/conversation/topics.py _write_book": 30
-     },
-     "least": 56014
+     }
     },
     "files_opened": {
-     "most": 90,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 91,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 27,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 27,
       "openprogram/state/store/record/database.py Database._flush_journal": 26,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 5,
-      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 5,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 5,
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 5,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
       "openprogram/state/paths.py configured_workdir": 3
      }
     },
     "frame_bytes": {
-     "most": 7043,
+     "most": 6090,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
      "from": {
       "chat_response context_stats": 1623,
       "chat_response stream_event": 1136,
-      "session_updated": 1127,
-      "running_task": 1013,
-      "chat_ack": 770,
-      "chat_response result": 651
+      "running_task": 1011,
+      "chat_ack": 946,
+      "chat_response result": 651,
+      "changed": 492
      }
     },
     "frames": {
@@ -4368,7 +4350,7 @@
      }
     },
     "modules_on_loop": {
-     "most": 9,
+     "most": 8,
      "reason": "the permission's code is imported where the tool is started",
      "from": {
       "openprogram.runtime.agent.loop.tool_cache (by openprogram/runtime/agent/loop/tool_dispatch.py SpeculativeReadPool.maybe_submit)": 1,
@@ -4380,97 +4362,93 @@
      }
     },
     "nodes_read": {
-     "most": 26,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 28,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/record_form.py call_of_row": 26
+      "openprogram/state/store/session/record_form.py call_of_row": 28
      }
     },
     "python_calls": {
-     "most": 265756,
-     "least": 265018,
+     "most": 263152,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "python3.13/copy.py deepcopy": 21036,
-      "python3.13/copy.py _deepcopy_atomic": 17625,
-      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 9499,
-      "collections/__init__.py Counter.__init__": 4808,
-      "collections/__init__.py Counter.update": 4808,
-      "pathlib/_local.py Path.__init__": 3802
+      "python3.13/copy.py deepcopy": 22208,
+      "python3.13/copy.py _deepcopy_atomic": 18701,
+      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 9973,
+      "collections/__init__.py Counter.__init__": 5055,
+      "collections/__init__.py Counter.update": 5055,
+      "openprogram/state/store/record/database.py _identity": 3734
      }
     },
     "sql_statements": {
-     "most": 3497,
-     "least": 3488,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 3682,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 1122,
-      "openprogram/state/store/record/record.py Record._check_features": 519,
-      "openprogram/state/store/record/database.py Transaction.sql": 307,
-      "openprogram/state/store/record/reading.py item": 222,
-      "openprogram/state/store/record/reading.py items": 216,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 149
+      "openprogram/state/store/record/database.py Database.read": 1190,
+      "openprogram/state/store/record/record.py Record._check_features": 556,
+      "openprogram/state/store/record/database.py Transaction.sql": 308,
+      "openprogram/state/store/record/reading.py item": 239,
+      "openprogram/state/store/record/reading.py items": 234,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 161
      }
     }
    },
    "streamed_reply": {
     "bytes_read": {
-     "most": 23557,
-     "least": 23509,
-     "reason": "as for a message: a piece reads nothing",
+     "most": 24249,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds": 8864,
+      "openprogram/state/store/record/database.py Database._folds": 9376,
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 8588,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 1610,
       "openprogram/state/paths.py configured_workdir": 1467,
-      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 1430,
       "openprogram/state/project_commit.py is_enabled": 978
      }
     },
     "bytes_written": {
-     "most": 56134,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 61540,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 55900,
-      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 204,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 61280,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 230,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
     },
     "files_opened": {
-     "most": 123,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 124,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 63,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 63,
       "openprogram/state/store/record/database.py Database._flush_journal": 22,
-      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_cached": 7,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 4,
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 7,
       "openprogram/host/_platform/atomic_file.py atomic_write_text": 4,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 4,
       "openprogram/state/paths.py configured_workdir": 3
      }
     },
     "frame_bytes": {
-     "most": 19404,
+     "most": 18516,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "chat_response stream_event": 14036,
-      "chat_response context_stats": 1086,
-      "session_updated": 1069,
+      "chat_response stream_event": 14043,
+      "chat_response context_stats": 1084,
       "chat_response result": 1015,
       "running_task": 1013,
-      "chat_ack": 740
+      "chat_ack": 916,
+      "running_task_clear": 232
      }
     },
     "frames": {
-     "most": 55,
-     "least": 52,
+     "most": 50,
      "reason": "one for each of the 40 pieces",
      "from": {
       "chat_response stream_event": 40,
-      "changed": 6,
+      "changed": 3,
       "chat_response context_stats": 2,
       "running_task": 2,
-      "session_updated": 2,
-      "chat_ack": 1
+      "chat_ack": 1,
+      "chat_response result": 1
      }
     },
     "fsyncs": {
@@ -4490,98 +4468,93 @@
      }
     },
     "nodes_read": {
-     "most": 26,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 27,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/record_form.py call_of_row": 26
+      "openprogram/state/store/session/record_form.py call_of_row": 27
      }
     },
     "python_calls": {
-     "most": 281192,
-     "least": 280473,
+     "most": 275937,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "python3.13/copy.py deepcopy": 18872,
-      "python3.13/copy.py _deepcopy_atomic": 15921,
-      "collections/__init__.py Counter.__init__": 5170,
-      "collections/__init__.py Counter.update": 5170,
-      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 4761,
-      "pathlib/_local.py Path.__init__": 3697
+      "python3.13/copy.py deepcopy": 19948,
+      "python3.13/copy.py _deepcopy_atomic": 16918,
+      "collections/__init__.py Counter.__init__": 5447,
+      "collections/__init__.py Counter.update": 5447,
+      "openprogram/models/providers/schema/strict.py requires_tool_passthrough": 4998,
+      "openprogram/state/store/record/database.py _identity": 3772
      }
     },
     "sql_statements": {
-     "most": 3804,
-     "least": 3796,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 4022,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 1108,
-      "openprogram/state/store/record/database.py Transaction.sql": 595,
-      "openprogram/state/store/record/record.py Record._check_features": 518,
-      "openprogram/state/store/record/reading.py item": 253,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 206,
-      "openprogram/state/store/record/reading.py items": 187
+      "openprogram/state/store/record/database.py Database.read": 1172,
+      "openprogram/state/store/record/database.py Transaction.sql": 596,
+      "openprogram/state/store/record/record.py Record._check_features": 553,
+      "openprogram/state/store/record/reading.py item": 269,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 217,
+      "openprogram/state/store/record/reading.py items": 205
      }
     }
    },
    "send_long": {
     "bytes_read": {
-     "most": 32062,
-     "least": 32061,
-     "reason": "as for a message; nothing of its log of 1.9 MB is read again",
+     "most": 32696,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/runtime/context/prompt_assembly/components.py _build_base": 17176,
-      "openprogram/state/store/record/database.py Database._folds": 8848,
+      "openprogram/state/store/record/database.py Database._folds": 9456,
       "openprogram/state/paths.py configured_workdir": 2445,
       "openprogram/runtime/context/prompt_assembly/environment.py _web_rules": 2200,
       "openprogram/state/project_commit.py is_enabled": 978,
-      "openprogram/state/code_index.py RepoCodeIndex._parse_file": 210
+      "openprogram/state/store/snapshot/checkpoint/prompt_checkpoints.py PromptCheckpoints._read_raw": 231
      }
     },
     "bytes_written": {
-     "most": 53703,
-     "least": 53702,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file. The Programs load during the first page more often than before it; all modules together stay the same",
+     "most": 59436,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/atomic_file.py atomic_write_text": 53468,
-      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 205,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 59175,
+      "openprogram/state/store/snapshot/checkpoint/manifest.py save": 231,
       "openprogram/runtime/conversation/topics.py _write_book": 30
      }
     },
     "files_opened": {
-     "most": 114,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 115,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock": 29,
+      "openprogram/state/store/session/files/session_lock.py ConversationLock._flock.<locals>.<lambda>": 29,
       "openprogram/state/store/record/database.py Database._flush_journal": 27,
       "openprogram/state/code_index.py RepoCodeIndex._parse_file": 20,
-      "openprogram/programs/tools/planning/goal/ownership.py goal_owner": 6,
+      "openprogram/programs/tools/planning/goal/ownership.py goal_owner.<locals>.<lambda>": 6,
       "openprogram/state/paths.py configured_workdir": 5,
-      "openprogram/runtime/context/prompt_assembly/components.py _build_base": 4
+      "openprogram/host/_platform/atomic_file.py atomic_write_text": 4
      }
     },
     "frame_bytes": {
-     "most": 5864,
+     "most": 4227,
      "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
      "from": {
-      "session_updated": 1531,
       "chat_response context_stats": 1090,
-      "running_task": 1013,
-      "chat_ack": 734,
+      "running_task": 1015,
+      "chat_ack": 910,
       "chat_response result": 480,
-      "changed": 440
+      "chat_response stream_event": 344,
+      "running_task_clear": 232
      }
     },
     "frames": {
-     "most": 17,
-     "least": 12,
+     "most": 10,
      "reason": "as for a message",
      "from": {
-      "changed": 7,
+      "changed": 2,
       "chat_response context_stats": 2,
       "running_task": 2,
-      "session_updated": 2,
       "chat_ack": 1,
-      "chat_response result": 1
+      "chat_response result": 1,
+      "chat_response stream_event": 1
      }
     },
     "fsyncs": {
@@ -4601,35 +4574,34 @@
      }
     },
     "nodes_read": {
-     "most": 28,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 29,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/record_form.py call_of_row": 28
+      "openprogram/state/store/session/record_form.py call_of_row": 29
      }
     },
     "python_calls": {
-     "most": 2075579,
-     "least": 2075552,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 2157291,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/session/conversation.py _Nodes.get": 123487,
+      "openprogram/state/store/session/conversation.py _Nodes.get": 123489,
       "openprogram/state/store/session/stored_graph.py _Nodes.get": 91057,
-      "openprogram/state/store/session/unread.py UnreadDict.get": 72064,
+      "openprogram/state/store/session/unread.py UnreadDict.get": 71066,
       "openprogram/state/store/session/nodes.py Call.is_code": 69358,
       "openprogram/state/store/session/unread.py UnreadDict.__getitem__": 63119,
       "openprogram/state/store/session/nodes.py Call.is_llm": 53686
      }
     },
     "sql_statements": {
-     "most": 3611,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 3827,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database.read": 1106,
-      "openprogram/state/store/record/record.py Record._check_features": 505,
-      "openprogram/state/store/record/database.py Transaction.sql": 326,
-      "openprogram/state/store/record/reading.py items": 222,
-      "openprogram/state/store/record/reading.py item": 209,
-      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 143
+      "openprogram/state/store/record/database.py Database.read": 1182,
+      "openprogram/state/store/record/record.py Record._check_features": 544,
+      "openprogram/state/store/record/database.py Transaction.sql": 327,
+      "openprogram/state/store/record/reading.py items": 240,
+      "openprogram/state/store/record/reading.py item": 228,
+      "openprogram/state/store/session/conversation.py Conversation._newest_stamp": 154
      }
     }
    },
@@ -4658,65 +4630,63 @@
    },
    "in_all": {
     "bytes_read": {
-     "most": 6541115,
-     "least": 6529539,
-     "reason": "the paths above are 6.6 MB; the rest are the long log for the listeners and the project list again for each conversation",
+     "most": 7052587,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "openprogram/state/tokenizer/__init__.py _build_o200k for (beside the start)": 3613922,
-      "openprogram/programs/_host/ui/catalog.py package_digest for first_page": 1181472,
-      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse for first_page": 879509,
-      "openprogram/operations/utility_host/jobs.py version for first_page": 131801,
-      "openprogram/host/_platform/filesystem.py read_json_or_none for background": 105632,
-      "openprogram/interfaces/server/routes/catalog/applications.py <module> for start": 61218
+      "openprogram/programs/_host/ui/catalog.py package_digest for background": 1504834,
+      "openprogram/interfaces/server/routes/catalog/programs_cache.py _parse for first_page": 998360,
+      "openprogram/operations/utility_host/jobs.py version for background": 212052,
+      "openprogram/host/_platform/filesystem.py read_json_or_none.<locals>.read for background": 105574,
+      "openprogram/host/_platform/filesystem.py register_web_media_types for start": 61218
      }
     },
     "bytes_written": {
-     "most": 480683,
-     "least": 480168,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 527870,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 61362,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text for streamed_reply": 55900,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text for tool_step": 55780,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text for send": 55766,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text for send_long": 53468,
-      "openprogram/host/_platform/atomic_file.py atomic_write_text for first_send": 53048
+      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 61358,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for streamed_reply": 61280,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for tool_step": 61160,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send": 61146,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send_long": 59175,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for first_send": 58755
      }
     },
     "files_opened": {
-     "most": 3010,
-     "reason": "Conversations are read from their SQLite record when they are asked for, and no longer kept whole in memory: each question is a short read of the file, and the first after 30 s reads the texts again",
+     "most": 2262,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/state/store/record/database.py Database._folds for background": 743,
-      "openprogram/state/store/record/database.py Database._take_gate for start": 251,
-      "openprogram/state/store/record/database.py Database._take_gate for (beside the start)": 218,
+      "openprogram/state/store/record/database.py Database._open_gate for start": 251,
       "openprogram/models/providers/types.py <module> for start": 153,
-      "openprogram/interfaces/channels/__init__.py _load_plugin_entry_points for background": 151,
-      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 82
+      "openprogram/interfaces/channels/__init__.py _load_plugin_entry_points for background": 152,
+      "openprogram/operations/self_update/store.py SelfUpdateStore._locked for background": 84,
+      "openprogram/host/_platform/filesystem.py write_json_atomic for start": 82,
+      "openprogram/runtime/events/event_log.py _append_group for (beside the start)": 73
      }
     },
     "frame_bytes": {
-     "most": 1837830,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 1868127,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
       "history_fragment for first_page": 1310650,
       "history_fragment for graph_long": 163634,
-      "sessions_list for first_page": 80311,
-      "sessions_list for list": 80311,
-      "execution.updated for (beside the start)": 57245,
-      "transcript_update for (beside the start)": 16049
+      "sessions_list for first_page": 88745,
+      "sessions_list for list": 88745,
+      "execution.updated for (beside the start)": 57267,
+      "transcript_update for (beside the start)": 16525
      }
     },
     "fsyncs": {
-     "most": 52,
-     "reason": "The first list of providers asks a local model server over the managed client, which loads here now that the start no longer does. A conversation opened cold reads its tree from the index and its texts in one pass for the context figures; both go with the record of conversations. The search checks its tables once per connection.",
+     "most": 56,
+     "reason": "The second push of pull request 57: each row of the conversation list names its project by id, its new routes and actions load 17 modules more, and a change of a conversation is told in 2 frames more",
      "from": {
-      "openprogram/host/_platform/filesystem.py sync_directory for background": 3,
+      "openprogram/host/_platform/filesystem.py sync_directory for background": 5,
       "openprogram/host/_platform/filesystem.py sync_directory for first_page": 3,
       "openprogram/host/_platform/filesystem.py sync_directory for first_send": 3,
-      "openprogram/host/_platform/filesystem.py sync_directory for open_long_cold": 2,
-      "openprogram/host/_platform/filesystem.py sync_directory for open_short_cold": 2,
-      "openprogram/host/_platform/filesystem.py sync_directory for send": 2
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for first_send": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send": 2,
+      "openprogram/host/_platform/atomic_file.py atomic_write_text for send_long": 2
      }
     },
     "git_processes": {
@@ -4981,10 +4951,10 @@
      }
     },
     "storage_bytes": {
-     "most": 26853,
-     "reason": "the list of conversations is kept once, for the next start",
+     "most": 29683,
+     "reason": "the list of conversations is kept once, for the next start, each with the id of its project, by which the sidebar groups",
      "from": {
-      "localStorage": 26853
+      "localStorage": 29683
      }
     }
    },

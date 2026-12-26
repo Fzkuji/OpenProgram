@@ -1,16 +1,16 @@
-<title>会话导出</title>
+<title>对话导出</title>
 <meta name="description" content="把对话导出为 Markdown 或独立 HTML 文件，并清除其中的密钥。">
-<h1>会话导出</h1>
+<h1>对话导出</h1>
 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">入口</th><th scope="col">操作</th></tr></thead>
 <tbody>
 <tr><th scope="row">CLI</th><td><code translate="no">openprogram sessions export &lt;session-id&gt;</code><span class="arg"><code translate="no">--format md|html</code>，默认 <code translate="no">md</code></span><span class="arg"><code translate="no">--output PATH</code>，默认 <code translate="no">./&lt;session-id&gt;.&lt;format&gt;</code></span></td></tr>
 <tr><th scope="row">Web UI</th><td>在侧栏右键对话，或点它的 <code translate="no">⋯</code>，再选<strong>导出</strong>和格式</td></tr>
-<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/{session_id}/export?format=md|html</code>，需要 <code translate="no">chat:read</code> 权限和该会话的访问权，以 <code translate="no">Content-Disposition: attachment</code> 返回</td></tr>
+<tr><th scope="row">HTTP</th><td><code translate="no">GET /api/sessions/{session_id}/export?format=md|html</code>，需要 <code translate="no">chat:read</code> 权限和该对话的访问权，以 <code translate="no">Content-Disposition: attachment</code> 返回</td></tr>
 </tbody>
 </table>
-<p class="note">会话 id：<code translate="no">openprogram sessions list</code> 或 Web 侧栏。</p>
+<p class="note">对话 id：<code translate="no">openprogram sessions list</code> 或 Web 侧栏。</p>
 
 <h2>文件里有什么</h2>
 <table class="stack fixed">
@@ -26,7 +26,7 @@
 </table>
 
 <h2>脱敏</h2>
-<p>标题、会话 id、角色标签、工具名、轮次文本、参数和结果都先经过 <code translate="no">remove_secret_values</code>（<code translate="no">openprogram/state/secrets/removal.py</code>），再截断。一条消息里认出的密钥，在其他消息里也会去掉。存储的对话不变。</p>
+<p>标题、对话 id、角色标签、工具名、轮次文本、参数和结果都先经过 <code translate="no">remove_secret_values</code>（<code translate="no">openprogram/state/secrets/removal.py</code>），再截断。一条消息里认出的密钥，在其他消息里也会去掉。存储的对话不变。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">匹配</th><th scope="col">替换为</th></tr></thead>
 <tbody>

@@ -378,10 +378,11 @@ class CancellationOperations:
         def _clear_cancelled_waits() -> None:
             if not cancelled_wait_ids:
                 return
-            from ..waits import _clear_distributed_wait
+            from ..waits import _clear_distributed_wait, _notify_wait_change
 
             for wid in cancelled_wait_ids:
                 _clear_distributed_wait(wid)
+            _notify_wait_change("cancelled", "", execution_id)
 
         terminal_candidate = (
             current.status is ExecutionStatus.QUEUED

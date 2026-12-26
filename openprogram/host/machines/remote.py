@@ -30,6 +30,7 @@ import threading
 from dataclasses import dataclass
 from typing import NoReturn, Optional
 
+from openprogram.host import file_changes
 from openprogram.host.machines import Machine, MachineError, current_environment, get_environment
 
 
@@ -78,6 +79,13 @@ class SumUnavailable(OSError):
 
 #: ``expected`` of a file that is not there.
 ABSENT = "absent"
+
+
+def version(content: bytes | None) -> str:
+    """What names a state of a file: the SHA-256 of its content, or :data:`ABSENT` without a file."""
+    return ABSENT if content is None else hashlib.sha256(content).hexdigest()
+
+
 #: What the commands here exit with.
 _CHANGED, _NO_SUM, _EXISTS, _NO_FOLDER, _CUT_OFF = 31, 32, 33, 34, 35
 #: ``op_sum FILE`` prints the SHA-256 of a file, or nothing where no program computes one.
@@ -210,10 +218,10 @@ class RemoteFS:
             raise ValueError(f"{mode!r} is no file mode")
         if "/" in path:
             parent = path.rsplit("/", 1)[0] or "/"
-            mkdir_cmd = f"mkdir -p -- {_q(parent)} && "
+            mkdir_cmd = f"[ -d {_q(parent)} ] || echo new; mkdir -p -- {_q(parent)} && "
         else:
             mkdir_cmd = ""
-        code, _, err = self._run(
+        code, new_folders, err = self._run(
             """trap 'rm -f -- "$t"' EXIT; trap 'exit 1' HUP INT TERM; """
             f"t={_q(tmp)}; {mkdir_cmd}p={_q(path)}; "
             "if [ -L \"$p\" ]; then r=$(readlink -f -- \"$p\" 2>/dev/null) && [ -n \"$r\" ] && p=$r; fi; "
@@ -233,6 +241,7 @@ class RemoteFS:
             if code == _CUT_OFF:
                 raise ConnectionError(f"the connection to {self.label} ended before all of {path} was there")
             raise OSError(err.decode("utf-8", "replace").strip() or f"write exited {code}")
+        file_changes.written(path, machine=self.label, new_folders=bool(new_folders))
 
     def mode(self, path: str) -> str:
         """The octal mode of a file, "" when it is not known."""
@@ -250,6 +259,7 @@ class RemoteFS:
         if code != 0:
             _raise_unexpected(code, path)
             raise OSError(err.decode("utf-8", "replace").strip())
+        file_changes.written(path, machine=self.label)
 
     def put(self, path: str, size: int, *, replace: str | None = None) -> "Incoming":
         """Start sending a file of ``size`` bytes to ``path``, whose missing folders are made.

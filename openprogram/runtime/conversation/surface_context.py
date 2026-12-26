@@ -346,6 +346,22 @@ def _local_file_url(url: str) -> dict | None:
     return {"ok": True, "url": Path(path).as_uri() + (f"#{parts.fragment}" if parts.fragment else "")}
 
 
+def show_page(window_id: str, tab_id: str, session_id: str = "") -> dict:
+    """Bring a Page to the front of its App window, for a person who asked to see it.
+
+    While Live Control has that window out of the way it returns behind the
+    bar; no window gets the keyboard."""
+    from openprogram.host.resources import desktop_link
+
+    owner = next((ws for ws, window, _ in desktop_link.registered_desktop_windows() if window == window_id), None)
+    if owner is None:
+        return {"ok": False, "reason_code": "desktop_unavailable", "error": "the page is in no App window"}
+    return desktop_link.request_on_ws(owner, {
+        "op": "show", "window_id": window_id, "tab_id": tab_id,
+        **({"session_id": session_id} if session_id else {}),
+    })
+
+
 def open_page(
     url: str,
     *,

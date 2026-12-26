@@ -335,7 +335,7 @@ def test_a_client_that_hangs_up_fails_the_requests_it_left_open():
 def test_an_error_in_a_resumed_round_reaches_the_client(tmp_db, provider, client, tmp_path):
     """The round after a permission answer runs in a later attempt than the
     prompt started; its error must still be the one the client sees."""
-    fake = provider([[("bash", {"command": "echo hi"})], "error"])
+    fake = provider([[("bash", {"command": "echo hi > hi.txt"})], "error"])
     c = client(permission_mode="ask")
     c.permission_choice = "allow_once"
     sid = _new_session(c, tmp_path)

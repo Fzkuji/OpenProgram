@@ -185,6 +185,8 @@ _PROTOTYPES: dict[str, dict[str, tuple[Any, list[Any]]]] = {
         "SetTokenInformation": (c_int32, [c_void_p, c_int32, c_void_p, c_uint32]),
         "CreateRestrictedToken": (c_int32, [c_void_p, c_uint32, c_uint32, c_void_p, c_uint32, c_void_p,
                                             c_uint32, c_void_p, _POINTER_OUT]),
+        "ImpersonateLoggedOnUser": (c_int32, [c_void_p]),
+        "RevertToSelf": (c_int32, []),
         "CreateProcessAsUserW": (c_int32, [c_void_p, c_wchar_p, c_void_p, c_void_p, c_void_p, c_int32, c_uint32,
                                            c_void_p, c_wchar_p, c_void_p, c_void_p]),
         "ConvertStringSidToSidW": (c_int32, [c_wchar_p, _POINTER_OUT]),
@@ -1043,8 +1045,10 @@ def release_idle(*, now: bool = False) -> int:
     remaining = 0
     for path in paths:
         try:
-            keep = 0.0 if now else float((_read_record(path) or {}).get("keep") or _KEEP_SECONDS[0])
-            if time.time() - path.stat().st_mtime < keep or not _release_record(path):
+            # The clock of the files runs some milliseconds ahead of this one, so ``now`` asks for no time at all.
+            waits = not now and time.time() - path.stat().st_mtime < float(
+                (_read_record(path) or {}).get("keep") or _KEEP_SECONDS[0])
+            if waits or not _release_record(path):
                 remaining += 1
         except FileNotFoundError:
             continue  # Another process removed them.
@@ -1185,6 +1189,13 @@ def _token_groups(token: c_void_p) -> list[bytes]:
             if item.attributes & 0x4 and not item.attributes & 0x30]
 
 
+@functools.cache
+def _runs_as_administrator() -> bool:
+    """Whether this process has the rights of the administrators, which a sandboxed command never has."""
+    with _own_token(0x8) as token:  # TOKEN_QUERY
+        return _sid("S-1-5-32-544") in _token_groups(token)
+
+
 def _sandbox_token() -> c_void_p:
     """A copy of this process's token at :data:`LEVEL`, without administrator rights, privileges and :data:`MARK`."""
     api, token = _api(), c_void_p()
@@ -1206,7 +1217,70 @@ def _sandbox_token() -> c_void_p:
         failure = _failed("the integrity level of the sandbox could not be set")
         api.CloseHandle(token)
         raise failure
+    try:
+        if _runs_as_administrator():
+            _belongs_to_the_user(token)
+    except BaseException:
+        api.CloseHandle(token)
+        raise
     return token
+
+
+def _belongs_to_the_user(token: c_void_p) -> None:
+    """What a command makes under ``token`` is the user's, as under a token without administrator rights.
+
+    In a terminal of an administrator new files, pipes and processes belong to
+    the administrators and are open to them alone. The command is none, so it
+    could not open the pipe it had just made, and Python started no program.
+    """
+    api, account, descriptor = _api(), c_void_p(), c_void_p()
+    user = ctypes.create_string_buffer(_user_sid())
+    if not api.ConvertSidToStringSidW(user, ctypes.byref(account)):
+        raise _failed("the name of the account could not be read")
+    try:
+        if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                f"D:(A;;GA;;;SY)(A;;GA;;;{ctypes.wstring_at(account.value)})", 1, ctypes.byref(descriptor), None):
+            raise _failed("the access entries of the sandbox could not be made")
+    finally:
+        api.LocalFree(account)
+    try:
+        rights = c_void_p()
+        api.GetSecurityDescriptorDacl(descriptor, ctypes.byref(c_int32()), ctypes.byref(rights), ctypes.byref(c_int32()))
+        for kind, value in ((4, c_void_p(ctypes.addressof(user))), (6, rights)):  # TokenOwner, TokenDefaultDacl
+            size = ctypes.sizeof(value) + (0 if kind == 4 else ctypes.c_uint16.from_address(rights.value + 2).value)
+            if not api.SetTokenInformation(token, kind, ctypes.byref(value), size):
+                raise _failed("the token of the sandbox could not be given to the user")
+    finally:
+        api.LocalFree(descriptor)
+
+
+def _refuse_a_closed_folder(token: c_void_p, folder: str) -> None:
+    """Without this, PowerShell starts in another folder and runs the command there.
+
+    It does so too when a folder above cannot be looked at.
+    """
+    if not _runs_as_administrator():
+        return  # The command may open what this process may.
+    api = _api()
+    above = [str(item) for item in Path(os.path.abspath(folder)).parents]
+    if not api.ImpersonateLoggedOnUser(token):
+        raise _failed("the rights of the sandbox could not be tried")
+    try:
+        closed = None
+        # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, and the latter alone for those above
+        for path, wanted in ((folder, 0x81), *((item, 0x80) for item in above)):
+            handle = _open(path, wanted)
+            if handle is not None:
+                api.CloseHandle(handle)
+            elif ctypes.get_last_error() == _ACCESS_DENIED:  # type: ignore[attr-defined]
+                closed = path
+                break
+    finally:
+        if not api.RevertToSelf():
+            os._exit(EXIT_NOT_STARTED)
+    if closed is not None:
+        raise SandboxSetupError(f"only administrators may open {closed}, and a sandboxed command is none; "
+                                "use a folder that your account may open")
 
 
 def _environment_block(env: dict[str, str]) -> ctypes.Array:
@@ -1236,6 +1310,7 @@ def run(args: str | list[str], *, cwd: str, env: dict[str, str],
     flags = 0x4 | 0x400 | (0 if console else 0x08000000)  # SUSPENDED | UNICODE_ENVIRONMENT | NO_WINDOW
     token = _sandbox_token()
     try:
+        _refuse_a_closed_folder(token, cwd)
         process = _start(token, command_line, flags, env, cwd, startup)
     finally:
         api.CloseHandle(token)

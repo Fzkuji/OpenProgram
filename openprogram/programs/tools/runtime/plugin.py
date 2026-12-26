@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from openprogram.programs._host.runtime import function
+from openprogram.runtime.permissions import tool_profiles
 
 _DESC = (
     "Extend OpenProgram with a plugin instead of editing its source. A plugin is "
@@ -89,3 +90,8 @@ def plugin(action: str = "guide", name: str = "", path: str = "") -> dict:
 
 # Plugins register into the worker's own registries.
 setattr(plugin, "_run_in_worker", True)
+
+tool_profiles.register("plugin", tool_profiles.ToolProfile(
+    danger=lambda args: "changes which plugins run"
+    if (args or {}).get("action") in ("install", "enable", "uninstall") else None,
+))

@@ -156,12 +156,12 @@
 </table>
 
 <h2 id="approved-file-writes">已批准的文件写入</h2>
-<p>已批准的 edit、write 和 apply_patch 共用 <code translate="no">file_state.write_checked</code>。分派器和该模块在 Windows 上无需 Unix 专用模块即可导入。</p>
+<p>无论是否经过批准，edit、write 和 apply_patch 都通过 <code translate="no">file_state.write_checked</code> 写入（<a href="../operations/file-management.zh.html#agent-writes">agent 工具的写入</a>）。批准固定的不只是内容，还有文件本身和它的路径所指的位置。分派器和该模块在 Windows 上无需 Unix 专用模块即可导入。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">顺序</th><td>检查已批准的内容和标识；不截断地打开；取排他锁；对已打开描述符求哈希；复查路径标识和解析后的目标；写入</td></tr>
-<tr><th scope="row">锁</th><td>现有兼容适配器（Unix 用 <code translate="no">fcntl</code>，Windows 用 <code translate="no">msvcrt</code> 字节锁），二进制模式；POSIX 保留 <code translate="no">O_NOFOLLOW</code>。移除链接检查或跳过加锁都不满足契约。</td></tr>
+<tr><th scope="row">顺序</th><td>检查已批准的内容和标识；不截断地打开；取排他锁；把已打开描述符的哈希与工具所读内容及已批准内容的哈希比较；复查路径标识和解析后的目标；写入</td></tr>
+<tr><th scope="row">锁</th><td>现有兼容适配器（Unix 用 <code translate="no">fcntl</code>，Windows 用 <code translate="no">msvcrt</code> 字节锁），二进制模式；POSIX 对已批准的文件保留 <code translate="no">O_NOFOLLOW</code>。这种锁只是建议性的，所以写入最多等待持锁的程序 2 秒，文件系统不支持锁时不等待；比较总会进行。移除比较或链接检查都不满足契约。</td></tr>
 <tr><th scope="row">复查</th><td>用元数据，不用第二个读句柄：Windows 字节锁可能拒绝同进程其他句柄的读取</td></tr>
 <tr><th scope="row">链接</th><td>拒绝符号链接和重解析项</td></tr>
 <tr><th scope="row">批准时不存在的目标</th><td>排他创建</td></tr>

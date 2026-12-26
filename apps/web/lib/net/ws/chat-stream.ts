@@ -338,7 +338,7 @@ function handleResponse(d: ChatResponseData | undefined): void {
     // the draft just stays in the composer. Say why.
     if (!pendingId) {
       void import("@/lib/format-utils/toast").then((m) =>
-        m.showToast(diskFull ?? String(d.content || "The message was not sent."), { tone: "error" }),
+        m.showToast(diskFull ?? String(d.content || translateText("The message was not sent.", "消息未发送。")), { tone: "error" }),
       );
     }
     useCenterTabs.getState().markSessionSent(sid, false);

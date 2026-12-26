@@ -17,14 +17,15 @@ def prepare_command(
 ) -> tuple[str, str | None, str | None]:
     """Return command, backend cwd, and reported starting directory.
 
-    Omission preserves the backend's existing default. Explicit local paths
+    Omission preserves the backend's existing default, and so does an empty
+    text: some models fill in every parameter they are offered. Explicit local paths
     are checked against the original workspace, never authorized by themselves.
     Remote paths are interpreted by the remote shell, not the host filesystem.
     """
     from openprogram.host import sandbox
     from openprogram.host._platform.filesystem import container_path, drive_path
 
-    if workdir is None:
+    if workdir is None or workdir == "":
         if backend_id == "mesh" and worktree:
             # A peer starts a command in its own project folder and takes no absolute one.
             return _in_remote_folder(command, worktree), None, worktree

@@ -178,5 +178,4 @@ def test_checkout_mirror_reads_current_selection_inside_lock(store, monkeypatch)
     assert _set_active_head("s", "ab")
     mirror = server._sessions["s"]
     assert mirror["agent_id"] == "new-alpha"
-    assert mirror["head_id"] == "a1"
-    assert [row["id"] for row in mirror["messages"]] == ["u1", "a1"]
+    assert not {"head_id", "messages"} & mirror.keys()

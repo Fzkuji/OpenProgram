@@ -76,7 +76,7 @@ def test_undo_of_a_turn_makes_the_folder_of_a_file_its_patch_deleted(store, work
     with _turn(store, "u1", "a1", "ROOT"):
         helpers.checkpoint_before_edit(str(path))
         path.unlink()
-        helpers.checkpoint_after_edit(str(path), "delete")
+        helpers.checkpoint_after_edit(str(path), "delete", after=None)
     (work / "src").rmdir()
     assert revert_turn("s", "a1")["status"] == "committed"
     assert _files(work) == {"src/a.py": "a\n"}
@@ -473,7 +473,7 @@ def test_undo_redo_and_undo_again_of_a_deleted_folder(store, work, monkeypatch):
     with _turn(store, "u1", "a1", "ROOT"):
         helpers.checkpoint_before_edit(str(path))
         path.unlink()
-        helpers.checkpoint_after_edit(str(path), "delete")
+        helpers.checkpoint_after_edit(str(path), "delete", after=None)
         _edit(work / "new.py", "new\n")
     (work / "src").rmdir()
     for _ in range(2):

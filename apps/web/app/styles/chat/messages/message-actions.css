@@ -116,6 +116,26 @@
      按钮行里时间戳文字上方自带约 3px 空白，扣掉。 */
   margin-top: calc(var(--reply-gap, 12px) - 3px);
 }
+/* A reply the next one goes on from: its row floats on a surface under the
+   text on hover, as inside a burst of user messages. */
+@media (hover: hover) {
+  .message.assistant.is-grouped-next > .message-actions-footer {
+    position: absolute;
+    left: 0;
+    top: 100%;
+    z-index: 3;
+    margin-top: 0;
+    pointer-events: none;
+  }
+  .message.assistant.is-grouped-next > .message-actions-footer .message-actions {
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background: var(--bg-input);
+    box-shadow: var(--shadow-popover);
+  }
+  .message.assistant.is-grouped-next:is(:hover, :focus-within) > .message-actions-footer { pointer-events: auto; }
+}
 /* A message sent during a run sits inside the reply but keeps the spacer of
    every other user message. */
 .message.user > .message-actions-footer {

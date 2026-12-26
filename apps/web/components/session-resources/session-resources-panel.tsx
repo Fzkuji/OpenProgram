@@ -36,6 +36,7 @@ import { desktopBridge, retryRestoreWebTab } from "@/lib/desktop/desktop-bridge"
 import { useSessionResources } from "@/lib/chat/resources/use-session-resources";
 import { writeLocal } from "@/lib/storage/local-storage";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { BackgroundTerminalView, loadXterm, TerminalResourceView } from "./terminal-resources";
 import { useManagedProcesses } from "@/lib/execution/use-managed-processes";
@@ -227,7 +228,6 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
       /* server unreachable */
     }
   };
-  const shotTime = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const statusName = (row: SessionResource) => {
     const pageRow = row.kind === "web" || row.source === "browser" || row.source === "web";
     if (pageRow && row.status === "restoring") return text("Restoring page…", "正在恢复网页…");
@@ -242,7 +242,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     } as Record<string, string>)[row.status] || row.status;
   };
 
-  return <section className={styles.panel} aria-label={text("Session resources", "会话资源")}>
+  return <section className={styles.panel} aria-label={text("Session resources", "对话资源")}>
     {pendingClose && <p role="status" className={styles.notice}>
       {pendingClose.error
         ? pendingClose.error === "Stop unconfirmed"
@@ -252,7 +252,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
     </p>}
     {sessionId && loaded && groups.length > 0 && <div className="-mb-1 flex justify-end pt-1"><AddResourceMenu sessionId={sessionId} /></div>}
     <div className={`${styles.list} flex-1 overflow-y-auto min-h-0`}>
-      {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择会话以查看其资源。")}</p>}
+      {!sessionId && <p className={styles.empty}>{text("Select a session to view its resources.", "选择对话以查看其资源。")}</p>}
       {sessionId && !loaded && (
         <DelayedLoading
           loading
@@ -296,7 +296,7 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
             row.source === "process" ? text("Background terminal", "后台终端") : names[row.kind] || row.kind,
             operating ? text("Operating", "操作中") : statusName(row),
             row.agentName === "main" ? text("Main agent", "主 Agent") : row.agentName,
-            thumbnail && text(`Snapshot ${shotTime(thumbnail.at)}`, `快照 ${shotTime(thumbnail.at)}`),
+            thumbnail && text(`Snapshot ${dateText(text, thumbnail.at, "time")}`, `快照 ${dateText(text, thumbnail.at, "time")}`),
           ].filter(Boolean).join(" · ");
           return <div key={row.id} className={styles.row} data-resource-kind={row.kind}
             data-active={pref?.targetId === row.id && !pref.hidden}>
@@ -341,8 +341,8 @@ function SessionResourceList({ sessionId, active }: { sessionId: string | null; 
                   .then(() => recoverSessionResources(sessionId)).catch(() => undefined);
               }}><X size={14} /></Button>}
             {tab && <Button type="button" variant="ghost" size="icon-xs"
-              aria-label={`${text("Preview in conversation", "在会话中预览")}: ${title}`}
-              title={text("Preview in conversation", "在会话中预览")} onClick={() => {
+              aria-label={`${text("Preview in conversation", "在对话中预览")}: ${title}`}
+              title={text("Preview in conversation", "在对话中预览")} onClick={() => {
                 if (!sessionId) return;
                 setSelected(null);
                 previewResource(sessionId, viewedBranch, row.id);

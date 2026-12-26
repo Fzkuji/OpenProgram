@@ -13,15 +13,18 @@ from types import SimpleNamespace
 import pytest
 
 import openprogram.state.store as state_store
+from openprogram.host import file_changes
+from openprogram.host._platform import changes
 from openprogram.host.machines import status
 from openprogram.host.machines.remote import RemoteFS
+from openprogram.interfaces.server.websocket_actions.files import mutations, query, shared
 from openprogram.programs.tools.files import _remote
 from openprogram.runtime.conversation.rewinds.rewind import plan_rewind, rewind_to
 from openprogram.state.store.session.session_store import SessionStore
 from openprogram.state.store.snapshot.checkpoint.helpers import capture_prompt_checkpoint
 from openprogram.state.worktree import folder_git, pull_requests
 from openprogram.state.worktree.context import reset_worktree, set_worktree
-from tests.component.host.machine_stand_in import KINDS, set_up, shell_folder
+from tests.component.host.machine_stand_in import KINDS, set_up, shell_folder, use_tool
 
 pytestmark = pytest.mark.skipif(shell_folder() is None, reason="needs a POSIX shell")
 
@@ -75,9 +78,9 @@ def _edit(box):
     fs, root = box.fs, box.project.path
     for name in ("a.py", "gone.sh"):
         _remote.read(fs, name, 1, 100)
-    assert _remote.edit(fs, "a.py", "one", "two", False).startswith("Edited box:")
-    assert _remote.write(fs, "new/b.txt", "new\n").startswith("Wrote")
-    assert _remote.apply_patch(fs, [("delete", f"{root}/gone.sh", [])]).startswith("Deleted")
+    assert use_tool(fs, "edit", file_path="a.py", old_string="one", new_string="two").startswith("Edited box:")
+    assert use_tool(fs, "write", file_path="new/b.txt", content="new\n").startswith("Wrote")
+    assert use_tool(fs, "apply_patch", f"*** Delete File: {root}/gone.sh").startswith("Deleted box:")
 
 
 BEFORE = {"a.py": b"one\r\n", "gone.sh": b"#!/bin/sh\n"}
@@ -106,8 +109,9 @@ def test_a_program_edited_and_then_deleted_comes_back_as_a_program(box):
 
     def act():
         _remote.read(box.fs, "gone.sh", 1, 100)
-        assert _remote.edit(box.fs, "gone.sh", "sh", "bash", False).startswith("Edited box:")
-        assert _remote.apply_patch(box.fs, [("delete", f"{box.project.path}/gone.sh", [])]).startswith("Deleted")
+        edited = use_tool(box.fs, "edit", file_path="gone.sh", old_string="sh", new_string="bash")
+        assert edited.startswith("Edited box:")
+        assert use_tool(box.fs, "apply_patch", f"*** Delete File: {box.project.path}/gone.sh").startswith("Deleted")
 
     _turn(box.sessions, act)
     plan = plan_rewind("s", "u1")
@@ -118,14 +122,66 @@ def test_a_program_edited_and_then_deleted_comes_back_as_a_program(box):
 
 def test_a_patch_deletes_only_a_file_as_it_was_read(box):
     _fill(box)
-    fs, delete = box.fs, [("delete", f"{box.project.path}/a.py", [])]
-    assert "before changing it" in _remote.apply_patch(fs, delete), "never read"
+    fs, delete = box.fs, f"*** Delete File: {box.project.path}/a.py"
+    assert "before changing it" in use_tool(fs, "apply_patch", delete), "never read"
     _remote.read(fs, "a.py", 1, 100)
     (box.folder / "a.py").write_bytes(b"mine\n")
-    assert "changed on its machine since it was last read" in _remote.apply_patch(fs, delete)
+    assert "changed on its machine since it was last read" in use_tool(fs, "apply_patch", delete)
     assert (box.folder / "a.py").read_bytes() == b"mine\n"
     _remote.read(fs, "a.py", 1, 100)
-    assert _remote.apply_patch(fs, delete).startswith("Deleted") and not (box.folder / "a.py").exists()
+    assert use_tool(fs, "apply_patch", delete).startswith("Deleted") and not (box.folder / "a.py").exists()
+
+
+def _patch_of_four_files(box) -> str:
+    for name in ("a.py", "gone.sh", "last.txt"):
+        _remote.read(box.fs, name, 1, 100)
+    return use_tool(box.fs, "apply_patch", "*** Delete File: gone.sh", "*** Add File: new.txt", "+new",
+                    "*** Update File: a.py", "@@", "-one", "+two", "*** Update File: last.txt", "@@", "-x", "+y")
+
+
+def test_a_patch_changes_all_of_its_files_there_or_none(box, monkeypatch):
+    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+    _fill(box)
+    last = box.folder / "last.txt"
+    last.write_bytes(b"x\n")
+    write = box.fs.write_bytes
+
+    def beside(path, data, **options):
+        if path.endswith("a.py"):
+            last.write_bytes(b"x\nby the user\n")
+        return write(path, data, **options)
+
+    monkeypatch.setattr(box.fs, "write_bytes", beside)
+    answers = []
+    _turn(box.sessions, lambda: answers.append(_patch_of_four_files(box)))
+    assert answers[0].startswith("Error writing box:") and "could not be put back" not in answers[0], answers
+    assert _texts(box.folder) == {**BEFORE, "last.txt": b"x\nby the user\n"}
+    assert box.fs.mode(f"{box.project.path}/gone.sh") == "755"
+    assert CheckpointStore(box.sessions._session_dir("s")).list_file_history("r1") == []
+
+
+def test_what_a_lost_connection_leaves_changed_can_be_undone(box, monkeypatch):
+    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+    _fill(box)
+    (box.folder / "last.txt").write_bytes(b"x\n")
+    write, lost = box.fs.write_bytes, []
+
+    def dropped(path, data, **options):
+        if lost or path.endswith("last.txt"):
+            lost.append(path)
+            raise ConnectionError("lost")
+        return write(path, data, **options)
+
+    monkeypatch.setattr(box.fs, "write_bytes", dropped)
+    answers = []
+    _turn(box.sessions, lambda: answers.append(_patch_of_four_files(box)))
+    assert answers[0].count("could not be put back") == 2, answers
+    # What needs no bytes was put back: the new file is gone.
+    assert _texts(box.folder) == {"a.py": b"two\r\n", "last.txt": b"x\n"}
+    journal = CheckpointStore(box.sessions._session_dir("s"))
+    assert journal.apply_history_operation("r1", "revert", idempotency_key="undo")["status"] == "committed"
+    assert _texts(box.folder) == {**BEFORE, "last.txt": b"x\n"}
+    assert box.fs.mode(f"{box.project.path}/gone.sh") == "755"
 
 
 def test_the_undo_says_that_code_ran_on_the_machine(box):
@@ -188,6 +244,29 @@ def test_a_file_its_owner_may_not_write_is_written_and_stays_so(box):
     box.fs.write_bytes(path, b"two\n")
     assert box.fs.read_bytes(path) == b"two\n" and box.fs.mode(path) == "444"
     assert not [entry for entry in box.folder.iterdir() if "openprogram-tmp" in entry.name]
+
+
+def test_what_is_written_on_the_machine_is_told_by_the_keys_its_listings_name(box):
+    """Nothing on this computer watches the machine's files."""
+    fs, root, project = box.fs, box.project.path, box.project.id
+
+    def shown(path: str) -> str:
+        return f"{file_changes.TOPIC}:{query._tree_query(project, path, None, None, None, None)['watch']}"
+
+    top = shown("")
+    with changes.listen(file_changes.TOPIC) as listener:
+        fs.write_bytes(f"{root}/made/a.txt", b"a")
+        made = shown("made")
+        assert {top, made} <= listener.wait(0), "the folder made for the file is a new entry"
+        file = f"{file_changes.TOPIC}:{mutations._read_file(project, 'made/a.txt')['watch']}"
+        fs.write_bytes(f"{root}/made/a.txt", b"b")
+        assert listener.wait(0) == {made, file}
+        renamed = shared._durable_file_action(
+            project, "project_file_rename", None, {"path": "made/a.txt", "new_path": "b.txt"},
+            lambda: mutations._rename_entry(project, "made/a.txt", "b.txt"))
+        assert renamed["ok"] and {top, made, file} <= listener.wait(0)
+        fs.delete(f"{root}/b.txt")
+        assert top in listener.wait(0)
 
 
 def _git(folder: Path, *args: str) -> str:

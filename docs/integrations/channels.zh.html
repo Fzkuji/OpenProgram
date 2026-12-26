@@ -3,7 +3,7 @@
 <h1>聊天渠道</h1>
 <p>发给机器人的消息运行一轮 agent，回复回到同一个聊天。渠道运行在后台服务里，所以对话在 Web 和 TUI 里也实时可见。</p>
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 180" role="img" aria-label="收到的消息先过访问检查，然后绑定选择 agent，会话键选择对话，然后运行一轮并在同一聊天回复。未知发送者在私聊收到配对码，在群里没有反应。没有绑定的消息收到 no agent configured。">
+<svg class="fig-wide" viewBox="0 0 680 180" role="img" aria-label="收到的消息先过访问检查，然后绑定选择 agent，对话键选择对话，然后运行一轮并在同一聊天回复。未知发送者在私聊收到配对码，在群里没有反应。没有绑定的消息收到 no agent configured。">
   <defs><marker id="ch-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-big" x="0" y="40">消息</text>
   <line class="ln" x1="84" y1="33" x2="128" y2="33" marker-end="url(#ch-a)"/>
@@ -14,8 +14,8 @@
   <text class="t-big" x="276" y="40">绑定</text>
   <text class="t-soft" x="276" y="66">选择 agent</text>
   <line class="ln" x1="354" y1="33" x2="404" y2="33" marker-end="url(#ch-a)"/>
-  <text class="t-big" x="416" y="40">会话</text>
-  <text class="t-soft" x="416" y="66">会话键</text>
+  <text class="t-big" x="416" y="40">对话</text>
+  <text class="t-soft" x="416" y="66">对话键</text>
   <text class="t-soft" x="416" y="86">选择对话</text>
   <line class="ln" x1="494" y1="33" x2="552" y2="33" marker-end="url(#ch-a)"/>
   <text class="t-big" x="564" y="40">运行</text>
@@ -30,7 +30,7 @@
 <li><strong>消息</strong></li>
 <li><strong>访问</strong><small>允许名单或群名单</small><p class="refused">未获允许：私聊收到配对码，群里没有反应</p></li>
 <li><strong>绑定</strong><small>选择 agent</small><p class="refused">没有绑定：[no agent configured]</p></li>
-<li><strong>会话</strong><small>会话键选择对话</small></li>
+<li><strong>对话</strong><small>对话键选择对话</small></li>
 <li class="flow-end"><strong>运行</strong><small>在同一聊天回复</small></li>
 </ol>
 </figure>
@@ -50,7 +50,7 @@
 <li>给机器人发消息。第一条回复是配对码。</li>
 <li><code translate="no">openprogram channels access approve &lt;channel&gt; &lt;code&gt;</code></li>
 </ol>
-<p class="note">之后对话出现在会话列表里。</p>
+<p class="note">之后对话出现在对话列表里。</p>
 <h2 id="per-platform-prerequisites">各平台准备</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">平台</th><th scope="col">运行向导前</th></tr></thead>
@@ -76,7 +76,7 @@ openprogram channels bindings rm &lt;binding_id&gt;</code></pre>
 <thead class="sr"><tr><th scope="col">TUI 命令</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">/login &lt;channel&gt;</code></th><td>注册并接到当前 agent</td></tr>
-<tr><th scope="row"><code translate="no">/attach &lt;channel&gt; &lt;peer&gt;</code></th><td>把一个对端路由到当前会话</td></tr>
+<tr><th scope="row"><code translate="no">/attach &lt;channel&gt; &lt;peer&gt;</code></th><td>把一个对端路由到当前对话</td></tr>
 <tr><th scope="row"><code translate="no">/detach</code>、<code translate="no">/connections</code></th><td>撤销、列出</td></tr>
 </tbody></table>
 <h2 id="谁能和你的机器人说话">谁能和你的机器人说话</h2>
@@ -91,7 +91,7 @@ openprogram channels access revoke telegram 123456789  # 移除一个发信人</
 <li>名单上的人都到达同一 agent 并代表你，记忆是整个实例一个工作区。只放你愿意把这台机器交给他的人。</li>
 </ul>
 <h3 id="what-approved-senders-may-do">批准的发送者能做什么</h3>
-<p>私聊轮次和 Web UI 工具相同，使用该聊天会话的模式和规则，所以默认 Bypass permissions 下可以不询问就在这台机器运行命令。审批作为聊天问题到达，用 <code translate="no">/answer</code> 回答。</p>
+<p>私聊轮次和 Web UI 工具相同，使用该聊天对话的模式和规则，所以默认 Bypass permissions 下可以不询问就在这台机器运行命令。审批作为聊天问题到达，用 <code translate="no">/answer</code> 回答。</p>
 <p>密码和一次性验证码不会在聊天里输入：消息会请你在 OpenProgram 中打开该对话，使用<a href="../capabilities/protected-input.zh.html">受保护的表单</a>。</p>
 <pre translate="no" tabindex="0"><code>openprogram channels accounts set wechat sender_access paired    # 或 owner，默认值（所有渠道）</code></pre>
 <p class="note"><code translate="no">paired</code> 让账号上所有人在私聊和群里都只有回复和记忆。要独立记忆，对方运行自己的实例：</p>
@@ -140,9 +140,9 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <tr><th scope="row">投递失败</th><td>App 显示带渠道和错误类型的通知；回复已保存</td></tr>
 <tr><th scope="row">账号状态</th><td>设置的频道页，每个 bot 一行：<strong>运行中</strong>、<strong>已关闭</strong>、<strong>未登录</strong>、<strong>已退出登录</strong>（token 或登录已失效）、<strong>因错误停止</strong>、<strong>正在重连</strong>、<strong>没有响应</strong>或<strong>尚未启动</strong>。异常状态会写明该做什么，重新登录后 bot 自动启动。</td></tr>
 </tbody></table>
-<h2 id="how-chats-map-to-sessions">聊天和会话</h2>
+<h2 id="how-chats-map-to-sessions">聊天和对话</h2>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">平台</th><th scope="col">一个会话对应</th></tr></thead>
+<thead class="sr"><tr><th scope="col">平台</th><th scope="col">一个对话对应</th></tr></thead>
 <tbody>
 <tr><th scope="row">Telegram</th><td>聊天；群行为按账号配置（见下）</td></tr>
 <tr><th scope="row">Discord、Slack</th><td>（频道，用户）：同频道两人是两个对话，看不到也答不了对方的问题。记忆仍是一个工作区。</td></tr>
@@ -151,7 +151,7 @@ openprogram channels accounts group-users reset telegram --group -1001234567890 
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">session_scope</code></th><td>默认 <code translate="no">per-account-channel-peer</code>。也可 <code translate="no">per-channel-peer</code>、<code translate="no">per-peer</code> 或 <code translate="no">main</code>；每个 agent 有自己的会话，两个用 <code translate="no">main</code> 的 agent 不共享</td></tr>
+<tr><th scope="row"><code translate="no">session_scope</code></th><td>默认 <code translate="no">per-account-channel-peer</code>。也可 <code translate="no">per-channel-peer</code>、<code translate="no">per-peer</code> 或 <code translate="no">main</code>；每个 agent 有自己的对话，两个用 <code translate="no">main</code> 的 agent 不共享</td></tr>
 <tr><th scope="row"><code translate="no">session_daily_reset: "HH:MM"</code>、<code translate="no">session_idle_minutes</code></th><td>每天或空闲后轮换</td></tr>
 <tr><th scope="row"><code translate="no">/new</code>、<code translate="no">/reset</code></th><td>立即新对话；旧的留在侧栏</td></tr>
 <tr><th scope="row">在 Web UI 删除</th><td>同样：下一条消息开始新对话</td></tr>
@@ -198,7 +198,7 @@ openprogram channels accounts set telegram group_sessions per-user  # 或 shared
 <tr><th scope="row"><code translate="no">/answer &lt;question_id&gt; &lt;choice&gt;</code></th><td>回答函数的问题（<code translate="no">runtime.ask</code>）或工具审批。审批：<code translate="no">1</code> 允许这一次，<code translate="no">2</code> 拒绝。多个问题：每题一个答案，用 <code translate="no">;</code> 隔开。表单：JSON。问题接受时可写自由文本</td></tr>
 <tr><th scope="row"><code translate="no">/decline &lt;question_id&gt;</code></th><td>拒绝</td></tr>
 </tbody></table>
-<p class="note">群里不用提及也能用；Telegram 也接受 <code translate="no">/new@yourbot</code>。只能回答本聊天会话的问题；群里只有发起该轮的人能回答。</p>
+<p class="note">群里不用提及也能用；Telegram 也接受 <code translate="no">/new@yourbot</code>。只能回答本聊天对话的问题；群里只有发起该轮的人能回答。</p>
 <p class="note">回执、提问和拒绝使用英文或中文，与聊天中消息的语言一致。还无法判断语言的聊天使用<a href="../interfaces/cli.zh.html#language">命令行</a>的语言。</p>
 <h2 id="replies-progress-and-long-messages">回复和进度</h2>
 <table class="stack">

@@ -1,12 +1,14 @@
 "use client";
 
 import type { PendingDecision } from "@/lib/session-store";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
 import styles from "./question-mode.module.css";
 
 /** Present the actual submitted values alongside their original questions. */
-export function AnswerSummary({ decision, answer }: { decision: PendingDecision; answer: unknown }) {
+export function AnswerSummary({ decision: asked, answer }: { decision: PendingDecision; answer: unknown }) {
   const { text } = useTranslation();
+  const decision = inReadersLanguage(asked, text);
   function valueText(value: unknown): string {
     if (value === undefined || value === null || value === "") return text("Not provided", "未填写");
     if (typeof value === "boolean") return value ? text("Yes", "是") : text("No", "否");
@@ -39,8 +41,7 @@ export function AnswerSummary({ decision, answer }: { decision: PendingDecision;
       ? values.scope === "once" ? text("Allow once", "允许一次")
         : values.scope === "session" ? text("Allowed for this conversation", "允许此对话")
         : values.scope === "always" ? text("Always allow", "始终允许")
-          : values.scope === "always_path" ? text("Always allow this path", "始终允许此路径")
-            : text("Approved", "已同意")
+          : text("Approved", "已同意")
       : answer;
     items = [{ prompt: decision.prompt, value: approval }];
   }

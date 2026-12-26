@@ -23,7 +23,6 @@ _log = logging.getLogger(__name__)
 # The desktop, the taskbar and the Start menu: in front while no application is.
 _SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
                             "XamlExplorerHostIslandWindow", "Windows.UI.Core.CoreWindow"})
-_NAME_SECONDS = 0.5
 
 
 def screen():
@@ -69,7 +68,7 @@ def check_access() -> dict[str, Any]:
 
 def hidden(owner: Any, refused: frozenset[str] = frozenset()) -> bool:
     """Whether an application is left out of every picture and never operated."""
-    return bool(owner.own or owner.credential
+    return bool(owner.credential
                 or hidden_on_windows(owner.bundle, owner.name, owner.app_id, owner.dll, refused=refused))
 
 
@@ -80,6 +79,12 @@ def own_window(driver: Any, hwnd: int) -> bool:
     owner = driver.owner_of(hwnd)
     return owner.own or own_page.shows(hwnd, driver.described(hwnd)[1], (owner.bundle, owner.name),
                                        lambda: page_addresses(hwnd))
+
+
+def own_panel(driver: Any, hwnd: int) -> bool:
+    """Whether a window is Live Control's bar, its border or a hint: OpenProgram's, and in no picture."""
+    return bool(hwnd) and driver.owner_of(hwnd).own and any(
+        window.hwnd == hwnd and window.excluded for window in driver.shown_windows())
 
 
 def page_addresses(hwnd: int) -> list[str]:
@@ -117,11 +122,11 @@ def active_window(target_app: str | None = None) -> int:
 
 
 def window_below(point: tuple[float, float]) -> int:
-    """The window at ``point`` with OpenProgram's own windows passed over; 0 for none."""
+    """The window at ``point`` with the bar and the hints passed over; 0 for none."""
     driver = screen()
     for window in driver.shown_windows():
         left, top, width, height = window.rect
-        if left <= point[0] < left + width and top <= point[1] < top + height and not own_window(driver, window.hwnd):
+        if left <= point[0] < left + width and top <= point[1] < top + height and not own_panel(driver, window.hwnd):
             return window.hwnd
     return 0
 
@@ -135,7 +140,9 @@ def element_window(target_app: str | None, refused: frozenset[str]):
     """The active window as the element tracker reads it; None while a protected one is in front."""
     from .elements import WindowTarget
     driver = screen()
-    hwnd = active_window(target_app)
+    front = driver.front_window()
+    own = not target_app and bool(front) and driver.owner_of(front).own and not own_panel(driver, front)
+    hwnd = front if own else active_window(target_app)
     if not hwnd:
         return None
     owner = driver.owner_of(hwnd)
@@ -154,13 +161,6 @@ def inspect_element(element: Any):
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows import controls
     found = controls.read_again(element)
     return None if found is None else found[:2]
-
-
-def control_name_at(point: tuple[float, float]) -> str:
-    """The name of the control under a point, or "" when there is none or its program does not answer in time."""
-    from openprogram.programs.tools.computer_use.computer_use.desktop.windows import controls
-    from openprogram.programs.tools.computer_use.computer_use.desktop.windows.front_window import within
-    return within(_NAME_SECONDS, lambda: controls.name_at(point)) or ""
 
 
 def display(display_id: int | None = None, target_app: str | None = None):
@@ -199,6 +199,6 @@ def capture(display_id: int | None = None, target_app: str | None = None, refuse
     return picture.jpeg(), picture.width, picture.height, shown.id, shown.origin, picture.width / shown.size[0]
 
 
-__all__ = ["active_window", "capture", "check_access", "control_name_at", "display", "display_frame",
-           "element_window", "hidden", "inspect_element", "own_window", "page_addresses", "read_elements", "screen", "screen_held", "support",
+__all__ = ["active_window", "capture", "check_access", "display", "display_frame",
+           "element_window", "hidden", "inspect_element", "own_panel", "own_window", "page_addresses", "read_elements", "screen", "screen_held", "support",
            "window_below", "window_frame"]

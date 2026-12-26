@@ -35,10 +35,11 @@ def test_goal_form_starts_a_chat_goal_from_its_prompt(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(goals, "_emit_goal_update", lambda *a: None)
     started = []
-    def start(sid, *, expected):
+    def start(sid, *, expected, claim, msg_id):
         saved = goals.load_goal(sid)
-        assert expected == chat.identity(saved)
+        assert expected == chat.identity(saved) and claim.owner == msg_id
         started.append(saved)
+        claim.release()
         return {"execution_id": "chat-form"}
 
     monkeypatch.setattr(chat, "start_from_controls", start)

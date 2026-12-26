@@ -74,7 +74,7 @@ def test_running_owned_child_blocks_revert_without_file_writes(store, tmp_path):
     journal = CheckpointStore(store._session_dir("s"))
     journal.backup_before_edit("a1", str(target))
     target.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     save_job("s", _job(status=JobStatus.RUNNING))
 
     result = revert_turn("s", "a1", idempotency_key="blocked-owned")
@@ -91,12 +91,12 @@ def test_terminal_owned_child_with_receipts_is_included(store, tmp_path, status)
     journal = CheckpointStore(store._session_dir("s"))
     journal.backup_before_edit("a1", str(target))
     target.write_text("parent\n", encoding="utf-8")
-    journal.commit_after_edit("a1", str(target), operation="edit")
+    journal.commit_after_edit("a1", str(target), operation="edit", after=target.read_bytes())
     child = tmp_path / f"child-{status.value}.py"
     child.write_text("before\n", encoding="utf-8")
     journal.backup_before_edit("child-a", str(child))
     child.write_text("after\n", encoding="utf-8")
-    journal.commit_after_edit("child-a", str(child), operation="edit")
+    journal.commit_after_edit("child-a", str(child), operation="edit", after=child.read_bytes())
     save_job("s", _job(status=status, head_id="child-a"))
 
     result = revert_turn("s", "a1", idempotency_key=f"terminal-{status.value}")
@@ -173,7 +173,7 @@ def test_parent_revert_restores_owned_child_only(store, tmp_path):
         path.write_text("before\n", encoding="utf-8")
         journal.backup_before_edit(turn_id, str(path))
         path.write_text("after\n", encoding="utf-8")
-        journal.commit_after_edit(turn_id, str(path), operation="edit")
+        journal.commit_after_edit(turn_id, str(path), operation="edit", after=path.read_bytes())
     save_job("s", _job())
     save_job("s", _job(
         id="j_linked", relation="linked", creates_agent=False, head_id="peer-a",
@@ -249,7 +249,7 @@ def test_nested_owned_same_path_revert_and_reapply_follow_workspace_order(
     for turn_id, value in (("a1", "1\n"), ("child-a", "2\n"), ("grand-a", "3\n")):
         journal.backup_before_edit(turn_id, str(target))
         target.write_text(value, encoding="utf-8")
-        journal.commit_after_edit(turn_id, str(target), operation="edit")
+        journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     save_job("s", _job(head_id="child-a"))
     save_job("s", _job(
         id="j-grand", origin_turn_id="child-a", parent_msg_id="child-a",
@@ -289,7 +289,7 @@ def test_owned_sibling_completion_order_does_not_override_mutation_order(
     for turn_id, value in (("a1", "1\n"), ("c1-a", "2\n"), ("c2-a", "3\n")):
         journal.backup_before_edit(turn_id, str(target))
         target.write_text(value, encoding="utf-8")
-        journal.commit_after_edit(turn_id, str(target), operation="edit")
+        journal.commit_after_edit(turn_id, str(target), operation="edit", after=target.read_bytes())
     save_job("s", _job(id="j-c1", head_id="c1-a"))
     save_job("s", _job(id="j-c2", head_id="c2-a"))
 

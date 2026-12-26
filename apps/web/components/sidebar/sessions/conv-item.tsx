@@ -21,16 +21,14 @@ import { StatusMarker } from "./status-marker";
 import { ChannelLogo } from "@/components/channels/channel-logo";
 import { channelBrand } from "@/lib/channels/channel-brands";
 import type { ExportFormat } from "@/lib/chat/export-conversation";
-import type { ActivityState } from "./activity";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { agentName } from "@/lib/models/harnesses";
+import { conversationState } from "@/lib/session-store/conversation-state";
 
 /** What an Activity row adds to the chat row: a second line with the
- *  project and the status word, and the time of its last activity on the
- *  right. */
+ *  project, and the time of its last activity on the right. */
 export interface ConvRowActivity {
   project?: string;
-  status?: { label: string; tone: ActivityState };
   time: string;
 }
 
@@ -342,34 +340,13 @@ function ConvItem({
             {running ? <RunningGlow /> : null}
           </ActivePill>
         ) : null}
-        {/* Leading status marker (Claude-Code-style). Priority:
-            needs_input → live running task → unread (red when the turn
-            failed) → idle. Pinned or not, a chat has the same mark: the
-            Pinned group says that it is. Until the
-            server sends them, rows simply show working or idle.
+        {/* Leading status marker (Claude-Code-style). Pinned or not, a chat
+            has the same mark: the Pinned group says that it is.
             The marker's 16px-wide slot is the SAME width as the
             nav rows' icon slot (sidebarNavIconClass) — so with the row's
             12px gap the conversation title lines up at the exact same
             left indent as New chat / Functions / … above. */}
-          {wrapMarker(!!activity, <StatusMarker
-            state={
-              // needs_input outranks working: a session waiting on the user
-              // shows amber even while its run is technically still active.
-              conv.status === "needs_input"
-                ? "needs_input"
-                : running
-                  ? "working"
-                  : conv.unread
-                    ? conv.status === "failed" ? "failed" : "unread"
-                    : "idle"
-            }
-            labels={{
-              working: t("sidebar.running"),
-              needsInput: t("sidebar.needs_input"),
-              failed: t("sidebar.failed"),
-              unread: t("sidebar.unread"),
-            }}
-          />)}
+          {wrapMarker(!!activity, <StatusMarker state={conversationState(conv, running)} />)}
 
         {renaming ? (
           <input
@@ -490,17 +467,10 @@ function wrapMarker(activity: boolean, marker: React.ReactNode) {
   return activity ? <span className="mt-[2px] flex shrink-0">{marker}</span> : marker;
 }
 
-const STATUS_TONE: Record<ActivityState, string> = {
-  needs_input: "text-text-secondary",
-  failed: "text-[color:var(--status-failed)]",
-  working: "",
-  unread: "",
-};
-
-/** The title, with an Activity row's project and status word under it. */
+/** The title, with an Activity row's project under it. */
 function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNode, machineId?: string, machineName?: string) {
   if (!activity) return title;
-  const { project, status } = activity;
+  const { project } = activity;
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       {title}
@@ -508,8 +478,6 @@ function withDetail(activity: ConvRowActivity | undefined, title: React.ReactNod
       <span className="min-h-[16px] truncate text-fs-xs leading-[16px] text-text-muted">
         {project}
         {machineId ? <>{project ? " · " : null}<RowMachine id={machineId} name={machineName} inline /></> : null}
-        {(project || machineId) && status ? " · " : null}
-        {status ? <span className={STATUS_TONE[status.tone]}>{status.label}</span> : null}
       </span>
     </span>
   );
@@ -536,8 +504,7 @@ const sameProject = (a: MoveTarget, b: MoveTarget) => a.id === b.id && a.name ==
 function sameActivity(a: ConvRowActivity | undefined, b: ConvRowActivity | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.project === b.project && a.time === b.time
-    && a.status?.label === b.status?.label && a.status?.tone === b.status?.tone;
+  return a.project === b.project && a.time === b.time;
 }
 
 function sameDragProps(a: ChatRowProps | undefined, b: ChatRowProps | undefined): boolean {

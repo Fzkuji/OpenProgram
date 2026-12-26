@@ -94,8 +94,9 @@ class MachineError(ValueError):
     ``code`` and ``machine`` (its name) are set where a client says the reason in its own language:
     a project's machine that is ``removed``, ``switched_off`` or runs ``no_commands``."""
 
-    def __init__(self, message: str = "", *, code: str = "", machine: str = "") -> None:
+    def __init__(self, message: str = "", *, code: str = "", machine: str = "", zh: str = "") -> None:
         super().__init__(message)
+        self.zh = zh
         self.code = code
         self.machine = machine
 
@@ -918,12 +919,14 @@ def _pinned(machine_id: str, owner: str) -> Machine:
     if machine is None:
         raise MachineError(
             f"{owner} is on machine {machine_id!r}, which no longer exists. "
-            "Add it back in Settings > Devices.", code="removed", machine=machine_id)
+            "Add it back in Settings > Devices.", code="removed", machine=machine_id,
+            zh=f"这个对话的项目在机器 {machine_id} 上，但该机器已被移除。请在“设置 → 设备”中重新添加。")
     if not usable_as_environment(machine):
         raise MachineError(
             f"{owner} is on machine {machine_id!r}, but {_not_an_environment(machine)}. "
             "Change it in Settings > Devices.",
-            code="no_commands" if machine.enabled else "switched_off", machine=machine.name)
+            code="no_commands" if machine.enabled else "switched_off", machine=machine.name,
+            zh=f"这个对话的项目在机器 {machine.name} 上，但它{'不能运行命令' if machine.enabled else '已关闭'}。请在“设置 → 设备”中修改。")
     return machine
 
 

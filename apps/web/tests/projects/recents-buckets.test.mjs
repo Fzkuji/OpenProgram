@@ -58,7 +58,7 @@ describe("the list's sections", () => {
     { id: "today", created_at: now },
     { id: "pin", created_at: now, pinned: true },
   ];
-  const labels = { pinned: "Pinned", today: "Today", past7: "Past 7 days", recents: "Recents", working: "Working", completed: "Completed" };
+  const labels = { pinned: "Pinned", today: "Today", past7: "Last 7 days", recents: "Recents", completed: "Completed" };
   const query = {
     groupBy: "none", status: "active", source: "all", lastActivity: "all", sort: "recency", sortDirection: "desc",
     onlyIn: null, projectOf: () => null, isRunning: () => false, today,
@@ -66,7 +66,7 @@ describe("the list's sections", () => {
   const sections = (rows, changes = {}) => {
     const q = { ...query, ...changes };
     const view = new ConversationView(listView(q));
-    return listSections(view.sync(tableOf(rows)), { ...q, locale: "en", labels });
+    return listSections(view.sync(tableOf(rows)), { ...q, text: (en) => en, labels });
   };
   const shape = (rows, changes) => sections(rows, changes).map((s) => [s.label, s.rows.map((c) => c.id)]);
   const ids = (rows, changes) => sections(rows, changes).flatMap((s) => s.rows.map((c) => c.id));
@@ -77,7 +77,7 @@ describe("the list's sections", () => {
   });
 
   test("by state: what runs, then the rest", () => {
-    assert.deepEqual(shape(items, { groupBy: "state", isRunning: (id) => id === "old" }), [["Working", ["old"]], ["Completed", ["pin", "today"]]]);
+    assert.deepEqual(shape(items, { groupBy: "state", isRunning: (id) => id === "old" }), [["Running", ["old"]], ["Completed", ["pin", "today"]]]);
     assert.deepEqual(shape(items, { groupBy: "flat" }), [["Recents", ["pin", "today", "old"]]]);
   });
 

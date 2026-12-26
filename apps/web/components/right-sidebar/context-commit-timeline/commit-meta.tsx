@@ -5,8 +5,9 @@
  *  When the row belongs to a group, the caller passes a switcher element
  *  which is rendered next to the round. */
 import { useTranslation } from "@/lib/i18n";
+import { agoText, countText } from "@/lib/i18n/format";
 import type { CommitItem, CommitMeta as Meta } from "./types";
-import { countStates, fmtRelTime } from "./utils";
+import { countStates } from "./utils";
 import { StateBadge } from "./state-badge";
 
 export function CommitMetaContent(props: {
@@ -24,12 +25,12 @@ export function CommitMetaContent(props: {
           {text(`Round ${meta.round} of ${meta.rounds}`, `第 ${meta.round} 轮，共 ${meta.rounds} 轮`)}
           {switcher}
         </span>
-        <span style={{ color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>{fmtRelTime(meta.created_at, text)}</span>
+        <span style={{ color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>{agoText(text, meta.created_at)}</span>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 6, color: "var(--text-muted)", fontSize: "var(--right-panel-meta-size, var(--fs-sm))" }}>
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{meta.model}</span>
         {items && (
-          <span style={{ whiteSpace: "nowrap" }}>{tokens.toLocaleString()} {text("tok", "词元")} · {text(`${items.length} items`, `${items.length} 项`)}</span>
+          <span style={{ whiteSpace: "nowrap" }}>{countText(text, tokens)} {text("tok", "词元")} · {text(`${items.length} items`, `${items.length} 项`)}</span>
         )}
       </div>
       {items && items.length > 0 && (

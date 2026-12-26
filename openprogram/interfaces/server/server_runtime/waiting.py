@@ -2,14 +2,17 @@
 
 Every question and approval is a durable wait (``runtime/execution/waits.py``),
 and the sidebar list reads the state of all its rows at once, so the set is
-kept here and read again only when a wait opens or ends. A conversation that
-joins or leaves it is told to every client at once.
+kept here and read again only when a wait opens or ends. The row of a
+conversation that joins or leaves it is told to every client.
 """
 from __future__ import annotations
 
 import logging
 import threading
 import time
+
+from openprogram.host._platform import changes
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 _log = logging.getLogger(__name__)
 
@@ -60,8 +63,7 @@ def _wait_changed(_event: str, _wait_id: str, _execution_id: str) -> None:
         _waiting = after = _read()
     changed = before ^ after
     if changed:
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_changed
-        broadcast_sessions_changed(changed)
+        changes.signal(ROWS_TOPIC, *changed)
 
 
 __all__ = ["waiting_session_ids"]

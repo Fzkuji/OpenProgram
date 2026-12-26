@@ -4,7 +4,7 @@
 // import paths are unchanged.
 
 export type {
-  AssistantBlock, ChatMsg, ChatToolCall, Citation, CredentialNotice, MessageStatus, NoticeItem, RetryStatus,
+  AssistantBlock, ChatMsg, Citation, CredentialNotice, MessageStatus, NoticeItem, RetryStatus,
   TreeNode, TurnFileSummary, TurnFileSummaryFile,
 } from "../chat/transcript/model/rows";
 
@@ -52,6 +52,10 @@ export interface PendingDecision {
   expectedVersion: number;
   kind: "ask" | "confirm" | "approval" | "form" | "ask_many" | "secure_input";
   prompt: string;
+  /** approval-only: `prompt`, `reason` and `options` in Chinese; `inReadersLanguage` picks. */
+  promptZh?: string;
+  reasonZh?: string;
+  optionsZh?: string[];
   options: string[];
   multi: boolean;
   allow_custom: boolean;
@@ -64,9 +68,8 @@ export interface PendingDecision {
   allowedScopes?: string[];
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
-  /** approval-only, an outside agent's: why it asks, and a folder allowing it for the session also opens for writing. */
+  /** approval-only: why it is asked, and what allowing it for longer covers. */
   reason?: string;
-  writeRoot?: string;
   /** form-only: flat-object field schema (field name → {type, title,
    *  description, enum, default, …}). The answer is an object (field → value).
    *  See runtime.form / docs/design/runtime/user-input-requests.md Phase 4a. */
@@ -182,6 +185,9 @@ export interface ConvSummary {
   status?: "needs_input" | "done" | "failed" | "running" | "idle" | (string & {});
   unread?: boolean;
   project?: string;
+  /** The project it is in, by the id `list_projects` gives it; none, or one
+   *  that is not there, is the home project (`projectFinder`). */
+  project_id?: string;
   /** Shown by its tab alone, never by a list (lib/chat/private-chats.ts). */
   private?: boolean;
   /** A conversation of an earlier version that could not be brought into the present form: why. */
@@ -193,6 +199,14 @@ export interface ConvSummary {
     target_head_id?: string | null;
     decision?: string | null;
   };
+}
+
+/** The server's counts of the whole list (`list_counts`). */
+export interface ConversationCounts {
+  active: number;
+  archived: number;
+  /** The active ones of each project, by its id; every project is there. */
+  projects: Record<string, number>;
 }
 
 export interface RunningTask {

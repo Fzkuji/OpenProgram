@@ -12,6 +12,7 @@ from google.genai import types as genai_types
 
 from openprogram.models.gateway import key_scope, media
 from openprogram.models.gateway.conversion import GatewayError
+from openprogram.programs.applications.live_control import realtime
 from openprogram.programs.applications.live_control.decider import LocalDecider
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import Frame, FrameRing
@@ -31,7 +32,6 @@ from openprogram.programs.applications.live_control.realtime import (
     LiveEvent,
     RealtimeLiveSession,
 )
-from openprogram.programs.applications.live_control.safety import SafetyGate
 from openprogram.programs.applications.live_control.session import (
     LiveControlError,
     LiveControlSession,
@@ -289,20 +289,6 @@ def test_connect_builds_spec_compliant_config_validated_by_genai_sdk(monkeypatch
         })
         return fake_sess
 
-    tools_with_handoff = [
-        *TOOLS,
-        {
-            "type": "function",
-            "name": "handoff",
-            "description": "Hand off task to chat agent.",
-            "parameters": {
-                "type": "object",
-                "properties": {"task": {"type": "string"}},
-                "required": ["task"],
-            },
-        },
-    ]
-
     async def scenario():
         backend = GeminiLiveBackend(
             "google/gemini-live-1",
@@ -314,7 +300,7 @@ def test_connect_builds_spec_compliant_config_validated_by_genai_sdk(monkeypatch
         assert backend.input_sample_rate == INPUT_SAMPLE_RATE == 16000
         assert backend.output_sample_rate == OUTPUT_SAMPLE_RATE == 24000
         assert GeminiLiveBackend("google/gemini-live-1").idle_disconnect_s == DEFAULT_IDLE_DISCONNECT_S == 100.0
-        await backend.connect("Live system instructions", tools_with_handoff)
+        await backend.connect("Live system instructions", TOOLS)
         await backend.close()
 
     asyncio.run(scenario())
@@ -337,11 +323,10 @@ def test_connect_builds_spec_compliant_config_validated_by_genai_sdk(monkeypatch
     assert cfg["speech_config"] == {"voice_config": {"prebuilt_voice_config": {"voice_name": "Kore"}}}
 
     decls = {d["name"]: d for d in cfg["tools"][0]["function_declarations"]}
-    assert decls["act"]["behavior"] == "BLOCKING"
-    assert decls["handoff"]["behavior"] == "BLOCKING"
-    assert decls["check"]["behavior"] == "BLOCKING"
+    assert decls["background_agent"]["behavior"] == "BLOCKING"
+    assert decls["quick_step"]["behavior"] == "BLOCKING"
     assert decls["annotate"]["behavior"] == "NON_BLOCKING"
-    assert decls["say"]["behavior"] == "NON_BLOCKING"
+    assert decls["remain_silent"]["behavior"] == "NON_BLOCKING"
 
     # Must validate cleanly against the real installed google-genai Pydantic schema
     validated = genai_types.LiveConnectConfig.model_validate(cfg)
@@ -547,7 +532,9 @@ def test_events_extracts_all_parts_audio_transcripts_and_multi_turn_receive(monk
 
     evs = asyncio.run(scenario())
     kinds = [e.kind for e in evs]
-    assert kinds == ["transcript", "transcript", "audio", "audio", "transcript", "closed"]
+    assert kinds.count("answered") == 2, "each turn that ends"
+    evs = [e for e in evs if e.kind != "answered"]
+    assert [e.kind for e in evs] == ["transcript", "transcript", "audio", "audio", "transcript", "closed"]
     assert evs[0].role == "user" and evs[0].text == "Open Safari"
     assert evs[1].role == "assistant" and evs[1].text == "Opening Safari."
     assert evs[2].audio_pcm == pcm_out_1
@@ -582,8 +569,8 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
                 server_content=None,
                 tool_call=SimpleNamespace(
                     function_calls=[
-                        SimpleNamespace(id="call_act_1", name="act", args={"lines": ["click 10 20"]}),
-                        SimpleNamespace(id="call_say_1", name="say", args={"text": "Clicking"}),
+                        SimpleNamespace(id="call_step_1", name="quick_step", args={"line": "scroll 10 20 0 100"}),
+                        SimpleNamespace(id="call_hush_1", name="remain_silent", args={}),
                         SimpleNamespace(id="call_ann_1", name="annotate", args={"x": 10, "y": 20, "label": "Here"}),
                     ]
                 ),
@@ -597,15 +584,15 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
         evs = [ev async for ev in backend.events()]
         tool_evs = [e for e in evs if e.kind == "tool_call"]
         assert [(e.call_id, e.name, e.arguments) for e in tool_evs] == [
-            ("call_act_1", "act", {"lines": ["click 10 20"]}),
-            ("call_say_1", "say", {"text": "Clicking"}),
+            ("call_step_1", "quick_step", {"line": "scroll 10 20 0 100"}),
+            ("call_hush_1", "remain_silent", {}),
             ("call_ann_1", "annotate", {"x": 10, "y": 20, "label": "Here"}),
         ]
 
         # Send tool results and switch mode in between (no extra message sent on mode switch)
-        await backend.send_tool_result("call_act_1", {"results": [{"ok": True}]})
+        await backend.send_tool_result("call_step_1", {"results": [{"ok": True}]})
         current_mode["value"] = "drive"
-        await backend.send_tool_result("call_say_1", {"ok": True})
+        await backend.send_tool_result("call_hush_1", {"ok": True})
         await backend.send_tool_result("call_ann_1", {"ok": True})
         await backend.close()
 
@@ -614,19 +601,19 @@ def test_tool_calls_blocking_vs_non_blocking_silent_and_mode_in_result(monkeypat
     assert len(sess.tool_responses) == 3
     assert sess.client_contents == []
 
-    # act (BLOCKING): no scheduling field, mode injected
-    r_act = sess.tool_responses[0][0]
-    assert r_act["id"] == "call_act_1"
-    assert r_act["name"] == "act"
-    assert r_act["response"] == {"results": [{"ok": True}], "mode": "background"}
-    assert "scheduling" not in r_act
+    # quick_step (BLOCKING): no scheduling field, mode injected
+    r_step = sess.tool_responses[0][0]
+    assert r_step["id"] == "call_step_1"
+    assert r_step["name"] == "quick_step"
+    assert r_step["response"] == {"results": [{"ok": True}], "mode": "background"}
+    assert "scheduling" not in r_step
 
-    # say (NON_BLOCKING): scheduling="SILENT", updated mode injected
-    r_say = sess.tool_responses[1][0]
-    assert r_say["id"] == "call_say_1"
-    assert r_say["name"] == "say"
-    assert r_say["response"] == {"ok": True, "mode": "drive"}
-    assert r_say["scheduling"] == "SILENT"
+    # remain_silent (NON_BLOCKING): scheduling="SILENT", updated mode injected
+    r_hush = sess.tool_responses[1][0]
+    assert r_hush["id"] == "call_hush_1"
+    assert r_hush["name"] == "remain_silent"
+    assert r_hush["response"] == {"ok": True, "mode": "drive"}
+    assert r_hush["scheduling"] == "SILENT"
 
     # annotate (NON_BLOCKING): scheduling="SILENT"
     r_ann = sess.tool_responses[2][0]
@@ -661,8 +648,8 @@ def test_tool_call_cancellation_drops_not_started_and_completes_started_cleanly(
                 server_content=None,
                 tool_call=SimpleNamespace(
                     function_calls=[
-                        SimpleNamespace(id="call_1", name="act", args={"lines": ["click 1 1"]}),
-                        SimpleNamespace(id="call_2", name="act", args={"lines": ["click 2 2"]}),
+                        SimpleNamespace(id="call_1", name="quick_step", args={"line": "scroll 1 1 0 100"}),
+                        SimpleNamespace(id="call_2", name="quick_step", args={"line": "scroll 2 2 0 100"}),
                     ]
                 ),
                 tool_call_cancellation=None,
@@ -727,7 +714,6 @@ def test_interrupted_maps_to_barge_in_and_integrates_with_realtime_live_session(
             backend=backend,
             ring=FrameRing(),
             executor=LiveExecutor(mode="dry-run"),
-            gate=SafetyGate(LocalDecider(), live=False),
             on_event=on_ev,
         )
         await rt.start()
@@ -807,7 +793,7 @@ def test_go_away_during_in_flight_tool_finishes_tool_first_then_reconnects_with_
                 SimpleNamespace(
                     server_content=None,
                     tool_call=SimpleNamespace(
-                        function_calls=[SimpleNamespace(id="call_99", name="act", args={"lines": ["click 5 5"]})]
+                        function_calls=[SimpleNamespace(id="call_99", name="quick_step", args={"line": "scroll 5 5 0 100"})]
                     ),
                     tool_call_cancellation=None,
                     go_away=None,
@@ -1067,7 +1053,7 @@ def test_muted_100s_idle_disconnect_respects_in_flight_tools_and_reconnects_on_s
                 SimpleNamespace(
                     server_content=None,
                     tool_call=SimpleNamespace(
-                        function_calls=[SimpleNamespace(id="call_busy", name="act", args={"lines": ["click 1 1"]})]
+                        function_calls=[SimpleNamespace(id="call_busy", name="quick_step", args={"line": "scroll 1 1 0 100"})]
                     ),
                     tool_call_cancellation=None,
                     go_away=None,
@@ -1210,7 +1196,7 @@ def test_d3_fix_gemini_send_text_and_go_away_closed_before_tool_done_delivers_ou
             await sessions[0].incoming.put(
                 SimpleNamespace(
                     server_content=None,
-                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id="fc_go", name="act", args={"lines": ["click 5 5"]})]),
+                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id="fc_go", name="quick_step", args={"line": "scroll 5 5 0 100"})]),
                     tool_call_cancellation=None,
                     go_away=SimpleNamespace(time_left="2s"),
                     session_resumption_update=SimpleNamespace(new_handle="h_go_note", resumable=True),
@@ -1239,6 +1225,7 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
     from openprogram.programs.applications.live_control.executor import ExecResult
 
     _patch_google_gateway(monkeypatch)
+    monkeypatch.setattr(realtime, "SETTLE_S", 0.0)
     sess = _FakeGeminiSession()
 
     async def fake_opener(*_a, **_kw):
@@ -1246,14 +1233,14 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
 
     async def scenario():
         backend = GeminiLiveBackend("google/gemini-live-1", session_opener=fake_opener, idle_disconnect_s=0)
-        ex = LiveExecutor(mode="dry-run")
+        ex = LiveExecutor(mode="background")
         c1_started = asyncio.Event()
         finish_c1 = asyncio.Event()
         executed: list[str] = []
 
         async def fake_exec(cmd, frame):
             executed.append(cmd.raw)
-            if cmd.raw == "click 1 1":
+            if cmd.raw == 'page go "1"':
                 c1_started.set()
                 await finish_c1.wait()
             return ExecResult(ok=True, via="mock")
@@ -1263,7 +1250,6 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
             backend=backend,
             ring=FrameRing(),
             executor=ex,
-            gate=SafetyGate(LocalDecider(), live=False),
         )
         await rt.start()
         try:
@@ -1273,8 +1259,8 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
                     server_content=None,
                     tool_call=SimpleNamespace(
                         function_calls=[
-                            SimpleNamespace(id="fc_1", name="act", args={"lines": ["click 1 1"]}),
-                            SimpleNamespace(id="fc_2", name="act", args={"lines": ["click 2 2"]}),
+                            SimpleNamespace(id="fc_1", name="quick_step", args={"line": 'page go "1"'}),
+                            SimpleNamespace(id="fc_2", name="quick_step", args={"line": 'page go "2"'}),
                         ]
                     ),
                     tool_call_cancellation=None,
@@ -1302,7 +1288,7 @@ def test_d3_fix_queued_tool_call_cancellation_never_executes_second_tool(monkeyp
             await _flush_ticks()
 
             # fc_1 ran to completion; fc_2 was cancelled while queued and MUST NOT execute
-            assert executed == ["click 1 1"]
+            assert executed == ['page go "1"']
         finally:
             await rt.close()
 
@@ -1313,6 +1299,8 @@ def test_d3_fix_tool_results_include_current_mode_for_both_openai_and_gemini(mon
     import json
     from openprogram.models.gateway import realtime as gw_rt
     from openprogram.programs.applications.live_control.executor import ExecResult
+
+    monkeypatch.setattr(realtime, "SETTLE_S", 0.0)
 
     # Test RealtimeLiveSession._handle_tool directly with mode change
     async def scenario():
@@ -1349,21 +1337,15 @@ def test_d3_fix_tool_results_include_current_mode_for_both_openai_and_gemini(mon
             backend=_DummyBackend(),
             ring=FrameRing(),
             executor=ex,
-            gate=SafetyGate(LocalDecider(), live=False),
         )
-        r_act = await rt._handle_tool("act", {"lines": ["click 10 10"]})
-        r_ann = await rt._handle_tool("annotate", {"x": 1, "y": 2, "label": "A"})
-        r_chk = await rt._handle_tool("check", {"question": "ready?"})
-        r_say = await rt._handle_tool("say", {"text": "hi"})
-        assert r_act["mode"] == "dry-run"
-        assert r_ann["mode"] == "dry-run"
-        assert r_chk["mode"] == "dry-run"
-        assert r_say["mode"] == "dry-run"
+        assert (await rt._handle_tool("annotate", {"x": 1, "y": 2, "label": "A"}))["mode"] == "dry-run"
+        guided = await rt._handle_tool("quick_step", {"line": 'open "Mail"'})
+        assert guided["ok"] is False and guided["mode"] == "dry-run"
 
         # Switch mode mid-session without recreating session -> next tool result reflects new mode
         ex.mode = "background"
-        r_act2 = await rt._handle_tool("act", {"lines": ["click 10 10"]})
-        assert r_act2["mode"] == "background"
+        stepped = await rt._handle_tool("quick_step", {"line": 'open "Mail"'})
+        assert stepped["ok"] is True and stepped["mode"] == "background"
 
         # Also verify OpenAI GatewayRealtimeBackend sends mode in function_call_output JSON
         monkeypatch.setattr(gw_rt, "resolve", lambda _a: ("openai", "gpt-realtime-2.1"))
@@ -1383,7 +1365,7 @@ def test_d3_fix_tool_results_include_current_mode_for_both_openai_and_gemini(mon
 
         gb = GatewayRealtimeBackend("openai/gpt-realtime-2.1")
         gb._upstream = _Up()
-        await gb.send_tool_result("c1", r_act2, respond=False)
+        await gb.send_tool_result("c1", stepped, respond=False)
         parsed = json.loads(sent[0]["item"]["output"])
         assert parsed["mode"] == "background"
 
@@ -1410,7 +1392,6 @@ def test_d3_fix_realtime_session_pause_resume_wired_to_gemini_and_concurrent_rec
             backend=backend,
             ring=FrameRing(),
             executor=LiveExecutor(mode="dry-run"),
-            gate=SafetyGate(LocalDecider(), live=False),
         )
         await rt.start()
         try:
@@ -1448,13 +1429,13 @@ def test_d3_fix_realtime_session_pause_resume_wired_to_gemini_and_concurrent_rec
 
 @pytest.mark.parametrize("vendor", ["openai", "gemini"])
 def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini(monkeypatch, vendor):
-    """Parameterize D2 barge-in (step 2 completes, step 3 skipped, deferred release_all)
-    and mid-tool disconnect (no replay + outcome note delivered) across BOTH backends.
-    """
+    """A step under way ends when the user speaks and the next one is dropped; one that a lost connection cut off is
+    not done again, and its outcome is told. The same for both backends."""
     import json
     from openprogram.models.gateway import realtime as gw_rt
     from openprogram.programs.applications.live_control.executor import ExecResult
 
+    monkeypatch.setattr(realtime, "SETTLE_S", 0.0)
     if vendor == "openai":
         monkeypatch.setattr(gw_rt, "resolve", lambda _a: ("openai", "gpt-realtime-2.1"))
         monkeypatch.setattr(gw_rt, "url_of", lambda _p, m: f"wss://api.openai.com/v1/realtime?model={m}")
@@ -1494,7 +1475,7 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
 
         backend: Any = GatewayRealtimeBackend("openai/gpt-realtime-2.1", dialer=dial)
 
-        async def push_tool(idx: int, cid: str, lines: list[str]) -> None:
+        async def push_tool(idx: int, cid: str, line: str) -> None:
             await upstreams[idx].q.put(json.dumps({"type": "response.created", "response": {"id": f"r_{cid}"}}))
             await upstreams[idx].q.put(
                 json.dumps(
@@ -1504,8 +1485,8 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
                             "id": f"it_{cid}",
                             "type": "function_call",
                             "call_id": cid,
-                            "name": "act",
-                            "arguments": json.dumps({"lines": lines}),
+                            "name": "quick_step",
+                            "arguments": json.dumps({"line": line}),
                         },
                     }
                 )
@@ -1531,7 +1512,7 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
                 for m in u.sent:
                     if m.get("type") == "conversation.item.create" and m.get("item", {}).get("type") == "message":
                         for c in m["item"].get("content") or []:
-                            if "Do not repeat already executed actions" in c.get("text", ""):
+                            if "Do not repeat it" in c.get("text", ""):
                                 notes.append(c["text"])
             return notes
 
@@ -1548,12 +1529,12 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
 
         backend = GeminiLiveBackend("google/gemini-live-1", session_opener=open_sess, idle_disconnect_s=0)
 
-        async def push_tool(idx: int, cid: str, lines: list[str]) -> None:
+        async def push_tool(idx: int, cid: str, line: str) -> None:
             # Also store a resumption handle so we specifically exercise the has_handle=True path!
             await sessions[idx].incoming.put(
                 SimpleNamespace(
                     server_content=None,
-                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id=cid, name="act", args={"lines": lines})]),
+                    tool_call=SimpleNamespace(function_calls=[SimpleNamespace(id=cid, name="quick_step", args={"line": line})]),
                     tool_call_cancellation=None,
                     go_away=None,
                     session_resumption_update=SimpleNamespace(new_handle="h_shared_d2", resumable=True),
@@ -1594,7 +1575,7 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
                 for cc in s.client_contents:
                     for turn in cc.get("turns") or []:
                         for part in turn.get("parts") or []:
-                            if "Do not repeat already executed actions" in part.get("text", ""):
+                            if "Do not repeat it" in part.get("text", ""):
                                 notes.append(part["text"])
             return notes
 
@@ -1602,10 +1583,9 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
             return len(sessions)
 
     async def scenario():
-        ex = LiveExecutor(mode="dry-run")
-        ex.held.add("shift")
-        step2_started = asyncio.Event()
-        finish_step2 = asyncio.Event()
+        ex = LiveExecutor(mode="background")
+        step_started = asyncio.Event()
+        finish_step = asyncio.Event()
         mid_started = asyncio.Event()
         finish_mid = asyncio.Event()
         executed: list[str] = []
@@ -1615,7 +1595,7 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
 
         def tracked_release():
             nonlocal released_mid_step
-            if step2_started.is_set() and not finish_step2.is_set():
+            if step_started.is_set() and not finish_step.is_set():
                 released_mid_step = True
             orig_release()
 
@@ -1623,10 +1603,10 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
 
         async def fake_exec(cmd, frame):
             executed.append(cmd.raw)
-            if cmd.raw == "click 2 2":
-                step2_started.set()
-                await finish_step2.wait()
-            elif cmd.raw == "click 9 9":
+            if cmd.raw == 'page go "1"':
+                step_started.set()
+                await finish_step.wait()
+            elif cmd.raw == 'page go "9"':
                 mid_started.set()
                 await finish_mid.wait()
             return ExecResult(ok=True, via="mock")
@@ -1638,38 +1618,33 @@ def test_d3_fix_shared_d2_barge_in_and_mid_tool_disconnect_for_openai_and_gemini
             backend=backend,
             ring=ring,
             executor=ex,
-            gate=SafetyGate(LocalDecider(), live=False),
             reconnect_backoffs=(0.0, 0.0, 0.0),
         )
         await rt.start()
         try:
-            # 1. Barge-in during step 2 of 3 -> step 2 completes, step 3 skipped, release_all deferred
-            await push_tool(0, "c_barge", ["click 1 1", "click 2 2", "click 3 3"])
-            await asyncio.wait_for(step2_started.wait(), timeout=2.0)
+            # 1. The user speaks during a step while another one waits.
+            await push_tool(0, "c_barge", 'page go "1"')
+            await asyncio.wait_for(step_started.wait(), timeout=2.0)
+            await push_tool(0, "c_next", 'page go "2"')
             await push_barge_in(0)
-            await _flush_ticks()
-            assert not released_mid_step, "release_all() must not run while step 2 is in flight"
-
-            finish_step2.set()
             assert await _wait_until(lambda: len(get_tool_outputs()) == 1)
-            await _flush_ticks()
-            assert executed == ["click 1 1", "click 2 2"]
-            assert not ex.held
-            out = get_tool_outputs()[0]
-            assert out["interrupted"] is True
-            assert out["completed"] == 2
-            assert out["skipped"] == 1
-            assert out["mode"] == "dry-run"
+            assert not released_mid_step, "release_all() must not run while the step is in flight"
+            finish_step.set()
+            assert await _wait_until(lambda: len(get_tool_outputs()) == 2)
+            assert executed == ['page go "1"']
+            dropped, done = get_tool_outputs()
+            assert dropped["ok"] is False and "the user spoke" in dropped["error"]
+            assert done["ok"] is True and done["mode"] == "background"
 
-            # 2. Mid-tool network drop -> reconnects WITHOUT replaying and delivers outcome note via send_text
-            await push_tool(0, "c_drop", ["click 9 9"])
+            # 2. The connection is lost during a step.
+            await push_tool(0, "c_drop", 'page go "9"')
             await asyncio.wait_for(mid_started.wait(), timeout=2.0)
             await drop_conn(0)
             assert await _wait_until(lambda: conn_count() == 2, timeout=2.0)
             finish_mid.set()
             assert await _wait_until(lambda: len(get_disconnect_notes()) >= 1, timeout=2.0)
-            assert executed.count("click 9 9") == 1
-            assert "click 9 9" in get_disconnect_notes()[-1]
+            assert executed.count('page go "9"') == 1
+            assert "page go" in get_disconnect_notes()[-1]
         finally:
             await rt.close()
 
@@ -1708,7 +1683,6 @@ def test_realtime_live_session_forwards_gemini_16k_audio_without_resampling_incl
             backend=backend,
             ring=FrameRing(),
             executor=LiveExecutor(mode="dry-run"),
-            gate=SafetyGate(LocalDecider(), live=False),
             reconnect_backoffs=(0.0,),
             on_event=on_ev,
         )
@@ -1743,6 +1717,76 @@ def test_realtime_live_session_forwards_gemini_16k_audio_without_resampling_incl
             await rt.close()
 
     asyncio.run(scenario())
+
+
+def test_background_agent_is_answered_at_once_and_its_result_comes_as_a_message(monkeypatch):
+    _patch_google_gateway(monkeypatch)
+    sess = _FakeGeminiSession()
+
+    async def fake_opener(*_a, **_kw):
+        return sess
+
+    async def scenario():
+        rt = RealtimeLiveSession(
+            backend=GeminiLiveBackend("google/gemini-live-1", session_opener=fake_opener, idle_disconnect_s=0),
+            ring=FrameRing(), executor=LiveExecutor(mode="background"), on_request=lambda _prompt, _call: ("started", ""))
+        await rt.start()
+        try:
+            await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
+                SimpleNamespace(id="job", name="background_agent", args={"prompt": "write a mail"})])))
+            assert await _wait_until(lambda: sess.tool_responses)
+            assert sess.tool_responses[0][0]["response"]["status"] == "started"
+            rt.finish_call("job", "done", "The mail is sent.")
+            assert await _wait_until(lambda: sess.client_contents)
+            assert len(sess.tool_responses) == 1 and sess.client_contents[0]["turn_complete"] is True
+            assert "The mail is sent." in sess.client_contents[0]["turns"][0]["parts"][0]["text"]
+        finally:
+            await rt.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_message_that_cuts_off_the_model_is_not_the_user_speaking(monkeypatch):
+    _patch_google_gateway(monkeypatch)
+    sess = _FakeGeminiSession()
+
+    async def fake_opener(*_a, **_kw):
+        return sess
+
+    def content(**fields):
+        return SimpleNamespace(server_content=SimpleNamespace(**fields))
+
+    async def scenario():
+        told: list[str] = []
+        backend = GeminiLiveBackend("google/gemini-live-1", session_opener=fake_opener, idle_disconnect_s=0)
+        rt = RealtimeLiveSession(backend=backend, ring=FrameRing(), executor=LiveExecutor(mode="background"),
+                                 on_event=lambda kind, _data: told.append(kind))
+        await rt.start()
+        try:
+            await sess.incoming.put(content(output_transcription=SimpleNamespace(text="It is")))
+            assert await _wait_until(lambda: backend._active_response)
+            rt.tell("[BACKEND] typed")
+            assert await _wait_until(lambda: sess.client_contents)
+            await sess.incoming.put(content(interrupted=True))
+            assert await _wait_until(lambda: not backend._active_response)
+            assert "realtime.barge_in" not in told
+            await sess.incoming.put(content(output_transcription=SimpleNamespace(text="Yes")))
+            await sess.incoming.put(content(interrupted=True))
+            assert await _wait_until(lambda: "realtime.barge_in" in told)
+        finally:
+            await rt.close()
+
+    asyncio.run(scenario())
+
+
+def test_without_items_an_answer_ends_the_words_of_a_request(monkeypatch):
+    _patch_google_gateway(monkeypatch)
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"))
+    rt._note_words("scroll ", "")
+    rt._note_words("down", "")
+    rt._end_request(forget=False)
+    rt._note_words("open notes", "")
+    assert rt.request_words() == "open notes"
 
 
 def test_voice_model_setting_marks_gemini_unverified_and_discloses_free_tier_data_use():

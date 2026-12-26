@@ -379,7 +379,7 @@ export function onWorkspaceAlignmentResolved(payload: {
     }));
   } catch { /* defensive */ }
   if (!payload?.ok) {
-    showToast(payload?.error || "Workspace alignment failed");
+    showToast(payload?.error || translateText("Workspace alignment failed", "工作目录对齐失败"));
     return;
   }
   if (!payload.session_id) return;
@@ -489,10 +489,17 @@ export function loadSessionData(data: LegacyConv): void {
   // A draft's provisional key has no conversation yet: a load of it never
   // adds a row to the list.
   if (!isDraftSession(id)) {
-    const row: Record<string, unknown> = { ...useSessionStore.getState().conversations[id], id };
-    for (const given of [data.summary as Record<string, unknown> | null | undefined, data]) {
-      for (const [field, value] of Object.entries(given ?? {})) if (value !== undefined) row[field] = value;
+    const held = useSessionStore.getState().conversations[id];
+    const row: Record<string, unknown> = { ...held, id };
+    // `summary` is the row as the list has it: only it knows that the conversation waits for the person.
+    // The conversation's own fields stand where it says nothing, or an older linked computer sends none.
+    for (const [field, value] of Object.entries(data)) if (value !== undefined) row[field] = value;
+    for (const [field, value] of Object.entries((data.summary as object | null | undefined) ?? {})) {
+      if (value !== undefined && value !== null) row[field] = value;
     }
+    // The computer that keeps the chat answers, with its own id of the project;
+    // the row of the list has the id the project has here.
+    if (held?.project_id) row.project_id = held.project_id;
     useSessionStore.getState().upsertConversation(conversationSummary(row));
   }
   // A slow session load must not overwrite a newer HTTP or live Goal update.

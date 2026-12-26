@@ -71,7 +71,7 @@ def _history(runs: list[dict[str, Any]]) -> str:
         return tr("Nothing has been imported yet.", "还没有导入过内容。")
     return "\n".join(
         f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(run['at']))}  "
-        f"{counted(run['items']) or tr('conversations', '会话')}{tr(' (undone)', '（已撤销）') if run['undone_at'] else ''}" for run in runs)
+        f"{counted(run['items']) or tr('conversations', '对话')}{tr(' (undone)', '（已撤销）') if run['undone_at'] else ''}" for run in runs)
 
 
 def undone(outcome: dict[str, Any]) -> str:

@@ -6,13 +6,14 @@ Endpoints:
   POST /api/live-control/stop                          stop active session if running
   POST /api/live-control/sessions                      start a live-control session
   GET  /api/live-control/sessions/{id}                 session snapshot (no-store)
-  POST /api/live-control/sessions/{id}/utterance       submit or steer with text utterance
+  POST /api/live-control/sessions/{id}/utterance       a typed request, or an addition to the work that goes on
   POST /api/live-control/sessions/{id}/audio           transcribe WAV phrase and dispatch
   POST /api/live-control/sessions/{id}/mode            switch mode (dry-run | background | drive)
-  POST /api/live-control/sessions/{id}/confirm/{cid}   approve (once or always) or cancel pending confirmation
   POST /api/live-control/sessions/{id}/pause           pause execution
   POST /api/live-control/sessions/{id}/resume          resume execution
-  POST /api/live-control/sessions/{id}/stop            stop session and clean up
+  POST /api/live-control/sessions/{id}/job/stop        stop the work; the session goes on listening
+  POST /api/live-control/sessions/{id}/stop            stop session and clean up; {"replaced": true} keeps its work for
+                                                       the session that names it in "continues"
   GET  /api/live-control/sessions/{id}/events          SSE stream (snapshot + incremental events)
   WS   /ws/live-control/{id}                           bidirectional JSON control + binary/base64 PCM16
 
@@ -25,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import importlib
 import json
 import logging
 import sys
@@ -57,7 +57,7 @@ def _voice_model_setting() -> str:
     try:
         from openprogram.state import settings as state_settings
 
-        raw = state_settings.get_setting("live_control.voice_model")
+        raw = state_settings.setting_value("live_control.voice_model")
     except Exception:
         raw = None
     val = str(raw or "auto").strip()
@@ -235,8 +235,10 @@ def register(app):
         ambient_filter = body.get("ambient_filter") is True
         conversation = body.get("origin_session_id")
         conversation = conversation if isinstance(conversation, str) else ""
-        continues = body.get("continues")
-        continues = continues if isinstance(continues, str) else ""
+        continues, draft_id, project_id = (
+            value if isinstance(value := body.get(key), str) else "" for key in ("continues", "draft_id", "project_id"))
+        window_id = body.get("origin_window_id")
+        window_id = window_id if isinstance(window_id, str) else ""
         realtime_raw = body.get("realtime") or body.get("realtime_model")
         realtime_model = realtime_raw if isinstance(realtime_raw, str) and realtime_raw.strip() else None
         if transport == "realtime" and realtime_model is None:
@@ -255,7 +257,11 @@ def register(app):
                 realtime_model=realtime_model,
                 ambient_filter=ambient_filter,
                 conversation=conversation,
+                draft_id=draft_id,
+                project_id=project_id,
+                private=body.get("private") is True,
                 continues=continues,
+                window_id=window_id,
             )
         except svc.LiveControlError as exc:
             payload = {"error": exc.message, "code": exc.code}
@@ -290,10 +296,8 @@ def register(app):
             return JSONResponse({"error": "Expected JSON."}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "Expected JSON object."}, status_code=400)
-        text = str(body.get("text") or "")
-        final = body.get("final", True) is not False
         try:
-            res = await sess.submit_utterance(text, final=final)
+            res = await sess.submit_utterance(str(body.get("text") or ""))
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
         return JSONResponse(res)
@@ -319,7 +323,7 @@ def register(app):
         if not text:
             return JSONResponse({"text": "", "accepted": False})
         try:
-            outcome = await sess.submit_utterance(text, final=True)
+            outcome = await sess.submit_utterance(text, spoken=True)
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code, "text": text}, status_code=exc.status_code)
         return JSONResponse({"text": text, **outcome})
@@ -347,31 +351,6 @@ def register(app):
             sess.set_mode(mode, drive_consent=drive_consent)
         except svc.LiveControlError as exc:
             return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
-
-    @app.post("/api/live-control/sessions/{session_id}/model")
-    async def api_live_control_model(session_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        try:
-            body = await request.json()
-        except ValueError:
-            return JSONResponse({"error": "Expected JSON."}, status_code=400)
-        if not isinstance(body, dict) or not str(body.get("planner_model") or "").strip():
-            return JSONResponse({"error": "planner_model is required."}, status_code=400)
-        model_ref = str(body["planner_model"]).strip()
-        try:
-            sess.set_planner_model(model_ref)
-        except svc.LiveControlError as exc:
-            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        remember = getattr(svc, "remember_planner_model", None)
-        if callable(remember):
-            await asyncio.to_thread(remember, model_ref)
         return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
 
     @app.post("/api/live-control/sessions/{session_id}/overlay")
@@ -403,41 +382,6 @@ def register(app):
         sess.apply_overlay(payload)
         return JSONResponse(_enrich_snapshot(sess.snapshot(), sess), headers={"Cache-Control": "no-store"})
 
-    @app.post("/api/live-control/sessions/{session_id}/needs-drive/dismiss")
-    async def api_live_control_dismiss_needs_drive(session_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        sess.dismiss_needs_drive()
-        return JSONResponse(_enrich_snapshot(sess.snapshot(), sess), headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/live-control/sessions/{session_id}/confirm/{confirm_id}")
-    async def api_live_control_confirm(session_id: str, confirm_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        approved = isinstance(body, dict) and body.get("approved") is True
-        always = approved and body.get("always") is True
-        try:
-            found = await sess.resolve_confirmation_async(confirm_id, approved, always=always)
-        except svc.LiveControlError as exc:
-            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        if not found:
-            return JSONResponse({"error": "Unknown or expired confirmation."}, status_code=404)
-        return JSONResponse({"ok": True, "approved": approved})
-
     @app.post("/api/live-control/sessions/{session_id}/pause")
     async def api_live_control_pause(session_id: str, request: Request):
         if (svc := await _async_service()) is None:
@@ -462,13 +406,30 @@ def register(app):
         sess.resume()
         return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
 
+    @app.post("/api/live-control/sessions/{session_id}/job/stop")
+    async def api_live_control_stop_job(session_id: str, request: Request):
+        if (svc := await _async_service()) is None:
+            return JSONResponse(NOT_ENABLED, status_code=404)
+        if (refused := _local_owner(request)) is not None:
+            return refused
+        sess = svc.get(session_id)
+        if sess is None:
+            return _missing()
+        sess.halt()
+        return JSONResponse(_enrich_snapshot(sess.snapshot(), sess))
+
     @app.post("/api/live-control/sessions/{session_id}/stop")
     async def api_live_control_stop(session_id: str, request: Request):
         if (svc := await _async_service()) is None:
             return JSONResponse(NOT_ENABLED, status_code=404)
         if (refused := _local_owner(request)) is not None:
             return refused
-        snap = await svc.stop(session_id, reason="stopped")
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        replaced = isinstance(body, dict) and body.get("replaced") is True
+        snap = await svc.stop(session_id, reason="replaced" if replaced else "stopped")
         if snap is None:
             return _missing()
         return JSONResponse(_enrich_snapshot(snap))
@@ -540,6 +501,14 @@ def register(app):
         if sess is None:
             await websocket.close(code=4404, reason="Unknown session")
             return
+        if sess.voice_failed:
+            # The microphone would speak to a dead connection.
+            try:
+                await sess.reconnect()
+            except Exception:
+                _log.warning("the live voice connection could not be opened again", exc_info=True)
+                await websocket.close(code=1011, reason="The live voice connection could not be opened.")
+                return
         await websocket.accept()
         sub = sess.subscribe()
         truncated_items: set[str] = set()
@@ -575,23 +544,6 @@ def register(app):
                 })
                 if event["type"] == "session.stopped":
                     return
-
-        from openprogram.host._platform.asyncio import run_in_background
-
-        checks: set[asyncio.Task] = set()
-
-        async def respond_to_confirmation(confirm_id: str, approved: bool, always: bool = False) -> None:
-            try:
-                found = await sess.resolve_confirmation_async(confirm_id, approved, always=always)
-            except svc.LiveControlError as exc:
-                await websocket.send_json({"type": "error", "error": exc.message, "code": exc.code})
-                return
-            if not found:
-                await websocket.send_json({
-                    "type": "error",
-                    "error": "Unknown or expired confirmation.",
-                    "code": "confirmation_not_found",
-                })
 
         send_task = asyncio.create_task(sender())
         try:
@@ -635,10 +587,7 @@ def register(app):
                             truncated_items.add(item_id)
                             await _send_truncate(sess, item_id, ms, content_index=idx)
                     elif kind == "utterance":
-                        await sess.submit_utterance(
-                            str(data.get("text") or ""),
-                            final=data.get("final", True) is not False,
-                        )
+                        await sess.submit_utterance(str(data.get("text") or ""))
                     elif kind == "mode":
                         drive_consent = data.get("drive_consent") if "drive_consent" in data else None
                         if drive_consent is not None and type(drive_consent) is not bool:
@@ -648,19 +597,6 @@ def register(app):
                                 status_code=400,
                             )
                         sess.set_mode(str(data.get("mode") or ""), drive_consent=drive_consent)
-                    elif kind == "confirm":
-                        confirm_id = str(data.get("id") or "")
-                        if data.get("approved") is True:
-                            # Receive denials, pause and stop on this same socket
-                            # while the system verifies the physical input.
-                            check = run_in_background(
-                                respond_to_confirmation(confirm_id, True, data.get("always") is True),
-                                what="verifying Live Control confirmation",
-                            )
-                            checks.add(check)
-                            check.add_done_callback(checks.discard)
-                        else:
-                            await respond_to_confirmation(confirm_id, False)
                     elif kind == "pause":
                         sess.pause("user")
                     elif kind == "resume":
@@ -674,119 +610,5 @@ def register(app):
             pass
         finally:
             send_task.cancel()
-            for check in checks:
-                check.cancel()
-            await asyncio.gather(send_task, *checks, return_exceptions=True)
+            await asyncio.gather(send_task, return_exceptions=True)
             sess.unsubscribe(sub)
-
-    def _handoff_mod(svc):
-        pkg = getattr(svc, "__module__", "").rpartition(".")[0]
-        return importlib.import_module(f"{pkg}.handoff")
-
-    @app.get("/api/live-control/sessions/{session_id}/handoffs")
-    async def api_live_control_list_handoffs(session_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        mod = _handoff_mod(svc)
-        items = [r.to_dict() for r in mod.get_handoff_manager().list_for_session(session_id)]
-        return JSONResponse({"handoffs": items}, headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/live-control/sessions/{session_id}/handoffs")
-    async def api_live_control_propose_handoff(session_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        try:
-            body = await request.json()
-        except ValueError:
-            return JSONResponse({"error": "Expected JSON."}, status_code=400)
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "Expected JSON object."}, status_code=400)
-        mod = _handoff_mod(svc)
-        try:
-            rec = await asyncio.to_thread(
-                mod.get_handoff_manager().propose,
-                task=str(body.get("task") or ""),
-                target_session_id=body.get("target_session_id"),
-                target_project_id=body.get("target_project_id"),
-                with_screenshot=body.get("with_screenshot", True) is not False,
-                live_session=sess,
-                live_session_id=session_id,
-                allow_empty=bool(body.get("allow_empty")),
-            )
-        except mod.HandoffError as exc:
-            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        return JSONResponse(rec.to_dict(), headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/live-control/sessions/{session_id}/handoffs/{handoff_id}/submit")
-    async def api_live_control_submit_handoff(session_id: str, handoff_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        try:
-            body = await request.json()
-        except ValueError:
-            body = {}
-        body = body if isinstance(body, dict) else {}
-        mod = _handoff_mod(svc)
-        existing = mod.get_handoff_manager().get(handoff_id)
-        if existing is not None and existing.live_session_id and existing.live_session_id != session_id:
-            return JSONResponse({"error": "Unknown handoff for this session.", "code": "handoff_not_found"}, status_code=404)
-        kwargs: dict = {"live_session": sess}
-        if "task" in body:
-            kwargs["task"] = str(body.get("task") or "")
-        if "target_session_id" in body:
-            kwargs["target_session_id"] = body.get("target_session_id")
-        if "target_project_id" in body:
-            kwargs["target_project_id"] = body.get("target_project_id")
-        if "with_screenshot" in body:
-            kwargs["with_screenshot"] = body.get("with_screenshot") is True
-        try:
-            rec = await asyncio.to_thread(mod.get_handoff_manager().submit, handoff_id, **kwargs)
-        except mod.HandoffError as exc:
-            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        return JSONResponse(rec.to_dict(), headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/live-control/sessions/{session_id}/handoffs/{handoff_id}/cancel")
-    async def api_live_control_cancel_handoff(session_id: str, handoff_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        sess = svc.get(session_id)
-        if sess is None:
-            return _missing()
-        mod = _handoff_mod(svc)
-        existing = mod.get_handoff_manager().get(handoff_id)
-        if existing is not None and existing.live_session_id and existing.live_session_id != session_id:
-            return JSONResponse({"error": "Unknown handoff for this session.", "code": "handoff_not_found"}, status_code=404)
-        try:
-            rec = await asyncio.to_thread(mod.get_handoff_manager().cancel, handoff_id, live_session=sess)
-        except mod.HandoffError as exc:
-            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status_code)
-        return JSONResponse(rec.to_dict(), headers={"Cache-Control": "no-store"})
-
-    @app.get("/api/live-control/handoffs/{handoff_id}")
-    async def api_live_control_get_handoff(handoff_id: str, request: Request):
-        if (svc := await _async_service()) is None:
-            return JSONResponse(NOT_ENABLED, status_code=404)
-        if (refused := _local_owner(request)) is not None:
-            return refused
-        mod = _handoff_mod(svc)
-        rec = mod.get_handoff_manager().get(handoff_id)
-        if rec is None:
-            return JSONResponse({"error": "Unknown handoff."}, status_code=404)
-        return JSONResponse(rec.to_dict(), headers={"Cache-Control": "no-store"})

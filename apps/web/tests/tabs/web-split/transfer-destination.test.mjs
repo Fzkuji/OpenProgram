@@ -21,7 +21,6 @@ export async function run(testContext) {
   (testContext.t5Payload = {
     tabs: [{ id: "w:moved", kind: "web", title: "Moved", url: "https://moved.test/" }],
     source: { windowId: "source", kind: "tab" },
-    fileDrafts: [],
     chats: [],
   });
 
@@ -219,7 +218,6 @@ export async function run(testContext) {
         visibleIds: ["w:t5-one", "w:t5-two"],
         focusedId: "w:t5-one",
       },
-      fileDrafts: [],
       chats: [],
     };
     const largeBefore = testContext.plainTabsModule.snapshotCenterTabsPayload();
@@ -249,7 +247,6 @@ export async function run(testContext) {
       draft: true,
     }],
     source: { windowId: "main", kind: "tab" },
-    fileDrafts: [],
     chats: [{ chatKey: "local_move", composerDraft: "moving text", wasActive: false }],
   });
 }

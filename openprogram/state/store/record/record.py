@@ -16,7 +16,7 @@ from urllib.parse import unquote
 from openprogram.host._platform.filesystem import filesystem_path, plain_path
 
 from . import reading, schema
-from .database import WAIT, Database, Deleted, NeedsNewer, Watcher, database_path
+from .database import WAIT, Damaged, Database, Deleted, NeedsNewer, Watcher, database_path
 from .files import Files, Kept, Packed
 from .nodes import Changes, Message, Node, Operation, Part, Row
 from .schema import FEATURES
@@ -82,12 +82,15 @@ def open_record(session_id: str, *, create: bool = False, root: str | os.PathLik
     set, :class:`Deleted` when its owner removed it. One that is there in the
     old form only is converted first (``old_form.bring``).
     """
-    folder = Path(root if root is not None else conversations_root()) / folder_name(session_id)
-    key = plain_path(os.path.abspath(folder))
+    place = os.path.join(root if root is not None else conversations_root(), folder_name(session_id))
+    key = plain_path(os.path.abspath(place))
     record = _open.get(key)
     if record is not None and os.path.exists(record.path):
+        if _stays_deleted(key):
+            raise Deleted(session_id)
         return record
-    if not os.path.exists(database_path(folder / RECORD)):
+    folder = Path(place)
+    if not os.path.exists(database_path(folder / RECORD)) or _stays_deleted(key):
         if is_deleted(folder.parent, session_id):
             raise Deleted(session_id)
         from .old_form import bring
@@ -128,6 +131,19 @@ def watch(root: str | os.PathLike[str], watcher: Watcher | None) -> None:
 def is_deleted(root: str | os.PathLike[str], session_id: str) -> bool:
     """Whether the owner removed this conversation. An import does not bring it back."""
     return os.path.exists(filesystem_path(os.path.join(root, ".deleted", folder_name(session_id))))
+
+
+def _stays_deleted(folder: str) -> bool:
+    """Whether the record in this folder is one its owner deleted: Windows moves no folder another process has a file
+    open in, so it stays until the upkeep. One that was put back from a backup has a mark, too, until then."""
+    root, _, name = folder.rpartition(os.sep)
+    if not os.path.exists(filesystem_path(f"{root}{os.sep}.deleted{os.sep}{name}")):
+        return False
+    try:
+        # An object of its own, which holds no file open afterwards: the folder is still to be moved.
+        return visit(Record(folder), lambda db: reading.item(db, "field", "removed")) is not None
+    except (Damaged, Deleted, FileNotFoundError):
+        return True
 
 
 class Record(Database):

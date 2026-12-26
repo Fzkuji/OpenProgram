@@ -85,6 +85,7 @@
 </table>
 <ul>
 <li>文字：动词标题（运行、修改、网页搜索……）字重 500，行内等宽参数不带药丸底色，结果首行用弱色。不出现原始 JSON；完整参数和输出在侧栏。</li>
+<li>排队、等待、未运行、被停止或结果未知的调用，在结果行的位置写该状态的说明。</li>
 <li>已完成的图标呈低饱和柔色，底为页面色以打断竖线；运行中和失败步骤恢复完整色调。</li>
 <li>嵌套递归，无深度限制。</li>
 </ul>
@@ -105,7 +106,9 @@
 <thead class="sr"><tr><th scope="col">状态或目标</th><th scope="col">结果</th></tr></thead>
 <tbody>
 <tr><th scope="row">运行中</th><td>普通字形，外圈锥形扫光（1.1 秒）；思考备注显示最新一行</td></tr>
-<tr><th scope="row">失败</th><td>红色警告三角，红色标题</td></tr>
+<tr><th scope="row">失败、已停止、结果未知</th><td>红色警告三角，红色标题</td></tr>
+<tr><th scope="row">排队、等待、未运行</th><td>普通字形，不转动；“排队中”“等待审批”“已拒绝：”加上用户写的话、“未获允许”“未运行”</td></tr>
+<tr><th scope="row">文字与动效</th><td>文字只来自调用的状态（<a href="tool-group-summary.zh.html"><code translate="no">call-state.ts</code></a>）。扫光还要求回复正在进行，且没有在等待审批。</td></tr>
 <tr><th scope="row">带下划线的标题</th><td>在右栏打开详情</td></tr>
 <tr><th scope="row">图标、摘要、行空白</th><td>只展开或收起；可展开行有 V 形箭头。叶子行不响应。</td></tr>
 <tr><th scope="row">行内内容</th><td>思考全文（13px 弱色紧凑 Markdown、右上轻量化语言切换，最高 320px）与子代理转录以 1.5px 浅色左侧引导线在行内展开，内嵌 MCP 应用视图保留卡片边框</td></tr>
@@ -241,7 +244,7 @@
 <tbody>
 <tr><th scope="row">控件</th><td>回复上的钉为章节或取消章节。钉住时书签在按下底色上填充紫色，该动作行保持显示。</td></tr>
 <tr><th scope="row">存储</th><td>回合用户节点上的 <code translate="no">metadata.chapter = {"pinned_at": &lt;epoch seconds&gt;}</code>；<code translate="no">None</code> 或缺失表示未钉。随节点进入每条分支，经 <code translate="no">load_session</code> 以 <code translate="no">chapter</code> 返回。</td></tr>
-<tr><th scope="row">协议</th><td><code translate="no">set_message_chapter {session_id, message_id, pinned}</code> 只接受该会话的用户消息，并广播 <code translate="no">message_chapter_updated {session_id, message_id, chapter}</code>。服务器修补内存镜像；读取时从存储的行取得置顶。</td></tr>
+<tr><th scope="row">协议</th><td><code translate="no">set_message_chapter {session_id, message_id, pinned}</code> 只接受该会话的用户消息，并广播 <code translate="no">message_chapter_updated {session_id, message_id, chapter}</code>。读取时从存储的行取得置顶。</td></tr>
 <tr><th scope="row">刻度</th><td><code translate="no">--accent-purple</code>，厚 4px（普通 2.5px），静息 18px（<code translate="no">CHAPTER_W</code>），悬停不变短，rail 变暗时仍全紫</td></tr>
 <tr><th scope="row">选择器</th><td><code translate="no">packRailRow</code> 多一个标量，行仍按扁平字符串比较</td></tr>
 </tbody>

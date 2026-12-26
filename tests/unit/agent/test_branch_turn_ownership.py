@@ -10,7 +10,8 @@ from __future__ import annotations
 import types
 
 from openprogram.runtime.agent.turns.request import owns_conversation_effects
-from openprogram.runtime.execution.projections.foreground import foreground_task_snapshot
+from openprogram.runtime.execution.branch_holder import RUNNING, Holder
+from openprogram.runtime.execution.projections.foreground import foreground_task
 from openprogram.runtime.execution.model import ExecutionStatus
 
 from tests.unit.agent.test_branch_agent_admission import two_branches
@@ -69,10 +70,12 @@ def _running():
 
 def test_a_resumed_turn_keeps_its_standing_from_the_stored_request():
     # What a Worker restart reads back: the admitted request, flag included.
-    beside = foreground_task_snapshot(_Store({"branch_id": "x", "owns_conversation_effects": False}), _running())
-    owner = foreground_task_snapshot(_Store({"branch_id": "y", "owns_conversation_effects": True,
-                                             "side_branch": True}), _running())
-    legacy = foreground_task_snapshot(_Store({"branch_id": "z", "side_branch": True}), _running())
+    def shown(**request):
+        return foreground_task(_Store(request), Holder(request["branch_id"], RUNNING, _running()))
+
+    beside = shown(branch_id="x", owns_conversation_effects=False)
+    owner = shown(branch_id="y", owns_conversation_effects=True, side_branch=True)
+    legacy = shown(branch_id="z", side_branch=True)
     assert beside["side_branch"] is True
     assert owner["side_branch"] is False
     assert legacy["side_branch"] is True

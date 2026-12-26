@@ -705,7 +705,7 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
               recall: str | None = None) -> tuple[str, Any]:
     """One background turn on a side branch from the conversation's head.
 
-    It sees the conversation but never moves its head, holds no run slot
+    It sees the conversation but never moves its head, holds no branch
     (the owner can type meanwhile), sends no live frames, leaves the
     conversation's status and unread dot alone, and cannot wait for an
     approval: it runs non-interactively under the conversation's
@@ -753,11 +753,7 @@ def _run_turn(session_id: str, agent_id: str, text: str, tools: list[str], model
                               assistant_message_id=f"{msg_id}_reply",
                               config_snapshot_ref=f"session:{session_id}")
     on_admitted(admission.execution_id)
-    try:
-        activated = asyncio.run(adapter.activate(admission))
-    except Exception:
-        adapter.fail_admission(admission, reason_code="always_on_check_in_failed")
-        raise
+    activated = asyncio.run(adapter.activate(admission))
     # ``None``: a stop reached the turn before it ran, so it has no result.
     return admission.execution_id, activated[1] if activated is not None else None
 

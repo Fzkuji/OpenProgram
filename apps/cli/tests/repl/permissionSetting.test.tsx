@@ -18,8 +18,26 @@ describe('permission mode of the branch shown', () => {
       expect(output(view)).toContain('> plan this');
       await view.type(KEYS.enter);
       expect(chats()).toHaveLength(2);
-      expect(chats()[1]).toMatchObject({ text: 'plan this', permission_mode: 'auto', session_id: first.session_id });
+      expect(chats()[1]).toMatchObject({ text: 'plan this', permission_mode: 'ask', session_id: first.session_id });
       expect(chats()[1]!.client_request_id).not.toBe(first.client_request_id);
+    } finally { view.unmount(); }
+  });
+
+  it('shows Auto for a new conversation until the Worker names the default mode, and a picked mode stays', async () => {
+    const { view, messages, chats, sendText, emit } = interactive(null);
+    const answer = (mode: string) => emit({ type: 'permission_changed', data: {
+      ...messages('set_permission').at(-1), error: 'invalid_session', default_mode: mode,
+    } });
+    try {
+      expect(output(view)).toContain('auto');
+      expect(messages('set_permission')).toMatchObject([{ session_id: '' }]);
+      answer('ask');
+      await view.settle();
+      expect(output(view)).toContain('manual');
+      await view.type('\x1b[Z');
+      answer('bypass');
+      await sendText('explicit draft mode');
+      expect(chats()).toMatchObject([{ permission_mode: 'plan' }]);
     } finally { view.unmount(); }
   });
 
@@ -71,7 +89,7 @@ describe('permission mode of the branch shown', () => {
     try {
       await view.type('\x1b[Z');
       await sendText('explicit draft mode');
-      expect(chats()).toMatchObject([{ permission_mode: 'auto', expected_branch_id: null }]);
+      expect(chats()).toMatchObject([{ permission_mode: 'ask', expected_branch_id: null }]);
     } finally { view.unmount(); }
   });
 

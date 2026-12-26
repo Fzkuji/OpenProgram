@@ -91,7 +91,7 @@
 <li>Goal 记下它开始时所在的分支（<code translate="no">branch_id</code>）。它的签到和验证继续并读取那条分支；其他分支上的轮次既拿不到它的说明，也不计入它。此前保存的 Goal 跟随选中分支。</li>
 <li>Goal 留在上一轮所在的线上（<code translate="no">follow_last_turn</code>，每次续跑前核对）。上一轮的回复不在它那条分支的线上时（用户从旧位置重新开始了那一轮），Goal 改用线上有这条回复的分支，优先选中的那条；任务和步骤一起带过去（<code translate="no">carry_board</code>）。</li>
 <li><code translate="no">/merge</code>、<code translate="no">merge_branches</code> 与 <code translate="no">sessions merge</code> 把回复写到开始时的分支（<code translate="no">target_branch_id</code>），只有那条分支仍被选中时才移动 head。</li>
-<li>为忙碌会话排队的 <code translate="no">send_message</code> 在激活栅栏保护下每次 <code translate="no">inbox.drain</code> 最多派发一条 <code translate="no">scope="session"</code> 条目（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>），并在用户等待期间切换过 <code translate="no">active_branch_id</code> 时重新校验 <code translate="no">should_advance_head</code>。</li>
+<li><code translate="no">send_message</code> 发往同一分支的消息依次运行，每条接在前一条的回复之后（<code translate="no">H1 -&gt; j_1 -&gt; j_2</code>）；等待期间用户切换过 <code translate="no">active_branch_id</code> 时，<code translate="no">inbox.drain</code> 重新判断 <code translate="no">should_advance_head</code>。</li>
 <li>可安装桌面版 App 中的跨会话卡片与事件行（<code translate="no">AttachCard</code>、<code translate="no">SpawnedFromCard</code>、<code translate="no">AgentBranchBanner</code>、<code translate="no">SubAgentStep</code>、<code translate="no">AgentEventRow</code>、Activity <code translate="no">RunningPanel</code>）通过 <code translate="no">openSessionAtBranch(targetSid, targetHead, { split })</code> 导航，自动检出 <code translate="no">targetHead</code> 并支持并排分屏查看。</li>
 </ul>
 

@@ -12,9 +12,10 @@
 <tr><th scope="row">Running</th><td>Chats at work, without those that wait for an answer</td><td>A chat that waits is the user's to move, so it is under Needs you.</td></tr>
 <tr><th scope="row">Needs you</th><td>Chats that wait for an answer, and failed ones not looked at yet</td><td>Both stop until the user acts.</td></tr>
 <tr><th scope="row">Unread</th><td>Chats with a result not looked at, that neither run nor need the user</td><td>Opening the chat clears it.</td></tr>
+<tr><th scope="row">Numbers</th><td>All shows the unarchived chats the server counts; the others count the chats that are loaded</td><td>Chats that run, wait or are unread are always on the first page of the list, so none is missing.</td></tr>
 <tr><th scope="row">Marker</th><td>The state is the one of <a href="session-status.html">session status</a></td><td>The buttons and the dots on the rows never disagree.</td></tr>
 <tr><th scope="row">Narrow list</th><td>In a list below 400px a button is its dot and number; the chosen one also has its word from 290px</td><td>All of them and the filter stay on one line at the narrowest width.</td></tr>
-<tr><th scope="row">⋯ while Unread is chosen</th><td><strong>Mark all as read</strong>: the WebSocket action <code translate="no">mark_sessions_read</code> clears <code translate="no">unread</code> and the pending news of those ids and broadcasts <code translate="no">session_updated</code>. It moves no client's focus.</td><td><code translate="no">mark_session_read</code> also records the socket's focus, which a bulk clear must not do.</td></tr>
+<tr><th scope="row">⋯ while Unread is chosen</th><td><strong>Mark all as read</strong>: the WebSocket action <code translate="no">mark_sessions_read</code> clears <code translate="no">unread</code> and the pending news of those ids, and <a href="session-list-scale.html#change">the sender of the list</a> tells every window. It moves no client's focus.</td><td><code translate="no">mark_session_read</code> also records the socket's focus, which a bulk clear must not do.</td></tr>
 <tr><th scope="row">Closed sidebar</th><td>A bell with the number that need the user; pressing it opens the sidebar on Needs you</td><td>The one state that blocks work stays in view.</td></tr>
 <tr><th scope="row">After a restart</th><td>The list opens on All</td><td>A list left on one state would hide the other chats without the user having asked for it this time.</td></tr>
 <tr><th scope="row">Shortcut</th><td><strong>Cmd+Option+U</strong> (<code translate="no">app.toggleActivity</code>) shows the unread chats and goes back; the App's View menu sends it as an accelerator</td><td>The App's menu accelerators work while a web page has focus.</td></tr>
@@ -22,7 +23,7 @@
 </table>
 
 <ul>
-<li><strong>Code</strong>: <code translate="no">activity.ts</code> (a chat's state), <code translate="no">sections.ts</code> (what a button shows), <code translate="no">list-toolbar.tsx</code> (the buttons), <code translate="no">activity-header.tsx</code> (the ⋯ menu); backend <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>.</li>
+<li><strong>Code</strong>: <code translate="no">conversation-state.ts</code> (a chat's state), <code translate="no">sections.ts</code> (what a button shows), <code translate="no">list-toolbar.tsx</code> (the buttons), <code translate="no">activity-header.tsx</code> (the ⋯ menu); backend <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>.</li>
 <li><strong>Tests</strong>: <code translate="no">apps/web/tests/sidebar/list-filters.test.mjs</code>, <code translate="no">apps/web/tests/ui/rails/sidebar-activity.test.mjs</code>, <code translate="no">tests/component/webui/runtime/test_session_unread_dot.py</code>.</li>
 </ul>
 

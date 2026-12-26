@@ -39,6 +39,7 @@ from openprogram.runtime.harnesses import handoff, split_ref, steering, turn_fil
 from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
+from openprogram.runtime.harnesses.failure import agent_failed, not_installed, not_started, stopped
 
 _log = logging.getLogger(__name__)
 
@@ -93,42 +94,24 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
     return min(levels, key=lambda level: (abs(_EFFORT_ORDER.index(level) - rank), -_EFFORT_ORDER.index(level)))
 
 
-def _error_reason(message: str):
-    from openprogram.models.providers.failures.errors import ErrorReason
-    from openprogram.models.providers.failures.limit_reset import is_plan_limit
-    text = message.lower()
-    if "rate limit" in text or "usage limit" in text or "credit balance" in text or "429" in text \
-            or is_plan_limit(message):
-        return ErrorReason.RATE_LIMIT
-    if "log in" in text or "login" in text or "authenticat" in text or "401" in text:
-        return ErrorReason.AUTHENTICATION
-    if "prompt is too long" in text or "context" in text and "window" in text:
-        return ErrorReason.CONTEXT_LENGTH
-    if "overloaded" in text or "529" in text or "500" in text:
-        return ErrorReason.PROVIDER_INTERNAL
-    return ErrorReason.UNKNOWN
-
-
 #: The plan windows of a ``rate_limit_event``, in the words the quota rows use.
 _LIMIT_WINDOWS = {"five_hour": "5h", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus",
                   "seven_day_sonnet": "Weekly Sonnet"}
 
 
-def plan_limit_failure(message: str, info: Optional[dict]) -> Optional[dict]:
-    """The failure cause of a turn Claude Code's plan limit ended, or None for any other error.
-
-    ``info`` is the ``rate_limit_info`` of the last ``rate_limit_event`` Claude Code sent in
-    the turn: its reset is exact, the sentence's is a clock time."""
+def _spent_plan(message: str, info: Any) -> Optional[dict]:
+    """The failure cause of a plan's limit, as the last ``rate_limit_event`` of the turn (its ``rate_limit_info``)
+    reports it, or None when it refused nothing or the turn ended for another reason. Its reset is exact, the
+    sentence's is a clock time."""
     from openprogram.models.providers.failures.errors import CAUSE_QUOTA
-    from openprogram.models.providers.failures.limit_reset import is_plan_limit, limit_name, reset_from_text
-    rejected = isinstance(info, dict) and info.get("status") == "rejected"
-    if not is_plan_limit(message) and not (rejected and "limit" in message.lower()):
+    from openprogram.models.providers.failures.limit_reset import limit_name, reset_from_text
+    if not isinstance(info, dict) or info.get("status") != "rejected" or "limit" not in message.lower():
         return None
-    resets_at = info.get("resetsAt") if rejected else None
+    resets_at = info.get("resetsAt")
     if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
         resets_at = reset_from_text(message, time.time())
-    limit = _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) if rejected else None
-    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER, "limit": limit or limit_name(message),
+    return {"cause": CAUSE_QUOTA, "http_status": None, "provider": PROVIDER,
+            "limit": _LIMIT_WINDOWS.get(str(info.get("rateLimitType") or "")) or limit_name(message),
             "resets_at": float(resets_at) if resets_at else None, "account": None, "other_limits": []}
 
 
@@ -212,6 +195,7 @@ class ClaudeTurn:
         self.streamed: set[str] = set()
         self.current_message: Optional[str] = None
         self.open_cards: dict[str, dict] = {}
+        self.refused: dict[str, Any] = {}  # why a call was not let run, by its id (``permissions.refusal``)
         self.records: dict = {}
         self.reused = False
         self.live: Optional[client.Live] = None
@@ -277,12 +261,18 @@ class ClaudeTurn:
         block = self.open_cards.pop(call_id, None)
         if block is None:
             return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
+        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
+        refused = self.refused.pop(call_id, None)
+        if refused is not None:
+            result, is_error, outcome = result or refused.text, True, "not_started"
         shown = shorten(result)
         event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
                  "outcome": outcome, "tool_call_id": call_id}
         if shown != result:
             event[STORED_RESULT_KEY] = result
+        if refused is not None:
+            from openprogram.runtime.permissions.refusal import details
+            event[STORED_DETAILS_KEY] = details(refused)
         self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
                                 "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
         self._emit(event)
@@ -662,7 +652,7 @@ class ClaudeTurn:
         try:
             process.start()
         except OSError as exc:
-            raise ClaudeError(f"Claude Code did not start: {exc}", exited=True) from exc
+            raise ClaudeError(**not_started("Claude Code", exc), exited=True) from exc
         live = client.Live(process, identity)
         live.env = env
         live.user_model = mark
@@ -699,6 +689,9 @@ class ClaudeTurn:
         if waited:
             self.cancel_event.wait(APP_SYNCED_SECONDS)
 
+    def _failed(self, said: object, **known: Any):
+        return agent_failed("Claude Code", HARNESS_ID, PROVIDER, said, model=self.model_id, machine=self.machine, **known)
+
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
@@ -706,12 +699,11 @@ class ClaudeTurn:
             try:
                 binary: Optional[str] = machines.binary(self.machine, HARNESS_ID, "Claude Code")
             except machines.MachineAgentError as exc:
-                raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
-                               model=self.model_id) from exc
+                raise self._failed(exc, reason=ErrorReason.INVALID_REQUEST) from exc
         else:
             binary = client.binary_path()
         if binary is None:
-            raise LLMError(message="Claude Code is not installed on this computer.",
+            raise LLMError(**not_installed("Claude Code", HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
         key = f"{self.req.session_id}:{self.thread_key}"
         client.pool().wait_closed(key, self.cancel_event)
@@ -759,8 +751,8 @@ class ClaudeTurn:
             elif result.get("is_error") and not self.cancel_event.is_set():
                 message = str(result.get("result") or "").strip() or "; ".join(
                     str(e) for e in result.get("errors") or []) or str(result.get("subtype") or "error")
-                reason = _error_reason(message)
-                if reason == ErrorReason.AUTHENTICATION:
+                error = self._failed(message, spent=_spent_plan(message, self.rate_limit))
+                if error.reason is ErrorReason.AUTHENTICATION:
                     # The next turn starts afresh, with whatever sign-in or key there is by then,
                     # and the Harness menu shows the sign-in as it is now.
                     broken = True
@@ -768,20 +760,13 @@ class ClaudeTurn:
                         account.read_again(self.config_dir)
                     else:
                         account.read_again_there(self.machine)
-                    if self.machine is not None:
-                        message = f"{message} Sign in with `claude auth login` on {self.machine.name}."
-                    elif "ANTHROPIC_API_KEY" not in (live.env or {}) and "claude auth login" not in message.lower():
-                        message = f"{message} Sign in with `claude auth login` or add an Anthropic key in Model Services."
-                raise LLMError(message=f"Claude Code: {message}", reason=reason,
-                               provider=PROVIDER, model=self.model_id,
-                               failure=plan_limit_failure(message, self.rate_limit))
+                raise error
             else:
                 finished = True
             if self.session_id and live.identity[0] != self.session_id:
                 live.identity = (self.session_id, *live.identity[1:])  # a fork now holds its own session
         except (machines.MachineAgentError, ConnectionError) as exc:
-            raise LLMError(message=str(exc), reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER,
-                           model=self.model_id) from exc
+            raise self._failed(exc, reason=ErrorReason.INVALID_REQUEST) from exc
         except ClaudeError as exc:
             broken = True
             if self.cancel_event.is_set():
@@ -789,8 +774,7 @@ class ClaudeTurn:
             else:
                 tail = self.process.stderr_tail().splitlines()[-1:] if self.process else []
                 message = str(exc) + (f": {tail[0]}" if exc.exited and tail else "")
-                raise LLMError(message=message, reason=_error_reason(message) if tail else ErrorReason.PROVIDER_INTERNAL,
-                               provider=PROVIDER, model=self.model_id) from exc
+                raise self._failed(message, reason=None if tail else ErrorReason.PROVIDER_INTERNAL) from exc
         finally:
             for call_id in list(self.open_cards):
                 self._end_card(call_id, "Stopped", True, "cancelled")
@@ -948,7 +932,7 @@ class ClaudeTurn:
             if kind == "openprogram/exited":
                 if stop_seen is not None or ended is not None:
                     return None if ended is None else ended
-                raise ClaudeError("Claude Code stopped unexpectedly", exited=True)
+                raise ClaudeError(**stopped("Claude Code"), exited=True)
             if kind == "result":
                 from openprogram.runtime.harnesses.usage import claude_result
 
@@ -1133,48 +1117,51 @@ class ClaudeTurn:
             return
         tool = str(request.get("tool_name") or "tool")
         arguments = request.get("input") if isinstance(request.get("input"), dict) else {}
+        # Its card's id, as the Agent SDK's protocol names it.
+        call_id = str(request.get("tool_use_id") or "")
         deny = {"behavior": "deny", "message": "The person declined this."}
         from openprogram.runtime.harnesses import host_tools
         if host_tools.current() is not None and host_tools.is_own(tool):
             self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
             return  # decided when the call arrives, on the command it runs
+        from openprogram.runtime.harnesses.permissions import allowed_now, known_call, live_verdict
+        from openprogram.runtime.permissions import refusal
         from openprogram.runtime.permissions.approvals.live import ask_live_approval, live_owner_from
         owner = live_owner_from(self.execution_context, self.req.session_id, HARNESS_ID)
         if owner is None:
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "NO_ONE_TO_APPROVE")
             self.process.respond(request_id, deny)
             return
         if tool == "AskUserQuestion" and isinstance(arguments.get("questions"), list):
-            self._ask_questions(owner, request_id, arguments)
+            self._ask_questions(owner, request_id, call_id, arguments)
             return
         suggestions = request.get("permission_suggestions") or []
         from openprogram.state.store.session.external_import.claude_code import tool_name
         shown_tool, shown_arguments = tool_name(tool), arguments
-        prompt, detail = f"允许执行 {shown_tool}？", str(request.get("decision_reason") or "")
+        reason = str(request.get("decision_reason") or "")
         mode_allows = None
         if tool == "ExitPlanMode":
-            # The plan itself is what is approved: shown as written, not as an argument list.
-            prompt, detail, shown_arguments = "批准这个计划？", str(arguments.get("plan") or detail), {}
+            # The plan itself is what is approved.
+            shown_arguments, reason = {"plan": str(arguments.get("plan") or reason)}, ""
         else:
             # Claude Code asks when its own mode did not take (no auto mode on this
             # account, Bypass not allowed at launch) or was changed mid-turn: the
             # mode chosen here answers, not the person.
-            from openprogram.runtime.harnesses.permissions import allowed_now, live_verdict
-            verdict, _why = live_verdict(self.req, tool=shown_tool, arguments=arguments)
-            if verdict == "allow":
+            verdict = live_verdict(self.req, tool=shown_tool, arguments=arguments)
+            if verdict.outcome == "allow":
                 self.process.respond(request_id, {"behavior": "allow", "updatedInput": arguments})
                 return
-            if verdict == "deny":
-                self.process.respond(request_id, {"behavior": "deny",
-                                                  "message": "A permission rule denies this."})
+            if verdict.refusal is not None:
+                self.refused[call_id] = verdict.refusal
+                self.process.respond(request_id, {"behavior": "deny", "message": verdict.refusal.text})
                 return
             mode_allows = allowed_now(self.req, tool=shown_tool, arguments=arguments)
         decision = ask_live_approval(
-            owner, tool=shown_tool, arguments=shown_arguments, prompt=prompt, detail=detail,
-            reason=detail if tool != "ExitPlanMode" else "",
+            owner, tool=shown_tool, arguments=shown_arguments, reason=reason,
             allowed_scopes=("once", "session") if suggestions else ("once",),
-            risk_level="high" if tool in ("Bash", "PowerShell") else "medium",
+            judged=known_call(shown_tool, shown_arguments),
             publish=self.on_event, cancel_event=self.cancel_event, ended=self._gone(request_id),
-            allowed_now=mode_allows,
+            allowed_now=mode_allows, call=(self.assistant_msg_id, call_id),
         )
         if self._taken_back(request_id):
             return  # Claude Code took it back: an answer now would only interrupt what it went on with
@@ -1186,6 +1173,8 @@ class ClaudeTurn:
             if tool == "ExitPlanMode":
                 self._leave_plan()
         else:
+            if decision.outcome == "deny":
+                self.refused[call_id] = refusal.declined(shown_tool, shown_arguments, note=decision.note)
             self.process.respond(request_id, {**deny, "interrupt": decision.outcome != "deny"})
 
 
@@ -1220,7 +1209,7 @@ class ClaudeTurn:
         process = self.process
         return lambda: process is None or not process.alive or request_id in process.withdrawn
 
-    def _ask_questions(self, owner, request_id: str, arguments: dict) -> None:
+    def _ask_questions(self, owner, request_id: str, call_id: str, arguments: dict) -> None:
         """Claude Code's questions on OpenProgram's question card; the answers go back
         as the tool's ``answers`` (question text → the picked labels, comma-joined)."""
         from openprogram.runtime.permissions.approvals.live import ask_live_questions
@@ -1233,7 +1222,7 @@ class ClaudeTurn:
         asked = [q for q in arguments["questions"] if isinstance(q, dict) and q.get("question")]
         reply = ask_live_questions(owner, [_card_question(q) for q in asked],
                                    publish=self.on_event, cancel_event=self.cancel_event,
-                                   ended=self._gone(request_id))
+                                   ended=self._gone(request_id), call=(self.assistant_msg_id, call_id))
         if self._taken_back(request_id):
             return  # taken back by Claude Code: nothing to answer
         if reply.outcome == "answered":

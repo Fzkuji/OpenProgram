@@ -32,6 +32,9 @@ from ...routing import locks, registry
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
 from ...desktop.cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
+from ...desktop.cross_platform.pictures import Picture
+from ...desktop.cross_platform.tree import NO_CHANGES
+from .. import unchanged
 from ..screen import local as local_screen
 from .platforms import _LINES, _NOTES, _backends, _base, normalized_app
 from . import agents
@@ -295,6 +298,7 @@ class AppProvider(Provider):
                     self._note_window(call, observation)
                     return ToolReturn(text=observation.text, images=_images(observation, call))
                 self._note_window(call, observation)
+                self._look(computer, app, [], call, observation, whole=full or include == "screenshot")
                 return ToolReturn(text=turn.state(observation.text), images=_images(observation, call))
         except base.ComputerUseError as exc:
             return _failed(exc)
@@ -321,6 +325,9 @@ class AppProvider(Provider):
         base = _base()
         try:
             computer = self._computer()
+            refusal = unchanged.refusal((call.agent, self._key(computer, app)), steps)
+            if refusal is not None:
+                return refusal
             with self._kept(app), _turn(self._key(computer, app), app, call.agent) as turn:
                 return self._steps(computer, app, subject, steps, call, turn, state_options)
         except base.ComputerUseError as exc:
@@ -386,6 +393,8 @@ class AppProvider(Provider):
         for number, (action, step) in enumerate(steps, 1):
             try:
                 call.check()
+                if number > 1 and not call.goes_on(action):
+                    break
             except errors.Timeout:
                 raise _ran_out(done, changed, number, action, "before") from None
             try:
@@ -460,8 +469,18 @@ class AppProvider(Provider):
             return ToolReturn(text=f"{head}\n\nIts state could not be read afterwards: {_line(exc)}",
                               is_error=bool(failure))
         self._note_window(call, observation)
+        said = self._look(computer, app, steps[:len(done)], call, observation, whole=run.full)
+        if said:
+            head += f"\n{said}"
         return ToolReturn(text=turn.state(f"{head}\n\n{observation.text}"), images=_images(observation, call),
                           is_error=bool(failure))
+
+    def _look(self, computer, app: str, steps: Steps, call: Call, observation, *, whole: bool) -> str:
+        """What the result says when the steps changed nothing; ``whole`` when the state lists no changes."""
+        image = observation.image
+        return unchanged.look((call.agent, self._key(computer, app)), steps, Picture(image) if image else None,
+                              window=observation.window_id,
+                              tree_same=None if whole else NO_CHANGES in observation.text)
 
     def _gone(self, computer, app: str, subject: dict, number: int, action: str, exc: Exception, done: list[str],
               changed: bool, call: Call, turn: _Turn) -> ToolReturn:
@@ -710,6 +729,7 @@ class AppProvider(Provider):
                 for key in [key for key in list(held) if isinstance(key, tuple) and key and key[0] == call.agent]:
                     held.pop(key, None)
         agents.forget(call.agent)
+        unchanged.forget(call.agent)
 
 
 def providers(machine: Machine, conversation: str) -> list[Provider]:

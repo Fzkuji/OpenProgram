@@ -17,7 +17,7 @@ def test_the_receipt_topic_is_published_to_windows():
 
 def test_a_file_operation_announces_its_key_once_it_is_final(tmp_path: Path):
     store = FileOperationStore(tmp_path / "file_operations.jsonl")
-    row, owner = store.begin("p1", "project_file_write", "key-1", "fingerprint")
+    row, owner = store.begin("p1", "project_file_copy", "key-1", "fingerprint")
     assert owner
     with changes.listen(operation_receipts.TOPIC) as listener:
         store.mark_applying(row["operation_id"])

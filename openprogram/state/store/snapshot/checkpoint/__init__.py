@@ -21,7 +21,7 @@ Typical usage::
     store = CheckpointStore(session_dir)
     store.backup_before_edit(turn_id, abs_path)
     # ... mutate abs_path ...
-    store.commit_after_edit(turn_id, abs_path, operation="modify")
+    store.commit_after_edit(turn_id, abs_path, after=content, operation="modify")
 """
 from .store import CheckpointStore, BackupStore, MutationJournalError
 from .garbage_collection import evict_old as gc_evict_old, MAX_TURNS

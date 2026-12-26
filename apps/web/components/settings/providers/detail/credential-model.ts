@@ -9,8 +9,9 @@
 import type { KeyHealth, QuotaLimitWire } from "@/lib/settings/provider-status.generated";
 import { cachedFetch } from "@/lib/prefs/settings-cache";
 
-import { fmtClock, fmtReset, fmtUsd } from "../status/model";
+import { fmtUsd } from "../status/model";
 import type { CredentialList, CredentialRow, CredentialStrategy } from "../types";
+import { dateText, untilText } from "@/lib/i18n/format";
 
 type Text = (en: string, zh: string) => string;
 
@@ -83,14 +84,14 @@ export function credentialBadge(row: CredentialRow, now: number, text: Text): { 
       return {
         tone: "warning",
         label: row.cooldown_until && row.cooldown_until > now
-          ? text(`Back at ${fmtClock(row.cooldown_until)}`, `${fmtClock(row.cooldown_until)} 恢复`)
+          ? text(`Back at ${untilText(text, row.cooldown_until, now)}`, `${untilText(text, row.cooldown_until, now)} 恢复`)
           : text("Rate limited", "限流中"),
       };
     case "quota": {
       // A window that resets says when; a spent balance or credit has no
       // reset to name (its hold is only how long the key rests).
       const windowed = (row.limits ?? []).some((l) => (l.window_minutes ?? 0) > 0);
-      const back = windowed && row.cooldown_until && row.cooldown_until > now ? fmtReset(row.cooldown_until, now) : "";
+      const back = windowed && row.cooldown_until && row.cooldown_until > now ? untilText(text, row.cooldown_until, now) : "";
       return { tone: "destructive", label: back ? text(`Out of quota · ${back}`, `额度用完 · ${back}`) : text("Out of quota", "额度用完") };
     }
     case "invalid_key": return { tone: "destructive", label: text("Invalid key", "密钥无效") };
@@ -109,7 +110,7 @@ export function credentialWord(row: CredentialRow, now: number, text: Text): str
   switch (row.status) {
     case "cooling":
       return row.cooldown_until && row.cooldown_until > now
-        ? text(`back ${fmtClock(row.cooldown_until)}`, `${fmtClock(row.cooldown_until)} 恢复`)
+        ? text(`back ${untilText(text, row.cooldown_until, now)}`, `${untilText(text, row.cooldown_until, now)} 恢复`)
         : text("rate limited", "限流中");
     case "quota": return text("out of quota", "额度用完");
     case "invalid_key": return text("invalid", "无效");
@@ -148,7 +149,7 @@ export function failureLine(row: CredentialRow, provider: string, text: Text, no
   if (row.status === "ready" || !row.last_error || usableNow(row, now)) return "";
   const code = row.last_error.code ?? "";
   const status = /\b(\d{3})\b/.exec(`${row.last_error.message ?? ""} ${code}`)?.[1];
-  const at = row.last_error.at ? fmtClock(row.last_error.at > 1e12 ? row.last_error.at / 1000 : row.last_error.at) : "";
+  const at = dateText(text, row.last_error.at, "time");
   switch (row.status) {
     case "cooling":
       return text(`Rate limited${status ? ` (${status})` : ""}${at ? ` at ${at}` : ""}`, `被限流${status ? `（${status}）` : ""}${at ? `，${at}` : ""}`);
@@ -174,7 +175,7 @@ export function todayLine(row: CredentialRow, subscription: boolean, text: Text)
   if (!today || today.calls === 0) return [];
   const calls = text(`${today.calls} ${today.calls === 1 ? "request" : "requests"}`, `${today.calls} 次请求`);
   if (subscription || today.cost_usd <= 0) return [text(`${calls} today`, `今天 ${calls}`)];
-  return [text(`${fmtUsd(today.cost_usd)} today`, `今天 ${fmtUsd(today.cost_usd)}`), calls];
+  return [text(`${fmtUsd(today.cost_usd, text)} today`, `今天 ${fmtUsd(today.cost_usd, text)}`), calls];
 }
 
 /** Whether a provider's credentials are "keys" (every one a pasted key, or

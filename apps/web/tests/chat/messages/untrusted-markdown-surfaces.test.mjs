@@ -8,7 +8,7 @@ import { installLoader, webRoot as base } from '../../_support/load.mjs';
 const mocks = {
     '@/lib/abilities/skills-store': 'export const useSkills=()=>({detail:globalThis.auditSkill,deleteSkill:()=>{}});export const skillQuery=()=>"";',
     '@/lib/runtime-bridge/dom/markdown-render': 'export const typesetMath=e=>{globalThis.auditMathText=e.textContent};',
-    '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x});',
+    '@/lib/i18n': 'export const useTranslation=()=>({t:x=>x,text:x=>x}); export const translateText=(en)=>en;',
     '@/components/ui/button': 'export const Button=()=>null;',
     '@/lib/files/files-shared': 'export const absRawFileUrl=()=>{throw Error("No file access expected")};',
     '@/lib/nav/shallow-nav': 'export const pushPath=()=>{};',

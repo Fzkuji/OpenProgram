@@ -433,8 +433,7 @@ class AdmissionOperations:
                 return job_id
         if resume_deferred and existing is None:
             raise ValueError(f"deferred job {job_id!r} not found")
-        published = getattr(self._governor, "dispatch_published", None)
-        if resume_deferred and published is not None and published(existing.id):
+        if resume_deferred and self._execution_store.job_released(existing.id):
             # A drain that crashed after publishing left its inbox entry
             # behind; delivering it again is the same hand-off, already done.
             return existing.id

@@ -10,6 +10,8 @@ import { credential } from "../../_support/provider-fixtures.mjs";
 installLoader({});
 const M = await import("../../../components/settings/providers/detail/credential-model.ts");
 
+const { dateText, untilText } = await import("../../../lib/i18n/format.ts");
+
 const en = (english) => english;
 const NOW = 1_800_000_000;
 const later = NOW + 60;
@@ -18,7 +20,7 @@ test("the status badge names each state with its tone", () => {
   const badge = (fields) => M.credentialBadge(credential("a1b2", fields), NOW, en);
   assert.deepEqual(badge({}), { tone: "success", label: "Ready" });
   assert.equal(badge({ status: "cooling", cooldown_until: later }).tone, "warning");
-  assert.match(badge({ status: "cooling", cooldown_until: later }).label, /^Back at \d\d:\d\d$/);
+  assert.equal(badge({ status: "cooling", cooldown_until: later }).label, `Back at ${untilText(en, later, NOW)}`);
   assert.deepEqual(badge({ status: "cooling", cooldown_until: NOW - 1 }), { tone: "success", label: "Ready" }, "a wait that is over reads Ready");
   assert.deepEqual(badge({ status: "cooling", cooldown_until: null }), { tone: "warning", label: "Rate limited" });
   assert.deepEqual(badge({ status: "quota" }), { tone: "destructive", label: "Out of quota" });
@@ -31,7 +33,7 @@ test("the model menu's word is the masked tail when ready and the problem otherw
   const word = (fields) => M.credentialWord(credential("a1b2", fields), NOW, en);
   assert.equal(word({ key_tail: "a1b2" }), "····a1b2");
   assert.equal(word({ status: "invalid_key" }), "invalid");
-  assert.match(word({ status: "cooling", cooldown_until: later }), /^back \d\d:\d\d$/);
+  assert.equal(word({ status: "cooling", cooldown_until: later }), `back ${untilText(en, later, NOW)}`);
   assert.equal(word({ status: "cooling", cooldown_until: NOW - 1, key_tail: "a1b2" }), "····a1b2", "a wait that is over reads as ready");
   assert.equal(word({ enabled: false }), "not in use");
 });
@@ -50,7 +52,7 @@ test("the failure line names the cause with the HTTP status", () => {
   const line = (fields) => M.failureLine(credential("a1b2", fields), "OpenAI", en, NOW);
   assert.equal(line({}), "");
   assert.equal(line({ status: "invalid_key", last_error: { message: "HTTP 401 Unauthorized" } }), "Rejected by OpenAI (401)");
-  assert.match(line({ status: "cooling", last_error: { code: "429", at: NOW } }), /^Rate limited \(429\) at \d\d:\d\d$/);
+  assert.equal(line({ status: "cooling", last_error: { code: "429", at: NOW } }), `Rate limited (429) at ${dateText(en, NOW, "time")}`);
   assert.equal(line({ status: "needs_login", last_error: { message: "expired" } }), "The sign-in expired");
   assert.equal(line({ status: "invalid_key", last_error: null }), "", "no error, no line");
   assert.equal(line({ status: "cooling", cooldown_until: NOW - 1, last_error: { code: "429", at: NOW - 30 } }), "", "a wait that is over says nothing");

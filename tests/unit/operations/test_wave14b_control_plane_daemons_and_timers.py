@@ -13,7 +13,7 @@ from openprogram.operations import sandbox_manager
 from openprogram.operations.sandbox_manager import SandboxManager
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
 from openprogram.operations.worker.fleet import WorkerRegistry
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
+from openprogram.operations.worker import idle_reaper
 from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import (
     DistributedSwarmOrchestrator,
     SwarmTaskOutcome,
@@ -236,28 +236,7 @@ def test_idle_reaper_invokes_sandbox_reap_expired(tmp_path) -> None:
     try:
         mgr.create_sandbox(workspace_id="ws1", driver="local_cow", ttl_s=60.0)
         clock.now = 5100.0
-        reaper = IdleResourceReaper(
-            lsp_reaper=lambda _idle: [],
-            mcp_reaper=lambda _idle: [],
-            docker_reaper=lambda **_kw: [],
-            worktree_reaper=lambda **_kw: [],
-            approval_escalator=lambda: 0,
-            mcp_token_refresher=lambda: 0,
-        )
-        rep = reaper.run_once()
-        assert rep.sandboxes_reaped == 1
-        assert rep.errors == ()
-
-        custom_reaper = IdleResourceReaper(
-            lsp_reaper=lambda _idle: [],
-            mcp_reaper=lambda _idle: [],
-            docker_reaper=lambda **_kw: [],
-            worktree_reaper=lambda **_kw: [],
-            approval_escalator=lambda: 0,
-            mcp_token_refresher=lambda: 0,
-            sandbox_reaper=lambda: ["sb_1", "sb_2"],
-        )
-        assert custom_reaper.run_once().sandboxes_reaped == 2
+        assert idle_reaper.PASSES["expired sandboxes"]() == 1
     finally:
         sandbox_manager._DEFAULT_MANAGER = old_mgr
         mgr.close()

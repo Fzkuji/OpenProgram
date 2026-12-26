@@ -12,6 +12,7 @@
 // the paste) the text goes to the clipboard and the box says so. When the box
 // itself cannot open, a system notification gives the reason.
 
+const { text } = require("../app-language");
 const { systemDarkArgument } = require("./system-appearance");
 
 const SIZE = {
@@ -52,7 +53,6 @@ function createDictation({
   postJson,
   notify = () => {},
   openSettings = () => {},
-  chinese = () => false,
   platform = process.platform,
   now = Date.now,
 }) {
@@ -72,7 +72,7 @@ function createDictation({
   let willQuitHooked = false;
 
   /** A system notification; `page` is the settings page a click on it opens. */
-  const say = (en, zh, page = "") => notify(chinese() ? zh : en, page);
+  const say = (en, zh, page = "") => notify(text(en, zh), page);
 
   const live = () => Boolean(box && !box.isDestroyed());
   const fromBox = (event) => live() && event?.sender === box.webContents;

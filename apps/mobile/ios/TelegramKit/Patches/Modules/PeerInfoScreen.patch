@@ -9,7 +9,8 @@ agents are the person's own. A project's or topic's info adds Turn Settings,
 Changes and Files via OpenProgramPeerHooks, and leaves out Group Settings
 unless the account may change the group's info: the account runs a project's
 topics, and its members, rights and name are the computer's. With several
-computers paired, a project's info lists those it is on. A chat has no address on the web, so its info
+computers paired, a project's info lists those it is on. A project's
+avatar is round, as in the list. A chat has no address on the web, so its info
 shows no link and no QR code of one. Nothing else differs from Telegram's files.
 
 --- a/Sources/PeerInfoSettingsItems.swift
@@ -447,3 +448,49 @@ shows no link and no QR code of one. Nothing else differs from Telegram's files.
          case .wallet:
              guard WalletConfiguration.with(appConfiguration: self.context.currentAppConfiguration.with { $0 }).isAvailable else {
                  // `wallet_available` can be stale (the `updateConfig` that turns it on is not replayed to an app that
+--- a/Sources/PeerInfoAvatarTransformContainerNode.swift
++++ b/Sources/PeerInfoAvatarTransformContainerNode.swift
+@@ -182,10 +182,8 @@
+             )
+         }
+         
+-        var isForum = false
+-        if let peer, case let .channel(channel) = peer, channel.isForumOrMonoForum {
+-            isForum = true
+-        }
++        // A project's avatar is round here as in the list.
++        let isForum = false
+         
+         self.avatarNode.setStoryStats(storyStats: storyStats, presentationParams: AvatarNode.StoryPresentationParams(
+             colors: colors,
+@@ -404,14 +402,8 @@
+                 }
+             }
+             
+-            var isForum = false
+-            let avatarCornerRadius: CGFloat
+-            if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+-                avatarCornerRadius = floor(avatarSize * 0.25)
+-                isForum = true
+-            } else {
+-                avatarCornerRadius = avatarSize / 2.0
+-            }
++            let isForum = false
++            let avatarCornerRadius: CGFloat = avatarSize / 2.0
+             self.cornerFraction = isForum ? 0.25 : 0.5
+             if self.avatarNode.layer.cornerRadius != 0.0 {
+                 ContainedViewLayoutTransition.animated(duration: 0.3, curve: .easeInOut).updateCornerRadius(layer: self.avatarNode.contentNode.layer, cornerRadius: avatarCornerRadius)
+--- a/Sources/PeerInfoHeaderNode.swift
++++ b/Sources/PeerInfoHeaderNode.swift
+@@ -733,10 +733,7 @@
+             }
+         }
+         
+-        var isForum = false
+-        if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+-            isForum = true
+-        }
++        let isForum = false
+         
+         transition.updateAlpha(node: self.regularContentNode, alpha: (state.isEditing || self.customNavigationContentNode != nil) ? 0.0 : 1.0)
+         self.updateNavigationRowHidden?(self.customNavigationContentNode != nil || isSearching, transition)

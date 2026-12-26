@@ -254,6 +254,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
   }, [api, resource.terminal_id, resource.generation, retry]);
   return <section className={styles.viewer}
     aria-label={text("Terminal resource", "终端资源")}>
+    {/* one language: a product's name */}
     <header><TerminalSquare size={16} /><strong>{resource.preset === "claude" ? "Claude Code" : text("Terminal", "终端")}</strong>
       <span>{formatTerminalResourceStatus(resource.status, text)} · PID {resource.pid ?? "—"}</span>
       <Button type="button" variant="ghost" size="icon-sm" onClick={onHide} aria-label={text("Hide terminal view", "隐藏终端视图")}><X size={16} /></Button>
@@ -268,7 +269,7 @@ export function TerminalResourceView({ resource, sessionId, active = true, onHid
       ? text("Your input may not have reached the terminal. It was not sent again.", "输入可能没有送达终端，没有自动重发。")
       : text("That did not go through.", "没有生效。")}</p></div>}
     <footer>
-      <span>{text("Pause the Agent with the conversation task control.", "需要暂停 Agent 时，请使用会话的任务暂停按钮。")}</span>
+      <span>{text("Pause the Agent with the conversation task control.", "需要暂停 Agent 时，请使用对话的任务暂停按钮。")}</span>
       <Button type="button" variant="elevated" size="sm" disabled={resource.status !== "running" || !viewReady || !!error} onClick={() => void control("input", { data: "\x03" })}>Ctrl+C</Button>
       <Button type="button" variant="elevated" size="sm" onClick={() => void control("share", { shared: !resource.shared, session_id: sessionId })}>
         {resource.shared ? text("Make private", "设为私有") : text("Share terminal", "共享终端")}</Button>

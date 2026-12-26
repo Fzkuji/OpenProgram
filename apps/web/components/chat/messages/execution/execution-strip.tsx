@@ -24,14 +24,16 @@ import { parseToolArgs, presentProviderSearch, presentTool, summarizeResult, typ
 import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sources";
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
-import { basename, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
+import { doingOf, doingWords } from "./doing";
+import { basename, capitalise, livePhrase, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { ShowAllDetails } from "@/components/interface-view/show-all-details";
 import { useChosenOpen, useOpenText } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
 import { useToolProgress } from "@/lib/chat/tool-progress";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
-import { isAgentRunning, isStopped } from "@/lib/chat/transcript/model/row-status";
+import { callNote, callWords, isCallOpen } from "@/lib/chat/transcript/model/call-state";
+import { isAgentRunning } from "@/lib/chat/transcript/model/row-status";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { Button } from "@/components/ui/button";
 
@@ -39,6 +41,7 @@ import type { AssistantBlock, ChatMsg, DetailNode } from "@/lib/session-store";
 import { useSessionStore } from "@/lib/session-store";
 import type { TNode } from "./tree-types";
 import { useTranslation } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { useMachineNames } from "@/lib/machines/store";
 import {
   useExecutionStreamStore,
@@ -539,29 +542,6 @@ function parseParams(input?: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A tool call's outcome as drawn. An explicit outcome stands; a call left
- *  without a result by a turn that was stopped or failed did not finish, so
- *  it reads as interrupted or with an unknown result, never as completed. */
-export function toolOutcome(
-  block: AssistantBlock,
-  turnStatus?: string,
-  running?: boolean,
-): AssistantBlock["outcome"] {
-  if (block.outcome || running || block.is_error || block.result != null) return block.outcome;
-  if (isStopped(turnStatus)) return "cancelled";
-  if (turnStatus === "error") return "unknown";
-  return undefined;
-}
-
-/** Why a call did not start, in ordinary words. A refusal says so in its first
- *  words (runtime/permissions/refusal.py); any other result means the call could
- *  not be used: its arguments could not be read, or it repeated a failed one. */
-export function notStartedNote(result: unknown, text: (en: string, zh: string) => string): string {
-  return String(result ?? "").startsWith("[blocked by ")
-    ? text("Not allowed, so not done", "未获允许，没有执行")
-    : text("The call was not usable, so nothing was done", "调用无法使用，没有执行");
-}
-
 /** Whole tool outputs already read, so a remounted row (a conversation
  *  opened again) shows them at once. Bounded: oldest go first. */
 const fullOutputs = new Map<string, string>();
@@ -576,25 +556,25 @@ function rememberFullOutput(key: string, output: string): void {
   }
 }
 
-/** One call as a sentence in ordinary words, for the simple view. */
-function plainCall(block: AssistantBlock, text: (en: string, zh: string) => string, running: boolean, sessionId?: string): string {
-  const path = block.tool === "write" && !running ? parseToolArgs(block.input).file_path ?? parseToolArgs(block.input).path : undefined;
+/** One call as a sentence in ordinary words, for the simple view. One that has not run is named by what it would do. */
+function plainCall(block: AssistantBlock, text: (en: string, zh: string) => string, sessionId?: string): string {
+  const options = { text, plain: true, sessionId };
+  if (callWords(block).heading) return capitalise(livePhrase([{ ...block, state: "running", reason: undefined }], options));
+  const args = block.tool === "write" && block.state !== "running" ? parseToolArgs(block.input) : {};
+  const path = args.file_path ?? args.path;
   // By itself a write does not say whether its file was there before.
   if (typeof path === "string" && path) return text(`Wrote ${basename(path)}`, `写入了 ${basename(path)}`);
-  return summarizeToolGroup([block], {
-    text, plain: true, active: running, sessionId,
-    runningIds: new Set(running && block.tool_call_id ? [block.tool_call_id] : []),
-  }).label;
+  return summarizeToolGroup([block], options).label;
 }
 
 /** 普通函数调用步骤：点行 → 右栏详情；有子调用时图标外圈表示可展开。
- *  running：流式中结果还没回来的调用——图标位换呼吸点。 */
+ *  running：这条回复仍在进行、没有在等人，且此调用正在运行——图标外圈转动。
+ *  文字一律来自调用的状态（call-state.ts）。 */
 export const FunctionStep = memo(function FunctionStep({
   block,
   tree,
   running,
   sessionId,
-  turnStatus,
   expansionId,
 }: {
   expansionId?: string;
@@ -602,8 +582,6 @@ export const FunctionStep = memo(function FunctionStep({
   tree?: TNode | null;
   running?: boolean;
   sessionId?: string;
-  /** Status of the reply that owns the call. */
-  turnStatus?: string;
 }) {
   const fullKey = sessionId && block.message_id && (block.node_id || block.tool_call_id)
     ? `${sessionId}:${block.message_id}:${block.node_id || block.tool_call_id}` : null;
@@ -616,11 +594,13 @@ export const FunctionStep = memo(function FunctionStep({
   const { text } = useTranslation();
   const simple = useSimpleView();
   useMachineNames();
-  const progress = useToolProgress(sessionId, block.tool_call_id, !!running && block.result == null);
-  const isError = !!block.is_error;
-  const outcome = toolOutcome(block, turnStatus, running);
-  const cancelled = outcome === "cancelled";
-  const unknown = outcome === "unknown";
+  const progress = useToolProgress(sessionId, block.tool_call_id, !!running);
+  const words = callWords(block);
+  const stands = callNote(block, text);
+  const said = stands && short(stands);
+  const failed = block.state === "failed";
+  const error = words.tone === "error";
+  const ended = !isCallOpen(block);
   const name = block.tool || "?";
   const kids = tree?.children || [];
   const result = fullResult ?? (block.truncated ? heldResult : undefined) ?? block.result;
@@ -633,32 +613,20 @@ export const FunctionStep = memo(function FunctionStep({
   const fullLines = block.full_output?.total_lines;
   const fullNote = block.full_output && fullResult === undefined
     ? (fullLines
-      ? text(`${fullLines.toLocaleString()} lines · full output saved`, `共 ${fullLines.toLocaleString()} 行，全文已保存`)
+      ? text(`${countText(text, fullLines)} lines · full output saved`, `共 ${countText(text, fullLines)} 行，全文已保存`)
       : text("Full output saved", "全文已保存"))
     : undefined;
-  const detailStatus = cancelled
-    ? "cancelled"
-    : running || loadingFull
-    ? "running"
-    : outcome === "waiting"
-      ? "running"
-      : outcome === "not_started" || unknown || isError
-        ? "error"
-        : "completed";
+  const detailStatus = loadingFull ? "running" : words.status;
   const detail: DetailNode = {
     path: `chat-tool:${block.tool_call_id || name}`,
     session_id: sessionId,
     tree_root: tree,
-    name: outcome === "not_started"
-      ? `${name} (${text("not started", "未开始执行")})`
-      : unknown
-        ? `${name} (${text("result unknown", "结果未知")})`
-        : name,
+    name,
     status: detailStatus,
     params: parseParams(block.input),
     output: result === undefined || result === null
       ? undefined : decodeEscapes(String(result)),
-    error: isError && result ? decodeEscapes(String(result)) : undefined,
+    error: failed && result ? decodeEscapes(String(result)) : undefined,
   };
   async function openDetail() {
     const store = useSessionStore.getState();
@@ -691,23 +659,19 @@ export const FunctionStep = memo(function FunctionStep({
   }
   if (simple) {
     // One sentence says what was done; an MCP tool's own view is content and stays.
-    const ran = !!running && block.result == null;
     return (
       <StepRow
         icon="function"
         expansionId={expansionId}
         glyph={view.icon}
         tone={view.tone}
-        title={plainCall(block, text, ran, sessionId)}
-        note={cancelled ? text("Interrupted", "已中断")
-          : unknown ? text("It is not known whether this finished", "不清楚这一步是否完成")
-          : outcome === "not_started" ? notStartedNote(result, text)
-          : isError ? text("This step did not work", "这一步没有成功") : undefined}
-        error={isError || cancelled || unknown}
+        title={plainCall(block, text, sessionId)}
+        note={said ?? (failed ? text("This step did not work", "这一步没有成功") : undefined)}
+        error={error}
         running={running}
         inlineBody={app
           ? <McpAppView app={app} input={block.input} sessionId={sessionId}
-              viewId={block.tool_call_id} ended={block.result != null || cancelled || unknown} />
+              viewId={block.tool_call_id} ended={ended} />
           : undefined}
         open={app ? appChosen ?? true : undefined}
         onOpenChange={app ? setAppOpen : undefined}
@@ -722,14 +686,12 @@ export const FunctionStep = memo(function FunctionStep({
       tone={view.tone}
       title={view.title}
       target={view.target ? short(view.target, 72) : undefined}
-      note={result !== undefined && result !== null && result !== ""
+      note={said ?? (result !== undefined && result !== null && result !== ""
         ? short(isGuiToolCall(name, detail.params)
           ? guiResultNote(name, decodeEscapes(String(result)), detailStatus, text, detail.params)
           : summarizeResult(decodeEscapes(String(result)), text), 90)
-        : cancelled ? text("Interrupted", "已中断")
-        : unknown ? text("Result unknown", "结果未知")
-        : progress ? short(progress, 90) : undefined}
-      error={isError || cancelled || unknown}
+        : progress ? short(progress, 90) : undefined)}
+      error={error}
       running={running || loadingFull}
       meta={fullNote}
       copyText={JSON.stringify(
@@ -739,13 +701,12 @@ export const FunctionStep = memo(function FunctionStep({
       syncDetail={!loadingFull}
       inlineBody={app && !kids.length
         ? <McpAppView app={app} input={block.input} sessionId={sessionId}
-            viewId={block.tool_call_id} ended={block.result != null || cancelled || unknown} />
+            viewId={block.tool_call_id} ended={ended} />
         : undefined}
       open={app && !kids.length ? appChosen ?? true : undefined}
       onOpenChange={app && !kids.length ? setAppOpen : undefined}
       subSteps={kids.length > 0
-        ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId}
-            ended={block.result != null || cancelled || unknown} />)
+        ? kids.map((c, i) => <TreeStep key={c.path || i} node={c} sessionId={sessionId} ended={ended} />)
         : undefined}
     />
   );
@@ -758,40 +719,34 @@ export function ProviderSearchStep({
   block,
   running,
   sessionId,
-  turnStatus,
   expansionId,
 }: {
   expansionId?: string;
   block: AssistantBlock;
   running?: boolean;
   sessionId?: string;
-  turnStatus?: string;
 }) {
   const { text } = useTranslation();
-  const outcome = toolOutcome(block, turnStatus, running);
+  const words = callWords(block);
   const view = presentProviderSearch(block.input, text);
   const result = block.result == null ? undefined : String(block.result);
   const sources = parseSearchSources(result);
-  const failed = !!block.is_error || outcome === "failed" || outcome === "not_started";
-  const cancelled = outcome === "cancelled";
-  const unknown = outcome === "unknown";
+  const failed = block.state === "failed";
   const query = searchQuery(block.input);
   const detail: DetailNode = {
     path: `chat-tool:${block.tool_call_id || "web_search"}`,
     session_id: sessionId,
     name: "web_search",
-    status: cancelled ? "cancelled" : running ? "running" : failed || unknown ? "error" : "completed",
+    status: words.status,
     params: query ? { query } : undefined,
     output: result,
     error: failed ? result || text("Search failed", "搜索失败") : undefined,
   };
-  const note = running ? undefined
-    : failed ? (result && !sources.length ? short(result, 90) : text("Search failed", "搜索失败"))
-    : cancelled ? text("Interrupted", "已中断")
-    : unknown ? text("Result unknown", "结果未知")
+  const note = callNote(block, text) ?? (failed
+    ? (result && !sources.length ? short(result, 90) : text("Search failed", "搜索失败"))
     : sources.length === 1 ? text("1 source", "1 个来源")
     : sources.length ? text(`${sources.length} sources`, `${sources.length} 个来源`)
-    : undefined;
+    : undefined);
   return (
     <StepRow
       icon="function"
@@ -800,7 +755,7 @@ export function ProviderSearchStep({
       tone={view.tone}
       title={view.title}
       note={note}
-      error={failed || cancelled || unknown}
+      error={words.tone === "error"}
       running={running}
       copyText={[view.title, ...sources.map((s) => s.title ? `${s.title} — ${s.url}` : s.url)].join("\n")}
       detail={detail}
@@ -910,7 +865,7 @@ export function TreeStep({ node, actions, defaultKidsOpen, sessionId, ended }: {
         glyph={isLlm ? undefined : treeView?.icon}
         tone={isLlm ? undefined : treeView?.tone}
         title={isLlm ? text("Asked the model", "询问了模型")
-          : ofOurs ? plainCall({ type: "tool", tool: node.name, input: params ? JSON.stringify(params) : undefined }, text, false, sessionId)
+          : ofOurs ? plainCall({ type: "tool", tool: node.name, state: "done", input: params ? JSON.stringify(params) : undefined }, text, sessionId)
           : text(`Ran ${toolWords(node.name || "").replace(/_/g, " ")}`, `运行了 ${toolWords(node.name || "").replace(/_/g, " ")}`)}
         note={cancelled ? text("Interrupted", "已中断") : isError ? text("This step did not work", "这一步没有成功") : undefined}
         error={isError}
@@ -995,7 +950,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const attach = card.attach || {};
   const name = (attach.label || "").trim()
     || (attach.head_id || "").slice(0, 8)
-    || text("Sub-agent", "子代理");
+    || text("Sub-agent", "子 Agent");
   const status = attach.status;
   const running = isAgentRunning(status);
   const cancelling = status === "cancelling";
@@ -1005,22 +960,10 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
   const chatKey = targetSessionId ? subAgentChatKey(targetSessionId, subAgentKey(card)) : "";
-  const liveActivity = useSessionStore((state) => {
+  const doing = useSessionStore((state) => {
     if (!running || !chatKey) return "";
-    const order = state.messageOrder[chatKey];
-    if (!order || order.length === 0) return "";
-    const last = state.rowsByView[chatKey]?.[order[order.length - 1]];
-    if (!last) return "";
-    const blocks = last.blocks;
-    if (Array.isArray(blocks) && blocks.length > 0) {
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (b?.type === "tool" && b.tool) {
-          return presentTool(b.tool, typeof b.input === "string" ? b.input : undefined, text).title || b.tool;
-        }
-      }
-    }
-    return oneLineSummary(last.content || "", 64);
+    const reply = state.rowsByView[chatKey]?.[state.messageOrder[chatKey]?.at(-1) ?? ""];
+    return reply ? doingWords(doingOf(reply.blocks ?? [], { retry: reply.retryStatus }), text) : "";
   });
   const startedAtMs = subAgentStartedAtMs(card);
   const nowMs = useNow(running && startedAtMs !== null ? ELAPSED_CADENCE : null, startedAtMs ?? 0);
@@ -1031,7 +974,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const statusNote: React.ReactNode = cancelling
     ? text("cancelling…", "正在取消")
     : running
-      ? <ShimmerText className="tl-agent-shimmer" text={liveActivity || text("running…", "运行中…")} />
+      ? <ShimmerText className="tl-agent-shimmer" text={doing || text("running…", "运行中…")} />
       : isCancelled
         ? text("cancelled", "已取消")
         : isError
@@ -1074,7 +1017,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const preview = card.content || "";
   const detail: DetailNode = {
     path: `spawn:${targetHead || card.id}`,
-    name: `${text("Sub-agent", "子代理")}: ${name}`,
+    name: `${text("Sub-agent", "子 Agent")}: ${name}`,
     status: status || "completed",
     output: preview || undefined,
     prompt: attach.prompt,
@@ -1083,7 +1026,7 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
     <StepRow
       icon="subagent"
       expansionId={expansionId ?? `card:${card.id}`}
-      title={`${simple ? text("Another Agent", "另一个 Agent") : text("Sub-agent", "子代理")}: ${name}`}
+      title={`${simple ? text("Another Agent", "另一个 Agent") : text("Sub-agent", "子 Agent")}: ${name}`}
       note={statusNote}
       noteClassName={isCompleted && conclusion ? "is-done" : undefined}
       running={running}

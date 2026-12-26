@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from openprogram.models.gateway.artifacts import comments
-from openprogram.models.providers.failures.errors import LLMError
+from openprogram.models.providers.failures.errors import LLMError, failure_cause
+from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.harnesses import folder_files
 from openprogram.runtime.harnesses.acp import history
 from openprogram.state import paths
@@ -65,14 +66,19 @@ def test_a_turn_on_another_machine_waits_for_the_answer_and_for_the_machine(monk
     text = folder_trust.SteeringFile("opencode.json", "settings", "sha", "{}", 2)
     found = folder_trust.Review("/w", "ask", "", (text,), engine="opencode-harness", computer="The box")
     monkeypatch.setattr(there, "review", lambda *_a, **_k: found)
-    with pytest.raises(LLMError, match=r"opencode\.json.*/trust"):
+    with pytest.raises(LLMError, match=r"opencode\.json.*/trust") as refused:
         folder_files.require("opencode-harness", "OpenCode", "/w", machine)
+    assert headline("invalid", failure_cause(refused.value)) == (
+        refused.value.message, "OpenCode 会使用这个文件夹中你尚未同意的文件：opencode.json。"
+        "请在 App、浏览器、终端聊天或 iPhone App 中用 /trust 查看这些文件，然后重新发送消息。")
 
     with pytest.raises(LLMError, match='projects trust "/w" --agent opencode --machine box'):
         folder_files.require("opencode-harness", "OpenCode", "/w", machine, resumed=True)
 
     def away(*_a, **_k):
-        raise ConnectionError("no route")
+        raise ConnectionRefusedError("no route")
     monkeypatch.setattr(there, "review", away)
-    with pytest.raises(LLMError, match="The box could not be looked through: no route"):
+    with pytest.raises(LLMError, match="The box could not be looked through: no route") as refused:
         folder_files.require("claude-code-harness", "Claude Code", "/w", machine)
+    # Its own sentence, not that of a model's server that is not reached.
+    assert headline("invalid", failure_cause(refused.value)) == (refused.value.message, refused.value.zh)

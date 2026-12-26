@@ -18,6 +18,9 @@ def dispatch_approvals(args, parser) -> int:
         )
 
         if verb == "pending":
+            from openprogram.host._platform.language import tr
+            from openprogram.runtime.permissions.approvals.card_text import heading
+
             waits = DurableWaitStore(default_store()).list_open(
                 session_id=getattr(args, "session_id", None)
             )
@@ -27,7 +30,7 @@ def dispatch_approvals(args, parser) -> int:
                     "wait_id": w.wait_id,
                     "execution_id": w.execution_id,
                     "kind": w.kind,
-                    "prompt": str(w.request.get("prompt") or ""),
+                    "prompt": tr(*heading(w.request)),
                     "escalation": router.get_escalation(w.wait_id),
                 }
                 for w in waits

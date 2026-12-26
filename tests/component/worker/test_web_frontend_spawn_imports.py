@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -34,8 +35,11 @@ def frontend(monkeypatch, tmp_path):
 
 def run_rebuilds(frontend, monkeypatch):
     builds = iter(["second", "third"])
+    here, wait_for = threading.current_thread(), changes.wait_for
 
-    def changed(_listener, **_timing):
+    def changed(listener, **timing):
+        if threading.current_thread() is not here:  # a watcher another test left running
+            return wait_for(listener, **timing)
         # What the file event of a new build wakes the watcher with.
         frontend.build_id.write_text(next(builds), encoding="utf-8")
         return {web._BUILD_ID_TOPIC}

@@ -2,8 +2,8 @@ The Contacts tab is the chat list of the agents, and a row of an agent shows
 what it is for. The agents are the account's contacts, so the list of projects
 does not add them below a short list, and nothing opens New Message, which is
 a list of contacts: a conversation is begun in its project or with its agent.
-A project and an agent open as the list of their chats, whose menu has no way
-to a page with the messages of them all. With several computers a small line
+A project and an agent open as a chat with the row of tabs of their chats, as
+Telegram opens them (an agent on New too, not on its newest chat), and the menu there does not offer a list instead. With several computers a small line
 under a row names those the project is on, or the one of the conversation
 (OpenProgramComputers, beside AvatarNode), and VoiceOver reads it with the
 title. The chat folders are the computers, as the app's server says: they are
@@ -190,13 +190,10 @@ Nothing else differs from Telegram's files.
          
          self.presentationDataDisposable = (context.sharedContext.presentationData
          |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData in
-@@ -803,6 +784,17 @@
-             
-             if !self.presentationData.reduceMotion {
-                 self.tabBarItem.animationName = "TabChats"
-+            } else {
-+                self.tabBarItem.animationName = nil
-+            }
+@@ -806,6 +787,17 @@
+             } else {
+                 self.tabBarItem.animationName = nil
+             }
 +        } else if case .chatList(.archive) = self.location {
 +            self.tabBarItem.title = self.presentationData.strings.Contacts_Title
 +            let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Contacts_Title, style: .plain, target: nil, action: nil)
@@ -205,26 +202,22 @@ Nothing else differs from Telegram's files.
 +            
 +            if !self.presentationData.reduceMotion {
 +                self.tabBarItem.animationName = "TabContacts"
-             } else {
-                 self.tabBarItem.animationName = nil
-             }
-@@ -1308,7 +1300,14 @@
++            } else {
++                self.tabBarItem.animationName = nil
++            }
+         } else {
+             let backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
+             backBarButtonItem.accessibilityLabel = self.presentationData.strings.Common_Back
+@@ -1308,7 +1300,7 @@
                          return
                      }
                      
 -                    if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId {
-+                    // A project and an agent open as the list of their chats.
-+                    if peer._asPeer().isForum, peer._asPeer().displayForumAsTabs, threadId == nil {
-+                        self.chatListDisplayNode.clearHighlightAnimated(true)
-+                        self.context.sharedContext.navigateToForumChannel(context: self.context, peerId: peer.id, navigationController: navigationController)
-+                        return
-+                    }
-+                    
 +                    if peer._asPeer().isForumOrMonoForum, let threadId {
                          self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
                              navigationController: navigationController,
                              context: self.context,
-@@ -1318,7 +1317,7 @@
+@@ -1318,7 +1310,7 @@
                                  channelMessageId: nil,
                                  isChannelPost: false,
                                  isForumPost: true,
@@ -233,7 +226,7 @@ Nothing else differs from Telegram's files.
                                  maxMessage: nil,
                                  maxReadIncomingMessageId: nil,
                                  maxReadOutgoingMessageId: nil,
-@@ -1602,7 +1601,7 @@
+@@ -1602,7 +1594,7 @@
                              if case .chatList(.root) = strongSelf.location {
                                  navigationAnimationOptions = .removeOnMasterDetails
                              }
@@ -242,7 +235,7 @@ Nothing else differs from Telegram's files.
                                  let _ = strongSelf.context.sharedContext.navigateToForumThread(context: strongSelf.context, peerId: peer.id, threadId: threadId, messageId: messageId, navigationController: navigationController, activateInput: nil, scrollToEndIfExists: false, keepStack: .never, animated: true).startStandalone()
                              } else {
                                  strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(actualPeer), subject: .message(id: .id(messageId), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false), purposefulAction: {
-@@ -1646,7 +1645,7 @@
+@@ -1646,7 +1638,7 @@
                              if case .chatList(.root) = strongSelf.location {
                                  navigationAnimationOptions = .removeOnMasterDetails
                              }
@@ -251,7 +244,7 @@ Nothing else differs from Telegram's files.
                                  let _ = strongSelf.context.sharedContext.navigateToForumThread(context: strongSelf.context, peerId: peer.id, threadId: threadId, messageId: nil, navigationController: navigationController, activateInput: nil, scrollToEndIfExists: false, keepStack: .never, animated: true).startStandalone()
                              } else {
                                  strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(peer), purposefulAction: { [weak self] in
-@@ -1712,8 +1711,6 @@
+@@ -1712,8 +1704,6 @@
                          })
                      }
                      strongSelf.push(controller)
@@ -260,7 +253,7 @@ Nothing else differs from Telegram's files.
                  }
              }
          }
-@@ -1769,11 +1766,11 @@
+@@ -1769,11 +1759,11 @@
                          }
                          return
                      }
@@ -274,7 +267,7 @@ Nothing else differs from Telegram's files.
                              )), subject: nil, botStart: nil, mode: .standard(.previewing), params: nil)
                              chatController.canReadHistory.set(false)
                              source = .controller(ContextControllerContentSourceImpl(controller: chatController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController))
-@@ -1781,7 +1778,7 @@
+@@ -1781,7 +1771,7 @@
                              let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: source, items: chatForumTopicMenuItems(context: strongSelf.context, peerId: peer.peerId, threadId: threadId, isPinned: nil, isClosed: nil, chatListController: strongSelf, joined: joined, canSelect: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                              strongSelf.presentInGlobalOverlay(contextController)
                          } else {
@@ -283,7 +276,7 @@ Nothing else differs from Telegram's files.
                              chatListController.navigationPresentation = .master
                              let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController)), items: chatContextMenuItems(context: strongSelf.context, peerId: peer.peerId, promoInfo: promoInfo, source: .chatList(filter: strongSelf.chatListDisplayNode.mainContainerNode.currentItemNode.chatListFilter), chatListController: strongSelf, joined: joined) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                              strongSelf.presentInGlobalOverlay(contextController)
-@@ -1913,8 +1910,8 @@
+@@ -1913,8 +1903,8 @@
                  return
              }
              
@@ -294,12 +287,12 @@ Nothing else differs from Telegram's files.
                  chatListController.navigationPresentation = .master
                  let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController)), items: chatContextMenuItems(context: strongSelf.context, peerId: peer.id, promoInfo: nil, source: .search(source), chatListController: strongSelf, joined: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                  strongSelf.presentInGlobalOverlay(contextController)
-@@ -3697,7 +3694,16 @@
+@@ -3697,7 +3687,16 @@
      public static func openMoreMenu(context: AccountContext, peerId: EnginePeer.Id, sourceController: ViewController, isViewingAsTopics: Bool, sourceView: UIView, gesture: ContextGesture?) {
          let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
          |> deliverOnMainQueue).startStandalone(next: { [sourceController] peer in
 -            guard case let .channel(channel) = peer else {
-+            // OpenProgram: a project's menu, and an agent's. Neither has a page with the messages of all its chats.
++            // OpenProgram: a project's menu, and an agent's. Neither is shown as a list of its chats: they are the tabs beside a chat.
 +            let channel: TelegramChannel?
 +            let canCreateTopics: Bool
 +            if case let .channel(value) = peer {
@@ -312,7 +305,7 @@ Nothing else differs from Telegram's files.
                  return
              }
              
-@@ -3705,79 +3711,8 @@
+@@ -3705,79 +3704,8 @@
              
              var items: [ContextMenuItem] = []
              
@@ -394,7 +387,7 @@ Nothing else differs from Telegram's files.
              }, action: { [weak sourceController] _, f in
                  f(.default)
                  
-@@ -3796,7 +3731,7 @@
+@@ -3796,7 +3724,7 @@
                  })
              })))
              
@@ -403,37 +396,22 @@ Nothing else differs from Telegram's files.
                  items.append(.action(ContextMenuActionItem(text: strings.GroupInfo_AddParticipant, icon: { theme in
                      return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/AddUser"), color: theme.contextMenu.primaryColor)
                  }, action: { [weak sourceController] _, f in
-@@ -3814,22 +3749,8 @@
+@@ -3826,7 +3754,7 @@
                  })))
+                 needsSeparatorForCreateTopic = false
              }
-             
--            var needsSeparatorForCreateTopic = true
--            if let sourceController = sourceController as? ChatController {
-+            if canCreateTopics {
-                 items.append(.separator)
--                items.append(.action(ContextMenuActionItem(text: strings.Conversation_Search, icon: { theme in
--                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Search"), color: theme.contextMenu.primaryColor)
--                }, action: { [weak sourceController] action in
--                    action.dismissWithResult(.default)
--                    
--                    sourceController?.beginMessageSearch("")
--                })))
--                needsSeparatorForCreateTopic = false
--            }
 -            if channel.hasPermission(.createTopics) {
--                if needsSeparatorForCreateTopic {
--                    items.append(.separator)
--                }
-                 
-                 items.append(.action(ContextMenuActionItem(text: strings.Chat_CreateTopic, icon: { theme in
-                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
-@@ -4787,30 +4708,6 @@
++            if canCreateTopics {
+                 if needsSeparatorForCreateTopic {
+                     items.append(.separator)
+                 }
+@@ -4787,32 +4715,8 @@
      }
      
      public func activateCompose() {
 -        self.composePressed()
--    }
--    
+     }
+     
 -    @objc fileprivate func composePressed() {
 -        guard !self.context.isFrozen else {
 -            let controller = self.context.sharedContext.makeAccountFreezeInfoScreen(context: self.context)
@@ -455,22 +433,24 @@ Nothing else differs from Telegram's files.
 -            let controller = self.context.sharedContext.makeComposeController(context: self.context)
 -            navigationController.pushViewController(controller)
 -        }
-     }
-     
+-    }
+-    
      public override var keyShortcuts: [KeyShortcut] {
-@@ -4841,11 +4738,6 @@
+         let strings = self.presentationData.strings
+         
+@@ -4839,11 +4743,6 @@
+             KeyShortcut(title: strings.KeyCommand_JumpToNextUnreadChat, input: UIKeyCommand.inputDownArrow, modifiers: [.alternate, .shift], action: { [weak self] in
+                 if let strongSelf = self {
                      strongSelf.chatListDisplayNode.effectiveContainerNode.currentItemNode.selectChat(.next(unread: true))
-                 }
-             }),
+-                }
+-            }),
 -            KeyShortcut(title: strings.KeyCommand_NewMessage, input: "N", modifiers: [.command], action: { [weak self] in
 -                if let strongSelf = self {
 -                    strongSelf.composePressed()
--                }
--            }),
+                 }
+             }),
              KeyShortcut(title: strings.KeyCommand_LockWithPasscode, input: "L", modifiers: [.command], action: { [weak self] in
-                 if let strongSelf = self {
-                     strongSelf.context.sharedContext.appLockContext.lock()
-@@ -6391,8 +6283,6 @@
+@@ -6391,8 +6290,6 @@
              return (self.presentationData, self.chatListDisplayNode.effectiveContainerNode.currentItemNode.chatListFilter != nil)
          }, foldersCount: { [weak self] in
              return self?.foldersCount ?? 0
@@ -479,7 +459,7 @@ Nothing else differs from Telegram's files.
          }, selectTab: { [weak self] id in
              self?.selectTab(id: id)
          })
-@@ -6684,7 +6574,6 @@
+@@ -6684,7 +6581,6 @@
      gesture: ContextGesture,
      state: @escaping () -> (presentationData: PresentationData, isFolderOpen: Bool)?,
      foldersCount: @escaping () -> Int32,
@@ -487,7 +467,7 @@ Nothing else differs from Telegram's files.
      selectTab: @escaping (ChatListFilterTabEntryId) -> Void
  ) {
      let _ = (combineLatest(queue: .mainQueue(),
-@@ -6716,18 +6605,14 @@
+@@ -6716,18 +6612,14 @@
              return false
          })
          
@@ -512,7 +492,7 @@ Nothing else differs from Telegram's files.
              items.append(.action(ContextMenuActionItem(text: presentationData.strings.ChatList_FolderAllChats, icon: { theme in
                  return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Chats"), color: theme.contextMenu.primaryColor)
              }, action: { c, f in
-@@ -6737,10 +6622,6 @@
+@@ -6737,10 +6629,6 @@
          }
          
          if hasFolders {
@@ -523,7 +503,7 @@ Nothing else differs from Telegram's files.
              var filterCount = 0
              for case let .filter(id, title, _, data) in presetList {
                  let filterType = chatListFilterType(data)
-@@ -7608,7 +7489,7 @@
+@@ -7608,7 +7496,7 @@
              if groupId == .root {
                  defaultTitle = presentationData.strings.DialogList_Title
              } else {
@@ -532,7 +512,7 @@ Nothing else differs from Telegram's files.
              }
          case .forum:
              defaultTitle = ""
-@@ -7620,7 +7501,7 @@
+@@ -7620,7 +7508,7 @@
          var titleContent: NetworkStatusTitle
          
          if stateAndFilterId.state.editing {
@@ -541,7 +521,7 @@ Nothing else differs from Telegram's files.
                  self.rightButton = nil
                  self.storyButton = nil
                  self.proxyButton = nil
-@@ -7636,7 +7517,7 @@
+@@ -7636,7 +7524,7 @@
              titleContent = NetworkStatusTitle(text: title, activity: false, hasProxy: false, connectsViaProxy: false, isPasscodeSet: false, isManuallyLocked: false, peerStatus: peerStatus)
              let _ = animated
          } else if isReorderingTabs {
@@ -550,7 +530,7 @@ Nothing else differs from Telegram's files.
                  self.rightButton = nil
                  self.storyButton = nil
                  self.proxyButton = nil
-@@ -7667,7 +7548,7 @@
+@@ -7667,7 +7555,7 @@
              }
          } else {
              var isRoot = false
@@ -559,7 +539,7 @@ Nothing else differs from Telegram's files.
                  isRoot = true
                  
                  if isReorderingTabs {
-@@ -7678,13 +7559,7 @@
+@@ -7678,13 +7566,7 @@
                          }
                      )
                  } else {
@@ -576,20 +556,21 @@ Nothing else differs from Telegram's files.
                  if isReorderingTabs {
 --- a/Sources/Node/ChatListItem.swift
 +++ b/Sources/Node/ChatListItem.swift
-@@ -733,11 +733,9 @@
+@@ -733,12 +733,10 @@
                  if communitySelectedPeer != nil {
                      threadId = message.threadId
                  }
 -                if threadId == nil, self.interaction.searchTextHighightState != nil, case let .channel(channel) = peerData.peer.peer, channel.isForumOrMonoForum {
-+                // OpenProgram: an agent's row names no chat either, so it opens as the list of them, as a project's does.
 +                if threadId == nil, self.interaction.searchTextHighightState != nil, peerData.peer.peer?._asPeer().isForumOrMonoForum == true {
                      threadId = message.threadId
 -                }
 -                if case let .user(user) = peer, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), let forumTopicData = peerData.forumTopicData {
 -                    threadId = forumTopicData.id
                  }
++                // OpenProgram: an agent's row opens on New, as a project's does.
                  self.interaction.messageSelected(selectedPeer, threadId, message, peerData.promoInfo)
              } else if let peer = peerData.peer.peer {
+                 self.interaction.peerSelected(peer, nil, nil, peerData.promoInfo, false)
 @@ -851,13 +849,7 @@
  }
  

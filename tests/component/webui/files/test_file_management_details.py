@@ -1,10 +1,14 @@
 """Public file management query regression tests."""
 from .test_project_files import _run
 from . import test_project_files as _test_project_files
+from openprogram.interfaces.server.routes.files import documents
 from openprogram.interfaces.server.websocket_actions import files as ws_files
+import hashlib
 import os
 import time
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 project_root = _test_project_files.project_root
@@ -274,7 +278,7 @@ def test_persisted_size_is_bound_to_directory_identity(project_root, monkeypatch
 
 
 @pytest.mark.parametrize('action,extra', [
-    ('delete', {}), ('write', {'content': 'updated contents'}),
+    ('delete', {}), ('save', {}),
     ('rename', {'new_path': 'moved.txt'}),
     ('copy', {'new_path': 'src/nested/copy.txt'}),
     ('create', {'kind': 'file'}),
@@ -289,8 +293,15 @@ def test_file_mutation_invalidates_persisted_ancestor_size(project_root, monkeyp
     metadata._CACHE.clear()
     monkeypatch.setattr(metadata, '_CACHE_FILE', None)
     path = 'src/nested/new' if action == 'create' else 'src/nested/one'
-    result = _run(getattr(ws_files, f'handle_project_file_{action}'),
-                  {'project_id': 'p1', 'path': path, 'idempotency_key': f'cache-{action}', **extra})['data']
+    if action == 'save':
+        app = FastAPI()
+        documents.register(app)
+        result = TestClient(app).put(
+            '/api/documents/content', params={'project_id': 'p1', 'path': path}, content=b'updated contents',
+            headers={'x-baseline-revision': hashlib.sha256(b'12345').hexdigest(), 'idempotency-key': 'cache-save'}).json()
+    else:
+        result = _run(getattr(ws_files, f'handle_project_file_{action}'),
+                      {'project_id': 'p1', 'path': path, 'idempotency_key': f'cache-{action}', **extra})['data']
     assert result.get('ok'), result
     metadata._CACHE.clear()
     monkeypatch.setattr(metadata, '_CACHE_FILE', None)
@@ -305,8 +316,8 @@ def test_mutation_cancels_affected_scan_and_retains_unrelated_sample(project_roo
     cmd = {'project_id': 'p1', 'path': 'src'}
     page = _run(ws_files.handle_project_folder_size, {**cmd, 'operation': 'start'})['data']
     assert page['state'] == 'partial'
-    result = _run(ws_files.handle_project_file_write,
-                  {'project_id': 'p1', 'path': 'src/x.py', 'content': 'new bytes'})['data']
+    result = _run(ws_files.handle_project_file_create,
+                  {'project_id': 'p1', 'path': 'src/new.py', 'kind': 'file'})['data']
     assert result.get('ok'), result
     resumed = _run(ws_files.handle_project_folder_size,
                    {**cmd, 'operation': 'continue', 'token': page['token']})['data']
@@ -325,8 +336,8 @@ def test_mutation_invalidates_project_root_sample_and_scan(project_root, monkeyp
     active = _run(ws_files.handle_project_folder_size, {**cmd, 'operation': 'start'})['data']
     assert active['state'] == 'partial'
     try:
-        result = _run(ws_files.handle_project_file_write,
-                      {'project_id': 'p1', 'path': 'src/x.py', 'content': 'root sample changes'})['data']
+        result = _run(ws_files.handle_project_file_create,
+                      {'project_id': 'p1', 'path': 'src/new.py', 'kind': 'file'})['data']
         assert result.get('ok'), result
         metadata._CACHE.clear()
         monkeypatch.setattr(metadata, '_CACHE_FILE', None)

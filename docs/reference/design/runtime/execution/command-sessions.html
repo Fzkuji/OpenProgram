@@ -162,7 +162,7 @@
 <ol>
 <li><code translate="no">unreported_exits()</code>: <code translate="no">background</code>, not <code translate="no">reported</code>, status <code translate="no">exited</code> or <code translate="no">failed</code>. A <code translate="no">stopped</code> command sends nothing.</li>
 <li>Skip while the conversation has a running turn or nonterminal execution; retried after it.</li>
-<li>Clone the newest chat request, set <code translate="no">source="process_exit"</code>, a fresh user message id and the notice text (command, exit code, duration, last 2000 characters), and admit with key <code translate="no">process_exit:&lt;id&gt;</code>. No chat execution: marked reported without a notice.</li>
+<li><a href="../../ui/turn-lifecycle/turn-occupancy.html#what-a-following-turn-has">Continue</a> the conversation's last chat turn with <code translate="no">source="process_exit"</code>, a fresh user message id and the notice text (command, exit code, duration, last 2000 characters), and admit with key <code translate="no">process_exit:&lt;ids&gt;</code>. All commands of the conversation that ended by then go into one turn, up to 60,000 characters. No chat execution: marked reported without a notice.</li>
 <li>The user node is <code translate="no">display="runtime"</code>, and memory skips it.</li>
 </ol>
 
@@ -172,7 +172,7 @@
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">write_stdin</code>, empty or <code translate="no">"\x03"</code></th><td>No decision (<code translate="no">SESSION_POLL</code>); <code translate="no">bash</code> already approved the command</td></tr>
-<tr><th scope="row"><code translate="no">write_stdin</code>, other input</th><td>Follows the mode, as <code translate="no">bash</code>. Counts as a risky tool in Auto, MCP and delegated constraints and dangerous allow rules.</td></tr>
+<tr><th scope="row"><code translate="no">write_stdin</code>, other input</th><td>Follows the mode, as <code translate="no">bash</code>. Deny and ask rules and the danger rating read the text <a href="../security/permission-decision.html#amounts-to">as a <code translate="no">bash</code> command</a>. Counts as a risky tool in Auto, MCP and delegated constraints and dangerous allow rules.</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code> <code translate="no">input</code>, <code translate="no">interrupt</code>, <code translate="no">close</code></th><td>Follows the mode on any tab. The card (<code translate="no">TerminalApproval</code>) names the tab, its directory, whether a command is running, unfinished human input and the exact input with control characters spelled out.</td></tr>
 </tbody>
 </table>

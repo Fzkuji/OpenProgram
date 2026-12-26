@@ -83,8 +83,6 @@ export interface Project {
   path_replaced?: boolean;
   location_state?: string;
   location_revision?: number;
-  session_count: number;
-  unarchived_session_count?: number;
   source_folders?: string[];
   icon?: string;
   logo_url?: string;
@@ -339,7 +337,7 @@ export function ProjectMenu({
           <div className={MENU_NOTE}>
             {text(
               "Fixed for this conversation. Extra folders can still be added below.",
-              "本会话已固定。仍可在下方添加额外目录。",
+              "本对话已固定。仍可在下方添加额外目录。",
             )}
           </div>
         )}
@@ -552,7 +550,7 @@ export function ProjectBadge({
                     : project?.path}
                   <br />
                   {sessionId
-                    ? text("Main folder, fixed for this conversation", "主目录，本会话已固定")
+                    ? text("Main folder, fixed for this conversation", "主目录，本对话已固定")
                     : text("Click to choose the project folder", "点击选择项目目录")}
                 </>
               }
@@ -605,7 +603,7 @@ export function ProjectBadge({
       onUseFolder={moveOntoWorktree}
       useFolderLabel={sessionId ? {
         en: "This conversation's main folder is fixed; another worktree is added as a working folder.",
-        zh: "本会话的主目录已固定；其他 worktree 会作为额外工作目录加入。",
+        zh: "本对话的主目录已固定；其他 worktree 会作为额外工作目录加入。",
       } : undefined}
     />
     </span>

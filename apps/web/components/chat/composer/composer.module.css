@@ -353,6 +353,20 @@
   opacity: 0.72;
 }
 
+/* The floating bar while it listens (live-control/live-control-talk.tsx): the text and what goes with it
+   fade out in place and keep their height, and the level meter takes the send button's place. */
+.inputWrapper[data-live-control-talking] > :global(:is([data-composer-text-row], [data-attachment-strip], [data-composer-send])) {
+  transition: opacity 150ms ease, visibility 0s;
+}
+.inputWrapper[data-live-control-talking="true"] > :global(:is([data-composer-text-row], [data-attachment-strip], [data-composer-send])) {
+  opacity: 0;
+  visibility: hidden;
+  transition-delay: 0s, 150ms;
+}
+.inputWrapper[data-live-control-talking="true"] > :global([role="status"]) {
+  right: calc(var(--composer-action-inset) + 4px);
+}
+
 /* Close button — same 24px circle family as the action button, solid
    tint fill. Pinned in the 48px form header at the content's 12px
    right inset, vertically centred (top 12). */

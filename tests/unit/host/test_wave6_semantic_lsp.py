@@ -10,7 +10,6 @@ from openprogram.host.lsp import (
     client as lsp_client_mod,
     list_server_specs,
     register_server_spec,
-    shutdown_idle_servers,
 )
 from openprogram.host.lsp.client import spec_for_file
 from openprogram.programs.tools.code.lsp.lsp_call_hierarchy.lsp_call_hierarchy import (
@@ -57,7 +56,7 @@ def test_expanded_language_specs_custom_registration_and_idle_eviction(tmp_path)
     lsp_client_mod._servers[("go", str(tmp_path / "a"))] = idle  # type: ignore[assignment]
     lsp_client_mod._servers[("rust", str(tmp_path / "b"))] = fresh  # type: ignore[assignment]
     try:
-        evicted = shutdown_idle_servers(60.0)
+        evicted = lsp_client_mod.end_idle(60.0)
         assert evicted == [("go", str(tmp_path / "a"))]
         assert stopped == ["old"]
         assert ("rust", str(tmp_path / "b")) in lsp_client_mod._servers

@@ -18,6 +18,9 @@ registerHooks({
     if (specifier === "./fetch-client" || specifier === "@/lib/net/fetch-client") {
       return { url: stub(`export const jsonFetch = (url, init) => globalThis.__pick.fetch(url, init);`), shortCircuit: true };
     }
+    if (specifier === "@/lib/i18n") {
+      return { url: stub(`export const translateText = (en) => en;`), shortCircuit: true };
+    }
     if (specifier === "@/lib/session-store") {
       return { url: stub(`export const useSessionStore = { getState: () => globalThis.__pick.store };`), shortCircuit: true };
     }

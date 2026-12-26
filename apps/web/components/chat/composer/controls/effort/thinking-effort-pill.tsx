@@ -157,7 +157,7 @@ const ThinkingEffortSliderPill = React.forwardRef<
               <HoverTip
                 label={
                   <TipBody
-                    title={text("Thinking effort", "思考力度")}
+                    title={text("Thinking effort", "思考强度")}
                     detail={text(
                       "How long the model reasons before it answers. Higher levels think longer and use more tokens; lower levels answer faster. Recommended marks this model's default.",
                       "模型回答前推理多久。档位越高思考越久、消耗越多 token；越低回答越快。“推荐”标出该模型的默认档位。",
@@ -168,7 +168,7 @@ const ThinkingEffortSliderPill = React.forwardRef<
                 <button
                   type="button"
                   className="effort-help"
-                  aria-label={text("About thinking effort", "关于思考力度")}
+                  aria-label={text("About thinking effort", "关于思考强度")}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <CircleHelp size={14} aria-hidden="true" />
@@ -182,7 +182,7 @@ const ThinkingEffortSliderPill = React.forwardRef<
             </div>
             <div className="effort-track">
               <EffortSlider key={optionKey} options={options} index={valueIndex}
-                label={text("Thinking effort", "思考力度")}
+                label={text("Thinking effort", "思考强度")}
                 onPreview={index => setPreview(index === null ? null : { index, options: optionKey, original: value })}
                 onCommit={index => { const next = options[index]; if (next) onChange(next.value); setPreview(null); }} />
             </div>

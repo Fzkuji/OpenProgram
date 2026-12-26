@@ -70,7 +70,6 @@ from openprogram.runtime.conversation.turn_runtime.loop_runner import (
 # ---------------------------------------------------------------------------
 
 from openprogram.runtime.conversation.session_settings import plan_mode as _plan_mode
-from openprogram.runtime.conversation.run_control import run_slot as _run_slot
 
 
 from openprogram.runtime.conversation.turn_runtime.post_turn import SessionJobs, _memory_write
@@ -89,12 +88,10 @@ _memory_jobs = SessionJobs()
 
 
 def _drain_send_message_inbox(session_id: str) -> None:
-    """Deliver messages other branches queued for this session while it
-    was busy (send_message busy-queueing, agent-collaboration §5.4).
-    Runs at turn end — the one point where the session is known to be
-    free again. Each queued message becomes one async turn through the
-    normal delivery path (run_agent_turn_async → auto-followup back to
-    the sender). Best-effort."""
+    """Look at turn end for messages queued for this session
+    (send_message, agent-collaboration §5.4), also those another process
+    put there. One whose branch is still held by this turn's last work goes
+    out in the Worker's sweep, which the end of that work wakes. Best-effort."""
     try:
         from openprogram.runtime.conversation.peer_agents.inbox import drain
         drain(session_id)
@@ -156,7 +153,7 @@ def execute_turn(
     the dispatcher never invokes a nested Goal Workflow.
 
     The content is stored on return. What announces the end (the
-    conversation status, the slot, the result or error frame) is left to
+    conversation status, the branch, the result or error frame) is left to
     the driver that ends the turn's execution; without one it has run.
     """
     expected = take_expected_close()
@@ -230,15 +227,6 @@ def _run_gated_turn(req: TurnRequest, *, on_event, cancel_event, execution_conte
         # the hook continuation crashed; its close is what is left of it.
         def close() -> None:
             _close_after_hook_crash(req, getattr(final, "user_msg_id", None) or initial_user_msg_id)
-    if initial_user_msg_id and getattr(final, "user_msg_id", None) != initial_user_msg_id:
-        # Hook continuations have their own message IDs, but admission still
-        # belongs to the first turn. Mark that owner before the final frame.
-        last_close = close
-
-        def close() -> None:
-            _run_slot.finishing(req.session_id, initial_user_msg_id)
-            if last_close is not None:
-                last_close()
     if close is not None:
         attach_close(final, deferred_close(close))
     return final
@@ -260,8 +248,6 @@ def _close_after_hook_crash(req: TurnRequest, user_msg_id: str | None) -> None:
     except Exception:
         _log.warning("failed to mark session %s finished after stop-hook crash",
                      req.session_id, exc_info=True)
-    if user_msg_id:
-        _run_slot.finishing(req.session_id, user_msg_id)
     if not getattr(req, "background", False):
         _drain_send_message_inbox(req.session_id)
 

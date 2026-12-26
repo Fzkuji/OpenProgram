@@ -589,7 +589,7 @@ async def _websocket_handler(ws):
             else:
                 from .run_slots import (
                     _cluster_slot_sync_enabled,
-                    get_remote_run_slot,
+                    claims_elsewhere,
                     has_other_cluster_ws_observer,
                     publish_cluster_follow_up,
                     publish_ws_observer,
@@ -597,7 +597,7 @@ async def _websocket_handler(ws):
 
                 if _cluster_slot_sync_enabled():
                     await state.asyncio.to_thread(publish_ws_observer, focused_session_id, False)
-                    has_remote_turn = await state.asyncio.to_thread(get_remote_run_slot, focused_session_id, "") is not None
+                    has_remote_turn = bool(await state.asyncio.to_thread(claims_elsewhere, focused_session_id))
                     if has_remote_turn:
                         other_cluster = await state.asyncio.to_thread(has_other_cluster_ws_observer, focused_session_id)
                         if not other_cluster:

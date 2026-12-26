@@ -1,6 +1,6 @@
 /** One row of a transcript as a client holds it: what the server sends
  *  (wire-types.generated.ts) and the fields a client sets on it. */
-import type { RowKind, RowOrigin } from "./wire-types.generated.ts";
+import type { CallReason, CallState, RowKind, RowOrigin } from "./wire-types.generated.ts";
 
 export type MessageStatus =
   | "pending"
@@ -13,25 +13,6 @@ export type MessageStatus =
   | "error"
   | "cancelled"
   | "interrupted";
-
-/** One tool call inside an assistant turn — the React port of the
- *  legacy `.chat-tool` card. `status` drives the header badge
- *  ("running…" while live, "done"/"error" once the result lands). */
-export interface ChatToolCall {
-  id: string;                  // tool_call_id (server) or local fallback
-  tool: string;                // tool name
-  input: string;               // raw args string
-  result?: string;             // result text, once tool_result arrives
-  truncated?: boolean;
-  totalBytes?: number;
-  messageId?: string;
-  nodeId?: string;
-  isError?: boolean;
-  /** The model's provider ran this call server-side (a provider web search);
-   *  the runtime only reports it. */
-  providerExecuted?: boolean;
-  status: "running" | "done" | "error" | "cancelled";
-}
 
 /** One finished agent in a background-agent notice. */
 export interface NoticeItem {
@@ -77,7 +58,7 @@ export interface RetryStatus {
 
 /** What a failed reply's `errorCause` carries (`errors.failure_cause`). */
 export interface FailureCause {
-  cause: "quota_exhausted" | "invalid_key" | "not_available" | "unreachable" | string;
+  cause?: "quota_exhausted" | "invalid_key" | "not_available" | "unreachable" | string;
   http_status?: number | null;
   provider?: string | null;
   limit?: string | null;
@@ -171,8 +152,6 @@ export interface ChatMsg {
   autoChoice?: { tier: string; why: string };
   /** The models that failed before the reply started, in the order they were tried. */
   modelSwitch?: { model: string; reason: string }[];
-  /** Tool calls made during this assistant turn, in emit order. */
-  tools?: ChatToolCall[];
   status?: MessageStatus;
   function?: string;           // if this is a direct function run
   display?: "runtime" | "normal";
@@ -193,6 +172,8 @@ export interface ChatMsg {
   /** User rows: the message that set a Goal (``/goal <objective>``); the
    *  bubble labels it Goal. Its content is the objective alone. */
   startsGoal?: boolean;
+  /** Said to Live Control, or done by its task; on the reply of a task, how a look at the screen found it. */
+  live_control?: { session: string };
   /** User rows: the message went to several models. `id` is the first one's
    *  message, which alone names the `columns` and the one `taken` over
    *  (lib/chat/compare/compare-models.ts). */
@@ -248,6 +229,9 @@ export interface ChatMsg {
    *  docs/design/providers/reliability/error-taxonomy-propagation.md. */
   /** Failure detail is separate from the partial reply text. */
   errorDetail?: string;
+  /** What happened, in one sentence; none where only the detail says it. */
+  errorHeadline?: string;
+  errorHeadlineZh?: string;
   errorReason?: string;
   errorRetryable?: boolean;
   errorRetryAfterS?: number;
@@ -422,7 +406,14 @@ export interface AssistantBlock {
   mcp_app?: McpAppPayload;
   /** Text block: sources the provider cited for this text. */
   citations?: Citation[];
-  outcome?: "not_started" | "failed" | "cancelled" | "completed" | "unknown" | "waiting" | "recovered";
+  outcome?: string;
+  /** Tool block: the state of the call, which every one here has
+   *  (turn-rows.ts), and the words for it are in call-state.ts. */
+  state?: CallState;
+  /** What the call waits for, or why it did not run. */
+  reason?: CallReason;
+  /** What the person who declined the call said. */
+  note?: string;
   /** The task and step this block was done for, stamped by the runtime from
    *  its position in the reply (lib/chat/transcript/task-blocks.ts). */
   task?: string;

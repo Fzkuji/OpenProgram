@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
+const { createAppLanguage } = require("../../main/app-language");
 const { createWorkerTray, statusLabel, trayMenuTemplate } = require("../../main/worker/worker-tray");
 
 // The menu follows the worker's state.
@@ -21,24 +22,26 @@ const withLiveMac = trayMenuTemplate({ running: true }, { ...actions, liveContro
 assert.ok(withLiveMac.some((item) => item.label === "Live Control"));
 const withLiveWin = trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "win32");
 assert.ok(withLiveWin.some((item) => item.label === "Live Control"));
-const liveOn = trayMenuTemplate({ running: true },
-  { ...actions, liveControl: () => {}, liveControlOn: () => true, liveControlAccelerator: () => "F8" }, "win32", "zh")
-  .find((item) => item.label === "结束实时控制");
-assert.equal(liveOn.accelerator, "F8");
 assert.ok(!trayMenuTemplate({ running: true }, { ...actions, liveControl: () => {} }, "linux").some((item) => item.label === "Live Control"));
 
 // The menu speaks the App's language.
-assert.deepEqual(trayMenuTemplate({ running: true }, { ...actions, screenshot: () => {} }, "win32", "zh").map((item) => item.label || item.type),
+createAppLanguage({ filePath: "", systemLocale: "zh" });
+const liveOn = trayMenuTemplate({ running: true },
+  { ...actions, liveControl: () => {}, liveControlOn: () => true, liveControlAccelerator: () => "F8" }, "win32")
+  .find((item) => item.label === "结束实时控制");
+assert.equal(liveOn.accelerator, "F8");
+assert.deepEqual(trayMenuTemplate({ running: true }, { ...actions, screenshot: () => {} }, "win32").map((item) => item.label || item.type),
   ["后台：运行中", "separator", "打开 OpenProgram", "截图", "停止后台"]);
-assert.equal(statusLabel({ running: false }, "zh"), "后台：未运行");
+assert.equal(statusLabel({ running: false }), "后台：未运行");
 
 // The switch of the toolbar for selected text.
 const switched = [];
-const withToolbar = trayMenuTemplate({ running: true }, { ...actions, selectionToolbar: { enabled: () => true, set: (on) => switched.push(on) } }, "win32", "zh")
+const withToolbar = trayMenuTemplate({ running: true }, { ...actions, selectionToolbar: { enabled: () => true, set: (on) => switched.push(on) } }, "win32")
   .find((item) => item.type === "checkbox");
 assert.deepEqual([withToolbar.label, withToolbar.checked], ["选中文字工具栏", true]);
 withToolbar.click({ checked: false });
 assert.deepEqual(switched, [false]);
+createAppLanguage({ filePath: "", systemLocale: "en" });
 
 // No approved icon, no tray.
 assert.equal(createWorkerTray({ iconRoot: "/nowhere", exists: () => false }), null);

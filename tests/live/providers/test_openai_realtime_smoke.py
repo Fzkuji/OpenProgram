@@ -12,8 +12,8 @@ import os
 import pytest
 
 from openprogram.models.gateway import key_scope, media, realtime as gw_rt
+from openprogram.programs.applications.live_control.codex_voice import voice_prompt
 from openprogram.programs.applications.live_control.realtime import (
-    LIVE_PROMPT,
     TOOLS,
     GatewayRealtimeBackend,
 )
@@ -63,7 +63,7 @@ def test_openai_realtime_ga_connect_session_updated_and_disconnect(monkeypatch: 
         backend = GatewayRealtimeBackend(model_ref, connect_timeout_s=10.0)
         assert backend.beta == ""
         try:
-            await backend.connect(LIVE_PROMPT, TOOLS)
+            await backend.connect(voice_prompt("background"), TOOLS)
             assert backend._upstream is not None
         finally:
             await backend.close()

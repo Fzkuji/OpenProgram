@@ -122,6 +122,10 @@ class ProjectionOperations:
             return
         canonical_job = self._canonical_job(execution.execution_id)
         if canonical_job is None or not canonical_job.admission_id:
+            if (job is not None and shared.is_terminal(job.status)
+                    and self._governor.admission_fence(execution.execution_id) is None):
+                # An old Job that had ended, its input and admission both gone, holds nothing to release.
+                return
             raise RuntimeError("terminal Job projection has no immutable admission")
         if admission_owner_instance_id is None or admission_lease_generation is None:
             admission_fence = self._governor.admission_fence(
@@ -354,16 +358,23 @@ class ProjectionOperations:
                     closed[job.id] = (state, now)
                     continue
                 fence = getattr(self._governor, "admission_fence", None)
-                owner_generation = fence(job.id) if fence is not None else None
-                self._project_canonical_terminal(
-                    execution,
-                    admission_owner_instance_id=(
-                        owner_generation[0] if owner_generation is not None else None
-                    ),
-                    admission_lease_generation=(
-                        owner_generation[1] if owner_generation is not None else None
-                    ),
-                )
+                try:
+                    owner_generation = fence(job.id) if fence is not None else None
+                    self._project_canonical_terminal(
+                        execution,
+                        admission_owner_instance_id=(
+                            owner_generation[0] if owner_generation is not None else None
+                        ),
+                        admission_lease_generation=(
+                            owner_generation[1] if owner_generation is not None else None
+                        ),
+                    )
+                except Exception:
+                    # One Job that cannot be closed does not keep the others open.
+                    if known is None or known[0] != state or now - known[1] >= RECLOSE_SECONDS:
+                        shared._log.exception("the ended Job %s was not closed", job.id)
+                        closed[job.id] = (state, now)
+                    continue
                 if was_ended:
                     closed[job.id] = (state, now)
                 else:

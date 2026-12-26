@@ -7,11 +7,11 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">State</th><th scope="col">Last line</th></tr></thead>
 <tbody>
-<tr><th scope="row">Running a call</th><td>"Running xelatex pres.tex · 3m 12s": the newest call under way, read from the reply as it streams; a command is named by its first part that is not a <code translate="no">cd</code> or an <code translate="no">export</code>, without its options or what follows <code translate="no">&amp;&amp;</code>; another tool is named in the step's own words, such as "Read notes.md"</td></tr>
+<tr><th scope="row">Running a call</th><td>"Running xelatex pres.tex · 3m 12s": the newest call under way, read from the reply as it streams; a command is named by its first part that is not a <code translate="no">cd</code> or an <code translate="no">export</code>, without its options or what follows <code translate="no">&amp;&amp;</code>; another tool is named as the heading of its group names it, such as "Reading notes.md"</td></tr>
 <tr><th scope="row">Sub-agents going</th><td>"Running 2 sub-agents · 3m 12s"</td></tr>
-<tr><th scope="row">No call running</th><td>"Thinking · 3m 12s", "Writing the reply · 3m 40s", "Retrying (2/3) · 1m 5s": read from the conversation's own copy of the reply as it streams. "Working" when the chart has no copy.</td></tr>
+<tr><th scope="row">No call running</th><td>"Thinking · 3m 12s", "Writing the reply · 3m 40s", "Retrying (2/3) · 1m 5s": read from the conversation's own copy of the reply as it streams, by <a href="../sidebar/session-status.html#what-it-is-doing">the one rule for what a reply is doing</a>. When the chart has no copy, the newest call or program running, else "Working".</td></tr>
 <tr><th scope="row">Not started, stopping</th><td>"Queued", with no time; "Stopping…", "Pausing…"</td></tr>
-<tr><th scope="row">Waiting on the reader</th><td>"Waiting for your answer · 2m", "Waiting for approval · 2m", from its last event. What it asked takes the second line, in quotes.</td></tr>
+<tr><th scope="row">Waiting on the reader</th><td>"Waits for an answer · 2m", "Waits for approval · 2m", from its last event. What it asked takes the second line, in quotes.</td></tr>
 <tr><th scope="row">Paused</th><td>"Paused · 3m 12s", the time it worked</td></tr>
 <tr><th scope="row">Finished</th><td>"2m 42s · 4 commands, 2 edits"; with ", 1 failed" in the bright colour when a command, an edit or a sub-agent failed. Reads are not counted.</td></tr>
 <tr><th scope="row">Ended otherwise</th><td>"Failed · 41s" with the error as its second line; "Stopped by you · 44s"; "Interrupted · 12s"; a scheduled check's Nothing new, Skipped, Missed, Check failed</td></tr>

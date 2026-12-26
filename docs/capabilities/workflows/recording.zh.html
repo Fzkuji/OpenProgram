@@ -38,7 +38,7 @@
 <tr><th scope="row">点击、Return 和切换窗口时的屏幕截图</th><td>OpenProgram 自己的窗口</td></tr>
 <tr><th scope="row">解说文字</th><td>音频：声音丢弃</td></tr>
 </tbody></table>
-<p class="note">存于 <code translate="no">~/.openprogram/recordings/&lt;id&gt;/</code>：<code translate="no">session.json</code>、<code translate="no">events.jsonl</code>（每步一行）、<code translate="no">images/</code>。发送时步骤列表和最多 12 张截图交给模型，和其他消息内容一样。录制会随最后一个显示它的会话一起删除，也可以提前在<strong>设置 → 存储</strong>里删除，之后卡片会显示录制已不在。</p>
+<p class="note">存于 <code translate="no">~/.openprogram/recordings/&lt;id&gt;/</code>：<code translate="no">session.json</code>、<code translate="no">events.jsonl</code>（每步一行）、<code translate="no">images/</code>。发送时步骤列表和最多 12 张截图交给模型，和其他消息内容一样。录制会随最后一个显示它的对话一起删除，也可以提前在<strong>设置 → 存储</strong>里删除，之后卡片会显示录制已不在。</p>
 <h2 id="recording-as-context">作为上下文的录制</h2>
 <p>用途是 <code translate="no">context</code> 而不是 <code translate="no">workflow</code> 时，Agent 只把它作为这条消息的上下文，除非你要求否则不写 Workflow。开始对话框按 Workflow 录制；<code translate="no">context</code> 来自 <code translate="no">POST /api/recordings</code>，内容 <code translate="no">{"purpose": "context"}</code>。用途 <code translate="no">routine</code> 要求写成 <a href="../routines.zh.html">routine</a>，“演示一遍”用的就是它。</p>
 <h2 id="tips">提示</h2>

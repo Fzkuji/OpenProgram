@@ -11,6 +11,7 @@
  * method asks for the key.
  */
 import { backendBase, backendFetch } from './backend.js';
+import { untilText } from '../../../web/lib/i18n/format.ts';
 import { tr } from '../i18n.js';
 
 export interface LoginMethod {
@@ -71,8 +72,8 @@ export function statusWord(row: CredentialRow, now = Date.now() / 1000): string 
   switch (row.status) {
     case 'cooling': {
       if (!row.cooldown_until || row.cooldown_until <= now) return tr('rate limited', '已达速率限制');
-      const d = new Date(row.cooldown_until * 1000);
-      return tr(`back ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 恢复`);
+      const back = untilText(tr, row.cooldown_until, now);
+      return tr(`back ${back}`, `${back} 恢复`);
     }
     case 'quota': return tr('out of quota', '额度已用尽');
     case 'invalid_key': return tr('invalid key', '密钥无效');

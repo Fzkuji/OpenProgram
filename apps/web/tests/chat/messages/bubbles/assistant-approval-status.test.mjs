@@ -15,15 +15,14 @@ await build({
   absWorkingDir: web, entryPoints: ['components/chat/messages/bubbles/assistant-bubble.tsx'],
   external: ['react'], bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic', outfile: file,
   plugins: [{ name: 'bubble-services', setup(b) {
-    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
+    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/model/call-state','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
-      // The reason of a failure, drawn at once.
-      a.path.includes('shell-part') ? 'import { ErrorHeadline } from "./components/chat/messages/bubbles/error-headline.tsx"; export const shellPart=()=>ErrorHeadline;' :
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
+      a.path.endsWith('/user-bubble') ? 'export const goesOnFrom=()=>false; export const UserBubble=()=>null;' :
       a.path.includes('pending-steers') ? 'export const PendingSteers=()=>null;' :
-      a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null; export const useRewindOffered=()=>false;' :
+      a.path.includes('rewind-error-actions') ? 'export const RewindErrorActions=()=>null;' :
       a.path.includes('agent-style') ? 'export const agentColor=()=>"", agentInitial=()=>"", agentDisplayName=()=>"Agent", useAgentProfile=()=>({name:"Agent"});' :
-      a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en)=>en});' :
+      a.path.includes('i18n') ? 'export const useTranslation=()=>({text:(en,zh)=>globalThis.approvalState?.chinese?zh:en});' :
       a.path.includes('saved-routines') ? 'export const savedRoutines=()=>[];' :
       a.path.includes('interface-view/') ? 'export const useSimpleView=()=>false, ShowAllDetails=()=>null;' :
       a.path.includes('machines/store') ? 'export const useMachineNames=()=>{};' :
@@ -49,26 +48,29 @@ await build({
       a.path.includes('disclosure-motion') ? 'import {createElement} from "react"; export const MotionDrawer=({open,children})=>createElement("div",{"data-motion-drawer":String(!!open)},children);' :
       a.path.includes('lib/utils') ? 'export const cn=(...xs)=>xs.filter(Boolean).join(" ");' :
       a.path.includes('thinking-status') ? 'import {createElement} from "react"; export const ThinkingStatus=()=>createElement("span",{className:"thinking-status"}); export const OperationDivider=({label})=>createElement("div",{className:"compaction-live-bar"},label);' :
-      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, ModelSwitchNotice=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, toolOutcome=b=>b.outcome, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
+      'import {createElement} from "react"; export const Avatar=()=>null, AgentAvatarById=()=>null, CredentialNotices=()=>null, ModelSwitchNotice=()=>null, BackgroundExitStep=()=>null, UserBubble=()=>null, AttachCard=()=>null, ExecutionStrip=({children,streaming,status})=>createElement("section",{"data-active":String(!!streaming)},status,children), livePhrase=()=>"", summarizeToolGroup=()=>({label:"",failed:0,added:null,removed:null}), FunctionStep=()=>null, ProviderSearchStep=()=>null, StepRow=()=>null, SubAgentStep=()=>null, SubAgentStrip=()=>null, StepExpansionScope=({children})=>children, useOpenText=(text)=>text, RestartStep=()=>null, ThinkingStep=({text})=>text, MessageActions=()=>null, MessageTimestamp=()=>null, RuntimeBlock=()=>null, TurnFilesChips=()=>null;'
     }));
   }}],
 });
 const { AssistantBubble } = await import(pathToFileURL(file));
 const decision = { kind:'approval', sessionId:'s1', executionId:'e1' };
 const order = { sessionId:'s1', messageIds:['m1'], terminal:false };
-function render(decisions, orders, sessionId='s1', messageId='m1') {
+function render(decisions, orders, sessionId='s1', messageId='m1', blocks) {
   globalThis.approvalState={currentSessionId:sessionId,pendingDecisions:decisions,executionUpdateOrders:orders};
-  return renderToStaticMarkup(createElement(AssistantBubble,{msg:{id:messageId,content:'',status:'running'},sessionIdOverride:sessionId}));
+  return renderToStaticMarkup(createElement(AssistantBubble,{msg:{id:messageId,content:'',status:'running',blocks},sessionIdOverride:sessionId}));
 }
 test('only the canonical approval owner shows a waiting status, removed on resolution', () => {
-  assert.match(render([decision],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:order},'s1','old-message'), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:order},'s2'), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:{...order,sessionId:'s2'}}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{e1:{...order,terminal:true}}), /Waiting for approval/);
-  assert.doesNotMatch(render([{...decision,kind:'ask'}],{e1:order}), /Waiting for approval/);
-  assert.doesNotMatch(render([decision],{}), /Waiting for approval/);
+  assert.match(render([decision],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:order},'s1','old-message'), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:order},'s2'), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:{...order,sessionId:'s2'}}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{e1:{...order,terminal:true}}), /Waits for approval/);
+  assert.doesNotMatch(render([{...decision,kind:'ask'}],{e1:order}), /Waits for approval/);
+  assert.doesNotMatch(render([decision],{}), /Waits for approval/);
+  // A call of the reply that waits says it itself.
+  assert.doesNotMatch(render([decision],{e1:order},'s1','m1',[{type:'tool',tool:'bash',tool_call_id:'c',state:'waiting',reason:'approval'}]), /Waits for approval/);
+  assert.match(render([decision],{e1:order},'s1','m1',[{type:'tool',tool:'bash',tool_call_id:'c',state:'running'}]), /Waits for approval/);
 });
 
 test('a failed assistant retains the streamed text alongside the error notice', () => {
@@ -87,9 +89,10 @@ test('historical tool-schema errors render recovery copy while keeping diagnosti
   const legacyDetail = `[error] LLMError: Claude Code: API Error: 502 HTTP 400: {"message":"Invalid schema for function 'Workflow': At schema path /properties/path, schema must specify a type", "type":"invalid_request_error", "param":"tools[16].parameters", "code":"invalid_function_parameters"}`;
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
 
+  const said = { errorHeadline: 'The model rejected the definition of Workflow’s path parameter before it could reply.' };
   for (const msg of [
-    { id:'current', role:'assistant', rowKind:'assistant', status:'error', content:upstream, errorDetail:upstream, blocks:[{type:'text',text:upstream}] },
-    { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail },
+    { id:'current', role:'assistant', rowKind:'assistant', status:'error', content:upstream, errorDetail:upstream, ...said, blocks:[{type:'text',text:upstream}] },
+    { id:'legacy', role:'assistant', rowKind:'assistant', status:'error', content:legacyDetail, errorDetail:legacyDetail, ...said },
   ]) {
     const html = renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
     const detailsAt = html.indexOf('class="turn-error-details"');
@@ -129,8 +132,7 @@ test('only the original empty reply placeholder has the new logo', () => {
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
   const activeTool=renderToStaticMarkup(createElement(AssistantBubble,{msg:{
     id:'m1',role:'assistant',rowKind:'assistant',status:'running',content:'Update',
-    tools:[{id:'t1',tool:'search',status:'running'}],
-    blocks:[{type:'text',text:'Update'},{type:'tool',tool:'search',tool_call_id:'t1'}],
+    blocks:[{type:'text',text:'Update'},{type:'tool',tool:'search',tool_call_id:'t1',state:'running'}],
   }}));
   assert.doesNotMatch(activeTool, /class="thinking-status"/);
   for (const status of ['done','error','cancelled','interrupted']) {
@@ -142,8 +144,7 @@ test('only the original empty reply placeholder has the new logo', () => {
 test('live tools suppress motion alongside text and retry keeps its status label', () => {
   globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{}};
   const msg={id:'m1',role:'assistant',rowKind:'assistant',status:'running',content:'Update',
-    tools:[{id:'t1',tool:'search',status:'running'}],
-    blocks:[{type:'tool',tool:'search',tool_call_id:'t1'},{type:'text',text:'Update'}]};
+    blocks:[{type:'tool',tool:'search',tool_call_id:'t1',state:'running'},{type:'text',text:'Update'}]};
   const html=renderToStaticMarkup(createElement(AssistantBubble,{msg}));
   assert.doesNotMatch(html, /class="thinking-status"/);
   assert.doesNotMatch(html, /class="thinking-status"/);
@@ -158,7 +159,7 @@ test('live tools suppress motion alongside text and retry keeps its status label
   // The reply ends in a tool group: its row carries the tag and its
   // timeline ends with the retry row; no row of its own.
   const inGroup=renderToStaticMarkup(createElement(AssistantBubble,{msg:{...msg,content:'',
-    blocks:[{type:'tool',tool:'search',tool_call_id:'t1'}],retryStatus:{attempt:3,reason:'network_wait',delayMs:20000}}}));
+    blocks:[{type:'tool',tool:'search',tool_call_id:'t1',state:'running'}],retryStatus:{attempt:3,reason:'network_wait',delayMs:20000}}}));
   assert.match(inGroup,/<section data-active="false"><span class="retry-tag">network_wait<\/span><span class="retry-step">network_wait<\/span><\/section>/);
   assert.doesNotMatch(inGroup,/retry-strip/);
   // A finished reply shows no retry.
@@ -200,14 +201,16 @@ test('a split pane keeps its own sub-agent cards in its timeline, whatever sessi
 
 test('a failed reply stops showing its error once a newer message follows it', () => {
   const failed = { id:'failed', role:'assistant', rowKind:'assistant', status:'error', content:'', errorDetail:'[error] refused' };
-  const draw = (messageOrder, rows, msg = failed) => {
-    globalThis.approvalState={currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{},messageOrder:{s1:messageOrder},rows};
+  const draw = (messageOrder, rows, msg = failed, chinese = false) => {
+    globalThis.approvalState={chinese,currentSessionId:'s1',pendingDecisions:[],executionUpdateOrders:{},messageOrder:{s1:messageOrder},rows};
     return renderToStaticMarkup(createElement(AssistantBubble,{msg,sessionIdOverride:'s1'}));
   };
   const rows = { u1:{id:'u1',role:'user'}, failed, u2:{id:'u2',role:'user'} };
   assert.match(draw(['u1','failed'], rows), /could not be completed/);
-  const full = { ...failed, errorDetail:'[error] DiskFull: The disk is full, so the reply stopped here. What it had done' };
-  assert.match(draw(['u1','failed'], { ...rows, failed: full }, full), /The disk is full, so the reply stopped here\. What it had done is saved\./);
+  // The headline is the Worker's sentence, whatever the reason or the raw text says.
+  const told = { ...failed, errorReason:'auth', errorHeadline:'Cursor is not signed in.', errorHeadlineZh:'Cursor 没有登录。' };
+  const title = (chinese) => /turn-error-title">([^<]*)</.exec(draw(['u1','failed'], { ...rows, failed: told }, told, chinese))[1];
+  assert.deepEqual([title(false), title(true)], ['Cursor is not signed in.', 'Cursor 没有登录。']);
   // Nothing but the error: no row at all.
   assert.equal(draw(['u1','failed','u2'], rows), '');
   // What it wrote before failing stays, without the notice.

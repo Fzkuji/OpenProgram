@@ -161,7 +161,7 @@ def _run(args, parser) -> int:
         new = not session_id
         session_id = session_id or f"local_{uuid.uuid4().hex[:10]}"
         terminal.say("idle", tr(f"Conversation {session_id}. If this command is stopped, go on with:",
-                                     f"会话 {session_id}。如果这个命令被中断，可以继续："),
+                                     f"对话 {session_id}。如果这个命令被中断，可以继续："),
                      hint=f"openprogram research --session {session_id} --start", stream=sys.stderr)
         code = _send(session_id, " ".join(words), new=new, args=args)
     elif not session_id:
@@ -170,7 +170,7 @@ def _run(args, parser) -> int:
     else:
         item = control.current(session_id)
         if item is None:
-            return emit_error(tr(f"Conversation {session_id} has no research.", f"会话 {session_id} 没有研究。"), as_json=as_json)
+            return emit_error(tr(f"Conversation {session_id} has no research.", f"对话 {session_id} 没有研究。"), as_json=as_json)
         if limits:
             item = _change(session_id, item, "limits", limits)
         if args.cancel:

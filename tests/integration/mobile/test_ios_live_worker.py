@@ -465,6 +465,8 @@ def test_the_reply_goes_before_the_message_it_answered_is_another(setting):
     read(phone)
     phone.do("pushed")
     phone.until("pushed")
+    phone.do("messages", chat=CHAT)
+    reply = next(message["id"] for message in phone.until("messages")["messages"] if message["text"] == "first answer")
 
     setting.model.reply(Say("another answer"))
     phone.do("edit", chat=CHAT, of="first question", text="another question")
@@ -472,8 +474,10 @@ def test_the_reply_goes_before_the_message_it_answered_is_another(setting):
     setting.worker.wait_idle(CHAT)
     assert wait_until(lambda: texts(phone.shown(CHAT)) == ["another question", "another answer"])
     phone.do("pushed")
-    order = phone.until("pushed")["order"]
-    assert order[:2] == ["gone", "edit"], order
+    pushed = phone.until("pushed")
+    order = pushed["order"]
+    # The line the list had for the chat goes as well, with the reply or before it.
+    assert reply in pushed["gone"] and "edit" in order and "gone" not in order[order.index("edit"):], order
 
 
 def test_a_picture_goes_to_the_model_again_with_the_edited_words(setting):
@@ -752,10 +756,11 @@ def test_a_reply_that_ends_in_an_archived_chat_does_not_bring_it_back(setting):
     relay.forget()
     setting.model.release()
     setting.worker.wait_idle(CHAT)
-    # The end of the reply is told as a part of the row, and has the list read.
-    assert wait_until(lambda: any(frame["type"] == "session_updated" and "updated_at" in frame["data"] for frame, _ in relay.got))
-    assert wait_until(lambda: any(frame["type"] == "sessions_list" for frame, _ in relay.got))
+    # The end of the reply is told as the whole row, which says that the chat is archived: no list is read for it.
+    assert wait_until(lambda: any(frame["type"] == "session_updated" and frame["data"]["status"] != "running" for frame, _ in relay.got))
+    assert all(frame["data"]["archived"] for frame, _ in relay.got if frame["type"] == "session_updated")
     assert phone.shown(CHAT).get("gone")
+    assert not any(frame["type"] == "sessions_list" for frame, _ in relay.got)
 
 
 # (e): how the next turns run is what the computer says it is.

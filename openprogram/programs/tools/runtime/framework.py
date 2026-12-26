@@ -1,5 +1,6 @@
 """Use product operations without clicking the OpenProgram frontend."""
 from openprogram.programs._host.runtime import function
+from openprogram.runtime.permissions import tool_profiles
 
 
 @function(name='framework', toolset=['core'], unsafe_in=["plan"],
@@ -33,3 +34,8 @@ def framework(action: str = 'describe', operation: str = '', arguments: dict | N
 
 
 setattr(framework, '_run_in_worker', True)
+
+tool_profiles.register("framework", tool_profiles.ToolProfile(
+    danger=lambda args: "deletes data of OpenProgram"
+    if (args or {}).get("action") == "invoke" and str(args.get("operation")).startswith("DELETE ") else None,
+))

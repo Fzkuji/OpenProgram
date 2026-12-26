@@ -1,5 +1,7 @@
 import { forgetSystemAccessWait, rememberSystemAccessWait } from "@/lib/access/system-access-wait-state";
 import { pendingExecutionReplayRequests } from "@/lib/net/execution/execution-message-recovery";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
+import { translateText } from "@/lib/i18n";
 import { useSessionStore, type PendingDecision } from "@/lib/session-store";
 import { sameFor, type FrameConnection, type FrameHandlers } from "./frame";
 
@@ -14,7 +16,9 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     expectedVersion: Number(asked.expected_version || 0),
     kind: (asked.kind as PendingDecision["kind"]) || "ask",
     prompt: String(asked.prompt || ""),
+    promptZh: text(asked.prompt_zh),
     options: Array.isArray(asked.options) ? (asked.options as string[]) : [],
+    optionsZh: Array.isArray(asked.options_zh) ? (asked.options_zh as string[]) : undefined,
     multi: Boolean(asked.multi),
     allow_custom: asked.allow_custom !== false,
     detail: asked.detail ? String(asked.detail) : undefined,
@@ -25,7 +29,7 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     risk_level: (asked.risk_level as PendingDecision["risk_level"]) || undefined,
     askedBy: text(asked.asked_by),
     reason: text(asked.reason),
-    writeRoot: text(asked.write_root),
+    reasonZh: text(asked.reason_zh),
     schema: asked.schema && typeof asked.schema === "object" ? (asked.schema as PendingDecision["schema"]) : undefined,
     questions: Array.isArray(asked.questions) ? (asked.questions as PendingDecision["questions"]) : undefined,
     ...(asked.secure_form && typeof asked.secure_form === "object"
@@ -84,7 +88,7 @@ export const questionFrames: FrameHandlers = {
     if (!d?.id) return;
     const asked = decision(d, "");
     void import("@/lib/desktop/attention").then(({ reportAttention }) => reportAttention({
-      kind: "needs_input", sessionId: asked.sessionId, key: `question:${asked.id}`, detail: asked.prompt,
+      kind: "needs_input", sessionId: asked.sessionId, key: `question:${asked.id}`, detail: inReadersLanguage(asked, translateText).prompt,
     }));
     replayExecutions([d], connection);
     useSessionStore.getState().enqueueDecision(asked);

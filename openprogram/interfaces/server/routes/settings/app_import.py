@@ -138,17 +138,8 @@ def _tell(send: Any) -> None:
 async def _delete_conversations(ids: list[str]) -> int:
     """Delete the conversations an undone import had brought; how many are gone."""
     sessions = await asyncio.to_thread(importlib.import_module, "openprogram.interfaces.server.websocket_actions.session")
-
-    deleted = []
-    for ident in ids:
-        try:
-            await sessions.lifecycle.delete_session_now(ident)
-            deleted.append(ident)
-        except Exception:  # noqa: BLE001 - it stays listed, and is counted as kept
-            _log.warning("the imported conversation %s was not deleted", ident, exc_info=True)
-    if deleted:
-        sessions.broadcast_sessions_changed(deleted)
-    return len(deleted)
+    errors = await sessions.delete_sessions(ids)
+    return sum(error is None for error in errors.values())
 
 
 def register(app):

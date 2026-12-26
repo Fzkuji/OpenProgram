@@ -158,6 +158,8 @@ class BuiltInBrowser(Provider):
         for number, (action, step) in enumerate(steps, 1):
             try:
                 call.check()
+                if number > 1 and not call.goes_on(action):
+                    break
             except errors.Timeout:
                 raise _ran_out(done) from None
             try:

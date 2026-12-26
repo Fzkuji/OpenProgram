@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from openprogram.state.messages.failure_text import headline_fields
+
 from .blocks import assign_block_ids, project_blocks
 from .children import assign_block_owners, is_reference_card
 from .legacy import (
@@ -126,6 +128,7 @@ def _user_row(row: dict, row_id: str, timestamp: Any, db: Any) -> dict:
         })
         if spawned.get("caller_id") else None,
         "chapterPinnedAt": chapter_pinned_at(row.get("chapter")),
+        **_live_control(row),
         **_sibling_fields(row),
     })
     if origin not in ("person", "agent_delivery"):
@@ -175,8 +178,10 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         content = reply_text(blocks)
     else:
         content = row.get("content") or ""
+    said = headline_fields({**row, "error_detail": error_detail}) if failed else {}
     return _present({
         "id": row_id, "role": "assistant", "content": content, "errorDetail": error_detail,
+        "errorHeadline": said.get("error_headline"), "errorHeadlineZh": said.get("error_headline_zh"),
         "errorReason": row.get("error_reason"), "errorRetryable": row.get("error_retryable"),
         "errorRetryAfterS": row.get("error_retry_after_s"),
         # Which limit or refusal it was (``errors.failure_cause``): the chat's
@@ -202,6 +207,7 @@ def _assistant_row(row: dict, row_id: str, timestamp: Any, running: bool) -> dic
         "current_attempt": row.get("current_attempt"), "attach": attach_with_call(row),
         "calledBy": _string(row.get("predecessor")), "agentId": row.get("agent_id") or None,
         **_report_fields(row),
+        **_live_control(row),
         **_sibling_fields(row),
     })
 
@@ -272,6 +278,16 @@ def _report_fields(row: dict) -> dict:
         return {}
     return {"reportId": row.get("always_on_report"), "reportKind": _string(row.get("kind")),
             "reportSource": _string(row.get("report_source")), "reportTitle": _string(row.get("report_title"))}
+
+
+def _live_control(row: dict) -> dict:
+    """What Live Control wrote on a message (``live_control/history.py``): its session, and on a checked reply what the
+    screen showed, with the ``picture`` it was judged by."""
+    mark = row.get("live_control")
+    if not isinstance(mark, dict):
+        return {}
+    picture = next((record.get("path") for record in row.get("media") or () if mark.get("verdict")), None)
+    return {"live_control": _present({**mark, "picture": picture})}
 
 
 def _system_row(row: dict, row_id: str, timestamp: Any) -> dict:

@@ -20,7 +20,6 @@ from openprogram.models.usage.ledger import UsageLedger
 from openprogram.operations.workspace_purge import purge_workspace_data
 from openprogram.operations.telemetry.metrics_export import TraceJsonFormatter
 from openprogram.operations.telemetry.recorder import TelemetryRecorder
-from openprogram.operations.worker.idle_reaper import IdleResourceReaper
 from openprogram.operations.worker.runner import get_webhook_worker_status
 from openprogram.runtime.events.webhooks import (
     WebhookDeliveryWorker,
@@ -233,18 +232,7 @@ def test_workspace_purge_route_reaper_and_webhook_worker(tmp_path, monkeypatch):
     assert chain2.verify_chain().valid is True
     chain2.close()
 
-    # 3) IdleResourceReaper retention slot
-    reaper = IdleResourceReaper(
-        lsp_reaper=lambda _: [],
-        mcp_reaper=lambda _: [],
-        docker_reaper=lambda **_: [],
-        worktree_reaper=lambda **_: [],
-        retention_reaper=lambda: 3,
-    )
-    rep = reaper.run_once()
-    assert rep.retention_purged == 3
-
-    # 4) WebhookDeliveryWorker retries 503 -> 200 and dead-letters exhausted failures + scrubs PII + sends traceparent
+    # 3) WebhookDeliveryWorker retries 503 -> 200 and dead-letters exhausted failures + scrubs PII + sends traceparent
     wh2 = WebhookStore(tmp_path / "webhooks2.db", state_dir=tmp_path)
     sub_ok, _ = wh2.create_subscription("https://93.184.216.34/ok", event_types=["turn.*"], workspace_id="ws-2")
     attempts_seen: dict[str, list[tuple[dict[str, str], dict]]] = {}

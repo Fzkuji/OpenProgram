@@ -9,6 +9,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from openprogram.host import file_changes
 from openprogram.host._platform.filesystem import directory_close
 from .query import _query_path
 from .query import _open_query_dir
@@ -235,17 +236,19 @@ def _cached_sample(info):
     return cached
 
 
-def invalidate_cached_sizes(project_id, paths):
-    """Discard affected ancestor/subtree samples after a Files mutation."""
+def files_written(project_id, paths, *, new_folders=False):
+    """A window wrote, moved or removed ``paths``: tell what shows them (``host.file_changes.written``)
+    and drop the sizes kept of the folders above and below."""
+    from . import remote as _remote
+    relative = [canonical for canonical, error in map(_query_path, paths) if not error]
+    remote = _remote.target(project_id)
+    if remote is not None:  # No sizes are kept of its folders.
+        file_changes.written(*map(remote.full, relative), machine=remote.fs.label, new_folders=new_folders)
+        return
     root, _, error = _project_info(project_id)
     if error:
         return
-    targets = []
-    for path in paths:
-        canonical, error = _query_path(path)
-        if error:
-            continue
-        targets.append(os.path.normpath(os.path.join(root, canonical)))
+    targets = [os.path.normpath(os.path.join(root, canonical)) for canonical in relative]
     def affected(candidate):
         candidate = os.path.normpath(candidate)
         return any(os.path.commonpath([candidate, target]) in {candidate, target}
@@ -270,6 +273,7 @@ def invalidate_cached_sizes(project_id, paths):
                 _drop(token)
         if changed:
             _save_cache()
+    file_changes.written(*targets, new_folders=new_folders)
 
 
 def cached_size(project_id, path):

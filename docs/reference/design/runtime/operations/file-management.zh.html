@@ -100,7 +100,9 @@
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">编辑后切换标签页</th><td>修改先存为本地草稿，再后台写入。没有保存操作，也没有常驻的“已保存”标签。</td></tr>
-<tr><th scope="row">其他程序改了文件</th><td>“文件已被其他操作修改。”草稿保留；可查看磁盘版本或另存副本。绝不覆盖。</td></tr>
+<tr><th scope="row">其他程序改了文件</th><td>“其他程序修改了此文件。”没有草稿时提供“刷新”，Office 和 PDF 文件还有“显示修改之处”。有草稿时保留草稿，提供“另存副本”（把草稿存入新文件，此文件随后显示磁盘上的内容）、“查看磁盘版本”、“导出草稿”和“丢弃草稿”。绝不覆盖</td></tr>
+<tr><th scope="row">提示栏</th><td>窗口关于文件的提示最多一条。<code translate="no">documentNotice</code>（<code translate="no">apps/web/lib/files/document/document-notice.ts</code>）按以下顺序从控制器的状态中选出：文件已被修改；文件的编码无法存储该文本，提供“保存为 UTF-8”；上次保存或首次读取失败，提供“重试”；编码未知，提供“读取编码”和“保存为 UTF-8”；文档显示的是所请求的修改。只有 <code translate="no">DocumentNoticeBar</code> 绘制它。失败的原因一直显示，直到保存成功或重新读取文件。其他操作（例如“另存副本”）的失败以 toast 显示</td></tr>
+<tr><th scope="row">文件有第二个硬链接</th><td>可以打开。保存会使两个名称分离，因此 <code translate="no">DocumentHistory.publish</code> 在事务开始前拒绝并说明原因（<code translate="no">NOT_STORABLE</code>）。远程机器上的文件只替换所打开的名称，其他名称保留原内容。</td></tr>
 <tr><th scope="row">打开旧版本</th><td>使用当前文件的预览器，只读。恢复是一次新记录的操作，保留恢复前内容，可重新应用。</td></tr>
 </tbody>
 </table>
@@ -131,6 +133,52 @@
 </tbody>
 </table>
 </details>
+
+<h3 id="text-form">文本的形式</h3>
+<p>形式指文件是不是文本、它的编码、字节顺序标记和换行符。<code translate="no">openprogram/state/files/text_encoding.py</code> 从字节推出它，从不存储。一次修改属于三类之一：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">类别</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">完整的文件</th><td><code translate="no">bytes</code>，原样写入：来自 Office、PDF 或图片引擎、暂存文件、恢复的版本</td></tr>
+<tr><th scope="row">对文件文本的编辑</th><td>来自 <code translate="no">edit</code>、<code translate="no">apply_patch</code> 和 Review 的撤销。调用方持有带原换行符的文本，换行符也可以改，<code translate="no">FileText.encoded</code> 给出字节</td></tr>
+<tr><th scope="row">整篇新文本</th><td><code translate="no">str</code>，来自页面的文本编辑器和 <code translate="no">write</code> 工具，它们看不到形式。它采用被替换文件的形式：本机的 <code translate="no">DocumentHistory.publish</code> 和其他机器上的 <code translate="no">remote.replace</code> 在比较版本之后转换，<code translate="no">write</code> 通过 <code translate="no">rewritten</code> 转换</td></tr>
+</tbody>
+</table>
+
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">是不是文本</th><td>前 8 KiB 中没有 NUL 字符；有 UTF-16 或 UTF-32 标记时先按它解码</td></tr>
+<tr><th scope="row">新文本的换行符</th><td>文件不含 CR 时按给出的文本写入；只有一种换行符时用于全文。有几种时，第一处差异之前和最后一处差异之后的行保留各自的换行符；两者之间，相同的行保留原来的，新的行采用同一位置那一行的。<code translate="no">write</code> 的结果写明保留了哪种换行符</td></tr>
+<tr><th scope="row">编码</th><td>文件的字节只由 <code translate="no">file_text</code> 判断：页面、工具和 Review 直接用它，指令文件和技能通过 <code translate="no">text_of</code> 用它。修改保持文件的编码。文本声明了另一种编码时，按那种编码存储；去掉了唯一说明编码的声明时，以 UTF-8 存储；工具会写明新的编码。文件有字节顺序标记时，只有声明发生变化才算数</td></tr>
+<tr><th scope="row">写入的文本能原样读回</th><td><code translate="no">FileText.encoded</code> 用 <code translate="no">file_text</code> 读取自己的结果；如果读到的不是交给它的文本，就在写入任何内容之前抛出 <code translate="no">UnwritableText</code>。因此在代码页为 1252 的系统上，按中文读取的 GBK 文本删到只剩几个字符时会被拒绝，因为它会被读成西文文本</td></tr>
+<tr><th scope="row">拒绝</th><td>编码中没有的字符、会被读成另一段文本的内容、编码未知的文件。<code translate="no">UnwritableText</code> 的消息写给模型；<code translate="no">UnwritableText.for_person</code> 给出写给人的句子，在文档窗口和 Review 中使用，错误码为 <code translate="no">NOT_IN_ENCODING</code>。字节符合几种代码页、存储结果又不同时，agent 的编辑也会被拒绝。<code translate="no">write</code> 用 UTF-8 替换编码未知的文件，并写明这一点</td></tr>
+<tr><th scope="row">保存为 UTF-8</th><td>上述拒绝的提示和编码未知的提示都提供它，适用于本机和其他机器。<code translate="no">X-Document-Text: utf-8</code> 标明这种保存。路由读取文件，由 <code translate="no">as_utf8</code> 生成新文本：换行符与文件相同，声明中的编码名改为 <code translate="no">utf-8</code>；本机的 PowerShell 脚本会加上它需要的字节顺序标记（<code translate="no">for_powershell</code>）。结果按完整文件处理，所以基线的比较与其他保存相同。声明与页面发送的文本不同，因此页面随后重新读取文件。任一步失败时，草稿保持原样</td></tr>
+<tr><th scope="row">读取编码</th><td>文本的编码未知时，<code translate="no">X-Document-Fits</code> 列出能把每个字节都读成文本的编码（<code translate="no">fitting</code>），<code translate="no">GET /api/documents/content</code> 的 <code translate="no">encoding</code> 参数以其中一种给出文本。在用户保存为 UTF-8 之前不写入任何内容。文本中有显示为 U+FFFD 的字符时，会先请用户确认这些字符将丢失。附件只读，两者都没有</td></tr>
+<tr><th scope="row">通过 HTTP 读取</th><td>带 <code translate="no">text=true</code> 时，内容、历史和附件路由以 UTF-8 给出文本，<code translate="no">X-Document-Encoding</code> 写明它的编码，无法按原样存回时为 <code translate="no">unknown</code>。其他文件没有这个响应头。修订始终是文件本身的修订。<code translate="no">X-Document-Text: true</code> 表示保存的是整篇新文本</td></tr>
+<tr><th scope="row">在页面中</th><td>页面不查看任何字节。它只请求一次；文件名可能是文本时带 <code translate="no">text=true</code>（<code translate="no">describeFileFormat</code>）。文本是类型为 <code translate="no">text/plain</code> 的 Blob，来自读取，或由编辑器以字符串交出，SVG 画布也是如此；其他 Blob 是完整的文件。<code translate="no">snapshot.encoding</code> 是文件的编码；为 <code translate="no">unknown</code> 时文本没有编辑器，<code translate="no">snapshot.fits</code> 列出可用的读取编码，<code translate="no">snapshot.readAs</code> 是所选的一种</td></tr>
+<tr><th scope="row">发送两次的保存</th><td>先查幂等键，它覆盖发送的内容，所以第二次的回答与第一次相同。其他机器不保存幂等键：文件已经是这份文本时视为已保存</td></tr>
+</tbody>
+</table>
+
+<h3 id="agent-writes">agent 工具的写入</h3>
+<p><code translate="no">write</code>、<code translate="no">edit</code> 和 <code translate="no">apply_patch</code> 通过 <code translate="no">openprogram/programs/tools/files/changing.py</code> 修改文件。工具在 <code translate="no">read_seen</code> 返回的字节上计划修改，<code translate="no">carry_out</code> 准备、写入并记录。</p>
+<p>位置对象负责与文件所在位置有关的部分：本机是 <code translate="no">ThisComputer</code>，其他机器上的项目是 <code translate="no">_remote.py</code> 中的 <code translate="no">OnMachine</code>（<a href="../session/environments.zh.html#file-tools">远程文件工具</a>），<code translate="no">mesh://</code> 路径是 <code translate="no">OnPairedComputer</code>。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">步骤</th><th scope="col">规则</th></tr></thead>
+<tbody>
+<tr><th scope="row">读取</th><td>工具读到并将要修改的内容，必须正是 agent 读过的内容；否则工具要求重新读取</td></tr>
+<tr><th scope="row">计划</th><td><code translate="no">apply_patch</code> 在内存中把每一节应用到前面各节的结果上，每个文件得到一次修改。同一路径的两种写法是同一个文件。有一节不适用时，工具列出所有错误，什么都不写入。<code translate="no">*** Move to:</code> 只用于本机</td></tr>
+<tr><th scope="row">准备</th><td>先为这次修改的每个文件建立回执。有一个无法建立时，什么都不写入</td></tr>
+<tr><th scope="row">写入</th><td><code translate="no">file_state.write_checked</code> 比较文件与所读内容的 SHA-256，或要求该文件不存在，然后用同一个句柄原位写入。文件在此期间变化时保持不变，已写入的其他文件恢复原内容和访问权限，工具列出未能恢复的文件；它们的修改记录在修改日志中，因此仍可用 Undo 恢复</td></tr>
+<tr><th scope="row">在机器上写入</th><td><code translate="no">RemoteFS.write_bytes</code> 和 <code translate="no">delete</code> 在修改文件的同一条命令中比较</td></tr>
+<tr><th scope="row">在已配对的电脑上写入</th><td>工具持有 UTF-8 形式的文本。文件所在的电脑负责解码和编码（<code translate="no">mesh/remote_ops.py</code>），保留访问权限，并把文件的文本与 <code translate="no">expected</code> 比较，即工具所读文本的 SHA-256。如果修改之后原文本不能再得到原来的字节，例如删除 UTF-16 文件，它也会拒绝</td></tr>
+<tr><th scope="row">那里的租约和大小</th><td>每个文件从准备到记录或恢复期间持有写入租约。文本最多 512 KiB</td></tr>
+<tr><th scope="row">在已配对的电脑上读取</th><td>回答包含遮盖了敏感部分的文本、它的编码和遮盖之前的大小。被截断、被遮盖或编码在那台电脑上未知的文本可以读取，但工具拒绝修改，因为 Undo 无法恢复它</td></tr>
+<tr><th scope="row">记录</th><td>修改日志、读取基线和批准所固定的文件状态都采用写入的字节，而不是磁盘随后的内容。因此写入之后紧接着的保存是一次后续修改：Undo 被拒绝，下一次写入要求重新读取</td></tr>
+<tr><th scope="row">限制</th><td>比较和原位写入是两次操作：在两者之间的几毫秒内保存的程序可能丢失它的修改。1.16.1 版本的已配对电脑不做比较；在已配对的电脑上删除的文件恢复后，访问权限与新文件相同</td></tr>
+</tbody>
+</table>
 
 <h3 id="markdown-document-safety">Markdown 渲染</h3>
 <table class="stack fixed">
@@ -266,10 +314,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">约定</th></tr></thead>
 <tbody>
-<tr><th scope="row">共用路径</th><td>人和模型的写入共用版本校验、完整文件发布和不可变的前后版本。<code translate="no">project_file_write</code> 幂等记录保存结果和指纹，不保存版本。</td></tr>
+<tr><th scope="row">共用路径</th><td>人和模型的写入共用版本校验、完整文件发布和不可变的前后版本。</td></tr>
 <tr><th scope="row">归属</th><td>人工记录使用 <code translate="no">actor=user</code>；模型记录链接真实会话和轮次。不伪造聊天轮次；人工历史绝不变成侧栏会话。History 按文件聚合；轮次 Review 保留归属。</td></tr>
 <tr><th scope="row">保留</th><td>人工项目修改归项目，模型记录归会话。聚合索引引用版本，不复制。归档会话仍可读。永久删除会移除所属版本，缓存不得再显示；记忆来源显示“原会话已删除”或失去链接。项目文件和人工历史在聊天删除后仍在。移动的项目按当前位置恢复；离线时只读。旧历史分批回填；无法确认归属的显示不可用。</td></tr>
 <tr><th scope="row">自动保存</th><td>编辑器撤销处理即时修改。草稿先持久化；文件在短合并窗口后发布，绝不等待历史周期。每次发布校验读取版本；重试幂等；迟到响应不能覆盖更新的草稿。失败保留草稿和可重试错误，不关闭标签。</td></tr>
+<tr><th scope="row">文件已改变</th><td>只由 <code translate="no">externalChanged</code> 记录：磁盘上的内容不是草稿所基于的版本。它由修订值的比较或被拒绝的保存设置，因此只改了时间的文件不算改变。重新读取文件或保存被接受后结束。在此期间不自动保存，也不再检查磁盘，但“保存”和关闭仍会询问 Worker。未得到答复的保存等待重新发送时也不检查：改变文件的可能就是它</td></tr>
 <tr><th scope="row">历史周期</th><td>连续编辑间隔约五分钟。切换文档、结束编辑或恢复也会结束周期。重启读取记录，绝不读当前文件。</td></tr>
 <tr><th scope="row">富编辑器</th><td>与标签无关：视图隐藏时导出引擎继续存活，最新内容进入持久草稿后才释放。Office iframe 不因 React 重挂载或 DOM 移动而重建。重命名和恢复等待最终导出；失败保留编辑器和草稿。预览和编辑共用实例；历史实例不能写。重命名期间禁用编辑，成功后重新打开新路径。</td></tr>
 <tr><th scope="row">关闭</th><td>从不等待：标签立即关闭，格子保持挂载但不可见，直到导出保存完。原生编辑器只为它报告过的改动导出：关闭、刷新或替换一个没人改过的编辑器，都不会写文件。还没导出的修改先询问：保存、不保存或取消。</td></tr>
@@ -297,7 +346,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col">不变量</th></tr></thead>
 <tbody>
-<tr><th scope="row">prepared、committed</th><td>prepared 在写入前持久化；确认 after 状态后才 committed。准备失败时修改工具在碰磁盘前停止。</td></tr>
+<tr><th scope="row">prepared、committed</th><td>prepared 在写入前持久化；写入后以所写的内容 committed。准备失败时修改工具在碰磁盘前停止。没有写入任何内容的尝试使条目保持原样；原来没有条目时不留下条目。</td></tr>
 <tr><th scope="row"><code translate="no">absent</code></th><td>已确认不存在。读取基线失败记为 <code translate="no">recoverability=unavailable</code>，绝不记 absent。</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>只用于已记录、因大小或类型策略省略内容的修改，不用于掩盖日志失败</td></tr>
 <tr><th scope="row">折叠</th><td>同一轮同文件的修改折叠为最初 before 到最后 after 的净变更；重命名保留谱系。普通文件的前后都保留内容引用。</td></tr>
@@ -331,7 +380,7 @@
 <tr><th scope="row">被移动的文件</th><td>删除或覆盖被移动文件的行用 <code translate="no">restores</code> 写明它原来的路径，也就是提示发出时正好是这份内容的路径，不论它最后离开的是哪个路径。计划包含前者就一定包含后者，连续移动的文件依次类推。编辑工具自己写的副本、而原文件被命令删除时也一样。原文件被命令覆盖时，编辑工具的副本列在 <code translate="no">observed</code> 里，只随原文件的恢复一起删除。副本之后又被修改或移动过，也同样处理。</td><td>无法回到原路径的被移动文件标为 <code translate="no">only_copy</code>，不能选择；与某个已消失且没有保存内容的文件同名的新文件，以及来源不明的文件（<code translate="no">moved_in</code>，之后改名也算）也一样。在之前的名称下被别人改过的文件标为 <code translate="no">changed_since_edit</code>。撤销一轮时，如果会删除或覆盖某个被命令删除或覆盖的文件的最后一份内容，结果为 <code translate="no">unavailable</code>。</td></tr>
 <tr><th scope="row">被命令去掉而没有保存的内容</th><td>checkpoint 的 <code translate="no">shell_gaps</code> 在 <code translate="no">lost</code> 里记下已知的信息：路径、大小、修改顺序号，读取过的还有摘要；最多 200 条，会话可能复制过的优先。这些轮次写过的文件如果有过这份内容，即使之后又改过，也可能是最后一份。它以 <code translate="no">only_copy</code> 列在 <code translate="no">observed</code> 里并保留，其他文件照常恢复；Undo 为 <code translate="no">unavailable</code>。没有摘要时，编辑工具写入的、大小完全相同的文件当作这份内容：新文件看第一次写入的内容，失去内容的那个路径看之后写入的内容。</td><td>以下情况不算：在提示发出之前就已失去；这份内容会回到该文件自己的路径；失去它的路径上又有了同样的内容。</td></tr>
 <tr><th scope="row">其他分支</th><td>checkpoint 记下属于它的轮次（<code translate="no">turn_ids</code>）；文件在某一轮第一次改它之前的状态，记在这一轮的 checkpoint 里。目标取范围内最早读到的那条记录。另一条 prompt 的轮次也写过的路径，取在那次写入之后、范围内自己第一次写入（轮次日志记录里的 <code translate="no">first_sequence</code>）之前最早读到的记录。已提交的回退撤回过的写入（其 intent 上的 <code translate="no">restores_through</code>）不计入。</td><td>那次写入晚于范围内自己的第一次写入，或两者之间没有读到过记录：<code translate="no">changed_since_edit</code>。见<a href="../execution/control.zh.html#branch-rewind">两个分支</a>。</td></tr>
-<tr><th scope="row">准备意图</th><td>占住 run 槽位，把每个计划路径的当前内容存成 blob，journal 没见过的变化也能回滚；持久化计划 id、预期 HEAD、前后镜像、模式、跳过行；幂等</td><td>在工作区锁内重建计划，hash 不同返回 <code translate="no">stale_plan</code>，零写入</td></tr>
+<tr><th scope="row">准备意图</th><td>占用分支，把每个计划路径的当前内容存成 blob，journal 没见过的变化也能回滚；持久化计划 id、预期 HEAD、前后镜像、模式、跳过行；幂等</td><td>在工作区锁内重建计划，hash 不同返回 <code translate="no">stale_plan</code>，零写入</td></tr>
 <tr><th scope="row">应用</th><td>工作区锁；持久化每个动作的状态；原子替换；摘要一致才删除。先逐个创建缺少的文件夹，每个都建在身份已核对的上级里，并记入意图；那时该位置已有文件夹或链接，恢复就停止。</td><td>本事务创建的文件夹为空时会删除。只有摘要仍等于本事务写入的值才回滚；否则 <code translate="no">recovery_required</code>，保留外部内容</td></tr>
 <tr><th scope="row">分支</th><td>用预期 HEAD 的 compare-and-set 移动当前分支。分支身份、撤回可见性和恢复元数据一起提交。首轮之前的目标使用持久 ROOT。</td><td>按意图恢复文件；源分支和活动分支不变</td></tr>
 <tr><th scope="row">收尾</th><td>追加事务和导航事件；不标记旧节点；推进 writer epoch，旧任务无法写回</td><td>启动时完成或回滚未结束的意图，绝不猜测</td></tr>
@@ -406,7 +455,7 @@
 <thead><tr><th scope="col">项</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">Rewind 边</th><td>session meta 的 <code translate="no">rewind_edges</code>，随 HEAD 移动一起写入。标记按当前链计算：下次发送前 <code translate="no">pending</code>，之后 <code translate="no">back</code>，Undo 后 <code translate="no">forward</code>。</td></tr>
-<tr><th scope="row">Undo、Redo</th><td>占住 run 槽位，沿边 compare-and-set HEAD。只动消息。</td></tr>
+<tr><th scope="row">Undo、Redo</th><td>占用分支，沿边 compare-and-set HEAD。只动消息。</td></tr>
 <tr><th scope="row">给模型的说明</th><td>session meta 的 <code translate="no">pending_rewind_note</code>，下一轮构建系统提示时读取一次：<code translate="no">conversation_only</code>、<code translate="no">restored</code>、<code translate="no">branch_kept_files</code>、<code translate="no">partial</code>（先前仅对话回退留下的文件说明仍有效）、<code translate="no">code_only</code>、<code translate="no">undo_kept_files</code>。</td></tr>
 <tr><th scope="row">读取记录</th><td>Rewind、Undo、Redo 丢弃该会话的读取基线，下次编辑前先读文件。</td></tr>
 <tr><th scope="row">复制会话</th><td><code translate="no">branch_session</code> 带上被复制消息的 checkpoint、blob 和写入归属，并在 <code translate="no">origin.json</code> 记录来源和 mutation 序号，来源早先的写入不算另一会话。</td></tr>
@@ -509,7 +558,7 @@
 <li>工作区快照按相对路径固定已暂存、未暂存、未跟踪以及重命名或删除的路径，钉住 HEAD 基线、index 内容、worktree 身份和新旧路径。差异由该内容对渲染，绝不用后来的 <code translate="no">git diff</code>。</li>
 <li>取后续页或差异前，重新读取状态向量、index 树和 no-follow 的 worktree 身份。任何变化都算过期。</li>
 <li>工作树一侧按 Git 的方式比较：当 <code translate="no">text</code>、<code translate="no">eol</code> 或 <code translate="no">core.autocrlf</code> 清理行尾时，先把 CRLF 转为 LF（<code translate="no">auto</code> 时仅当索引 blob 不含 CR），所以 LF blob 的 CRLF 检出只显示编辑过的行。</li>
-<li>按块还原时使用文件自身的行尾。</li>
+<li>为了<a href="#text-form">按块还原</a>，面板按还原时读取的编码显示各行，字节顺序标记显示为第一个字符。</li>
 <li>快照内容共用 Review 配额；缺失或过期报告过期，绝不从 worktree 近似。</li>
 </ul>
 </details>
@@ -521,7 +570,7 @@
 <tr><th scope="row"><code translate="no">request_id</code></th><td>每个浏览、读取、写入、重命名、复制、删除、显示和 Review 请求都带客户端 UUID；每个结果原样返回</td><td>按类型、路径或到达顺序匹配</td></tr>
 <tr><th scope="row">响应校验</th><td>唯一的待处理键，另校验动作、项目、会话、快照、目标。卸载或新查询丢弃旧键。</td><td>全局队列</td></tr>
 <tr><th scope="row"><code translate="no">idempotency_key</code></th><td>副作用操作的单独键，带乐观锁条件</td><td>把新的 <code translate="no">request_id</code> 当作新写入</td></tr>
-<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">RECOVERY_REQUIRED</code></td><td>应用身份不明的帧</td></tr>
+<tr><th scope="row">错误</th><td><code translate="no">error_code</code>：<code translate="no">STALE_SNAPSHOT</code>、<code translate="no">NOT_FOUND</code>、<code translate="no">CONFLICT</code>、<code translate="no">INVALID_REQUEST</code>、<code translate="no">NOT_STORABLE</code>、<code translate="no">NOT_IN_ENCODING</code>、<code translate="no">IDEMPOTENCY_KEY_CONFLICT</code>、<code translate="no">OUTSIDE_PROJECT</code>、<code translate="no">TOO_LARGE</code>、<code translate="no">PAYLOAD_TOO_LARGE</code>、<code translate="no">PERMISSION</code>、<code translate="no">IO_ERROR</code>、<code translate="no">UNREACHABLE</code>、<code translate="no">PROJECT_LOCATION_UNAVAILABLE</code>、<code translate="no">RECOVERY_REQUIRED</code>。文件操作在拒绝处给出代码；系统错误的代码由其异常类决定。收到 <code translate="no">PROJECT_LOCATION_UNAVAILABLE</code> 时，文件树提供<a href="../../ui/workspace/project-location.zh.html">修复项目文件夹</a>的操作</td><td>应用身份不明的帧；按 <code translate="no">error</code> 的文字做判断</td></tr>
 </tbody>
 </table>
 <details>
@@ -540,13 +589,11 @@
 </table>
 </details>
 
-<h3 id="caches">缓存与草稿</h3>
+<h3 id="caches">草稿</h3>
 <table class="stack">
 <thead><tr><th scope="col">存储</th><th scope="col">上限</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">读取缓存</th><td>64 项、16 MiB、LRU；键为项目、路径、版本</td><td>只缓存成功的完整读取；不存未保存文本</td></tr>
-<tr><th scope="row">文本草稿</th><td>32 项、8 MiB</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>，存储 <code translate="no">drafts</code>、<code translate="no">project_index</code>；绝不被 LRU 淘汰</td></tr>
-<tr><th scope="row">二进制文档草稿</th><td>32 项、每项 64 MiB、合计 256 MiB</td><td>存储 <code translate="no">document_drafts</code>、<code translate="no">document_draft_metadata</code>；按文件存 Blob</td></tr>
+<tr><th scope="row">文档草稿（包括文本）</th><td>32 项、每项 64 MiB、合计 256 MiB；草稿与正在进行的保存都计入合计</td><td>IndexedDB <code translate="no">openprogram-file-drafts</code>，存储 <code translate="no">document_drafts</code>、<code translate="no">document_draft_metadata</code>；按文件存 Blob，绝不被 LRU 淘汰</td></tr>
 </tbody>
 </table>
 <details>
@@ -555,13 +602,14 @@
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">键</th><td>项目加规范路径；绝不跨项目共享</td></tr>
-<tr><th scope="row">内容</th><td>UTF-8 文本、基线字节、版本、mtime、更新顺序。配额按 <code translate="no">TextEncoder</code> 字节统计草稿、基线和元数据。</td></tr>
-<tr><th scope="row">保留</th><td>重新加载、卸载、切换项目和缓存淘汰都保留未保存草稿。服务端变化时草稿进入冲突状态，按原基线保存。</td></tr>
+<tr><th scope="row">内容</th><td>文件的字节或 UTF-8 文本；草稿所基于的版本；正在进行的保存或恢复。配额按 Blob 的字节统计。</td></tr>
+<tr><th scope="row">保留</th><td>重新加载、卸载、切换项目和缓存淘汰都保留未保存草稿。草稿的文件此后发生改变时，打开草稿会同时显示相应提示，保存时仍按原基线比较。</td></tr>
 <tr><th scope="row">绝不重置缓冲区</th><td>树刷新、Review 变化、注册表空缺、后台响应</td></tr>
-<tr><th scope="row">创建、更新、重命名、丢弃</th><td>草稿和索引在同一事务</td></tr>
-<tr><th scope="row">配额</th><td>超配额时不写入。接受输入前检查预算；存储已满时提供保存、还原、导出或丢弃。遇到 <code translate="no">QuotaExceededError</code> 时保留最后的持久版本并暂停增长。</td></tr>
-<tr><th scope="row">重命名、复制、删除</th><td>重命名原子地移动键；复制不共享；失败的操作不改变任何内容。删除有草稿的文件需要保存、导出或丢弃。</td></tr>
-<tr><th scope="row">项目清理</th><td>等待一个目前还不存在的显式命令；从 <code translate="no">list_projects</code> 消失不算授权。启动时通过扫描重建缺失的索引，不删除。</td></tr>
+<tr><th scope="row">创建、更新、丢弃</th><td>草稿和元数据在同一事务</td></tr>
+<tr><th scope="row">配额</th><td>超配额时保留最后存储的草稿，文档窗口显示错误，文本仍在打开的文档中。</td></tr>
+<tr><th scope="row">重命名、复制、删除</th><td>旧路径或新路径上有草稿的文件或文件夹不能重命名，有草稿的不能删除：先在文档窗口中保存或丢弃草稿。重命名期间，打开的文档不接受输入。复制不共享草稿。</td></tr>
+<tr><th scope="row">项目清理</th><td>等待一个目前还不存在的显式命令；从 <code translate="no">list_projects</code> 消失不算授权。</td></tr>
+<tr><th scope="row">早期文本编辑器的草稿</th><td>存储 <code translate="no">drafts</code>、<code translate="no">project_index</code>。启动后首次使用数据库时，在一个事务中移动它们，不受配额限制：它们的字节已在此数据库中。无法移动的草稿保留到下次启动。已有草稿的文档保留自己的草稿，因为它从早期草稿开始。两个存储仍留在数据库中，因为 1.16.1 版会打开它们。</td></tr>
 <tr><th scope="row">隐私</th><td>只在当前来源的 IndexedDB，不进日志、遥测、模型上下文、WebSocket 和同步。恢复绝不自动上传。</td></tr>
 </tbody>
 </table>
@@ -591,7 +639,7 @@
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/websocket_actions/turn_files/</code></th><td>Review 范围、筛选分页、绑定快照的差异</td><td>项目搜索</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/runtime/conversation/rewinds/revert.py</code>、<code translate="no">rewind.py</code></th><td>单轮和多轮事务</td><td>Git reset 或 revert；它们有单独入口</td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/ws-request.ts</code></th><td>请求 id、待处理表、超时、响应校验</td><td>按类型匹配</td></tr>
-<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>有界读取缓存、草稿、失效</td><td>Review 分页、socket 监听</td></tr>
+<tr><th scope="row"><code translate="no">apps/web/lib/files/files-shared.ts</code></th><td>对话所在的项目、文件内容的地址</td><td>不保留读到的内容；窗口<a href="../reliability/change-notification.zh.html#files">收到通知</a>时再读</td></tr>
 <tr><th scope="row"><code translate="no">FileTree</code>、<code translate="no">FilesPage</code></th><td>服务端分页和搜索结果</td><td>把已加载节点当搜索</td></tr>
 <tr><th scope="row"><code translate="no">ReviewTabPane</code></th><td>范围、筛选、快照、游标、选择</td><td>当前页筛选</td></tr>
 <tr><th scope="row"><code translate="no">FileTabPane</code></th><td>缓冲区、冲突、草稿生命周期</td><td>直接取轮次差异；比较在 Review 中打开</td></tr>
@@ -628,7 +676,7 @@
 <tr><th scope="row">共享工作区、归属</th><td>切换、活动谱系折叠、归属</td><td>切换后可正常处理当前文件，编辑前重新读取。运行中的所属子任务阻止父级恢复；结束的纳入。同伴和 worktree 不动。</td><td>工作区克隆</td></tr>
 <tr><th scope="row">查询快照</th><td><code translate="no">files/</code> 查询、<code translate="no">FileTree</code></td><td>搜索能找到未展开的文件。第一页后的目录变化不进入旧游标；拒绝跨项目游标。并发创建或重命名后按稳定顺序重来。</td><td>全文搜索、布局</td></tr>
 <tr><th scope="row">请求身份</th><td>文件分发、<code translate="no">ws-request.ts</code>、幂等</td><td>乱序响应到达正确调用方。缺少 <code translate="no">request_id</code> 被拒绝。重试重放；不同指纹冲突。</td><td>非文件协议</td></tr>
-<tr><th scope="row">缓存、草稿</th><td><code translate="no">files-shared.ts</code>、IndexedDB、标签生命周期</td><td>只淘汰干净的 LRU 项。未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
+<tr><th scope="row">草稿</th><td><code translate="no">file-draft-store.ts</code>、IndexedDB、标签生命周期</td><td>未保存草稿在重新加载、标签和项目切换后仍在。配额失败时原子保留旧草稿并提示。</td><td>协作、远程同步</td></tr>
 <tr><th scope="row">筛选 Review</th><td><code translate="no">turn_files/</code>、<code translate="no">ReviewTabPane</code></td><td>类别覆盖所有页。变化使游标和差异失效。后续 index 或 worktree 变化报告过期。</td><td>新的事实来源</td></tr>
 <tr><th scope="row">单一入口</th><td>文件模块调用图</td><td>没有全局队列、无 id 动作、界面直接调用 <code translate="no">turn_file_diff</code> 或旧回退</td><td>隐藏的兼容开关</td></tr>
 <tr><th scope="row">文档</th><td><code translate="no">write</code>、会话、历史</td><td>DOCX 和 PPTX 有版本；undo 和 reapply 字节一致；外部修改冲突；失败写入保留目标；文本写入仍有效</td><td>外观的差异</td></tr>

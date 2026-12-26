@@ -21,7 +21,7 @@ await build({absWorkingDir:web, stdin:{contents:`export { QueuedMessages } from 
  b.onLoad({filter:/.*/,namespace:'stub'},({path})=>({contents:({
  css:`export default new Proxy({}, {get:(_,key)=>String(key)});`,
  bridge:`export const desktopBridge=()=>({getPathForFile:file=>'/fixture/'+file.name});`,
- i18n:`export const useTranslation=()=>({text:(en)=>en});`,
+ i18n:`export const useTranslation=()=>({text:(en)=>en}); export const translateText=(en)=>en;`,
  session:`export const useSessionStore=selector=>selector(globalThis.sessions); useSessionStore.getState=()=>globalThis.sessions; useSessionStore.subscribe=()=>()=>{};`,
  bubble:`import {createElement} from 'react'; export const UserBubble=({msg})=>createElement('div',{'data-status':msg.status},msg.content);`,
  icon:`export const FileTypeIcon=()=>null;`,
@@ -37,6 +37,7 @@ Object.defineProperty(globalThis,'localStorage',{value:{getItem:()=>null,setItem
 globalThis.sessions={activeChatKey:'A',currentSessionId:'A',wsStatus:'open',runningTasks:{A:{msg_id:'busy',reply_id:'busy_reply'}}};
 window.location={pathname:'/s/A'};
 const {createElement:h,act}=await import('react');
+const {dateText}=await import('../../../lib/i18n/format.ts');
 const {createRoot}=await import('react-dom/client');
 const {QueuedMessages,PendingSteers,useSendQueue,registerChatSender,settleDeliveredSteer,queuedMessagePayload}=await import(pathToFileURL(join(dir,'test.mjs')));
 
@@ -215,7 +216,7 @@ test('rows show their enqueue time and offer Add to this turn', async()=>{
  await act(async()=>root.render(h(QueuedMessages,{sessionId:'A'})));
  const rows=host.querySelectorAll('[data-queued-message]');
  assert.equal(rows.length,1);
- assert.equal(rows[0].querySelector('.message-timestamp').textContent,new Date(queuedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
+ assert.equal(rows[0].querySelector('.message-timestamp').textContent,dateText((en)=>en,queuedAt,'time'));
  const labels=row=>[...row.querySelectorAll('button[aria-label]')].map(b=>b.getAttribute('aria-label'));
  assert.ok(labels(rows[0]).includes('Add to this turn'));
  await act(async () => {

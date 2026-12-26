@@ -8,7 +8,6 @@ its own end can still be written.
 from __future__ import annotations
 
 from openprogram.host._platform.disk_space import NO_ROOM_BELOW, STOP_BELOW, DiskFull, has_room, is_disk_full
-from openprogram.host._platform.language import tr
 
 CODE = "disk_full"
 NOT_SENT = ("The disk is full, so the message was not sent. Free some space, for example in "
@@ -18,15 +17,8 @@ _STOPPED = ("The disk is full, so the reply stopped here. What it had done until
 _NOT_SAVED = ("The disk is full, so the reply could not go on and its last part may not be saved. Free some space, "
               "for example in Settings, Storage, then ask it to go on.")
 NOT_SENT_ZH = "磁盘已满，消息没有发送。请先释放空间（例如在“设置”的“存储”里），然后重新发送。"
-_ZH = {
-    NOT_SENT: NOT_SENT_ZH,
-    _STOPPED: "磁盘已满，回复在这里停止。到目前为止完成的内容已保存。请先释放空间（例如在“设置”的“存储”里），然后让它继续。",
-}
-
-
-def for_person(reason: str) -> str:
-    """One of these sentences in the reader's language; any other text as it is."""
-    return tr(reason, _ZH.get(reason, reason))
+_STOPPED_ZH = "磁盘已满，回复在这里停止。到目前为止完成的内容已保存。请先释放空间（例如在“设置”的“存储”里），然后让它继续。"
+_NOT_SAVED_ZH = "磁盘已满，回复无法继续，最后一部分可能没有保存。请先释放空间（例如在“设置”的“存储”里），然后让它继续。"
 
 
 def refused_write(error: BaseException) -> bool:
@@ -61,17 +53,17 @@ def stop_without_room() -> None:
     if is_standalone_run():
         return
     if not has_room(get_state_dir(), STOP_BELOW):
-        raise DiskFull(_STOPPED)
+        raise DiskFull(_STOPPED, zh=_STOPPED_ZH)
 
 
 def in_words(error: BaseException) -> BaseException:
     """``error``, or what to tell the person when it says that the disk is full."""
     if isinstance(error, DiskFull) or not is_disk_full(error):
         return error
-    told = DiskFull(f"{_NOT_SAVED} ({error})")
+    told = DiskFull(_NOT_SAVED, zh=_NOT_SAVED_ZH)
     told.__cause__ = error
     return told
 
 
-__all__ = ["CODE", "NOT_SENT", "NOT_SENT_ZH", "for_person", "has_room_for_a_turn", "in_words", "refused_write",
+__all__ = ["CODE", "NOT_SENT", "NOT_SENT_ZH", "has_room_for_a_turn", "in_words", "refused_write",
            "stop_without_room"]

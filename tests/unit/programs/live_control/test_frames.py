@@ -103,7 +103,7 @@ def test_crop_jpeg_and_ring_clear():
     assert ring.newest() is None and ring.seq == 1
 
 
-def test_frame_ring_wait_first_and_wait_change_after():
+def test_a_frame_that_comes_later_is_waited_for():
     async def scenario():
         ring = FrameRing(maxlen=4)
         img1 = _jpeg((0.05, 0.05, 0.05))
@@ -117,12 +117,12 @@ def test_frame_ring_wait_first_and_wait_change_after():
             ring.push(jpeg=img2, width=320, height=200, scale=2.0, origin=(100.0, 50.0), changed=True)
 
         task = asyncio.create_task(producer())
-        first = await ring.wait_first(timeout=1.0)
+        first = await ring.wait_for(lambda _frame: True, timeout=1.0)
         assert first is not None and first.seq == 1
         assert first.to_screen_point(40, 20) == (120.0, 60.0)
         got_first.set()
 
-        nxt = await ring.wait_change_after(first.seq, timeout=1.0)
+        nxt = await ring.wait_for(lambda frame: frame.seq > first.seq and frame.changed, timeout=1.0)
         assert nxt is not None and nxt.seq == 2
         await task
 

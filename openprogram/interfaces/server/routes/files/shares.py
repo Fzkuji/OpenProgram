@@ -37,14 +37,14 @@ share_listener = on_use("openprogram.interfaces.server.share_listener")
 _HEADERS = {"Cache-Control": "no-store"}
 #: The refusals in Chinese, by code, for a client that shows the Worker's sentence.
 _CHINESE = {
-    "bad_kind": "链接只能打开会话或页面。",
+    "bad_kind": "链接只能打开对话或页面。",
     "bad_time": "链接的有效期最长为 8760 小时（一年），或直到你手动结束。",
     "bad_ways": "请选择谁可以打开链接：当前网络（lan）、你的 Tailscale 网络（tailnet），或两者。",
     "copy_failed": "无法生成副本，请检查磁盘空间后重试。",
-    "empty": "这个会话还没有可以分享的消息。",
+    "empty": "这个对话还没有可以分享的消息。",
     "long_password": "密码最多 200 个字符。",
-    "no_conversation": "这个会话不在这台电脑上，请在它所在电脑的 OpenProgram 中分享。",
-    "no_message": "这条消息已不在会话中。",
+    "no_conversation": "这个对话不在这台电脑上，请在它所在电脑的 OpenProgram 中分享。",
+    "no_message": "这条消息已不在对话中。",
     "no_network": "这台电脑当前没有连接可以打开链接的网络。",
     "no_page": "这个页面已不存在。",
     "not_a_page": "只有 HTML 页面可以用链接分享。",

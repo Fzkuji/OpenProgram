@@ -16,7 +16,8 @@ it carries one, is the send's. Anything else says nothing about the send. A
 send that was acknowledged is past refusal, so callers ask only before it.
 Refusing a repeat does not say that the transmission before it ran nothing.
 
-:data:`SEND_REFUSALS` is the one list of codes that prove that nothing ran.
+:data:`SEND_REFUSALS` is the one list of codes that prove that nothing ran,
+with the sentence for each in both languages.
 ``scripts/generators/wire_types.py`` writes it for the other clients;
 ``tests/fixtures/sending/refusal_frames.json`` holds the frames every client
 is tested with.
@@ -31,6 +32,7 @@ class SendRefusal(TypedDict):
     #: What the client shows. The Worker's own detail names scopes and other
     #: conversations, so it is never shown.
     message: str
+    message_zh: str
     #: Whether the same send can succeed later without a change.
     retryable: bool
 
@@ -38,26 +40,32 @@ class SendRefusal(TypedDict):
 SEND_REFUSALS: dict[str, SendRefusal] = {
     "forbidden": {
         "message": "The message was not sent: your access does not allow sending in this conversation.",
+        "message_zh": "消息未发送：你的访问权限不允许在这个对话中发送消息。",
         "retryable": False,
     },
     "invalid_request": {
         "message": "The message was not sent: the Worker could not read the request.",
+        "message_zh": "消息未发送：Worker 无法读取这次请求。",
         "retryable": False,
     },
     "machine_unreachable": {
         "message": "The message was not sent: the computer that holds this conversation is not connected.",
+        "message_zh": "消息未发送：保存这个对话的电脑没有连接。",
         "retryable": True,
     },
     "ui_verification_active": {
         "message": "The message was not sent: OpenProgram is checking an update. Send it again when the check has ended.",
+        "message_zh": "消息未发送：OpenProgram 正在检查更新，检查结束后可以重新发送。",
         "retryable": True,
     },
     "unknown_action": {
         "message": "The message was not sent: this Worker does not take messages.",
+        "message_zh": "消息未发送：这个 Worker 不接收消息。",
         "retryable": False,
     },
     "worker_stopping": {
         "message": "The message was not sent: OpenProgram is restarting. Send it again once it is connected.",
+        "message_zh": "消息未发送：OpenProgram 正在重启，重新连接后可以重新发送。",
         "retryable": True,
     },
 }
@@ -70,6 +78,7 @@ class SendAnswer:
     code: str
     refused: bool
     message: str = ""
+    message_zh: str = ""
     retryable: bool = False
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ import pytest
 from openprogram.programs.applications.live_control import macos_capture
 from openprogram.programs.applications.live_control.commands import Command, parse_line
 from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
-from openprogram.programs.applications.live_control.frames import Frame
+from openprogram.programs.applications.live_control.frames import Frame, FrameRing
 from openprogram.programs.applications.live_control.service import LiveControlService
 
 
@@ -112,6 +113,9 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
 
         def _refuse_secure_input(self):
             return None
+
+        def window_ids(self, _pid):
+            return set()
 
         def _focused_element(self, _pid):
             return "el" if secure_field[0] else "normal_el"
@@ -264,7 +268,7 @@ def test_drive_executor_tags_synthetic_events_holds_releases_and_blocks_protecte
 
     async def scenario():
         # Protected front app blocks keyboard input even when cursor is None
-        front_owner[0] = screen_mod.Owner(777, "ai.openprogram.desktop", "OpenProgram")
+        front_owner[0] = screen_mod.Owner(777, "com.1password.1password", "1Password")
         blocked = await ex.execute(parse_line('type "hello"'), frame)
         assert blocked.ok is False and blocked.error == "protected_target_window"
         assert not posted_events
@@ -483,6 +487,9 @@ def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
 
         def _refuse_secure_input(self):
             return None
+
+        def window_ids(self, _pid):
+            return set()
 
         def _focused_element(self, _pid):
             return None
@@ -918,6 +925,9 @@ def test_scroll_scaling_matches_between_drive_and_background_and_supports_norm10
         def app_key(self, _q):
             return "com.apple.Safari"
 
+        def window_ids(self, _pid):
+            return set()
+
         def _background_scroll(self, state, pid, point, direction, pages, pixels=0.0):
             bg_scroll_args.append((state.scale, pixels))
             return super()._background_scroll(state, pid, point, direction, pages, pixels)
@@ -1048,7 +1058,7 @@ def test_drive_executor_delegates_layout_double_space_shift_drag_and_mid_drag_st
     assert len([e for e in posted if e["kind"] == "mouse" and e["etype"] == fake_cg.kCGEventLeftMouseUp]) == 1
 
 
-# -- OpenProgram's own page in a browser on macOS ---------------------------------------------------------------
+# -- OpenProgram's own page and windows on macOS ---------------------------------------------------------------
 
 
 @pytest.fixture
@@ -1058,7 +1068,8 @@ def mac(monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen as screen_mod
 
-    state = SimpleNamespace(title="OpenProgram", document="", front=7, posted=[], tree={}, answers=True, notices=[])
+    state = SimpleNamespace(title="OpenProgram", document="", front=7, posted=[], tree={}, answers=True, notices=[],
+                            over=[], secure=False, elsewhere=[], pressable=True)
 
     def attribute(element, name, _out):
         if not state.answers:
@@ -1076,15 +1087,17 @@ def mac(monkeypatch):
         AXUIElementCreateSystemWide=lambda: "system", AXUIElementSetMessagingTimeout=lambda *_args: 0,
         AXUIElementCopyElementAtPosition=lambda *_args: (0, "button"), AXUIElementCopyAttributeValue=attribute)
     cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda *_args: [{
+        kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda *_args: [*state.over, {
             "kCGWindowOwnerPID": 7, "kCGWindowLayer": 0, "kCGWindowNumber": 11, "kCGWindowAlpha": 1.0,
             "kCGWindowName": state.title, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400}}])
     monkeypatch.setattr(screen_mod, "_frameworks", lambda: (None, ax, cg, None))
     monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, ax, cg, None))
-    owners = {7: screen_mod.Owner(7, "com.apple.Safari", "Safari"), 8: screen_mod.Owner(8, "com.apple.TextEdit", "TextEdit")}
+    owners = {7: screen_mod.Owner(7, "com.apple.Safari", "Safari"), 8: screen_mod.Owner(8, "com.apple.TextEdit", "TextEdit"),
+              9: screen_mod.Owner(9, "ai.openprogram.desktop", "OpenProgram"),
+              10: screen_mod.Owner(10, "com.1password.1password", "1Password")}
     screen = SimpleNamespace(
-        secure_input=lambda: False, focus_is_password=lambda: False, pointer=lambda: (10.0, 10.0),
-        owner_at=lambda point: owners[7 if point[0] < 500 else 8], front=lambda: owners[state.front],
+        secure_input=lambda: state.secure, focus_is_password=lambda: False, pointer=lambda: (10.0, 10.0),
+        owner_at=lambda point: owners[7 if point[0] < 500 else 8 if point[0] < 1000 else 9 if point[0] < 1100 else 10], front=lambda: owners[state.front],
         _owner=lambda pid, name="": owners[pid])
     monkeypatch.setattr(screen_mod, "backend", lambda: screen)
     monkeypatch.setattr(own_page, "_kept", {})
@@ -1109,30 +1122,24 @@ def _mac_executor(mac, mode):
 
 @pytest.mark.parametrize("line", ["click 100 100", "scroll 100 100 0 50", "drag 600 100 100 100", 'type "x"',
                                   "press return", "hold shift", "hold mouse"])
-def test_no_step_goes_into_openprograms_page_on_macos(mac, line):
+def test_openprograms_page_in_a_browser_is_operated_like_any_page_on_macos(mac, line):
     executor = _mac_executor(mac, "drive")
-    result = asyncio.run(executor.execute(parse_line(line), None))
-    assert not result.ok and result.error.startswith(("covered", "own_page"))
-    assert [name for name, *_ in mac.posted if name != "pointer"] == []
-    assert mac.notices and mac.notices[0][0] in ("covered", "own_page") and mac.notices[0][1] == "Safari"
-    # Another page, and another program.
-    mac.title = "Mail"
     assert asyncio.run(executor.execute(parse_line(line), None)).ok
+    assert mac.notices == []
 
 
-def test_the_background_steps_on_macos_leave_the_page_alone_too(mac, monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as comp_mod
-    computer = SimpleNamespace(click_point=lambda *args, **_options: mac.posted.append(("click_point", *args)),
-                               type_into=lambda *args, **_options: mac.posted.append(("type_into", *args)))
-    monkeypatch.setattr(comp_mod, "backend", lambda: computer)
-    executor = _mac_executor(mac, "background")
-    assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).error.startswith("covered")
-    mac.title = "Mail"
-    assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).ok
-    # The tab that was clicked shows OpenProgram now.
-    mac.title = "OpenProgram"
-    assert asyncio.run(executor.execute(parse_line('type "x"'), None)).error.startswith("own_page")
-    assert [name for name, *_ in mac.posted] == ["click_point"]
+def test_keys_go_to_openprograms_main_window_but_not_to_the_bar_on_macos(mac, monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod
+    executor = _mac_executor(mac, "drive")
+    mac.front = 9
+    # A window without a title bar: the user is typing an instruction there.
+    assert asyncio.run(executor.execute(parse_line('type "x"'), None)).error == "protected_target_window"
+    _, ax, cg, _ = fw_mod._frameworks()
+    attribute = ax.AXUIElementCopyAttributeValue
+    ax.AXUIElementCopyAttributeValue = lambda element, name, out: (
+        (0, "button") if name == "AXCloseButton" else attribute(element, name, out))
+    assert asyncio.run(executor.execute(parse_line('type "x"'), None)).ok
+    assert [name for name, *_ in mac.posted if name != "pointer"] == ["type"]
 
 
 def test_a_held_key_is_let_go_whatever_is_in_front_on_macos(mac):
@@ -1166,8 +1173,313 @@ def test_macos_tells_the_page_by_its_address_where_the_browser_gives_one(mac, mo
     monkeypatch.setattr(screen_mod.MacScreen, "owner_at", lambda _self, _point: owner[0])
     monkeypatch.setattr(screen_mod.MacScreen, "front", lambda _self: owner[0])
     mac.document, mac.tree = document, tree
-    assert host.own_window_at((1, 1)) is own and host.own_window_in_front() is own
+    assert own_page.mac_page_at((1, 1), owner[0]) is own and own_page.mac_page_in_use(owner[0]) is own
     mac.title = "Mail"
-    assert not host.own_window_at((1, 1))
-    owner[0] = screen_mod.Owner(8, "ai.openprogram.desktop", "OpenProgram")
-    assert host.own_window_at((1, 1))
+    assert not own_page.mac_page_at((1, 1), owner[0])
+
+
+# -- the program the keys go to, and opening one ----------------------------------------------------------------
+
+
+def _mac_window(pid, number):
+    return {"kCGWindowOwnerPID": pid, "kCGWindowLayer": 0, "kCGWindowNumber": number, "kCGWindowAlpha": 1.0,
+            "kCGWindowName": f"window {number}", "kCGWindowBounds": {"X": 600, "Y": 0, "Width": 300, "Height": 300}}
+
+
+class _Rules:
+    """The permission rules of the conversation: everything but ``refused`` is allowed, and nothing is asked."""
+
+    def __init__(self, *refused):
+        self.refused = refused
+
+    def allowed(self, program):
+        return program.name not in self.refused
+
+
+@pytest.fixture
+def mac_apps(mac, monkeypatch):
+    """The app driver: TextEdit is installed, and shows its window once it has been opened."""
+    from openprogram.programs.applications.live_control import executor as executor_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as comp_mod
+    names = {"textedit": (8, "com.apple.TextEdit", "TextEdit"), "1password": (10, "com.1password.1password", "1Password")}
+    names["com.apple.textedit"] = names["textedit"]
+    launched, running = [], set()
+
+    def resolve_app(name, launch=True):
+        pid, bundle, label = names[name.lower()]
+        assert launch or bundle in running
+        if launch:
+            launched.append(label)
+        return SimpleNamespace(processIdentifier=lambda: pid, bundleIdentifier=lambda: bundle, localizedName=lambda: label)
+
+    def run(argv, **_options):
+        mac.posted.append(("run", *argv))
+        running.add(argv[-1])
+        mac.over.append(_mac_window(8, 21))
+        if "-g" not in argv:
+            mac.front = 8
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(executor_mod.subprocess, "run", run)
+    monkeypatch.setattr(executor_mod.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(comp_mod, "backend", lambda: SimpleNamespace(
+        app_info=lambda name: {"name": names[name.lower()][2], "bundle_id": names[name.lower()][1], "installed": True,
+                               "running": names[name.lower()][1] in running, "refused": False},
+        app_key=lambda name: name if name in running else "", resolve_app=resolve_app,
+        window_ids=lambda pid: {row["kCGWindowNumber"] for row in mac.over if row["kCGWindowOwnerPID"] == pid
+                                and row["kCGWindowName"] not in ("menu", "sheet")},
+        windows_elsewhere=lambda pid: [row for row in mac.elsewhere if row["kCGWindowOwnerPID"] == pid],
+        press=lambda element, menu=False: mac.posted.append(("press", element, menu)) or mac.pressable,
+        press_at=lambda pid, point, menu=False: mac.posted.append(("press_at", pid, point, menu)) or mac.pressable,
+        click_point=lambda pid, window, point, **_options: mac.posted.append(("click_point", pid, window, point)),
+        type_into=lambda *args, **options: mac.posted.append(("type_into", *args, options["window_id"])),
+        press_in=lambda *args, **options: mac.posted.append(("press_in", *args, options["window_id"]))))
+    return launched
+
+
+def test_the_first_keys_go_to_the_window_below_the_bar_on_macos(mac, mac_apps):
+    mac.front = 9
+    mac.over[:] = [_mac_window(9, 31), _mac_window(8, 21)]
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line('type "hello"'), None)).ok
+    assert mac.posted == [("type_into", 8, "hello", 21)]
+    assert asyncio.run(executor.execute(parse_line("press cmd+t"), None)).ok
+
+    # A protected window there is refused, not passed over.
+    mac.over[1] = _mac_window(10, 41)
+    other = _mac_executor(mac, "background")
+    result = asyncio.run(other.execute(parse_line('type "hello"'), None))
+    assert result.error == "protected_target_window" and mac.notices == [("protected", "1Password")]
+
+
+@pytest.mark.parametrize(("mode", "argv"), [
+    ("background", ("run", "/usr/bin/open", "-g", "-b", "com.apple.TextEdit")),
+    ("drive", ("run", "/usr/bin/open", "-b", "com.apple.TextEdit")),
+])
+def test_an_app_is_opened_and_gets_the_keys_that_follow(mac, mac_apps, mode, argv):
+    executor = _mac_executor(mac, mode)
+    rules = executor.programs = _Rules("TextEdit")
+    refused = asyncio.run(executor.execute(parse_line('open "textedit"'), None))
+    assert not refused.ok and mac_apps == [] and mac.notices == [("not_allowed", "TextEdit")]
+    rules.refused = ()
+    assert asyncio.run(executor.execute(parse_line('open "textedit"'), None)).ok
+    # The app driver keeps what it starts out of the front, so it does not start what has to come there.
+    assert mac_apps == (["TextEdit"] if mode == "background" else []) and mac.posted == [argv]
+    assert asyncio.run(executor.execute(parse_line('type "hello"'), None)).ok
+    assert mac.posted[-1] == (("type_into", 8, "hello", 21) if mode == "background" else ("type", "hello"))
+
+
+def test_nothing_is_opened_after_a_stop(mac, mac_apps):
+    executor = _mac_executor(mac, "drive")
+
+    def stopped_meanwhile(_program):
+        executor.release_all()
+        return True
+
+    executor.programs = SimpleNamespace(allowed=stopped_meanwhile)
+    assert executor._exec_open(parse_line('open "textedit"'), None, None).error == "stopped"
+    assert not [post for post in mac.posted if post[0] == "run"] and mac_apps == []
+
+
+def test_a_new_instruction_types_where_the_user_is_now_on_macos(mac, mac_apps):
+    executor = _mac_executor(mac, "background")
+    mac.title = "Mail"
+    safari, textedit = {**_mac_window(7, 12), "kCGWindowName": "Mail"}, _mac_window(8, 21)
+
+    def types(text, *windows):
+        mac.over[:] = windows
+        asyncio.run(executor.execute(parse_line(f'type "{text}"'), None))
+        return mac.posted[-1][1:3]
+
+    assert types("a", textedit, safari) == (8, "a")
+    # During a task the keys stay with the app, whatever the user does meanwhile.
+    assert types("b", safari, textedit) == (8, "b")
+    # The next instruction goes on with it while the user has not moved since.
+    executor.task_over()
+    assert types("c", safari, textedit) == (8, "c")
+    types("d", textedit, safari)
+    executor.task_over()
+    assert types("e", safari, textedit) == (7, "e")
+
+
+def test_a_protected_app_is_not_opened(mac, mac_apps):
+    executor = _mac_executor(mac, "background")
+    result = asyncio.run(executor.execute(parse_line('open "1Password"'), None))
+    assert result.error == "protected_target_window" and mac.notices == [("protected", "1Password")] and mac_apps == []
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+@pytest.mark.parametrize(("line", "secure", "notice"), [
+    ("click 1050 10", False, ("covered", "OpenProgram")), ("click 1150 10", False, ("protected", "1Password")),
+    ("press return", True, ("password", "")),
+])
+def test_a_step_that_is_refused_on_macos_is_told_to_the_user(mac, mac_apps, mode, line, secure, notice):
+    mac.secure = secure
+    executor = _mac_executor(mac, mode)
+    result = asyncio.run(executor.execute(parse_line(line), None))
+    assert not result.ok and mac.notices == [notice]
+
+
+# -- the window the steps go to ---------------------------------------------------------------------------------
+
+
+def _textedit(number=21, name="notes", layer=0, bounds=(100, 100, 300, 200)):
+    return {**_mac_window(8, number), "kCGWindowName": name, "kCGWindowLayer": layer,
+            "kCGWindowBounds": dict(zip(("X", "Y", "Width", "Height"), bounds))}
+
+
+@pytest.fixture
+def opened(mac, mac_apps, monkeypatch):
+    """TextEdit was opened in the background and lies behind the window of Safari."""
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod
+    _, _, cg, _ = fw_mod._frameworks()
+    mac.title = "Mail"
+    safari = cg.CGWindowListCopyWindowInfo()[-1]
+    mac.under = [_textedit()]
+    cg.CGWindowListCopyWindowInfo = lambda *_args: [*mac.over, safari, *mac.under]
+    monkeypatch.setattr(sys.modules[LiveExecutor.__module__].subprocess, "run", lambda *_a, **_o: pytest.fail("it is open"))
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line('open "textedit"'), None)).ok
+    return executor
+
+
+def _alone(executor, monkeypatch):
+    """The picture the capture takes now, with a double of the two ways to take one."""
+    from openprogram.programs.applications.live_control import macos_capture
+    monkeypatch.setattr(macos_capture, "_window_picture", lambda window, _refused: (
+        (f"window {window.window_id}".encode(), int(window.area[2]), int(window.area[3]), 1, window.area[:2], 1.0),
+        (0.0, 0.0, 1440.0, 900.0)))
+    stream = macos_capture.ScreenStream(FrameRing(), refused=frozenset(), target_window=executor.target_window,
+                                        capture_fn=lambda: (b"display", 1440, 900, 1, (0.0, 0.0), 1.0))
+    return stream.capture_now()
+
+
+def test_a_covered_window_is_shown_alone_and_takes_the_clicks_on_its_picture(mac, opened, monkeypatch):
+    frame = _alone(opened, monkeypatch)
+    assert frame.jpeg == b"window 21" and frame.window.key == (8, 21) and frame.app_name == "TextEdit"
+    assert frame.screen_area == (0.0, 0.0, 1440.0, 900.0), "the border stays round the display"
+    # Safari lies at this point of the screen.
+    assert asyncio.run(opened.execute(parse_line("click 20 30"), frame)).ok
+    assert mac.posted[-1] == ("click_point", 8, 21, (120.0, 130.0))
+    assert asyncio.run(opened.execute(parse_line('type "x"'), frame)).ok and mac.posted[-1] == ("type_into", 8, "x", 21)
+
+    # The rules are those of the program shown.
+    opened.programs = _Rules("TextEdit")
+    assert asyncio.run(opened.execute(parse_line("click 20 30"), frame)).via == "permission"
+    opened.programs = None
+    mac.under = [_textedit(bounds=(140, 100, 300, 200))]
+    moved = asyncio.run(opened.execute(parse_line("click 20 30"), frame))
+    assert moved.error.startswith("target_changed")
+
+
+def test_a_window_that_is_not_covered_is_worked_in_on_the_picture_of_the_display(mac, opened, monkeypatch):
+    mac.over, mac.under = mac.under, []
+    frame = _alone(opened, monkeypatch)
+    assert frame.jpeg == b"display" and frame.window is None and frame.screen_area == (0.0, 0.0, 1440.0, 900.0)
+    assert opened.target_window().key == (8, 21) and not opened.target_window().covered
+
+
+def test_menus_and_sheets_belong_to_their_window_and_a_new_window_takes_the_work_over(mac, opened):
+    mac.under = [_textedit(22, "sheet", 0, (150, 100, 200, 100)), _textedit()]
+    window = opened.target_window()
+    assert window.key == (8, 21) and window.group == (22, 21) and window.area == (100.0, 100.0, 300.0, 200.0)
+
+    # A window of its own that a step opens is worked in next, and the one before again once it is closed.
+    mac.under = [_textedit(23, "new", 0, (200, 150, 300, 200)), _textedit()]
+    mac.over = mac.under
+    assert opened.target_window().key == (8, 23)
+    mac.over = mac.under = [_textedit()]
+    assert opened.target_window().key == (8, 21)
+
+    # One that the user opens long after a step is the user's.
+    opened._last_step -= 60
+    mac.over = [_textedit(24, "theirs"), _textedit()]
+    assert opened.target_window().key == (8, 21) and opened.target_window().covered
+
+
+def test_a_window_on_another_space_is_worked_in(mac, mac_apps, monkeypatch):
+    mac.elsewhere = [_textedit()]
+    monkeypatch.setattr(sys.modules[LiveExecutor.__module__].subprocess, "run", lambda *_a, **_o: pytest.fail("it is open"))
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line('open "textedit"'), None)).ok
+    window = executor.target_window()
+    assert window.key == (8, 21) and window.covered and window.group == ()
+
+
+def test_a_new_instruction_begins_with_what_the_user_sees(mac, opened):
+    assert opened.target_window().key == (8, 21)
+    opened.task_over()
+    assert opened.target_window() is None
+    # The keys still go on where the work was, since the user has not moved, and the picture follows them.
+    assert asyncio.run(opened.execute(parse_line('type "x"'), None)).ok and mac.posted[-1] == ("type_into", 8, "x", 21)
+    assert opened.target_window().key == (8, 21)
+
+
+@pytest.mark.parametrize(("line", "sent"), [
+    ("click 700 5", ("press_at", 8, (700.0, 5.0), False)), ("click 700 5 right", ("press_at", 8, (700.0, 5.0), True)),
+    ("click 850 250", ("press_at", 8, (850.0, 250.0), False)), ("click 620 20", ("click_point", 8, 21, (620.0, 20.0))),
+])
+def test_what_is_no_window_is_pressed_instead_of_clicked_in_another_window(mac, mac_apps, line, sent):
+    # The menu bar is over no window of the app, a menu is above them, and the app has a window elsewhere.
+    mac.over = [_textedit(30, "menu", 101, (800, 200, 100, 100)), _textedit(bounds=(600, 10, 300, 300))]
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line(line), None)).ok
+    assert mac.posted == [sent] and executor.target_window().key == (8, 21)
+    mac.pressable = False
+    result = asyncio.run(executor.execute(parse_line("click 700 5"), None))
+    assert not result.ok and result.needs_drive and result.error.startswith("not_pressed")
+
+
+def test_keys_after_the_dock_go_to_the_window_in_use(mac, mac_apps):
+    mac.title = "Mail"
+    executor = _mac_executor(mac, "background")
+    mac.over = []
+    assert asyncio.run(executor.execute(parse_line("click 700 5"), None)).ok
+    assert mac.posted == [("press_at", 8, (700.0, 5.0), False)] and executor.target_window() is None
+    asyncio.run(executor.execute(parse_line('type "x"'), None))
+    assert mac.posted[-1] == ("type_into", 7, "x", 11)
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_a_click_is_sent_while_a_password_field_has_the_keyboard(mac, mac_apps, mode):
+    mac.secure, mac.title = True, "Mail"
+    executor = _mac_executor(mac, mode)
+    assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).ok
+    held = asyncio.run(executor.execute(parse_line("hold shift"), None))
+    assert held.ok is (mode == "background"), "in the background a held key is sent with the next step"
+
+
+def test_a_control_is_pressed_through_what_holds_it(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer as comp_mod
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as fw_mod
+    tree = {"text": ("AXStaticText", "item", []), "item": ("AXMenuItem", "menu", ["AXPress"]), "menu": ("AXMenu", None, []),
+            "area": ("AXGroup", "window", []), "window": ("AXWindow", None, ["AXPress"])}
+    hit, performed = ["text"], []
+    ax = SimpleNamespace(AXUIElementCreateApplication=lambda pid: pid, AXUIElementSetMessagingTimeout=lambda *_a: 0,
+                         AXUIElementCopyElementAtPosition=lambda *_a: (0, hit[0]))
+    monkeypatch.setattr(fw_mod, "_frameworks", lambda: (None, ax, None, None))
+    comp = comp_mod.MacComputer()
+    comp._attr = lambda element, name: tree[element][0 if name == "AXRole" else 1]
+    comp._actions = lambda element: tree[element][2]
+    comp._perform = lambda element, action: performed.append((element, action)) or 0
+    assert comp.press_at(8, (1.0, 1.0)) and performed == [("item", "AXPress")]
+    assert not comp.press_at(8, (1.0, 1.0), menu=True)
+    hit[0] = "area"
+    assert not comp.press_at(8, (1.0, 1.0)) and len(performed) == 1, "a window is not what was meant"
+
+
+def test_a_picture_taken_now_is_kept_though_nothing_changed():
+    from openprogram.programs.applications.live_control.macos_capture import ScreenStream
+    ring, shown, place = FrameRing(), [], [(0.0, 0.0)]
+    stream = ScreenStream(ring, capture_fn=lambda: (b"same", 10, 10, 1, place[0], 1.0), on_frame=shown.append)
+    first = stream.step_once()
+    assert stream.step_once() is None
+    now = stream.capture_now()
+    assert now.seq == first.seq + 1 and ring.newest() is now and shown == [first, now]
+    place[0] = (5.0, 0.0)
+    assert stream.step_once().origin == (5.0, 0.0), "the same picture at another place"
+    stream._capture_fn = lambda: 1 / 0
+    assert stream.capture_now() is None and "ZeroDivisionError" in stream.last_error
+    stream.stop()
+    stream._capture_fn = lambda: pytest.fail("the session has ended")
+    assert stream.capture_now() is None

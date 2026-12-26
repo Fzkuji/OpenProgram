@@ -12,6 +12,7 @@ import pytest
 from openprogram.models.providers.types import AgentTool, AgentToolResult, Model, TextContent, ToolCall
 from openprogram.runtime.agent.turns.request import TurnRequest
 from openprogram.runtime.context.session_database import SessionDB
+from openprogram.runtime.permissions.approvals import card_text
 from openprogram.runtime.permissions.authority import local_owner_authority
 from openprogram.runtime.permissions.modes import PermissionRules
 from openprogram.runtime.permissions.policy import permission_decision
@@ -234,7 +235,7 @@ def test_listing_the_programs_asks_nobody(through_program):
 def test_the_card_names_the_program_that_will_run(through_program):
     card = through_program.tool("ask", "program")._interaction_manifest("call", {"program": NAME, "args": {"n": 1}})
 
-    assert NAME in card["prompt"]
+    assert all(NAME in said for said in card_text.heading(card["request_metadata"]))
     assert card["request_metadata"]["tool"] == "program", "and is answered for the call the model made"
     assert card["request_metadata"]["args"] == {"program": NAME, "args": {"n": 1}}
 

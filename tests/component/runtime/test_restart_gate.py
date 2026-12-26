@@ -38,6 +38,8 @@ class World:
         monkeypatch.setattr(execution_package, "default_control_service", lambda: self.service)
 
         async def request_continue(**arguments):
+            with self.store._transaction() as tables:  # refused as any attempt is
+                self.attempts._next_generation(tables, self.store.get_execution(arguments["execution_id"]))
             self.continued.append(arguments["execution_id"])
 
         monkeypatch.setattr(self.service, "request_continue", request_continue)
@@ -148,10 +150,14 @@ def test_nor_does_a_running_grandparent(world):
 
 
 @pytest.mark.parametrize("stopping", [ExecutionStatus.PAUSING, ExecutionStatus.CANCELLING])
-def test_a_turn_stopping_with_no_owner_left_does_not_block(world, stopping):
+def test_a_turn_stopping_with_no_process_left_does_not_block(world, stopping):
     sibling = world.admit()
-    world.run(sibling)
+    active = world.run(sibling)
     world.move(sibling.execution_id, stopping)
+    with world.store._transaction() as tables:
+        tables.update("executions", {"owner_lease_json": _json({
+            "owner_id": active.owner_id, "generation": active.generation,
+            "process_owner": {"instance": "gone", "pid": 1, "started": None}})}, execution_id=sibling.execution_id)
     paused = _paused_chat(world)
     world.reconcile()
     assert world.continued == [paused.execution_id]
@@ -160,33 +166,38 @@ def test_a_turn_stopping_with_no_owner_left_does_not_block(world, stopping):
 @pytest.mark.parametrize("stopping", [ExecutionStatus.PAUSING, ExecutionStatus.CANCELLING])
 def test_a_turn_stopping_under_a_live_owner_still_blocks(world, stopping):
     sibling = world.admit()
+    paused = _paused_chat(world)
     world.run(sibling, owned=True)
     world.move(sibling.execution_id, stopping)
-    _paused_chat(world)
     world.reconcile()
     assert world.continued == []
+    world.move(sibling.execution_id, ExecutionStatus.CANCELLED if stopping is ExecutionStatus.CANCELLING
+               else ExecutionStatus.FAILED)
+    world.reconcile()
+    assert world.continued == [paused.execution_id]
 
 
-def test_a_queued_sibling_blocks(world):
+def test_a_queued_sibling_goes_after_it(world):
     world.admit()
-    _paused_chat(world)
+    paused = _paused_chat(world)
     world.reconcile()
-    assert world.continued == []
+    assert world.continued == [paused.execution_id]
 
 
 def test_a_running_sibling_with_no_owner_recorded_still_blocks(world):
-    world.run(world.admit())
+    sibling = world.admit()
     _paused_chat(world)
+    world.run(sibling)
     world.reconcile()
     assert world.continued == []
 
 
-def test_a_branch_still_waits_for_the_running_turn_it_started_from(world):
+def test_a_branch_goes_on_beside_the_running_turn_it_started_from(world):
     source = world.admit()
     world.run(source, owned=True)
-    world.lose_owner(world.run(world.admit_branch(source.execution_id)))
+    branch = world.lose_owner(world.run(world.admit_branch(source.execution_id)))
     world.reconcile()
-    assert world.continued == []
+    assert world.continued == [branch.execution_id]
 
 
 def test_a_resumed_parent_does_not_go_back_to_waiting(world):

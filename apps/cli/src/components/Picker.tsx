@@ -10,7 +10,6 @@ import { tr } from '../i18n.js';
 export interface PickerMark {
   glyph: string;
   tone: 'success' | 'warning' | 'error' | 'primary' | 'muted';
-  word?: string;
 }
 
 export interface PickerItem<V> {

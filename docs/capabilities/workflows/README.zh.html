@@ -30,12 +30,12 @@
 <tr><th scope="row">命令行</th><td><code translate="no">openprogram programs run paper_agent -a task="Survey recent work on agent memory"</code></td></tr>
 <tr><th scope="row">Python</th><td>普通可导入函数</td></tr>
 </tbody></table>
-<p class="note">表单只问任务信息，不问执行设置。文本润色从文本推断风格。浏览器后端和会话句柄保持内部。页码范围和输出位置是可选需求。明确的 Python 调用者保留支持的覆盖项。</p>
+<p class="note">表单只问任务信息，不问执行设置。文本润色从文本推断风格。浏览器后端和对话句柄保持内部。页码范围和输出位置是可选需求。明确的 Python 调用者保留支持的覆盖项。</p>
 <h2 id="model-selection">模型选择</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">情况</th><th scope="col">模型</th></tr></thead>
 <tbody>
-<tr><th scope="row">从聊天运行</th><td>内部调用继承本轮：单轮覆盖，然后会话选择，然后 agent 配置。也用于工具子进程。</td></tr>
+<tr><th scope="row">从聊天运行</th><td>内部调用继承本轮：单轮覆盖，然后对话选择，然后 agent 配置。也用于工具子进程。</td></tr>
 <tr><th scope="row">直接运行工具</th><td>内部调用需要明确的服务商和模型；不用全局检测或服务商默认值</td></tr>
 <tr><th scope="row">函数体不调用模型</th><td>没有配置也能运行</td></tr>
 <tr><th scope="row">模型或凭证不可用</th><td>函数体调用 Runtime 时失败，保留该模型的错误。无模型步骤仍运行，不换服务商。</td></tr>

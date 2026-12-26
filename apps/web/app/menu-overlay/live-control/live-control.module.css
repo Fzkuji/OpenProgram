@@ -36,19 +36,8 @@
   background: var(--pill-warn);
 }
 
-.dot[data-state="confirming"],
 .dot[data-state="error"] {
   background: var(--pill-danger);
-}
-
-.neutralCard {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-}
-
-.warnCard {
-  background: color-mix(in srgb, var(--pill-warn) 12%, var(--bg-secondary));
-  border: 1px solid color-mix(in srgb, var(--pill-warn) 45%, transparent);
 }
 
 .confirmCard {

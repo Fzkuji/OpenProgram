@@ -74,7 +74,7 @@ class FakeSessionDB:
             {
                 "id": "s-new",
                 "agent_id": "main",
-                "title": "新会话",
+                "title": "新对话",
                 "created_at": 10.0,
                 "updated_at": 20.5,
                 "source": "web",
@@ -173,7 +173,7 @@ def test_sessions_list_preserves_db_order_and_exposes_only_public_fields(
 
     assert result.is_error is False
     assert _payload(result) == [
-        {"id": "s-new", "title": "新会话", "updated_at": 20.5},
+        {"id": "s-new", "title": "新对话", "updated_at": 20.5},
         {"id": "s-old", "title": "Older", "updated_at": 2.0},
     ]
     assert db.calls == [("list_sessions", 100)]

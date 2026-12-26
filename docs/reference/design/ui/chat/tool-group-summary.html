@@ -7,6 +7,7 @@
 <dl class="pairs">
 <dt>Settled</dt><dd>Read 3 files, searched for "tl-toggle", edited execution-strip.tsx <code translate="no">+12 −4</code></dd>
 <dt>Running</dt><dd>Read 2 files, running a command…</dd>
+<dt>Waiting</dt><dd>1 step waits for approval, 1 step queued</dd>
 <dt>Failure</dt><dd>Edited app.tsx, ran 2 commands · 1 failed <code translate="no">+3 −3</code></dd>
 </dl>
 
@@ -44,7 +45,8 @@
 <tr><th scope="row">Thinking</th><td>"Thought" or "Thinking…" only when the group has nothing else</td></tr>
 <tr><th scope="row">Names</th><td>A bucket names its target only with exactly one distinct target; a computer bucket whose targets are not all applications names two, or the first and how many more. Repeated calls on one file count once. Files show the basename, search patterns are quoted and cut to 24 characters, fetches show the host, commands are never named.</td></tr>
 <tr><th scope="row">Numbers</th><td>English: "a"/"an" for one, digits above. Chinese: always digits with a measure word.</td></tr>
-<tr><th scope="row">Failures</th><td>Muted red "· N failed" after the label. A failed call counts in its bucket and adds nothing to the badge. A <code translate="no">computer_use</code> call stored without <code translate="no">is_error</code> has failed when its result starts with an error code (<code translate="no">Error:</code>, <code translate="no">UNKNOWN_TARGET:</code>).</td></tr>
+<tr><th scope="row">Failures</th><td>Muted red "· N failed" after the label. A call in the state <code translate="no">failed</code> counts in its bucket and adds nothing to the badge. Calls that were stopped, declined or refused are no failures.</td></tr>
+<tr><th scope="row">Not run</th><td>Only calls that run or ran are named by kind. The others are one phrase for each state and reason, after the kinds: “1 step waits for approval”, “2 steps queued”, “1 step declined”, “1 step not allowed”, “1 step not run”. <code translate="no">headingOf</code> puts the number and the noun before the words of each state. They name no file and no command. A call that waits for an answer reads as in progress: “Asking a question…”.</td></tr>
 <tr><th scope="row">Running</th><td>The bucket of the call in progress moves to the end, in the present tense with "…"; the shimmer stays. When the call finishes it returns to past tense at its first position.</td></tr>
 <tr><th scope="row">Width</th><td>One 28px line. The label has <code translate="no">min-width:0</code> and a CSS ellipsis; failure note, badge and chevron are <code translate="no">flex:none</code>. No character budget.</td></tr>
 <tr><th scope="row">Hover</th><td>No tip: transcript content, and expanding shows every call</td></tr>
@@ -54,7 +56,7 @@
 </table>
 
 <h2>Change badge</h2>
-<p>Shows when at least one file-writing call succeeded and every successful one has known counts. Sums them, shows zeros (<code translate="no">+16 −0</code>), reuses the <code translate="no">.turn-files-diff</code> pill.</p>
+<p>Shows when at least one file-writing call is done and every one that is done has known counts. Sums them, shows zeros (<code translate="no">+16 −0</code>), reuses the <code translate="no">.turn-files-diff</code> pill.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Tool</th><th scope="col">Counts</th></tr></thead>
 <tbody>
@@ -72,8 +74,8 @@
 <tbody>
 <tr><th scope="row"><code translate="no">tool</code></th><td>block</td><td>Category; falls back to <code translate="no">presentTool()</code>, as timeline rows do</td></tr>
 <tr><th scope="row"><code translate="no">input</code></th><td>block, full JSON</td><td>Paths, commands, patterns, URLs; <code translate="no">old_string</code>/<code translate="no">new_string</code>, <code translate="no">content</code>, the patch</td></tr>
-<tr><th scope="row"><code translate="no">result</code>, <code translate="no">is_error</code>, <code translate="no">outcome</code></th><td>block</td><td>Success; <code translate="no">(N replacements)</code>; <code translate="no">Added</code>, <code translate="no">Updated</code>, <code translate="no">Deleted</code></td></tr>
-<tr><th scope="row">running</th><td><code translate="no">msg.tools[].status</code></td><td>Call in progress</td></tr>
+<tr><th scope="row"><code translate="no">state</code>, <code translate="no">reason</code></th><td>block, read by the server (<a href="../../runtime/session/conversation-record.html#parts-of-a-message">state of a call</a>)</td><td>Whether the call is named, in which tense, or counted as not run or failed</td></tr>
+<tr><th scope="row"><code translate="no">result</code></th><td>block</td><td><code translate="no">(N replacements)</code></td></tr>
 <tr><th scope="row"><code translate="no">turnFiles</code></th><td>assistant message, from the mutation journal at finalize</td><td>Per-file <code translate="no">op</code>, <code translate="no">added</code>, <code translate="no">removed</code> for the whole turn. No tool-call id, so per-group stats derive from arguments and <code translate="no">turnFiles</code> fills gaps.</td></tr>
 </tbody>
 </table>
@@ -96,10 +98,11 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Path</th><th scope="col">Role</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">assistant-bubble.tsx</code></th><td>Splits ordered <code translate="no">blocks</code>: each run of thinking and tools becomes one <code translate="no">ExecutionStrip</code>. Passes the segment's and turn's blocks, <code translate="no">msg.turnFiles</code>, running ids and whether it is the live tail.</td></tr>
+<tr><th scope="row"><code translate="no">assistant-bubble.tsx</code></th><td>Splits ordered <code translate="no">blocks</code>: each run of thinking and tools becomes one <code translate="no">ExecutionStrip</code>. Passes the segment's and turn's blocks, <code translate="no">msg.turnFiles</code> and whether it is the live tail.</td></tr>
 <tr><th scope="row"><code translate="no">tool-group-summary.ts</code></th><td>Pure. <code translate="no">summarizeToolGroup(blocks, options)</code> returns <code translate="no">{label, failed, added, removed}</code>; counts are <code translate="no">null</code> with no badge. Owns <code translate="no">SPAWNING_TOOL_NAMES</code>; exports <code translate="no">lineDiff()</code> (<code translate="no">LINE_DIFF_CAP</code> = 2,000) and <code translate="no">parsePatch()</code>.</td></tr>
+<tr><th scope="row"><code translate="no">call-state.ts</code></th><td><code translate="no">apps/web/lib/chat/transcript/model/</code>: the one table of words for the state of a call, used by the headings, the step rows, the detail panel and the terminal interface</td></tr>
 <tr><th scope="row"><code translate="no">execution-strip.tsx</code></th><td><code translate="no">label: string | ToolGroupSummary</code>. A plain string (workflow card, debugger) renders with no note or badge.</td></tr>
-<tr><th scope="row"><code translate="no">LegacyRuntimeTrace</code></th><td>Records without ordered blocks: each call becomes a block named after its function. Legacy sub-agent strips pass spawn labels.</td></tr>
+<tr><th scope="row"><code translate="no">LegacyRuntimeTrace</code></th><td>Records without ordered blocks: each call becomes a block named after its function, with its state. Legacy sub-agent strips pass spawn labels.</td></tr>
 <tr><th scope="row"><code translate="no">execution-strip.css</code></th><td><code translate="no">.tl-label</code>, <code translate="no">.tl-fail</code>, <code translate="no">.tl-diff</code>, <code translate="no">.tl-chev</code></td></tr>
 <tr><th scope="row"><code translate="no">tool-group-summary.test.mjs</code></th><td><code translate="no">apps/web/tests/chat/messages/execution/</code>: grammar, plurals, order, tense, failures, badge sources, patch parsing, capped diff</td></tr>
 </tbody>

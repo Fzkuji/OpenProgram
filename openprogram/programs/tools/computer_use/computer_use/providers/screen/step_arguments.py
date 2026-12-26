@@ -7,7 +7,9 @@ from typing import Any
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
 from ... import errors
-from ...desktop.cross_platform.base import ALWAYS_REFUSED_BUNDLES
+from ...desktop.cross_platform.base import (
+    ALWAYS_REFUSED_BUNDLES, own_windows_allowed, password_fields_refused, refused_names,
+)
 
 
 MAX_SECONDS = 10.0
@@ -18,6 +20,7 @@ MAX_TEXT_CHARS = 5000
 class Policy:
     """What the owner keeps the screen away from, read for each call."""
     refused: frozenset[str] = frozenset()
+    #: OpenProgram's own windows are open to the step too (``own_windows_allowed``).
     bypass: bool = False
     mode: str = ""
     refuse_password_fields: bool = False
@@ -38,12 +41,8 @@ class Policy:
 
 def _read_policy() -> Policy:
     from openprogram.runtime.agent.turns.request import get_turn_request
-    from openprogram.state.user.config import read_config
-    settings = read_config().get("computer_use") or {}
-    listed = settings.get("refused_apps")
-    refused = frozenset(str(item).strip().lower() for item in listed) if isinstance(listed, list) else frozenset()
     mode = str(getattr(get_turn_request(), "permission_mode", None) or "")
-    return Policy(refused, mode == "bypass", mode, settings.get("refuse_password_fields") is True)
+    return Policy(frozenset(refused_names()), own_windows_allowed(), mode, password_fields_refused())
 
 
 class _Stopped(Exception):

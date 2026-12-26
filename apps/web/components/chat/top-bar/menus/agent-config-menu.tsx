@@ -83,7 +83,7 @@ export function useChatAgent(onDone: () => void) {
   const isCrossMode = (agent: Agent) => isExisting && Boolean(agent.always_on?.enabled) !== alwaysOn;
   const crossModeMessage = text(
     "Always-on and regular Chat agents cannot be switched across each other in an existing conversation.",
-    "常驻 Agent 与常规对话 Agent 不能在已有会话中相互切换。",
+    "常驻 Agent 与常规 Agent 不能在已有对话中相互切换。",
   );
   const runningMessage = text(
     "Stop or wait for the current turn to finish before switching Agent.",
@@ -140,7 +140,7 @@ export function ChatAgentMenuRows({ chat }: { chat: ReturnType<typeof useChatAge
   const { chatAgents, liveAgents, currentId, running, isCrossMode, pick, error } = chat;
   const crossModeHint = text(
     "Always-on and regular Chat agents cannot be switched across each other in an existing conversation.",
-    "常驻与常规对话 Agent 不能在同一会话中相互切换。",
+    "常驻 Agent 与常规 Agent 不能在同一对话中相互切换。",
   );
   const runningHint = text(
     "Stop or wait for the current turn to finish to switch Agent.",
@@ -235,8 +235,8 @@ function OpenProgramAgentBadge({ id }: { id: string }) {
         : invocation?.trial
           ? text("Draft trial; memory is read-only or off.", "草稿试运行；记忆只读或关闭。")
           : alwaysOn
-            ? text("Always-on: this conversation wakes on its own. Click to change Agent.", "常驻：这个会话会自己唤醒。点击更换 Agent。")
-            : text("The configuration this conversation runs with. Click to change Agent.", "这个会话使用的配置。点击更换 Agent。")}
+            ? text("Always-on: this conversation wakes on its own. Click to change Agent.", "常驻：这个对话会自己唤醒。点击更换 Agent。")
+            : text("The configuration this conversation runs with. Click to change Agent.", "这个对话使用的配置。点击更换 Agent。")}
     />
   );
 

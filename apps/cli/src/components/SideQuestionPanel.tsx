@@ -75,7 +75,7 @@ export function SideQuestionPanel({ asked, initialDraft = '', onDraft, onAsk, on
 
   const bg = colors.surface.subtle;
   const clipped = tailCells(draft, Math.max(4, innerWidth - 3));
-  const placeholder = draft ? '' : waiting ? tr('Waiting for the answer…', '正在等待回答…') : asked.length ? tr('Ask a follow-up…', '继续提问…') : tr('Ask about this conversation…', '就此会话提问…');
+  const placeholder = draft ? '' : waiting ? tr('Waiting for the answer…', '正在等待回答…') : asked.length ? tr('Ask a follow-up…', '继续提问…') : tr('Ask about this conversation…', '就此对话提问…');
   const cursor = useDeclaredCursor({ line: 0, column: 2 + (clipped.prefix ? 1 : 0) + stringWidth(clipped.text), active: true });
   const [long, short] = waiting ? [WAITING_HINT(), tr('ctrl+x stop · esc', 'ctrl+x 停止 · esc')]
     : asked.at(-1)?.error ? [FAILED_HINT() + HINT(), tr('ctrl+r ask again · esc', 'ctrl+r 重新提问 · esc')] : [HINT(), SHORT_HINT()];
@@ -87,7 +87,7 @@ export function SideQuestionPanel({ asked, initialDraft = '', onDraft, onAsk, on
     >
       <Text wrap="truncate-end" backgroundColor={bg}>
         <Text bold color={colors.primary} backgroundColor={bg}>{tr('Side question', '附带问题')}</Text>
-        <Text color={colors.muted} backgroundColor={bg}>{tr('  not part of the conversation; the running turn does not see it', ' 不属于会话；运行中的任务看不到它')}</Text>
+        <Text color={colors.muted} backgroundColor={bg}>{tr('  not part of the conversation; the running turn does not see it', ' 不属于对话；运行中的任务看不到它')}</Text>
       </Text>
       {from > 0 ? <Text color={colors.muted} backgroundColor={bg}>{tr(`↑ ${from} more`, `↑ 另有 ${from} 行`)}</Text> : null}
       {shown.length ? <RawAnsi lines={shown} width={innerWidth} /> : null}

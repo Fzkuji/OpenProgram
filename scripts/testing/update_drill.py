@@ -35,6 +35,7 @@ from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, Thread
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import secrets
 import shutil
@@ -323,6 +324,10 @@ class Drill:
         if sys.platform == "darwin":
             jobs = [f"ai.openprogram.self-update.{record.name}" for record in (self.state / "self-updates").glob("su_*")]
             jobs += [plist.stem for plist in (self.home / "Library/LaunchAgents").glob("*.plist")]
+            # Defined in the state folder; left loaded, it starts a worker again while the folder is removed.
+            successor = self.state / "worker.successor.plist"
+            if successor.is_file():
+                jobs.append(plistlib.loads(successor.read_bytes())["Label"])
             for job in jobs:
                 subprocess.run(["launchctl", "remove", job], capture_output=True)
         for _ in range(20):

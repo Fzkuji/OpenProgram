@@ -2,6 +2,7 @@
 
 import { createContext } from "react";
 import type { ConversationView } from "@/lib/session-store/conversation-views";
+import type { ConvSummary } from "@/lib/session-store/types";
 import type { ChatSelection } from "@/lib/sidebar/chat-selection";
 import type { ChatRowProps } from "./use-chat-drag";
 import type { ListWindow } from "./list-window";
@@ -55,7 +56,7 @@ export interface ListState {
   groups: readonly string[];
   /** Where chats can be moved; none with a single project. */
   projects?: readonly MoveTarget[];
-  projectOf: (id: string) => MoveTarget | undefined;
+  projectOf: (row: ConvSummary) => MoveTarget | undefined;
   /** The computer whose OpenProgram keeps a chat, "" for this one. */
   keeperOf: (id: string) => string;
   /** Set where rows are dragged between projects. */

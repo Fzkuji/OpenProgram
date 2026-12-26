@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { workerJson } from '../../utils/workerApi.js';
 import type { BackendClient } from '../../ws/client.js';
+import { untilText } from '../../../../web/lib/i18n/format.ts';
 import { tr } from '../../i18n.js';
 
 export interface LimitContinuation {
@@ -22,21 +23,11 @@ export interface LimitContinuation {
   why?: 'helper' | 'check_in' | 'one_shot';
 }
 
-const DAYS = () => [tr('Sunday', '周日'), tr('Monday', '周一'), tr('Tuesday', '周二'), tr('Wednesday', '周三'), tr('Thursday', '周四'), tr('Friday', '周五'), tr('Saturday', '周六')];
-const pad = (n: number) => String(n).padStart(2, '0');
-
-function clockText(seconds: number, now: number): string {
-  const at = new Date(seconds * 1000);
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  if (at.toDateString() === new Date(now * 1000).toDateString()) return time;
-  return seconds - now < 7 * 86400 ? `${DAYS()[at.getDay()]} ${time}` : `${at.getMonth() + 1}/${at.getDate()} ${time}`;
-}
-
 /** The line above the input, and the command that changes it. `now` is Unix seconds. */
 export function limitText(view: LimitContinuation, now: number): string {
   if (view.state === 'waiting') {
     const ordinal = view.count > 0 ? ` (${view.count + 1}/${view.max_in_a_row})` : '';
-    return tr(`Usage limit · ${view.continues_at > now ? tr(`continues automatically at ${clockText(view.continues_at, now)}${ordinal}`, `将于 ${clockText(view.continues_at, now)} 自动继续${ordinal}`) : tr('continuing automatically', '正在自动继续')}`, `用量限制 · ${view.continues_at > now ? tr(`continues automatically at ${clockText(view.continues_at, now)}${ordinal}`, `将于 ${clockText(view.continues_at, now)} 自动继续${ordinal}`) : tr('continuing automatically', '正在自动继续')}`)
+    return tr(`Usage limit · ${view.continues_at > now ? tr(`continues automatically at ${untilText(tr, view.continues_at, now)}${ordinal}`, `将于 ${untilText(tr, view.continues_at, now)} 自动继续${ordinal}`) : tr('continuing automatically', '正在自动继续')}`, `用量限制 · ${view.continues_at > now ? tr(`continues automatically at ${untilText(tr, view.continues_at, now)}${ordinal}`, `将于 ${untilText(tr, view.continues_at, now)} 自动继续${ordinal}`) : tr('continuing automatically', '正在自动继续')}`)
       + tr(' · /continue cancel', ' · /continue cancel 取消');
   }
   if (view.state === 'not_continued') {
@@ -53,9 +44,9 @@ export function limitText(view: LimitContinuation, now: number): string {
   const why = {
     cancelled: tr('automatic continuation cancelled', '已取消自动继续'), off: tr('automatic continuation is off in /config', '自动继续已在 /config 中关闭'),
     stopped: tr(`stopped after ${view.max_in_a_row} automatic continuations in a row`, `连续自动继续 ${view.max_in_a_row} 次后已停止`),
-    expired: tr('the limit reset while OpenProgram was not running', '限制重置时 OpenProgram 未运行'), failed: tr('the conversation could not be continued automatically', '未能自动继续会话'),
+    expired: tr('the limit reset while OpenProgram was not running', '限制重置时 OpenProgram 未运行'), failed: tr('the conversation could not be continued automatically', '未能自动继续对话'),
   }[view.state];
-  const then = view.resets_at <= now ? tr('/continue goes on now', '/continue 立即继续') : tr(`/continue goes on at ${clockText(view.resets_at, now)}`, `/continue 于 ${clockText(view.resets_at, now)} 继续`);
+  const then = view.resets_at <= now ? tr('/continue goes on now', '/continue 立即继续') : tr(`/continue goes on at ${untilText(tr, view.resets_at, now)}`, `/continue 于 ${untilText(tr, view.resets_at, now)} 继续`);
   return tr(`Usage limit · ${why} · ${then}`, `用量限制 · ${why} · ${then}`);
 }
 

@@ -6,9 +6,9 @@
 import type { WsEnvelope } from '../../ws/client.js';
 import type { PickerItem, PickerMark } from '../../components/Picker.js';
 import type { PastConversation } from './types.js';
+import { agoText } from '../../../../web/lib/i18n/format.ts';
+import { conversationState, needsUser, stateWords, type ConversationState } from '../../../../web/lib/session-store/conversation-state.ts';
 import { tr } from '../../i18n.js';
-
-export type ConversationState = 'needs_input' | 'failed' | 'working' | 'unread' | 'idle';
 
 export interface ConversationList {
   rows: PastConversation[];
@@ -22,25 +22,16 @@ const LOCAL = 'local';
 
 /** The list after one frame: the same object when the frame changes nothing in it. */
 export function applyListFrame(list: ConversationList, ev: WsEnvelope): ConversationList {
-  const frame = ev as { type: string; session_id?: string; data?: unknown; broadcast?: boolean; append?: boolean };
+  const frame = ev as { type: string; session_id?: string; data?: unknown; broadcast?: boolean };
   const data = (frame.data ?? {}) as Record<string, unknown>;
   switch (frame.type) {
-    case 'sessions_list': {
-      const rows = (frame.data ?? []) as PastConversation[];
-      if (!frame.broadcast && !frame.append) return { ...list, rows };
-      // A broadcast holds the first page only: the rest stays as it was.
-      const fresh = new Map(rows.map((row) => [row.id, row]));
-      return { ...list, rows: [...rows, ...list.rows.filter((row) => !fresh.has(row.id))] };
-    }
+    case 'sessions_list':
+      // A broadcast says that much changed: the list is asked for again (useWsEvents).
+      return frame.broadcast ? list : { ...list, rows: (frame.data ?? []) as PastConversation[] };
     case 'session_updated': {
-      const id = (data.id ?? data.session_id) as string | undefined;
-      if (!id) return list;
-      const at = list.rows.findIndex((row) => row.id === id);
-      // A patch for a conversation that is not listed holds too little to show.
-      if (at < 0) return data.title ? { ...list, rows: [{ ...data, id }, ...list.rows] } : list;
-      const rows = [...list.rows];
-      rows[at] = { ...rows[at], ...data, id };
-      return { ...list, rows };
+      // The whole row, in the place of the one held.
+      const row = data as PastConversation;
+      return row.id ? { ...list, rows: [row, ...list.rows.filter(({ id }) => id !== row.id)] } : list;
     }
     case 'session_deleted': {
       const id = frame.session_id ?? data.session_id;
@@ -78,29 +69,13 @@ export function applyListFrame(list: ConversationList, ev: WsEnvelope): Conversa
   }
 }
 
-/** The state a conversation's mark shows in every client. */
-export function conversationState(row: PastConversation, running: ReadonlySet<string>): ConversationState {
-  if (row.status === 'needs_input') return 'needs_input';
-  if ((row.id && running.has(row.id)) || row.app_activity) return 'working';
-  if (row.unread) return row.status === 'failed' ? 'failed' : 'unread';
-  return 'idle';
-}
-
 const MARKS: Record<ConversationState, PickerMark> = {
-  needs_input: { glyph: '!', tone: 'warning', get word() { return tr('needs you', '需要你处理'); } },
-  failed: { glyph: '✕', tone: 'error', word: 'failed' },
-  working: { glyph: '◐', tone: 'success', word: 'running' },
-  unread: { glyph: '●', tone: 'primary', word: 'unread' },
+  needs_input: { glyph: '!', tone: 'warning' },
+  failed: { glyph: '✕', tone: 'error' },
+  working: { glyph: '◐', tone: 'success' },
+  unread: { glyph: '●', tone: 'primary' },
   idle: { glyph: '·', tone: 'muted' },
 };
-
-export function ago(then: number, now: number): string {
-  const seconds = Math.max(0, now - then);
-  for (const [size, unit] of [[604800, 'w'], [86400, 'd'], [3600, 'h'], [60, 'm']] as const) {
-    if (seconds >= size) return `${Math.floor(seconds / size)}${unit}`;
-  }
-  return tr('now', '刚刚');
-}
 
 /** The picker's rows: "Needs you" from every computer, then each computer's
  *  projects, the latest used first. A conversation is listed once. */
@@ -111,24 +86,23 @@ export function conversationItems(list: ConversationList, now: number): PickerIt
   const groups = new Map<string, { machine: string; items: PickerItem<string>[] }>();
   const urgent: PickerItem<string>[] = [];
   for (const row of rows) {
-    const state = conversationState(row, list.running);
+    const state = conversationState(row, list.running.has(row.id!) || !!row.app_activity);
     const machine = row.machine_id || LOCAL;
     const known = list.machines.get(machine);
     const computer = machine === LOCAL ? tr('This computer', '本机') : `${known?.name ?? machine}${known?.away ? tr(' (not connected)', '（未连接）') : ''}`;
     const place = [several ? computer : '', row.project || tr('No project', '无项目')].filter(Boolean).join(' › ');
     const source = row.channel ? `[${row.channel}${row.peer_display ? `:${row.peer_display}` : ''}] ` : '';
-    const needsUser = state === 'needs_input' || state === 'failed';
-    const mark = MARKS[state];
+    const urges = needsUser(state);
     const item: PickerItem<string> = {
       label: `${source}${row.title || row.id}`.replace(/\s+/g, ' '),
-      description: [mark.word, needsUser ? place : '', ago(at(row), now)].filter(Boolean).join(' · '),
+      description: [state === 'idle' ? '' : stateWords(state, tr), urges ? place : '', agoText(tr, at(row), now)].filter(Boolean).join(' · '),
       value: row.id!,
-      mark,
-      section: needsUser ? tr('Needs you', '需要你处理') : place,
+      mark: MARKS[state],
+      section: urges ? tr('Needs you', '需要你处理') : place,
       // Typing finds a conversation by its project, computer and id too.
       keywords: `${place} ${row.id}`,
     };
-    if (needsUser) { urgent.push(item); continue; }
+    if (urges) { urgent.push(item); continue; }
     const group = groups.get(place);
     if (group) group.items.push(item); else groups.set(place, { machine, items: [item] });
   }

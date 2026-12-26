@@ -20,7 +20,9 @@ from typing import Any
 from openprogram.host._platform.filesystem import (
     PRIVATE_DIRECTORY_MODE, deep_directory, filesystem_path, renamed_by_windows, resolved_path,
 )
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.lean_imports import on_use
+from openprogram.state.files.text_encoding import UnwritableText, as_the_file
 from openprogram.state.store import reader_floor
 from openprogram.state.store.session.files.session_lock import registry_file_lock
 from openprogram.state.store.snapshot.checkpoint.store import CheckpointStore
@@ -247,7 +249,7 @@ class DocumentHistory:
         path = filesystem_path(path)
         try:
             info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            if not stat.S_ISREG(info.st_mode):
                 raise DocumentHistoryError("target must be an ordinary file", "INVALID_REQUEST")
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             with os.fdopen(os.open(path, flags), "rb") as handle:
@@ -312,21 +314,23 @@ class DocumentHistory:
                 ('%"recovery_required"%',)).fetchall()]
         return sum(self.put_back(project_id, path) for project_id, path in rows)
 
-    def publish(self, project_id: str, relative: str, content: bytes, *, editor_id: str = "manual",
+    def publish(self, project_id: str, relative: str, content: bytes | str, *, editor_id: str = "manual",
                 baseline_revision: str | None = None, idempotency_key: str | None = None,
-                expected_mtime: float | None = None, close: bool = False,
-                restored_from: dict | None = None) -> dict:
+                close: bool = False, restored_from: dict | None = None) -> dict:
+        """Replace the file with ``content``: a finished file, or as ``str`` a whole new text, which gets the
+        form of the text it replaces."""
         _owner(project_id)
         relative = _relative(relative)
-        if not isinstance(content, bytes) or len(content) > MAX_BYTES:
+        sent = content.encode("utf-8") if isinstance(content, str) else content
+        if not isinstance(sent, bytes) or len(sent) > MAX_BYTES:
             raise DocumentHistoryError("content exceeds 64 MiB", "PAYLOAD_TOO_LARGE")
         if not isinstance(editor_id, str) or not editor_id or len(editor_id) > 128:
             raise DocumentHistoryError("invalid editor id", "INVALID_REQUEST")
         if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key or len(idempotency_key) > 128):
             raise DocumentHistoryError("invalid idempotency key", "INVALID_REQUEST")
         key = idempotency_key or str(uuid.uuid4())
-        fingerprint = _digest(json.dumps({"revision": baseline_revision, "mtime": expected_mtime,
-                            "digest": _digest(content), "editor": editor_id, "close": close, "restored_from": restored_from},
+        fingerprint = _digest(json.dumps({"revision": baseline_revision, "mtime": None,
+                            "digest": _digest(sent), "editor": editor_id, "close": close, "restored_from": restored_from},
                             sort_keys=True).encode())
         with self._database() as db:
             existing = db.execute("SELECT * FROM operations WHERE project_id=? AND path=? AND request_key=?",
@@ -349,12 +353,23 @@ class DocumentHistory:
             except DocumentHistoryError as exc:
                 if exc.code != "NOT_FOUND":
                     raise
-                current_revision = "absent"
+                current, current_revision = b"", "absent"
             if baseline_revision is not None and baseline_revision != current_revision:
                 raise DocumentHistoryError("baseline revision does not match", "CONFLICT")
-            if expected_mtime is not None and (
-                    not os.path.exists(native) or os.stat(native).st_mtime != expected_mtime):
-                raise DocumentHistoryError("document changed on disk", "CONFLICT")
+            if current_revision != "absent" and os.lstat(native).st_nlink != 1:
+                raise DocumentHistoryError(tr(
+                    "This file has another name on this disk (a hard link), as files installed by pnpm have. Saving would "
+                    "separate the two, so nothing was changed. Replace the file with a copy of itself, then save again.",
+                    "此文件在磁盘上还有另一个名称（硬链接），pnpm 安装的文件就是这样。保存会使两者分离，因此未做修改。"
+                    "请先用文件自身的副本替换它，再重新保存。"), "NOT_STORABLE")
+            if isinstance(content, str):
+                try:
+                    content = as_the_file(content, current)
+                except UnwritableText as exc:
+                    raise DocumentHistoryError(exc.for_person(), "NOT_IN_ENCODING") from exc
+                if len(content) > MAX_BYTES:
+                    raise DocumentHistoryError(tr("In its encoding this text is larger than 64 MiB.",
+                                                  "按文件的编码存储时，此文本超过 64 MiB。"), "NOT_STORABLE")
             previous = db.execute("SELECT * FROM groups WHERE project_id=? AND path=? ORDER BY sequence DESC LIMIT 1",
                                   (project_id, relative)).fetchone()
             now = time.time()
@@ -379,7 +394,7 @@ class DocumentHistory:
                     os.fsync(handle.fileno())
                 self._store(project_id, relative).publish_document(
                     operation_id, str(target), str(source), expected_revision=current_revision,
-                    expected_mtime=expected_mtime, fingerprint=fingerprint,
+                    fingerprint=fingerprint,
                     make_below=str(target.parents[len(Path(relative).parts) - 1]) if restored_from else None,
                     metadata={"project_id": project_id, "path": relative, "actor": "user", "restored_from": restored_from})
             receipt = self._receipt(project_id, relative, operation_id)
@@ -568,13 +583,16 @@ class DocumentHistory:
         store = self._session_store()
         if not self._model_session(row["session_id"], store):
             return None
+        from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir, turn_manifest_path
         session_dir = store._session_dir(row["session_id"])
         try:
             receipts = CheckpointStore(session_dir).list_file_history(row["turn_id"])
-            entry = next((value for value in receipts if value["path"] == row["original_path"]), {})
+            entry = next((value for value in receipts if value["path"] == row["original_path"]), None)
+            if entry is None and turn_manifest_path(session_dir, row["turn_id"]).exists():
+                return None  # The turn was about to write the file, and did not.
+            entry = entry or {}
         except (OSError, ValueError):
             entry = {}
-        from openprogram.state.store.snapshot.checkpoint.paths import turn_backup_dir
         def retained_revision(side):
             state = entry.get(side)
             if not isinstance(state, dict):

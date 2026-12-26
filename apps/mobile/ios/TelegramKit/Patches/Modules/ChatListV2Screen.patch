@@ -1,6 +1,6 @@
 Telegram's newer screen of the chat list, with what ChatListUI.patch changes:
 the Contacts tab is the chat list of the agents, no contacts stand below the
-projects, a project and an agent open as the list of their chats, nothing opens New Message, and the folder tabs are the computers,
+projects, nothing opens New Message, and the folder tabs are the computers,
 which are chosen and not edited. Edit offers Read alone for projects and
 agents, and a project pinned in a tab is pinned in the list. The title over a
 project's chats counts the chats.
@@ -526,23 +526,16 @@ project's chats counts the chats.
              }),
 --- a/Sources/ChatListV2ScreenRowActions.swift
 +++ b/Sources/ChatListV2ScreenRowActions.swift
-@@ -109,7 +109,14 @@
+@@ -109,7 +109,7 @@
                          return
                      }
                      
 -                    if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId {
-+                    // A project and an agent open as the list of their chats.
-+                    if peer._asPeer().isForum, peer._asPeer().displayForumAsTabs, threadId == nil {
-+                        self.clearRowHighlight()
-+                        self.context.sharedContext.navigateToForumChannel(context: self.context, peerId: peer.id, navigationController: navigationController)
-+                        return
-+                    }
-+                    
 +                    if peer._asPeer().isForumOrMonoForum, let threadId {
                          self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
                              navigationController: navigationController,
                              context: self.context,
-@@ -119,7 +126,7 @@
+@@ -119,7 +119,7 @@
                                  channelMessageId: nil,
                                  isChannelPost: false,
                                  isForumPost: true,
@@ -551,7 +544,7 @@ project's chats counts the chats.
                                  maxMessage: nil,
                                  maxReadIncomingMessageId: nil,
                                  maxReadOutgoingMessageId: nil,
-@@ -320,11 +327,11 @@
+@@ -320,11 +320,11 @@
                          }
                          return
                      }
@@ -565,7 +558,7 @@ project's chats counts the chats.
                              )), subject: nil, botStart: nil, mode: .standard(.previewing), params: nil)
                              chatController.canReadHistory.set(false)
                              source = .controller(ChatListV2ContextControllerContentSource(controller: chatController, sourceNode: node, navigationController: strongSelf.navigationController as? NavigationController))
-@@ -332,7 +339,7 @@
+@@ -332,7 +332,7 @@
                              let contextController = makeContextController(context: strongSelf.context, presentationData: strongSelf.presentationData, source: source, items: chatForumTopicMenuItems(context: strongSelf.context, peerId: peer.peerId, threadId: threadId, isPinned: nil, isClosed: nil, chatListController: strongSelf, joined: joined, canSelect: false) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
                              strongSelf.presentInGlobalOverlay(contextController)
                          } else {

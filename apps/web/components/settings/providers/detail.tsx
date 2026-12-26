@@ -14,6 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { HoverTip } from "@/components/ui/tooltip";
 import { SettingsHeading } from "@/components/settings/settings-ui";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { errorDetailText } from "@/lib/net/error-text";
 import { refreshSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import type { ProviderStatus, ProviderUsage } from "@/lib/settings/provider-status.generated";
@@ -30,7 +31,7 @@ import { RemoteAddresses, RemoteQuotas, RemoteSelfNotice, RemoteSharing, useRemo
 import { UsagePanel } from "./detail/usage-panel";
 import { ProviderIcon } from "./icons/provider-icon";
 import { ModelList } from "./model-list";
-import { fmtAgo, providerUpdatedAt } from "./status/model";
+import { providerUpdatedAt } from "./status/model";
 import { HealthChip } from "./status/parts";
 import styles from "./status/status.module.css";
 import type { Model, Provider } from "./types";
@@ -200,7 +201,7 @@ function ProviderDetail({
         {status ? <HealthChip health={status.health} /> : null}
         <span className="flex-1" />
         {updated ? (
-          <span className={cn(styles.xs, styles.muted)}>{text("Updated ", "更新于 ")}{fmtAgo(updated, now, text)}</span>
+          <span className={cn(styles.xs, styles.muted)}>{text("Updated ", "更新于 ")}{agoText(text, updated, now)}</span>
         ) : null}
         {onRefresh ? (
           <HoverTip label={text("Read the sign-in, quota and health again", "重新读取登录、额度和状态")}>

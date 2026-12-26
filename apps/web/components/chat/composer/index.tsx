@@ -108,7 +108,8 @@ import { ComposerCards } from "./composer-cards";
 import { ChatShortcuts } from "./chat-shortcuts";
 import { shellPart } from "@/components/shell-part";
 import { asResearch } from "@/lib/research/command";
-import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { isLiveControlClosing, isLiveControlTalking, useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { liveControlPlaceholder } from "@/lib/live-control/live-control-text";
 import styles from "./composer.module.css";
 import { RecordingTile } from "../recording/recording-card";
 import { discardRecording } from "../recording/discard-recording";
@@ -119,8 +120,8 @@ import { refreshApplications, useApplicationList } from "@/lib/net/application-l
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-const LiveControlDecision = shellPart(() => import("./live-control/live-control-decision").then((m) => m.LiveControlDecision));
 const LiveControlStrip = shellPart(() => import("./live-control/live-control-strip").then((m) => m.LiveControlStrip));
+const LiveControlTalk = shellPart(() => import("./live-control/live-control-talk").then((m) => m.LiveControlTalk));
 const RecordDialog = shellPart(() => import("../recording/record-dialog").then((m) => m.RecordDialog));
 const VoiceConversation = shellPart(() => import("./voice/voice-conversation").then((m) => m.VoiceConversation));
 
@@ -552,11 +553,18 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const [liveControlUsed, setLiveControlUsed] = useState(false);
   if (liveControlOn && !liveControlUsed) setLiveControlUsed(true);
   const liveControlPaused = useLiveControlStore((s) => s.snapshot?.state === "paused");
+  const liveControlClosing = useLiveControlStore(isLiveControlClosing);
   const liveControlMicOn = useLiveControlStore((s) => s.micOn);
+  // The floating bar shows the conversation in place of the text while it listens. The keyboard comes back with the text.
+  const liveControlTalking = useLiveControlStore(isLiveControlTalking);
+  const liveControlTalked = useRef(false);
+  useEffect(() => {
+    if (liveControlTalked.current && !liveControlTalking && liveControlActive && document.hasFocus()) textareaRef.current?.focus();
+    liveControlTalked.current = liveControlTalking;
+  }, [liveControlTalking, liveControlActive]);
   const liveControlLevels = useLiveControlStore((s) => s.levels);
   const liveControlSendUtterance = useLiveControlStore((s) => s.sendUtterance);
   const liveControlToggleMic = useLiveControlStore((s) => s.toggleMic);
-  const liveControlPause = useLiveControlStore((s) => s.pause);
 
   const submitToLiveControl = useLiveControlSubmit({
     owner: draftOwner,
@@ -566,6 +574,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   });
 
   const submit = (mode?: Parameters<typeof submitDraft>[0]) => {
+    if (liveControlClosing) return;
     if (liveControlActive && !fnFormActive && !input.trimStart().startsWith("/")) {
       void submitToLiveControl();
       return;
@@ -621,9 +630,10 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
     slash,
     selectSlashCommand,
     submit,
-    // Esc stops a running turn whatever the draft holds; the draft stays.
-    canStop: (isRunning && !fnFormActive && !isCancelling) || (liveControlActive && !liveControlPaused && !fnFormActive),
-    stop: liveControlActive && !liveControlPaused && !isRunning ? () => { void liveControlPause(); } : stop,
+    // Esc stops a running turn whatever the draft holds; the draft stays. During Live Control one Esc does nothing:
+    // it is the first of the two that end it.
+    canStop: isRunning && !fnFormActive && !isCancelling && !liveControlActive,
+    stop,
   });
   const nextPrompt = useNextPrompt(currentSessionId, isRunning, input);
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -746,6 +756,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       chat={draftOwner}
       plusMenuOpen={plusMenuOpen}
       setPlusMenuOpen={setPlusMenuOpen}
+      takesText={!liveControlTalking}
       onPickImages={onPickImages}
       onRecord={canRecord && recordingOn ? openRecordDialog : undefined}
       onScreenshot={desktopBridge()?.screenshot ? () => { void desktopBridge()?.screenshot?.start(); } : undefined}
@@ -802,7 +813,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
           )
         : null}
       <div className={styles.decisionColumn}>
-        {liveControlUsed ? <LiveControlDecision /> : null}
         <PendingDecisionPanels sessionId={activeChatKey ?? currentSessionId} />
       </div>
       {touchPhone && !newChat ? (
@@ -854,6 +864,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         className={`${styles.inputWrapper} ${morphed ? styles.morphed : ""}`}
         data-tuckable={tuck.enabled ? "" : undefined}
         data-voice={voice.state !== "idle" ? voice.state : undefined}
+        data-live-control-talking={liveControlFloatingSurface ? liveControlTalking : undefined}
         data-side-question-shown={sideQuestionShown ? "" : undefined}
         data-conversation-shown={conversationShown ? "" : undefined}
         data-phone-layout={touchPhone && !fnFormActive ? "" : undefined}
@@ -863,6 +874,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         data-sendable={showStop || !sendDisabled ? "" : undefined}
       >
         {liveControlUsed ? <LiveControlStrip /> : null}
+        {liveControlUsed && liveControlFloatingSurface ? <LiveControlTalk /> : null}
         {pendingRecording ? (
           <RecordingTile
             info={pendingRecording}
@@ -902,9 +914,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             "补充到这一轮",
           ) : text(runningHint(true), runningHint(false))}
           idlePlaceholder={liveControlActive
-            ? (liveControlPaused
-              ? text("Paused — click Resume or type a new instruction…", "已暂停，点「继续」或输入新指令…")
-              : text("Speak or type to steer live control…", "直接说话或输入指令，随时可打断或改向…"))
+            ? liveControlPlaceholder({ paused: liveControlPaused, micOn: liveControlMicOn })
             : disconnected ? text(
             "Not connected. Messages wait and send once the connection is back.",
             "未连接。消息会排队，连接恢复后发送。",

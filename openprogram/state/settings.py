@@ -512,7 +512,7 @@ SETTINGS: list[SettingSpec] = [
         path=("sessions", "auto_archive_after_days"),
         group="Sessions",
         label="Auto-archive inactive chats (days)",
-        label_zh="自动归档不活跃会话（天数）",
+        label_zh="自动归档不活跃对话（天数）",
         widget="enum",
         apply=APPLY_LIVE,
         default="0",
@@ -524,7 +524,7 @@ SETTINGS: list[SettingSpec] = [
             "90": ("90 days", "90 天"),
         },
         help="Automatically archive inactive chats after this many days (0 turns it off). Pinned, unread, running, and active Always-on Goal sessions are never auto-archived.",
-        help_zh="超过设定天数无活动的会话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的会话不会被自动归档。",
+        help_zh="超过设定天数无活动的对话将自动归档（0 表示关闭）。置顶、未读、运行中及含活跃 Always-on Goal 的对话不会被自动归档。",
     ),
     SettingSpec(
         key="sessions.auto_archive_sync_external",
@@ -536,7 +536,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE,
         default=False,
         help="When enabled, background auto-archiving also schedules archive sync for imported external sessions (Claude Code, Codex, etc.). Off by default to avoid background notice noise.",
-        help_zh="开启后，后台自动归档也会同步归档导入的外部会话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
+        help_zh="开启后，后台自动归档也会同步归档导入的外部对话（Claude Code、Codex 等）。默认关闭以避免后台提示干扰。",
     ),
     SettingSpec(
         key="mcp_server.exposed_tools",
@@ -561,8 +561,8 @@ SETTINGS: list[SettingSpec] = [
         widget="toggle",
         apply=APPLY_LIVE,
         default=False,
-        help="When enabled, local loopback HTTP MCP clients can inspect Live Control status, draw 5-second screen annotations (max 20/min), and submit plain-text task requests that require physical approval on the Live Control bar. Off by default; never exposed over stdio or non-loopback connections.",
-        help_zh="开启后，本机回环 HTTP MCP 客户端可查看实时控制状态、绘制 5 秒自动消失的屏幕标注（每分钟最多 20 次），并提交纯文本任务请求（须在悬浮条上经本人物理点击批准）。默认关闭，绝不通过 stdio 或非本机连接开放。",
+        help="When enabled, local loopback HTTP MCP clients can inspect Live Control status, draw 5-second screen annotations (max 20/min), and give a running Live Control plain-text tasks, which it does without asking you. Off by default; never exposed over stdio or non-loopback connections.",
+        help_zh="开启后，本机回环 HTTP MCP 客户端可查看实时控制状态、绘制 5 秒自动消失的屏幕标注（每分钟最多 20 次），并把纯文本任务交给正在运行的实时控制，直接执行、不再询问。默认关闭，绝不通过 stdio 或非本机连接开放。",
     ),
     SettingSpec(
         key="security.outbound_url",
@@ -679,7 +679,7 @@ SETTINGS: list[SettingSpec] = [
         help="A conversation that searches a knowledge collection has its files looked at again when the last look is "
              "older than ten minutes, and its web pages fetched again once a day. Off: only the update on the Knowledge "
              "page and openprogram knowledge update read them again.",
-        help_zh="会话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
+        help_zh="对话搜索知识库时，若距上次检查已超过十分钟，会重新检查其中的文件，网页每天重新抓取一次。关闭后，只有知识库页面上的更新和 "
                 "openprogram knowledge update 会重新读取。",
     ),
     SettingSpec(
@@ -1258,8 +1258,8 @@ SETTINGS: list[SettingSpec] = [
         help="Read the session files Claude Code, Codex and Antigravity keep on this computer "
              "and show their sessions, tokens, estimated cost and Codex plan quota "
              "on the Third-Party Clients page. Read only; the files never leave this computer.",
-        label_zh="读取 Claude Code、Codex 和 Antigravity 的会话",
-        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的会话文件，在“第三方客户端”页显示它们的会话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
+        label_zh="读取 Claude Code、Codex 和 Antigravity 的对话",
+        help_zh="读取 Claude Code、Codex 和 Antigravity 在这台电脑上保存的对话文件，在“第三方客户端”页显示它们的对话、token、估算费用和 Codex 套餐额度。只读；文件不会离开这台电脑。",
     ),
     # The model each harness uses outside a chat (Settings → Third-Party
     # Harnesses → Models; routes/settings/harness_models.py). "" is the
@@ -1281,7 +1281,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Codex CLI's model source and default model in Codex App. Chats can still choose another model.",
         label_zh="Codex App 跟随 Codex CLI",
-        help_zh="在 Codex App 中使用 Codex CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Codex App 中使用 Codex CLI 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.codex.terminal", path=("harnesses", "codex", "terminal"),
@@ -1321,7 +1321,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Claude Code's model source and default model in Claude Desktop. Chats can still choose another model.",
         label_zh="Claude Desktop 跟随 Claude Code",
-        help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Claude Desktop 中使用 Claude Code 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.antigravity.follow_cli_enabled", path=("harnesses", "antigravity", "follow_cli_enabled"),
@@ -1329,7 +1329,7 @@ SETTINGS: list[SettingSpec] = [
         apply=APPLY_LIVE, default=False,
         help="Use Antigravity CLI's model source and default model in Antigravity. Chats can still choose another model.",
         label_zh="Antigravity 跟随 Antigravity CLI",
-        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。会话仍可单独选择其他模型。",
+        help_zh="在 Antigravity 中使用 Antigravity CLI 的模型来源和默认模型。对话仍可单独选择其他模型。",
     ),
     SettingSpec(
         key="harnesses.claude_code.tiers", path=("harnesses", "claude_code", "tiers"),
@@ -1373,7 +1373,7 @@ SETTINGS: list[SettingSpec] = [
              "propagate that state to supported harnesses (Codex, Antigravity App, Claude Desktop, "
              "DeepSeek Harness). Unsupported CLIs and editors stay local-only.",
         help_zh="在 OpenProgram 中归档或取消归档外部同步对话或运行在外部 Harness 的对话时，"
-                "同步更新原应用中对应会话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
+                "同步更新原应用中对应对话的归档状态（支持 Codex、Antigravity App、Claude Desktop、DeepSeek Harness；"
                 "不支持归档的 CLI 和编辑器仅保留本地归档）。",
     ),
     SettingSpec(
@@ -1540,7 +1540,7 @@ SETTINGS: list[SettingSpec] = [
              "the limit is refused and points the agent at the ones it "
              "already has.",
         label_zh="单个回合最多创建的 Agent 数",
-        help_zh="一个回合最多可以创建多少个 Agent，按（会话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示 Agent 使用已有的那些。",
+        help_zh="一个回合最多可以创建多少个 Agent，按（对话，回合）计算。链的限制管的是深度和距离，不是一个回合同时展开多少。0（默认）表示不限；任务池仍限制同时运行的数量。超出时创建会被拒绝，并提示 Agent 使用已有的那些。",
     ),
     *[
         SettingSpec(
@@ -1559,9 +1559,9 @@ SETTINGS: list[SettingSpec] = [
             help_zh="留空表示继承或不限；填写时必须是正数。",
         )
         for name, label, label_zh in (
-            ("max_live_per_session", "Max live jobs per session", "每个会话的最大运行任务数"),
-            ("max_queued_per_session", "Max queued jobs per session", "每个会话的最大排队任务数"),
-            ("max_jobs_per_session", "Max admitted jobs per session", "每个会话的最大任务总数"),
+            ("max_live_per_session", "Max live jobs per session", "每个对话的最大运行任务数"),
+            ("max_queued_per_session", "Max queued jobs per session", "每个对话的最大排队任务数"),
+            ("max_jobs_per_session", "Max admitted jobs per session", "每个对话的最大任务总数"),
             ("max_total_tokens", "Max total tokens", "最大 token 总数"),
             ("max_cost_usd", "Max cost (USD)", "最大费用（美元）"),
             ("max_runtime_seconds", "Max runtime seconds", "最长运行时间（秒）"),
@@ -1937,7 +1937,7 @@ GROUPS_ZH = {
     "Backup": "备份",
     "Ports": "端口与访问",
     "Projects": "项目",
-    "Sessions": "会话",
+    "Sessions": "对话",
     "MCP server": "MCP 服务器",
     "Security": "安全",
     "Voice": "语音",

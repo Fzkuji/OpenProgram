@@ -111,7 +111,14 @@ def test_unbound_local_uses_host_default_without_mutating_it(scope, recorder, mo
         reset_worktree(token)
 
 
-@pytest.mark.parametrize("value", ["", "   ", "bad\x00path", 1, False])
+def test_an_empty_workdir_is_none(scope, recorder):
+    """DeepSeek fills in every parameter: its first command of a turn failed."""
+    root, _ = scope
+    assert not invoke(command="echo ok", workdir="").is_error
+    assert recorder.calls == [("echo ok", str(root))]
+
+
+@pytest.mark.parametrize("value", ["   ", "bad\x00path", 1, False])
 def test_invalid_workdir_never_executes(scope, recorder, value):
     result = invoke(command="must not run", workdir=value)
     assert result.is_error

@@ -10,6 +10,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import { askWorker } from './controlRequests.js';
 import { cancelSignIn, connectServer, serverLine, serverText, signInAgain, type McpServer } from './mcpConnect.js';
 import { backendBase, backendFetch, openInBrowser, webUiUrls } from '../utils/backend.js';
+import { countText } from '../../../web/lib/i18n/format.ts';
 import { LANGUAGES, tr, type LanguageSetting } from '../i18n.js';
 import { chooseLanguage } from '../utils/languageSetting.js';
 
@@ -91,7 +92,7 @@ const attachUsage = () => (
   tr('  account : the account_id you registered (e.g. "default", "work")\n', '  account : 注册的 account_id（例如 "default"、"work"）\n') +
   tr('  peer    : the channel-side user/chat id (wxid_xxx, chat_id, …)\n', '  peer    : 渠道侧的用户或聊天 ID（wxid_xxx、chat_id 等）\n') +
   '\n' +
-  tr('After attach, that peer\'s inbound messages route into the current\n', '绑定后，该对象的消息会进入当前会话，') +
+  tr('After attach, that peer\'s inbound messages route into the current\n', '绑定后，该对象的消息会进入当前对话，') +
   tr('session instead of the agent.session_scope default.', '而不是按 agent.session_scope 的默认方式分配。')
 );
 
@@ -204,7 +205,7 @@ const normalizePermissionMode = (raw: string): PermissionMode | null => {
 };
 
 /** Everything /resume shows: the conversations, which of them run, and the computers they are on. */
-function refreshConversations(client: SlashContext['client']): void {
+export function refreshConversations(client: SlashContext['client']): void {
   client.send({ action: 'list_sessions', include_archived: false });
   client.send({ action: 'get_running_sessions' });
   client.send({ action: 'list_machines' });
@@ -244,7 +245,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'new': {
       ctx.newSession();
-      ctx.pushSystem(tr('Started a new session.', '已开始新会话。'));
+      ctx.pushSystem(tr('Started a new session.', '已开始新对话。'));
       return true;
     }
 
@@ -283,7 +284,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'unattended': {
       // Toggle whether the agent may ask you questions on this session.
       const conv = ctx.currentConversation;
-      if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动会话。')); return true; }
+      if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动对话。')); return true; }
       const on = cmd === 'attended'
         ? (args[0] !== 'off')   // /attended [on|off], default on
         : false;                // /unattended
@@ -295,7 +296,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       const lines = [
         tr(`agent          : ${ctx.currentAgent ?? '—'}`, `Agent          ：${ctx.currentAgent ?? '—'}`),
         tr(`model          : ${ctx.currentModel ?? '—'}`, `模型           ：${ctx.currentModel ?? '—'}`),
-        tr(`conversation   : ${ctx.currentConversation ?? '(new)'}`, `会话           ：${ctx.currentConversation ?? '(new)'}`),
+        tr(`conversation   : ${ctx.currentConversation ?? '(new)'}`, `对话           ：${ctx.currentConversation ?? '(new)'}`),
       ];
       // slash commands run silently — no user echo
       ctx.pushSystem(lines.join('\n'));
@@ -307,7 +308,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         ctx.client.send({ action: 'get_job', job_id: args[0] });
       } else {
         const conv = ctx.currentConversation;
-        if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动会话。')); return true; }
+        if (!conv) { ctx.pushSystem(tr('No active session.', '没有活动对话。')); return true; }
         ctx.client.send({
           action: 'list_jobs',
           session_id: conv,
@@ -367,8 +368,8 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
       ctx.pushSystem(
         ctx.currentConversation
           ? tr(`Attached ${channel}:${account_id}:${peer} → ${ctx.currentConversation}`, `已绑定 ${channel}:${account_id}:${peer} → ${ctx.currentConversation}`)
-          : tr(`Attached ${channel}:${account_id}:${peer}. Open a chat or wait for `, `已绑定 ${channel}:${account_id}:${peer}。请打开一个会话，或等待`) +
-            tr(`inbound — the session will materialize on first message.`, '收到消息，首条消息到达时会创建会话。'),
+          : tr(`Attached ${channel}:${account_id}:${peer}. Open a chat or wait for `, `已绑定 ${channel}:${account_id}:${peer}。请打开一个对话，或等待`) +
+            tr(`inbound — the session will materialize on first message.`, '收到消息，首条消息到达时会创建对话。'),
       );
       return true;
     }
@@ -643,7 +644,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
     case 'export': {
       ctx.exportTranscript(args[0]).then(
-        (path) => ctx.pushSystem(tr(`Exported transcript → ${path}`, `会话记录已导出到 ${path}`)),
+        (path) => ctx.pushSystem(tr(`Exported transcript → ${path}`, `对话记录已导出到 ${path}`)),
         (e: Error) => ctx.pushSystem(tr(`Export failed: ${e.message}`, `导出失败：${e.message}`)),
       );
       return true;
@@ -762,7 +763,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'context': {
       const conv = ctx.currentConversation;
       if (!conv) {
-        ctx.pushSystem(tr('No conversation yet: the context is empty.', '还没有会话：上下文为空。'));
+        ctx.pushSystem(tr('No conversation yet: the context is empty.', '还没有对话：上下文为空。'));
         return true;
       }
       void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conv)}/context`)
@@ -872,7 +873,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     case 'compact': {
       const session_id = ctx.currentConversation;
       if (!session_id) {
-        ctx.pushSystem(tr('No active session to compact.', '没有可压缩的活动会话。'));
+        ctx.pushSystem(tr('No active session to compact.', '没有可压缩的活动对话。'));
         return true;
       }
       ctx.client.send({ action: 'compact', session_id });
@@ -1127,12 +1128,12 @@ export function contextBreakdownText(d: Record<string, any>): string {
     [tr('System prompt', '系统提示词'), n('system_prompt') + n('skills')],
     [tr('Tools', '工具'), n('tools_schema') + n('tools_deferred_catalog') + n('mcp_tools') + n('mcp_tools_deferred')],
     [tr('Memory', '记忆'), n('memory')],
-    [tr('Conversation', '会话'), n('messages')],
+    [tr('Conversation', '对话'), n('messages')],
     [tr('Unclassified', '未分类'), n('unclassified')],
   ];
   const used = n('total_used') || rows.reduce((sum, [, tokens]) => sum + tokens, 0);
   const window = n('window') || n('context_window');
-  const fmt = (tokens: number) => tokens.toLocaleString('en-US');
+  const fmt = (tokens: number) => countText(tr, tokens);
   const share = (tokens: number) => (window ? ` ${((tokens / window) * 100).toFixed(1)}%` : '');
   const miniBar = (tokens: number) => {
     if (!window) return '';

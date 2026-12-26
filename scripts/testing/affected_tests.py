@@ -1771,6 +1771,9 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"changed files: {len(changed)}")
     print(f"python test files: {len(selection.python_tests)} of {python_total}")
+    scheduled = {test for part in parts for test in part.python_tests}
+    if scheduled:
+        print(_python_estimate(scheduled, order["seconds"], processors.spread(_processes_asked())))
     print(f"web test files: {len(selection.web_tests)} of {web_total}")
     print(f"web typecheck: {'yes' if selection.typecheck else 'no'}")
     if selection.cli_changes:
@@ -1807,6 +1810,18 @@ def main(argv: list[str] | None = None) -> int:
     # What is proven holds for this tree too: the next run may start from it.
     report = {"uncovered": sorted(set(selection.uncovered)), "untouched": selection.untouched, "passed": reused}
     return _run_commands(arguments, planned, report, order, docs_tool_blocks=bool(arguments.paths) or linked)
+
+
+def _python_estimate(files: set[str], seconds: dict[str, float], limits: tuple[int, int]) -> str:
+    """Time spent in previously measured files. Setup, retries and other checks are separate."""
+    known = [seconds[path] for path in files if path in seconds]
+    if not known:
+        return "Python time estimate unavailable (no measured files)"
+    total, longest = sum(known), max(known)
+    estimates = sorted({max(1, math.ceil(max(longest, total / max(1, workers)))) for workers in limits})
+    span = "-".join(map(str, estimates))
+    return (f"Python estimate: about {span} s for {len(known)}/{len(files)} measured files "
+            f"(excludes setup, retries, unmeasured files and other checks)")
 
 
 def _measured_seconds(root: Path) -> dict[str, float]:

@@ -161,7 +161,7 @@
 <ol>
 <li><code translate="no">unreported_exits()</code>：<code translate="no">background</code>、未 <code translate="no">reported</code>、状态 <code translate="no">exited</code> 或 <code translate="no">failed</code>。<code translate="no">stopped</code> 的命令不发通知。</li>
 <li>会话有运行中轮次或非终态执行时跳过，之后重试。</li>
-<li>克隆最新的聊天请求，设 <code translate="no">source="process_exit"</code>、新的用户消息 id 和通知文本（命令、退出码、耗时、最后 2000 字符），以键 <code translate="no">process_exit:&lt;id&gt;</code> 准入。没有聊天执行时直接标记已报告，不发通知。</li>
+<li><a href="../../ui/turn-lifecycle/turn-occupancy.zh.html#what-a-following-turn-has">接着</a>对话的最后一个聊天轮次，带 <code translate="no">source="process_exit"</code>、新的用户消息 id 和通知文本（命令、退出码、耗时、最后 2000 字符），以键 <code translate="no">process_exit:&lt;ids&gt;</code> 准入。同一对话里到这时已结束的命令合进一个轮次，最多 60,000 字符。没有聊天执行时直接标记已报告，不发通知。</li>
 <li>用户节点为 <code translate="no">display="runtime"</code>，记忆跳过它。</li>
 </ol>
 
@@ -171,7 +171,7 @@
 <thead class="sr"><tr><th scope="col"></th><th scope="col"></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">write_stdin</code>，空或 <code translate="no">"\x03"</code></th><td>无需决定（<code translate="no">SESSION_POLL</code>）；<code translate="no">bash</code> 已批准该命令</td></tr>
-<tr><th scope="row"><code translate="no">write_stdin</code>，其他输入</th><td>按模式处理，同 <code translate="no">bash</code>。在 Auto、MCP 和委托约束、危险允许规则中算高风险工具。</td></tr>
+<tr><th scope="row"><code translate="no">write_stdin</code>，其他输入</th><td>按模式处理，同 <code translate="no">bash</code>。拒绝和询问规则以及危险评级把文本<a href="../security/permission-decision.zh.html#amounts-to">当作 <code translate="no">bash</code> 命令</a>读取。在 Auto、MCP 和委托约束、危险允许规则中算高风险工具。</td></tr>
 <tr><th scope="row"><code translate="no">terminal_use</code> <code translate="no">input</code>, <code translate="no">interrupt</code>, <code translate="no">close</code></th><td>任何标签页都按模式处理。卡片（<code translate="no">TerminalApproval</code>）显示标签页、目录、是否有命令运行、未完成的人工输入，以及拼写出控制字符的确切输入。</td></tr>
 </tbody>
 </table>

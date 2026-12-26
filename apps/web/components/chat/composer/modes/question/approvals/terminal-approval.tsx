@@ -9,6 +9,7 @@ import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { useTranslation } from "@/lib/i18n";
 
 import { ExecutionDetails, OperationCode } from "./operation-code";
+import approvalStyles from "../../approval/approval-mode.module.css";
 import questionStyles from "../question-mode.module.css";
 import styles from "./computer-use-approval.module.css";
 
@@ -22,7 +23,7 @@ function visibleInput(data: string): string {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
-export function TerminalApproval({ args }: { args: Args }) {
+export function TerminalApproval({ args, reason }: { args: Args; reason?: string }) {
   const { text } = useTranslation();
   const terminalId = typeof args.terminal_id === "string" ? args.terminal_id : "";
   const resource = useTerminalResources(s => s.rows[terminalId]);
@@ -59,6 +60,7 @@ export function TerminalApproval({ args }: { args: Args }) {
       </div>
       {action === "input" && data ? <OperationCode value={visibleInput(data)} language="text" /> : null}
       <div className={questionStyles.prompt}>{effect}</div>
+      {reason ? <pre className={approvalStyles.summary}>{reason}</pre> : null}
       <ExecutionDetails label={text("Execution details", "查看执行详情")}>
         <OperationCode value={JSON.stringify(args, null, 2)} language="json" />
       </ExecutionDetails>

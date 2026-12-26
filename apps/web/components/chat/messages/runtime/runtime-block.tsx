@@ -28,7 +28,7 @@ import {
   type AgenticFunction,
   type ChatMsg,
 } from "@/lib/session-store";
-import { useTranslation } from "@/lib/i18n";
+import { translateText, useTranslation } from "@/lib/i18n";
 import { showToast } from "@/lib/format-utils/toast";
 import { copyText } from "@/lib/clipboard";
 import { startFunctionRetry } from "@/lib/runtime-bridge/actions/function-retry";
@@ -88,7 +88,7 @@ function checkoutSibling(
       revert: () => {
         useSessionStore.getState().applyLocalChange(sessionId, { kind: "overlay_clear", rowId: id });
       },
-      onTimeoutMessage: "Version switch timed out — reverted.",
+      onTimeoutMessage: translateText("Version switch timed out and was reverted.", "切换版本超时，已恢复原状。"),
     },
     showToast,
   );
@@ -182,7 +182,7 @@ export function RuntimeBlock({
   const hasSiblings = siblingTotal > 1;
   const usageHtml = !streaming
     ? formatUsageFooterLabel(
-        (msg.usage as Parameters<typeof formatUsageFooterLabel>[0]) || null,
+        (msg.usage as Parameters<typeof formatUsageFooterLabel>[0]) || null, text,
       )
     : "";
 

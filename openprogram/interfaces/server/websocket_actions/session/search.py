@@ -170,7 +170,7 @@ async def handle_search_messages(ws, cmd: dict):
                     "timestamp": ts,
                     "updated_at": ts,
                     "archived": archived,
-                    "project": project_name(cand_id),
+                    "project": project_name(sess.get("project_id")),
                     "channel": sess.get("channel") or None,
                     "harness": sess.get("harness") or None,
                     "match_kind": "link",
@@ -192,7 +192,7 @@ async def handle_search_messages(ws, cmd: dict):
                 "timestamp": h.get("timestamp"),
                 "updated_at": sess.get("updated_at") or sess.get("created_at") or h.get("timestamp") or 0,
                 "archived": bool(sess.get("archived")),
-                "project": project_name(sid),
+                "project": project_name(sess.get("project_id")),
                 "channel": sess.get("channel") or None,
                 "harness": sess.get("harness") or None,
                 "match_kind": "message",
@@ -220,7 +220,7 @@ async def handle_search_messages(ws, cmd: dict):
                     continue
                 title = (row.get("title") or "").strip()
                 raw_preview = (row.get("preview") or "").strip()
-                proj = row.get("project") or project_name(sid)
+                proj = row.get("project") or project_name(row.get("project_id"))
                 channel = row.get("channel") or ""
                 hay = f"{title} {raw_preview} {proj} {channel} {sid}".lower()
                 ref_match = ref is not None and sid.lower() == ref.session_id.lower()

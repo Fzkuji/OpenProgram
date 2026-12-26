@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MarkdownText } from "@/components/chat/messages/bubbles/markdown-text";
-import { formatRelativeTime } from "@/lib/format-utils/format";
 import { useTranslation } from "@/lib/i18n";
+import { agoText } from "@/lib/i18n/format";
 import { useSimpleView } from "@/lib/interface-view/store";
 import {
   moneyText, problemText, readBoardHistory, stateLabel, stateTone, type BoardEvent, type BoardTask, type TaskAction,
@@ -19,7 +19,7 @@ type Text = (en: string, zh: string) => string;
 export function eventText(event: BoardEvent, text: Text): string {
   const problems: Record<string, string> = {
     failed: text("The run failed", "运行失败"), stopped: text("Stopped", "已停止"), interrupted: text("Interrupted", "已中断"),
-    budget: text("Stopped at the cost limit", "达到费用上限而停止"), conversation_deleted: text("Its conversation was deleted", "会话已删除"),
+    budget: text("Stopped at the cost limit", "达到费用上限而停止"), conversation_deleted: text("Its conversation was deleted", "对话已删除"),
   };
   switch (event.kind) {
     case "created": return text("Added", "已添加");
@@ -45,7 +45,7 @@ export function eventText(event: BoardEvent, text: Text): string {
 export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }: {
   projectId: string; task: BoardTask; titles: ReadonlyMap<string, string>; busy: boolean; onAction: (action: TaskAction) => void; onClose: () => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const simple = useSimpleView();
   // Under the board's key, so it is read again with the board.
   const history = useQuery({ queryKey: ["project-board", projectId, "history", task.id], queryFn: () => readBoardHistory(projectId, task.id) });
@@ -121,7 +121,7 @@ export function TaskDetails({ projectId, task, titles, busy, onAction, onClose }
                 <li key={index} className="flex justify-between gap-3">
                   <span className="min-w-0 break-words">{eventText(event, text)}</span>
                   <time className="shrink-0 text-text-secondary" dateTime={new Date(event.at * 1000).toISOString()}>
-                    {formatRelativeTime(event.at, locale === "zh" ? "zh" : "en")}
+                    {agoText(text, event.at)}
                   </time>
                 </li>
               ))}

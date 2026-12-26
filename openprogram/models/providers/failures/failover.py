@@ -29,7 +29,7 @@ from ..streaming.routing import (
     get_adaptive_model_router,
 )
 from .circuit_breaker import get_circuit_breaker
-from .errors import ErrorReason, ExecInterrupt, classify_error
+from .errors import ErrorReason, ExecInterrupt, classify_error, read_failure
 from ..streams.progress import StreamProgress, event_field
 from ..streams.stream_retry import check_dispatch, ProviderStreamError
 
@@ -47,55 +47,23 @@ class FailoverCategory(str, enum.Enum):
     NETWORK = "network"
 
 
-_OVERLOAD_MARKERS = (
-    "overloaded",
-    "at capacity",
-    "high demand",
-    "service unavailable",
-    "service_unavailable",
-)
+#: By reason; one that is not here is no better on another model.
+_BY_REASON = {
+    ErrorReason.RATE_LIMIT: FailoverCategory.RATE_LIMIT,
+    ErrorReason.PROVIDER_INTERNAL: FailoverCategory.SERVER,
+    ErrorReason.TIMEOUT: FailoverCategory.TIMEOUT,
+    ErrorReason.TRANSPORT: FailoverCategory.NETWORK,
+}
 
 
-def failover_category(
-    exc: BaseException,
-    *,
-    http_status: Optional[int] = None,
-    error_text: str = "",
-) -> FailoverCategory:
-    """Map a failure to a :class:`FailoverCategory`.
-
-    Reuses :func:`errors.classify_error` for the base reason, then refines
-    provider-internal failures into ``overloaded`` vs ``server`` by body
-    text (an overloaded provider is the canonical failover trigger).
-    """
-    # Auto-extract the structured fields a ProviderStreamError carries so
-    # callers don't have to thread them through (429 etc. classify right
-    # even when only the exception is passed).
-    if http_status is None:
-        http_status = getattr(exc, "http_status", None)
-    if not error_text:
-        error_text = getattr(exc, "error_text", "") or ""
-    reason, _ = classify_error(exc, http_status=http_status, error_text=error_text)
-    msg = (str(exc) + " " + (error_text or "")).lower()
-
-    if reason == ErrorReason.RATE_LIMIT:
-        return FailoverCategory.RATE_LIMIT
-    if reason == ErrorReason.PROVIDER_INTERNAL:
-        if any(m in msg for m in _OVERLOAD_MARKERS):
-            return FailoverCategory.OVERLOADED
-        return FailoverCategory.SERVER
-    if reason == ErrorReason.TIMEOUT:
-        return FailoverCategory.TIMEOUT
-    if reason == ErrorReason.TRANSPORT:
-        return FailoverCategory.NETWORK
-    if reason in (
-        ErrorReason.AUTHENTICATION,
-        ErrorReason.AUTHORIZATION,
-        ErrorReason.INVALID_REQUEST,
-        ErrorReason.CONTEXT_LENGTH,
-        ErrorReason.CONTENT_POLICY,
-    ):
-        return FailoverCategory.NONE
+def failover_category(exc: BaseException) -> FailoverCategory:
+    """Map a failure to a :class:`FailoverCategory`, by its reason and, for an
+    overloaded provider, by its entry (:func:`errors.read_failure`)."""
+    reason = classify_error(exc)[0]
+    if reason == ErrorReason.PROVIDER_INTERNAL and read_failure(exc).name == "overloaded":
+        return FailoverCategory.OVERLOADED
+    if reason != ErrorReason.UNKNOWN:
+        return _BY_REASON.get(reason, FailoverCategory.NONE)
     # Stream adapters carry the most precise verdict on their exception.
     # Some pre-content EOFs have no HTTP status or marker for the generic
     # taxonomy to recognize, but ``retry_stream`` has already classified
@@ -107,18 +75,11 @@ def failover_category(
     return FailoverCategory.NONE
 
 
-def should_failover(
-    exc: BaseException,
-    *,
-    http_status: Optional[int] = None,
-    error_text: str = "",
-) -> bool:
+def should_failover(exc: BaseException) -> bool:
     """True when retrying on a different provider/model could plausibly help."""
     if getattr(exc, "replay_blocked", False):
         return False
-    return failover_category(
-        exc, http_status=http_status, error_text=error_text
-    ) is not FailoverCategory.NONE
+    return failover_category(exc) is not FailoverCategory.NONE
 
 
 #: Failures of the provider or the model that was picked, not of the message:
@@ -126,11 +87,6 @@ def should_failover(
 _PICK_FAILURES = frozenset({
     ErrorReason.AUTHENTICATION, ErrorReason.AUTHORIZATION, ErrorReason.NETWORK_BLOCK, ErrorReason.INVALID_REQUEST,
 })
-
-
-def _reason_of(exc: BaseException) -> ErrorReason:
-    return classify_error(exc, http_status=getattr(exc, "http_status", None),
-                          error_text=getattr(exc, "error_text", "") or "")[0]
 
 
 def another_pick_helps(exc: BaseException) -> bool:
@@ -142,13 +98,13 @@ def another_pick_helps(exc: BaseException) -> bool:
     """
     if getattr(exc, "replay_blocked", False):
         return False
-    return should_failover(exc) or _reason_of(exc) in _PICK_FAILURES
+    return should_failover(exc) or classify_error(exc)[0] in _PICK_FAILURES
 
 
 def switch_reason(exc: BaseException) -> str:
     """Why a model was given up: a :class:`FailoverCategory` value, or the ``ErrorReason`` of a failure in none."""
     category = failover_category(exc)
-    return category.value if category is not FailoverCategory.NONE else _reason_of(exc).value
+    return category.value if category is not FailoverCategory.NONE else classify_error(exc)[0].value
 
 
 # ---------------------------------------------------------------------------

@@ -62,6 +62,7 @@ function ProjectCommandSettings({ projectId }: { projectId: string }) {
       <Input className="w-[160px] max-[760px]:w-full" value={draft.name} maxLength={60} autoFocus required aria-label={text("Name", "名称")}
         placeholder={text("Name, such as Test", "名称，例如“测试”")} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
       <CommandText className="min-w-[200px] flex-1 font-mono" value={draft.command} required aria-label={text("Command", "命令")}
+        // one language: an example to type
         placeholder="npm test" onChange={(event) => setDraft({ ...draft, command: event.target.value })} />
       <Input className="w-[160px] max-[760px]:w-full" value={draft.folder} aria-label={text("Folder in the project", "项目中的文件夹")}
         placeholder={text("Folder (optional)", "文件夹（可选）")} onChange={(event) => setDraft({ ...draft, folder: event.target.value })} />

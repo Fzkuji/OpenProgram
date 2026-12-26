@@ -25,7 +25,7 @@ installLoader({ stubs: {
     "export const useSkills = (select) => select(state);",
     "export const skillHref = (name) => `/skills/${name}`;",
   ].join("\n"),
-  "@/lib/tabs/center-tabs-store": "export const useCenterTabs = { getState: () => ({}) };",
+  "@/lib/tabs/center-tabs-store": "export const isDraftSession = () => false; export const useCenterTabs = { getState: () => ({}) };",
   "@/lib/runtime-bridge/session/conversations": "export const newSession = () => {};",
   "@/lib/format-utils/toast": "export const showToast = () => {};",
   "@/lib/i18n": "export const translateText = (en) => en; export const useTranslation = () => ({ text: (en) => en, locale: 'en' });",

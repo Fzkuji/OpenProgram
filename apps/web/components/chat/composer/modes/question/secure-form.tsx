@@ -19,6 +19,7 @@ import { sendSecureInput } from "@/lib/chat/decisions/secure-input";
 import { isPlainConnection } from "@/lib/net/plain-connection";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText } from "@/lib/i18n/format";
 import type { SecureFormField } from "@/lib/net/ws/wire.generated";
 import { subAgentShape } from "@/lib/runtime-bridge/dag/render/agent-look";
 import type { PendingDecision } from "@/lib/session-store";
@@ -27,9 +28,6 @@ import { cn } from "@/lib/utils";
 import formStyles from "./form-mode.module.css";
 import styles from "./question-mode.module.css";
 import { useWaitAnswer } from "./use-wait-answer";
-
-const TIME = { hour: "2-digit", minute: "2-digit" } as const;
-const CLOCK = { en: new Intl.DateTimeFormat("en", TIME), zh: new Intl.DateTimeFormat("zh", TIME) };
 
 /** Whether the person is in the middle of typing somewhere else. */
 function typingElsewhere(): boolean {
@@ -42,7 +40,7 @@ export function SecureForm({ decision: q, onResolve }: {
   decision: PendingDecision;
   onResolve: (id: string) => void;
 }) {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const [values, setValues] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState("");
@@ -92,7 +90,7 @@ export function SecureForm({ decision: q, onResolve }: {
   const labelOf = (field: SecureFormField) => field.label || (
     field.kind === "code" ? text("One-time code", "一次性验证码") : field.kind === "pin" ? "PIN"
       : field.kind === "password" ? text("Password", "密码") : text("Text", "文字"));
-  const closes = q.expiresAt ? CLOCK[locale].format(q.expiresAt * 1000) : "";
+  const closes = dateText(text, q.expiresAt, "time");
   const expand = collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求");
   const error = problem || (submission && !answerPending ? submission.error : "");
 
@@ -115,7 +113,7 @@ export function SecureForm({ decision: q, onResolve }: {
           </HoverTip>
         </div>
       </div>
-      <MotionDrawer open={!collapsed}>
+      <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
         <div className={styles.body} data-fn-form-body>
           {form?.reason && <div className={styles.groupPrompt}>{text(`The agent's reason: ${form.reason}`, `Agent 给出的原因：${form.reason}`)}</div>}
           <div className={cn(styles.detail, "[overflow-wrap:anywhere]")} data-secure-target>

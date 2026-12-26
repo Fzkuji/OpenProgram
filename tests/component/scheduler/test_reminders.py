@@ -378,19 +378,19 @@ def test_windows_without_windows_powershell_posts_nothing(monkeypatch, _no_syste
 def test_a_wake_whose_conversation_stays_locked_tries_again_when_it_is_free(monkeypatch):
     """A long load or a move holding the conversation is not a turn running:
     the wake keeps trying within its wait instead of failing."""
-    from openprogram.runtime.conversation.turn_admission import owner_turn
-    from openprogram.runtime.conversation import run_control
-    from openprogram.state.store.session.files.session_lock import SessionLockTimeout
+    from openprogram.runtime.execution import branch_holder
+    from openprogram.state.store.session.files import session_lock
 
     attempts = []
+    lock = session_lock.session_interprocess_lock
 
-    def start(session_id, agent_id, text, **_options):
+    def held_once(session_id, *, timeout):
         attempts.append(session_id)
         if len(attempts) == 1:
-            raise SessionLockTimeout(session_id, 60.0, "another process")
-        return "exec-2"
+            raise session_lock.SessionLockTimeout(session_id, 60.0, "another process")
+        return lock(session_id, timeout=timeout)
 
-    monkeypatch.setattr(run_control, "is_turn_running", lambda _sid: False)
-    monkeypatch.setattr(owner_turn, "start_owner_turn", start)
-    assert owner_turn.start_owner_turn_when_free("s", "main", "wake", wait_s=5, poll_s=0.01) == "exec-2"
-    assert attempts == ["s", "s"]
+    monkeypatch.setattr(session_lock, "session_interprocess_lock", held_once)
+    claim = branch_holder.take("s", owner="wake", wait=5)
+    assert attempts[:2] == ["s", "s"]
+    claim.release()

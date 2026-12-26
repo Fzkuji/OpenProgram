@@ -385,6 +385,18 @@ def test_installer_release_problem_distinguishes_runs_on_same_head_sha() -> None
     ])
     assert "run 201" in (gh_b.installer_release_problem(commit, "v1.15.3") or "")
 
+    # A release started again from a later commit of main: that run built it, not the
+    # cancelled one of the tag's own commit.
+    gh_later = MultiRunGitHub([
+        {"id": 212, "display_title": "Release v1.17.0", "status": "completed", "conclusion": "success", "head_sha": "d" * 40},
+        {"id": 211, "display_title": "Release v1.17.0", "status": "completed", "conclusion": "cancelled", "head_sha": commit},
+    ])
+    listed = gh_later.api
+    gh_later.api = lambda *arguments, **options: (
+        {"workflow_runs": [run for run in gh_later._runs if run["head_sha"] == commit]}
+        if f"head_sha={commit}" in arguments[-1] else listed(*arguments, **options))
+    assert gh_later.installer_release_problem(commit, "v1.17.0") is None
+
     # (c) Legacy "Release" runs inspect /jobs to skip runtime-layers-only and rehearsals.
     gh_c = MultiRunGitHub(
         [

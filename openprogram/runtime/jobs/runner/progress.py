@@ -505,9 +505,7 @@ class ProgressOperations:
                 source_writable(j.parent_session_id, j.head_id) for j in jobs
             ) else {"mode": "read_only"}
             marks = [(self._execution_store.get_job_agent_input(j.id) or {}).get("turn_request") or {} for j in jobs]
-            # The result returns to the branch of the turn that started
-            # the job, even when the person selected another meanwhile.
-            caller_branch = conversation_link.branch_holding(deliver_session, job.caller_msg_id or job.parent_msg_id)
+            caller_branch = notices.return_branch(deliver_session, job)
             deliver_agent_id = job.agent_id or "main"
             try:
                 from openprogram.runtime.context.session_database import default_db
@@ -569,9 +567,10 @@ class ProgressOperations:
                     shared._log.warning("told notices not recorded for %s", deliver_session, exc_info=True)
             try:
                 shared.asyncio.run(adapter.activate(admission))
-            except Exception as exc:
+            except Exception:
                 shared._log.warning("job notice turn failed for %s", deliver_session, exc_info=True)
-                self._end_unstarted_notice(adapter, admission, batch_id, jobs, exc)
+                if batch_id:
+                    self._report_unstarted_notice(adapter, admission, batch_id, jobs)
             finally:
                 _answered(job_ids)
                 if batch_id and not recorded:
@@ -620,18 +619,16 @@ class ProgressOperations:
         shared.threading.Thread(target=_serial, daemon=True).start()
 
     @staticmethod
-    def _end_unstarted_notice(adapter, admission, batch_id, jobs, exc) -> None:
-        """An admitted notice turn did not start: end it and say so in the
+    def _report_unstarted_notice(adapter, admission, batch_id, jobs) -> None:
+        """An admitted notice turn did not start: say so in the
         conversation. A turn that wrote its message has its own reply for
         that, and one a stopping Worker cut off stays for the next Worker."""
         from openprogram.runtime.context.session_database import default_db
         from openprogram.runtime.execution.model import ExecutionStatus
         from openprogram.runtime.jobs import notices
         try:
-            adapter.fail_admission(admission, reason_code="job_followup_activation_failed",
-                                   failure_text=f"The turn could not start: {exc}")
             ended = adapter.store.get_execution(admission.execution_id)
-            if not batch_id or ended is None or ended.status is not ExecutionStatus.FAILED:
+            if ended is None or ended.status is not ExecutionStatus.FAILED:
                 return
             message_id = adapter.store.get_execution_input(admission.execution_id).user_message_id
             if not default_db().message_exists(admission.session_id, message_id):

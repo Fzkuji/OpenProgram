@@ -17,7 +17,7 @@ from typing import Any, Callable
 from openprogram.host._platform.filesystem import filesystem_path, past_max_path
 from openprogram.programs._host.runtime import function
 from openprogram.runtime.permissions import tool_profiles
-from openprogram.state.files.text_encoding import UndecodableText, decoded, file_text, wide_encoding
+from openprogram.state.files.text_encoding import HEAD_BYTES, UndecodableText, decoded, file_text, holds_text, wide_encoding
 from openprogram.state.worktree.path_resolve import resolve_path
 
 _log = logging.getLogger(__name__)
@@ -129,8 +129,7 @@ def _is_binary(file_path: str) -> bool:
         if not stat.S_ISREG(st.st_mode):
             return True
         with open(filesystem_path(file_path), "rb") as stream:
-            sample = stream.read(8192)
-        return b"\0" in sample and wide_encoding(sample) is None
+            return not holds_text(stream.read(HEAD_BYTES))
     except OSError:
         return False
 
@@ -567,13 +566,19 @@ def _read_text_streamed(
     tail_chars = 0
     total_exact = True
 
+    # The whole file is the baseline, also of a page. It is recorded before the text is read, so a
+    # save in between makes the next edit ask for a new read.
+    bounded = file_size <= _MAX_BASELINE_BYTES
+    if bounded:
+        _mark_read_baseline(file_path)
+
     try:
         with open(filesystem_path(file_path), "rb") as head:
-            first = head.read(8192)
+            first = head.read(HEAD_BYTES)
         wide = wide_encoding(first)
         # Each of these reads the byte order mark and leaves it out, as edit does.
         encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"
-        legacy = _legacy_text(file_path) if encoding == "utf-8" and file_size <= _MAX_BASELINE_BYTES else None
+        legacy = _legacy_text(file_path) if encoding == "utf-8" and bounded else None
         if legacy:
             warning = f"{warning}\n{legacy[1]}" if warning else legacy[1]
         with (io.StringIO(legacy[0], newline=None) if legacy
@@ -599,9 +604,7 @@ def _read_text_streamed(
     if not wide and not legacy and any("\ufffd" in text for text in window) and _is_not_utf8(file_path, start + len(window)):
         warning = f"{warning}\n{_NOT_UTF8}" if warning else _NOT_UTF8
 
-    # Record the full-file baseline whenever the file is within the bounded fingerprint size
-    # (or was read in full without hitting the multi-GB tail cap).
-    if file_size <= _MAX_BASELINE_BYTES or (total_exact and start == 0 and total <= want):
+    if not bounded and total_exact and start == 0 and total <= want:
         _mark_read_baseline(file_path)
 
     total_display: int | str = total if total_exact else f"{total}+"

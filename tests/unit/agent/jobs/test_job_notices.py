@@ -5,7 +5,6 @@
   * an idle watch that hands back the reply a job ended on drops its notice
   * a busy conversation keeps the notice; an idle one gets one turn for
     every job that finished meanwhile
-  * background agents in the same session do not count as busy
 """
 from __future__ import annotations
 
@@ -102,22 +101,19 @@ def test_busy_session_waits_then_one_turn_for_all(session, monkeypatch):
     assert notices.queue(_job("a")) is False
 
 
-def test_background_agents_do_not_make_the_session_busy(session, monkeypatch):
-    running = _job("still", status=JobStatus.RUNNING)
+def test_a_result_waits_while_the_branch_it_returns_to_is_taken(session, monkeypatch):
     done = _job("done")
-    records = [SimpleNamespace(execution_id=running.id)]
-    store = SimpleNamespace(list_nonterminal=lambda session_id=None: records)
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
+    has: list[bool] = []
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: bool(has))
     assert notices._busy("p1", [done]) is False
-    records.append(SimpleNamespace(execution_id="chat-turn"))
+    has.append(True)
     assert notices._busy("p1", [done]) is True
 
 
 def test_dispatcher_still_running_keeps_the_notice(session, monkeypatch):
     _job("boss", status=JobStatus.RUNNING)
     child = _job("child", parent_job_id="boss")
-    store = SimpleNamespace(list_nonterminal=lambda session_id=None: [])
-    monkeypatch.setattr("openprogram.runtime.execution.default_store", lambda: store)
+    monkeypatch.setattr("openprogram.runtime.execution.branch_holder.taken", lambda *_a: False)
     assert notices._busy("p1", [child]) is True
 
 

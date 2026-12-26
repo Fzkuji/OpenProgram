@@ -374,7 +374,7 @@ const WorkingDirPill = memo(function WorkingDirPill({
         <HoverTip
           label={
             <TipBody
-              title={text("Remove from this conversation", "从本会话移除")}
+              title={text("Remove from this conversation", "从本对话移除")}
               detail={text("Files on disk stay untouched", "磁盘上的文件不受影响")}
             />
           }

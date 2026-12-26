@@ -3,6 +3,7 @@ import test from "node:test";
 import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
+import { fakeDatabase } from "./_fake-indexeddb.mjs";
 
 const root = new URL("../../../", import.meta.url);
 registerHooks({ resolve(specifier, context, nextResolve) {
@@ -17,12 +18,11 @@ registerHooks({ resolve(specifier, context, nextResolve) {
 
 const { DocumentController } = await import("../../../lib/files/document/document-controller.ts");
 const {
-  clearFileDraftsForPath,
-  hasDirtyDraftsForPath,
-  runServerRenameWithDrafts,
-  setDraftStoreAdapterForTests,
+  discardFileDraftsBeforeClose,
+  flushFileDocumentsBeforeClose,
+  hasDocumentDraftsForPath,
+  renameWithoutDrafts,
 } = await import("../../../lib/files/drafts/file-drafts.ts");
-const { MemoryDraftStore } = await import("../../../lib/files/drafts/file-draft-store.ts");
 
 const revision = "a".repeat(64);
 const store = () => ({
@@ -41,15 +41,13 @@ const store = () => ({
   },
 });
 
-test.beforeEach(() => setDraftStoreAdapterForTests(new MemoryDraftStore()));
-
 test("lifecycle guards include an in-memory Blob draft", async () => {
   const records = store();
   const controller = new DocumentController({ projectId: "p", path: "notes.bin", draftStore: records });
   await controller.hydrate({ bytes: new Blob(["disk"]), revision });
   controller.update(new Blob(["unsaved"], { type: "application/octet-stream" }));
 
-  assert.equal(await hasDirtyDraftsForPath("p", "notes.bin"), true);
+  assert.equal(await hasDocumentDraftsForPath("p", "notes.bin"), true);
   await controller.discard();
   await controller.close();
 });
@@ -59,18 +57,20 @@ test("rename is blocked while a controller draft is dirty", async () => {
   await controller.hydrate({ bytes: "disk", revision });
   controller.update(new Blob(["unsaved"]));
   let serverCalls = 0;
-  const result = await runServerRenameWithDrafts("p", "old.bin", "new.bin", async () => {
-    serverCalls++;
-    return { status: "ready" };
-  }, async () => ({ status: "ready" }));
-  assert.equal(result.ok, false);
-  assert.equal(result.code, "DRAFT_CONFLICT");
+  for (const [from, to] of [["old.bin", "new.bin"], ["other.bin", "old.bin"]]) {
+    const result = await renameWithoutDrafts("p", from, to, async () => {
+      serverCalls++;
+      return { status: "ready" };
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /unsaved changes/);
+  }
   assert.equal(serverCalls, 0);
   await controller.discard();
   await controller.close();
 });
 
-test("deletion cleanup discards the controller Blob and its durable record", async () => {
+test("closing without saving discards the controller Blob and its durable record", async () => {
   const records = store();
   const controller = new DocumentController({ projectId: "p", path: "remove.bin", draftStore: records,
     fetchImpl: async () => new Response(JSON.stringify({ ok: true, status: "committed", revision: "b".repeat(64) })) });
@@ -81,9 +81,9 @@ test("deletion cleanup discards the controller Blob and its durable record", asy
   await controller.hydrate({ bytes: "disk", revision });
   assert.equal(await controller.currentDraft().text(), "unsaved");
   assert.equal(records.values.size, 1);
-  assert.equal((await clearFileDraftsForPath("p", "remove.bin")).ok, true);
+  assert.equal(await discardFileDraftsBeforeClose([{ projectId: "p", path: "remove.bin" }]), true);
   assert.equal(records.values.size, 0);
-  assert.equal(await hasDirtyDraftsForPath("p", "remove.bin"), false);
+  assert.equal(await hasDocumentDraftsForPath("p", "remove.bin"), false);
   await controller.close();
 });
 
@@ -98,9 +98,9 @@ test("rename disables old-path updates until the renamed document is reopened", 
   await original.hydrate({bytes:"disk",revision});
   let release, started;
   const held = new Promise(resolve => release=resolve), entered = new Promise(resolve => started=resolve);
-  const renaming = runServerRenameWithDrafts("rename","old.txt","new.txt",async()=>{
+  const renaming = renameWithoutDrafts("rename","old.txt","new.txt",async()=>{
     started(); await held; return {status:"ready"};
-  },async()=>({status:"ready"}));
+  });
   await entered;
   assert.equal(original.getState().renaming,true);
   original.update("input while disabled");
@@ -113,4 +113,46 @@ test("rename disables old-path updates until the renamed document is reopened", 
   renamed.update("edit after rename"); await renamed.flush();
   assert.equal(calls.length,1); assert.match(calls[0],/path=new.txt/);
   await renamed.close();
+});
+
+test("a rename the server did not carry out keeps the document open and says why", async () => {
+  const controller = new DocumentController({ projectId: "p", path: "old.txt", draftStore: store() });
+  await controller.hydrate({ bytes: "disk", revision });
+  for (const [answer, message] of [
+    [async () => ({ status: "error", error: "denied" }), /denied/],
+    [async () => ({ status: "recovery_required" }), /needs recovery/],
+    [async () => { throw new Error("timeout"); }, /could not be completed/],
+  ]) {
+    const result = await renameWithoutDrafts("p", "old.txt", "new.txt", answer);
+    assert.equal(result.ok, false);
+    assert.match(result.message, message);
+    assert.equal(controller.getState().renaming, false);
+  }
+  await controller.close();
+});
+
+test("a draft whose document was never opened is asked about, saved or dropped", async () => {
+  const draft = (path) => ({ key: `project:p:${path}`, projectId: "p", path, latestDraft: new Blob(["typed"], { type: "text/plain" }),
+    baselineRevision: revision, generation: 1, editorId: "editor", updatedAt: 1, storageVersion: 1 });
+  const drafts = [draft("dir/drop.txt"), draft("dir/save.txt")];
+  const database = globalThis.indexedDB = fakeDatabase({ drafts: [], document_drafts: drafts,
+    document_draft_metadata: drafts.map(({ key, projectId, path }) => ({ key, projectId, path, bytes: 5, storageVersion: 1 })) });
+  const saved = [], fetched = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (init?.method !== "PUT") return new Response("disk", { headers: { "x-document-revision": revision, "x-document-encoding": "utf-8" } });
+    saved.push([new URLSearchParams(url.split("?")[1]).get("path"), await init.body.text()]);
+    return Response.json({ ok: true, status: "committed", revision: "b".repeat(64) });
+  };
+  try {
+    assert.equal(await hasDocumentDraftsForPath("p", "dir"), true);
+    assert.equal((await renameWithoutDrafts("p", "dir", "moved", async () => assert.fail("not asked"))).ok, false);
+    assert.equal(await discardFileDraftsBeforeClose([{ projectId: "p", path: "dir/drop.txt" }]), true);
+    assert.equal(await flushFileDocumentsBeforeClose([{ projectId: "p", path: "dir/drop.txt" }, { projectId: "p", path: "dir/save.txt" }]), true);
+    assert.deepEqual(saved, [["dir/save.txt", "typed"]]);
+    assert.equal(database.stores.document_drafts.size, 0);
+    assert.equal(await hasDocumentDraftsForPath("p", "dir"), false);
+  } finally {
+    globalThis.fetch = fetched;
+    delete globalThis.indexedDB;
+  }
 });

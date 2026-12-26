@@ -125,7 +125,8 @@ def _start_column(_s, session_id: str, comparison_id: str, index: int, column: A
     )
     if rules.starting.of(session_id, comparison_id).get(index):
         raise _Stopped
-    if not _s._try_reserve_branch_run(session_id, branch_id, message_id):
+    refusal, claim = _s.reserve_operation(session_id, "reply", message_id, branch_id=branch_id)
+    if refusal is not None:
         raise rules.ComparisonError("run_active", _s.RUN_ACTIVE_ERROR)
     try:
         adapter = CanonicalAgentAdapter(
@@ -135,19 +136,19 @@ def _start_column(_s, session_id: str, comparison_id: str, index: int, column: A
             assistant_message_id=f"{message_id}_reply", config_snapshot_ref=f"session:{session_id}",
             write_message=write_message,
         )
+        turn = _AdmittedTurn(
+            session_id=session_id, msg_id=message_id, conv={}, adapter=adapter, admission=admission,
+            surface_context=None, release_surface_bindings=lambda _context: None, claim=claim,
+            execution_id=admission.execution_id, side_branch_id=branch_id, branch_from=request.branch_from,
+            branch_id=branch_id,
+        )
+        chat_turn._refuse_deleted(_s, session_id, turn)
+        rules.change_column(db, session_id, comparison_id, index,
+                            {"effort": None, **rules.as_json(column), "msg_id": message_id, "branch_id": branch_id,
+                             "error": None, "stopped": None})
     except BaseException:
-        _s._release_run_reservation(session_id, message_id)
+        claim.release()
         raise
-    turn = _AdmittedTurn(
-        session_id=session_id, msg_id=message_id, conv={}, adapter=adapter, admission=admission,
-        surface_context=None, release_surface_bindings=lambda _context: None, response_format=None,
-        execution_id=admission.execution_id, side_branch_id=branch_id, branch_from=request.branch_from,
-        branch_id=branch_id,
-    )
-    chat_turn._refuse_deleted(_s, session_id, message_id, turn)
-    rules.change_column(db, session_id, comparison_id, index,
-                        {"effort": None, **rules.as_json(column), "msg_id": message_id, "branch_id": branch_id,
-                         "error": None, "stopped": None})
     # From here on the column is told from its turn, and so is a stop.
     stopped = rules.starting.end(session_id, comparison_id, index)
     chat_turn._launch(_s, turn)

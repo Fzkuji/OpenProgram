@@ -15,7 +15,6 @@ import logging
 from openprogram.programs._host.runtime import function
 from openprogram.programs.tools.agents.send_message.shared import _db
 from openprogram.programs._authoring.helpers import current_session_id
-from openprogram.state.store.session.reading.text_clip import shorten
 
 _log = logging.getLogger(__name__)
 
@@ -181,14 +180,16 @@ def _session_workdir(row: dict) -> str:
 def _read_line(db, sid: str, head: str) -> dict:
     """What a branch's line says of its messages, read from them. The stored
     facts of a conversation have the same fields for each branch."""
+    from openprogram.state.store.session.session_store.facts import last_text
+
     try:
-        texts = [m.get("content") for m in db.get_branch(sid, head) or []]
+        messages = db.get_branch(sid, head) or []
     except Exception:
-        texts = []
+        messages = []
     return {
-        "messages": len(texts),
-        "chars": sum(len(str(text or "")) for text in texts),
-        "last_text": shorten(next(filter(None, reversed(texts)), ""), 70),
+        "messages": len(messages),
+        "chars": sum(len(str(message.get("content") or "")) for message in messages),
+        "last_text": last_text(messages)[0],
     }
 
 

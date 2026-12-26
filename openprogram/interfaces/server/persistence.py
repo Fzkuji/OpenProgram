@@ -19,6 +19,7 @@ metadata tag stored in the session's meta, never a locator.
 from __future__ import annotations
 
 from collections import Counter
+from itertools import chain, repeat
 from typing import Optional
 
 from openprogram.state.store.session.nodes import WITHIN_CALL
@@ -126,7 +127,8 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
     the call — "who invoked me" is the sub-call edge, never the
     conversation chain (dag/overview.md §3). The chat UI wants
     assistant messages to carry their tool calls inline so refresh
-    sees the same shape as the live WS stream.
+    sees the same shape as the live WS stream. The states of the calls
+    (``call_states`` on a reply's row) go onto its blocks.
 
     The output preserves message order; tool entries are not
     dropped — they only disappear from the top-level list if they
@@ -161,6 +163,7 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
                     "input": input_text(call.seen_input),
                     "result": m.get("content", ""),
                     "is_error": bool(m.get("is_error")),
+                    "state": call.status,
                 }
                 provider_id = call.id
                 calls = folded.get(parent["id"])
@@ -190,7 +193,9 @@ def aggregate_tool_messages(messages: list[dict]) -> list[dict]:
             # The last stream frame a still-running reply's content
             # reflects; the client applies only later frames on top.
             m["stream_seq"] = stream_seq
+        states = m.pop("call_states", ())
         if blocks:
+            blocks = [{**block, **state} if state else block for block, state in zip(blocks, chain(states, repeat(None)))]
             # Blocks are frozen when the turn ends. A call attached later,
             # such as a delivered self-update result, exists only as a row.
             tool_blocks = [b for b in blocks if b.get("type") == "tool"]

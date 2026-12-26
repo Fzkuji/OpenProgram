@@ -24,7 +24,7 @@ import { formatBytes } from "@/lib/files/archive";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 import {
-  cancelMove, errorWords, failureWords, isOver, loadOwnComputers, moveAgain, moveOf, planMove, startMove, useOwnComputers,
+  cancelMove, failureWords, isOver, loadOwnComputers, moveAgain, moveOf, planMove, said, startMove, useOwnComputers,
   type Move, type MovePlan, type ProjectChoice, type Text,
 } from "@/lib/own-computers/own-computers";
 import { useSessionStore } from "@/lib/session-store";
@@ -58,13 +58,13 @@ function MoveNotice({ id }: { id: string }) {
     if (!move || !over) return;
     useOwnComputers.setState((s) => ({ followed: s.followed.filter((each) => each !== id) }));
     if (shown || move.state === "cancelled") return;
-    const title = move.title || text("The conversation", "会话");
+    const title = move.title || text("The conversation", "对话");
     if (move.state === "done" && move.new_session_id) {
       const to = move.new_session_id;
       showToast(move.way === "there" ? text(`${title} is on ${move.name}`, `${title} 已在 ${move.name} 上`) : text(`${title} is on this computer`, `${title} 已在这台电脑上`),
         { duration: 10_000, action: { label: text("Open it", "打开"), run: () => openSession(to) } });
     } else {
-      showToast(text(`${title} was not moved. ${errorWords(move.error, move.message, move.name, text)}`, `${title} 未移动。${errorWords(move.error, move.message, move.name, text)}`),
+      showToast(text(`${title} was not moved. ${said(move, text)}`, `${title} 未移动。${said(move, text)}`),
         { tone: "error", duration: 10_000, action: { label: text("Show", "查看"), run: () => navigate("/settings/machines") } });
     }
     // The end of this one move is said once, whatever else changes.
@@ -92,7 +92,7 @@ function choiceWords(choice: ProjectChoice, plan: MovePlan, text: Text): { label
   if (choice.how === "new") {
     return { label: text("In a new folder", "放入新文件夹"), about: text(`The project is made on ${where}, with its history.`, `在 ${where} 上创建该项目，包含其历史。`) };
   }
-  return { label: text("Only the conversation", "仅移动会话"), about: text("The project's files stay where they are.", "项目文件留在原处。") };
+  return { label: text("Only the conversation", "仅移动对话"), about: text("The project's files stay where they are.", "项目文件留在原处。") };
 }
 
 function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; machineId?: string; onClose: (onItsWay?: string) => void }) {
@@ -142,7 +142,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
         setHow(answer.choices[0]?.how ?? "none");
         setPath(answer.choices.find((choice) => choice.how === "new")?.path ?? "");
       })
-      .catch((error: unknown) => { if (current) setFailure(failureWords(error, name, text)); });
+      .catch((error: unknown) => { if (current) setFailure(failureWords(error)); });
     return () => { current = false; };
     // Asked again for another computer or by Try again, not when a name or the language changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -158,7 +158,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
       await loadOwnComputers();
       return true;
     } catch (error) {
-      setFailure(failureWords(error, name, text));
+      setFailure(failureWords(error));
       void loadOwnComputers();
       return false;
     } finally {
@@ -183,6 +183,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
 
   const title = way === "there" ? text("Continue on another computer", "在另一台电脑上继续") : text("Continue on this computer", "在这台电脑上继续");
   const nobody = state && !computers.length && !move;
+  const unanswered = state?.not_asked?.map((computer) => computer.name).join(", ");
   const over = move && isOver(move);
   const close = () => onClose(move && !over ? move.id : undefined);
   const uncommitted = (plan?.project.changed ?? 0) + (plan?.project.untracked ?? 0);
@@ -195,16 +196,19 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {way === "there"
-              ? text("The conversation moves with its history and attachments. The copy here is archived.", "会话连同历史和附件一起移动。这里的副本会被归档。")
-              : text(`The conversation comes from ${name} with its history and attachments. The copy there is archived.`, `会话连同历史和附件从 ${name} 移过来。那里的副本会被归档。`)}
+              ? text("The conversation moves with its history and attachments. The copy here is archived.", "对话连同历史和附件一起移动。这里的副本会被归档。")
+              : text(`The conversation comes from ${name} with its history and attachments. The copy there is archived.`, `对话连同历史和附件从 ${name} 移过来。那里的副本会被归档。`)}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 py-1">
           {nobody ? (
             <p className="text-fs-base text-text-muted">
-              {state.not_asked?.length
-                ? errorWords("not_asked", null, state.not_asked.map((computer) => computer.name).join(", "), text)
+              {unanswered
+                ? text(
+                  `Is ${unanswered} yours? Answer that in Settings > Devices first. If nothing is asked there, pair the two again.`,
+                  `${unanswered} 是你的吗？请先在“设置 > 设备”中回答。如果那里没有提问，请重新配对这两台电脑。`,
+                )
                 : text("No other computer of yours is paired with this one yet. Pair it in Devices; both need OpenProgram.", "你的其他电脑还没有与这台配对。请在“设备”中配对；两台电脑都需要安装 OpenProgram。")}
             </p>
           ) : null}
@@ -220,7 +224,7 @@ function ContinueDialog({ sessionId, machineId, onClose }: { sessionId: string; 
           {move ? (move.state === "running" ? <MoveProgress move={move} /> : <MoveOutcome move={move} />) : null}
           {!move && target && !plan && !failure && !(state === null && stateFailure) ? <DelayedLoading delayMs={180} rows={3} /> : null}
 
-          {!move && plan?.refused ? <p role="alert" className="text-fs-base text-text-primary">{errorWords(plan.refused.code, plan.refused.message, name, text)}</p> : null}
+          {!move && plan?.refused ? <p role="alert" className="text-fs-base text-text-primary">{said(plan.refused, text)}</p> : null}
           {!move && plan && !plan.refused ? (
             <>
               {plan.choices.length > 1 ? (

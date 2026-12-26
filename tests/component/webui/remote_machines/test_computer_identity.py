@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from openprogram.host import machines
 from openprogram.host._platform import keychain
-from openprogram.host.machines import here, peer, proof
+from openprogram.host.machines import here, peer, proof, status
 from openprogram.interfaces.server import handshake
 from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
 from openprogram.interfaces.server.remote_machines import links
@@ -174,7 +174,9 @@ def network(monkeypatch):
     for method in ("get", "post", "delete"):
         monkeypatch.setattr(httpx, method, carry(method.upper()))
     monkeypatch.setattr(here, "is_this_computer", lambda host: False)
-    monkeypatch.setattr(links, "_lists_changed", lambda: None)
+    monkeypatch.setattr(links, "_projects_changed", lambda: None)
+    # A server of an earlier test lists the machines again at each change, and a listing checks them behind it.
+    monkeypatch.setattr(status, "listeners", [])
     proof._recent.clear()
     yield at
     proof._recent.clear()

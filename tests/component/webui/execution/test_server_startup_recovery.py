@@ -107,6 +107,7 @@ def test_canonical_execution_recovery_failure_blocks_startup(monkeypatch):
     monkeypatch.setattr("openprogram.extensions.plugins.autoupdate.start", lambda: None)
 
     app = server.create_app(owner_auth=object())
+    before = set(threading.enumerate())
 
     async def run_lifespan():
         async with app.router.lifespan_context(app):
@@ -116,6 +117,11 @@ def test_canonical_execution_recovery_failure_blocks_startup(monkeypatch):
         asyncio.run(run_lifespan())
 
     assert events == []
+    # No server came up, so nobody tells the changes of the list either.
+    for thread in set(threading.enumerate()) - before:
+        if thread.name == "session-list-sender":
+            thread.join(10)
+            assert not thread.is_alive()
 
 
 def test_legacy_dag_recovery_does_not_block_public_lifespan(

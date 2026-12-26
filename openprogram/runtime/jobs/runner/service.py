@@ -171,6 +171,17 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         self._shutdown_event = _Shutdown(
             self._dispatch_wake, self._reconcile_wake, self._budget_wake,
         )
+        # The repair passes below ask what runs here: nothing yet.
+        self._lock = shared.threading.Lock()
+        # job_id → {"event": Event, "future": Future, "session_id": str}
+        self._jobs: dict[str, dict[str, shared.Any]] = {}
+        # job_id → threading.Event used to wake await_job() callers.
+        self._done_events: dict[str, shared.threading.Event] = {}
+        # delivery session id → lock serialising follow-up turns on that
+        # session. Two sub-agents finishing at once each want to append at
+        # HEAD; without this they read the same HEAD and write siblings.
+        # See ``_dispatch_followup``.
+        self._followup_locks: dict[str, shared.threading.Lock] = {}
         # Canonical recovery is authoritative and startup-fatal.  The
         # projection/legacy reconciliation below must not hide a canonical
         # recovery failure.
@@ -203,16 +214,6 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             max_workers=max_workers,
             thread_name_prefix="op-job",
         )
-        self._lock = shared.threading.Lock()
-        # job_id → {"event": Event, "future": Future, "session_id": str}
-        self._jobs: dict[str, dict[str, shared.Any]] = {}
-        # job_id → threading.Event used to wake await_job() callers.
-        self._done_events: dict[str, shared.threading.Event] = {}
-        # delivery session id → lock serialising follow-up turns on that
-        # session. Two sub-agents finishing at once each want to append at
-        # HEAD; without this they read the same HEAD and write siblings.
-        # See ``_dispatch_followup``.
-        self._followup_locks: dict[str, shared.threading.Lock] = {}
         self._project_existing_canonical_terminals(open_only=stored_jobs_later)
         self._executor_slots = shared.threading.BoundedSemaphore(max_workers)
         self._dispatcher_thread = shared.threading.Thread(
@@ -243,6 +244,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
     #: Run tables whose change can let a queued Job be claimed.
     _DISPATCH_TABLES = frozenset({
         "job_admissions", "job_finalizations", "execution_resource_intents",
+        "executions",  # a turn that ends gives its branch up, as a released claim does (TURN_ENDED_TOPIC)
     })
 
     def _subscribe_to_changes(self) -> None:
@@ -257,6 +259,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         from openprogram.runtime import maintenance
 
         from openprogram.models.usage.ledger import ROSTER_TOPIC
+        from openprogram.runtime.execution.run_control.tokens import TURN_ENDED_TOPIC
 
         dispatcher, reconciler = self._dispatcher_thread, self._reconciler_thread
         budget = self._budget_thread
@@ -279,6 +282,9 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
                 self._delegation_spend_changed = True
                 self._budget_wake.set()
 
+        def on_branch_free(_sessions: tuple[str, ...]) -> None:
+            self._dispatch_wake.set()
+
         def on_maintenance(_keys: tuple[str, ...]) -> None:
             self._dispatch_wake.set()
             self._reconcile_wake.set()
@@ -286,6 +292,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         self._change_subscriptions = [
             changes.subscribe("run_tables", on_tables),
             changes.subscribe(ROSTER_TOPIC, on_usage),
+            changes.subscribe(TURN_ENDED_TOPIC, on_branch_free),
         ]
         maintenance_subscription = maintenance.subscribe_changes(
             self._maintenance_state, on_maintenance)

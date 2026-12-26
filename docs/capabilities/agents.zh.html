@@ -66,27 +66,27 @@
 </table>
 <p class="note">决策、轻量助手和统筹规划没有自己的提示词，任务来自调用及其 Context。记忆、Skills 和 MCP 初始关闭。请为轻量助手选低成本模型，为统筹规划选强推理模型，名称不保证价格或质量。预测的消息只是建议，不构成授权；仅规划的请求不授权委派执行。</p>
 <h3>离开时继续工作，常驻开启</h3>
-<p><strong>管家</strong>是通用的<a href="always-on-agents.zh.html">常驻</a> Agent：全部工具，记忆读写。告诉它要关注或持续推进什么；那个会话会在有事到期时醒来，没有安排时按<a href="always-on-agents.zh.html#check-ins">检查节奏</a>醒来，只汇报值得注意的内容。</p>
+<p><strong>管家</strong>是通用的<a href="always-on-agents.zh.html">常驻</a> Agent：全部工具，记忆读写。告诉它要关注或持续推进什么；那个对话会在有事到期时醒来，没有安排时按<a href="always-on-agents.zh.html#check-ins">检查节奏</a>醒来，只汇报值得注意的内容。</p>
 <table class="stack">
 <thead><tr><th scope="col">任务 Agent</th><th scope="col">职责</th><th scope="col">工具</th><th scope="col">记忆</th><th scope="col">醒来时主动查看</th></tr></thead>
 <tbody>
-<tr><th scope="row">统筹助理</th><td>推动未完成事项，把任务分给其他 Agent，汇报</td><td>读取、网页、会话、未完成事项、给其他 Agent 发消息、提醒、目标</td><td>读写</td><td>是</td></tr>
-<tr><th scope="row">需求规格</th><td>把需求写成带验收标准的规格</td><td>读取、网页、会话、写文件</td><td>只读</td><td>否</td></tr>
+<tr><th scope="row">统筹助理</th><td>推动未完成事项，把任务分给其他 Agent，汇报</td><td>读取、网页、对话、未完成事项、给其他 Agent 发消息、提醒、目标</td><td>读写</td><td>是</td></tr>
+<tr><th scope="row">需求规格</th><td>把需求写成带验收标准的规格</td><td>读取、网页、对话、写文件</td><td>只读</td><td>否</td></tr>
 <tr><th scope="row">缺陷复现</th><td>找到最小失败用例，固定为失败测试</td><td>读取、Shell、代码导航、worktree</td><td>关闭</td><td>否</td></tr>
 <tr><th scope="row">实现</th><td>在 worktree 里实现指定改动并写测试</td><td>读取、Shell、编辑、worktree</td><td>关闭</td><td>否</td></tr>
 <tr><th scope="row">评审</th><td>对照规格和测试检查改动，从不修改</td><td>读取、Shell、代码导航</td><td>关闭</td><td>否</td></tr>
 <tr><th scope="row">研究简报</th><td>跟踪主题、阅读来源、维护带引用的简报</td><td>网页、PDF、写文件、提醒</td><td>读写</td><td>是</td></tr>
-<tr><th scope="row">收件箱分拣</th><td>分拣新消息并起草回复，不发送</td><td>读取、会话、写文件、提醒</td><td>读写</td><td>是</td></tr>
+<tr><th scope="row">收件箱分拣</th><td>分拣新消息并起草回复，不发送</td><td>读取、对话、写文件、提醒</td><td>读写</td><td>是</td></tr>
 <tr><th scope="row">求职侦察</th><td>浏览招聘网站、排序匹配、准备申请</td><td>网页、浏览器、PDF、写文件</td><td>读写</td><td>是</td></tr>
-<tr><th scope="row">知识库管理</th><td>把结束的会话提炼进记忆，合并并更正</td><td>读取、会话、编辑文件</td><td>读写</td><td>是</td></tr>
+<tr><th scope="row">知识库管理</th><td>把结束的对话提炼进记忆，合并并更正</td><td>读取、对话、编辑文件</td><td>读写</td><td>是</td></tr>
 <tr><th scope="row">文稿</th><td>把材料写成指定形式的成稿</td><td>读取、网页、编辑文件、画布、图片</td><td>只读</td><td>否</td></tr>
 </tbody>
 </table>
-<p class="note">每个都有提示词，写明职责、产出、绝不做的事、完成条件、工作方式和首个任务；只有需要的工具；记忆在自己的空间。没有固定间隔：各自安排醒来时间，没安排时按<a href="always-on-agents.zh.html#check-ins">检查节奏</a>。没有会话就不会醒来，也不产生费用。</p>
+<p class="note">每个都有提示词，写明职责、产出、绝不做的事、完成条件、工作方式和首个任务；只有需要的工具；记忆在自己的空间。没有固定间隔：各自安排醒来时间，没安排时按<a href="always-on-agents.zh.html#check-ins">检查节奏</a>。没有对话就不会醒来，也不产生费用。</p>
 <ul>
 <li>实现和评审分开，写改动的 Agent 不能自己通过。</li>
 <li>处理邮件或帖子的 Agent 止于草稿，提示词禁止发送。</li>
-<li>它们按 Agent 名称或会话标题<a href="always-on-agents.zh.html#hand-work-to-another-conversation">互相发消息</a>协作：每个 Agent 一个会话，标题清楚；告诉负责规划的会话谁做什么。</li>
+<li>它们按 Agent 名称或对话标题<a href="always-on-agents.zh.html#hand-work-to-another-conversation">互相发消息</a>协作：每个 Agent 一个对话，标题清楚；告诉负责规划的对话谁做什么。</li>
 </ul>
 <details>
 <summary>从 Python 调用</summary>
@@ -170,7 +170,7 @@ selected = selector.choose("Classify this message.", {"A": "Question", "B": "Sta
 </tbody>
 </table>
 </details>
-<p class="note">不同于<a href="../interfaces/web.zh.html#task-list">任务</a>，后者规划手头的工作并随之结束。其他会话也要知道的内容放进<a href="memory.zh.html">记忆</a>。</p>
+<p class="note">不同于<a href="../interfaces/web.zh.html#task-list">任务</a>，后者规划手头的工作并随之结束。其他对话也要知道的内容放进<a href="memory.zh.html">记忆</a>。</p>
 
 <h2 id="复制和删除">复制和删除</h2>
 <p>复制会以新 ID 复制配置，不复制对话或私有记忆。<code translate="no">self</code> 记忆引用指向新 Agent 的空间；明确的旧版共享引用仍指向共享库。默认 Agent 要先把别的 Agent 设为默认才能删除。</p>

@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { DocumentController } from "@/lib/files/document/document-controller";
-import { fileName } from "@/lib/files/prose-file-paths";
 import {
   createBoundSvgEditor,
   DEFAULT_SVG_DRAW_COLOR,
@@ -59,7 +58,6 @@ export function SvgSurface({
       container,
       controller,
       bytes,
-      fileName: fileName(path),
       readonly: readOnly,
       signal: abort.signal,
       onSelectionChange: (info) => { if (active) setSelection(info); },

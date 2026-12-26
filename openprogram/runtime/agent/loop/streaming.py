@@ -738,6 +738,7 @@ def _handle_steer_interrupt(
         if partial_message is not None
         else AssistantMessage(
             content=[], api=config.model.api, provider=config.model.provider, model=config.model.id,
+            timestamp=int(time.time() * 1000),
         )
     )
     message.stop_reason = "aborted"

@@ -70,13 +70,13 @@ def test_planned_repair_preserves_contract_in_jobs_and_child(diagnosis_environme
 
 
 def test_iteration_approval_never_hides_envelope_after_a_long_goal():
-    from openprogram.runtime.permissions.approvals.approval import _approval_detail
+    from openprogram.runtime.permissions.approvals.card_text import detail
     args = dict(goal="goal " * 1000, iteration_policy=dict(mode="bounded_auto", max_attempts=3,
                 deadline=12345, allowed_paths=["feature.txt"], required_tests=["python -m pytest"]))
     for action in ("prepare", "retry"):
-        detail = _approval_detail("self_update", {"action": action, **args})
-        assert "bounded_auto" in detail and "max_attempts" in detail and "12345" in detail
-        assert "已截断" not in detail
+        shown = detail({"tool": "self_update", "args": {"action": action, **args}})
+        assert "bounded_auto" in shown and "max_attempts" in shown and "12345" in shown
+        assert "[…]" not in shown
 
 
 @pytest.mark.parametrize("diagnosis_environment", [{
@@ -136,7 +136,8 @@ def test_the_retry_approval_card_shows_the_candidate(diagnosis_environment, monk
 
     manifest = wrapped._interaction_manifest("retry", args)
 
-    shown = json.loads(manifest["detail"].split("\n", 1)[1])
+    from openprogram.runtime.permissions.approvals.card_text import detail
+    shown = json.loads(detail(manifest["request_metadata"]).split("\n", 1)[1])
     assert shown["candidate"]["changed_paths"] == ["feature.txt"]
     assert [test["command"] for test in shown["candidate"]["tests"]] == ["python -c 'assert True'"]
     assert shown["candidate"]["next_attempt"] == 2
@@ -189,9 +190,7 @@ def test_the_owner_answer_on_the_retry_card_reaches_the_retry(diagnosis_environm
     manifest = wrapped._interaction_manifest("retry", args)
     wait = DurableWaitStore(executions).open_wait(wait_id="retry-approval", execution_id=execution.execution_id,
         attempt_id=active.attempt_id, generation=active.generation, kind="approval",
-        request={"prompt": manifest["prompt"], "options": manifest["options"], "multi": False,
-                 "allow_custom": False, "detail": manifest["detail"], "schema": {}, "questions": [],
-                 **manifest["request_metadata"]}, policy_snapshot=manifest["policy_snapshot"], expires_at=time.time() + 60)
+        request={"allow_custom": False, **manifest["request_metadata"]}, policy_snapshot=manifest["policy_snapshot"], expires_at=time.time() + 60)
     service = RuntimeControlService(executions, attempts, DriverRegistry())
     current = executions.get_execution(execution.execution_id).status_version
     if answer:
@@ -237,7 +236,7 @@ def test_a_retry_in_an_asking_mode_goes_through_the_card(diagnosis_environment, 
     launched = []
     monkeypatch.setattr("openprogram.operations.self_update.delivery.launcher.launch_supervisor", lambda uid, **kw: launched.append(uid))
     persisted = []
-    monkeypatch.setattr(_approval, "_persist_always_allow_rule", lambda *a: persisted.append(a))
+    monkeypatch.setattr(_approval, "save_allow_rules", lambda *a: persisted.append(a) or True)
     approvals = []
     async def approve(**kwargs):
         approvals.append(kwargs["args"])
@@ -270,6 +269,7 @@ def test_a_retry_in_an_asking_mode_goes_through_the_card(diagnosis_environment, 
     assert approvals[0]["candidate"]["changed_paths"] == ["feature.txt"]
     if decision == "allow":
         assert not outcome.is_error, outcome
+        assert [rules for _sessions, rules, _scope in persisted] == [[]], "a yes for once keeps no rule"
         child = store.load_active()
         assert child.state.phase.value == "preparing" and child.request.update_id in launched
         assert release_prepared_update("p1", "a1", store=store) is None

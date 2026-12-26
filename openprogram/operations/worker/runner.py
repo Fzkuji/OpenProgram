@@ -1375,7 +1375,7 @@ def run_foreground() -> int:
             install_approval_wait_hooks()
             start_idle_reaper()
             subsystems.record("idle_reaper", subsystems.RUNNING)
-            worker_print("idle reaper running (LSP/MCP/Docker/worktrees)")
+            worker_print("idle reaper running")
         except Exception as exc:  # noqa: BLE001
             subsystems.record("idle_reaper", subsystems.FAILED, f"{type(exc).__name__}: {exc}")
             worker_print(f"idle reaper failed to start: {exc}")
@@ -1719,7 +1719,7 @@ async def execute_swarm_task_with_context(spec: Any, ctx: dict[str, Any]):
         usage,
     )
     from openprogram.runtime.conversation.peer_agents.swarm_orchestrator import SwarmTaskOutcome
-    from openprogram.runtime.conversation.run_control.active_runtimes import kill_active_runtime
+    from openprogram.runtime.execution.run_control import cancel_execution
     from openprogram.state.authority import build_worker_authority
     from openprogram.state.store.session.conversation_work import run_for_conversation
 
@@ -2011,12 +2011,12 @@ async def execute_swarm_task_with_context(spec: Any, ctx: dict[str, Any]):
         async for kind, val in run.events():
             if callable(is_cancelled) and is_cancelled():
                 try:
-                    kill_active_runtime(sid)
+                    await _asyncio.to_thread(cancel_execution, run.execution_id)
                 except Exception as _cancel_exc:  # noqa: BLE001
                     import logging as _logging
 
                     _logging.getLogger(__name__).debug(
-                        "kill_active_runtime failed for %s: %s", sid, _cancel_exc
+                        "cancel of the swarm turn failed for %s: %s", sid, _cancel_exc
                     )
                 return SwarmTaskOutcome(
                     task_id=spec.task_id,

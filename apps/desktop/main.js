@@ -119,6 +119,7 @@ const trialSandbox = require("./main/self-update/trial-sandbox");
 const sessionWindows = require("./main/windows/session-windows");
 const { FILE_NAME: CLOSED_WINDOWS_NAME, createClosedWindows } = require("./main/windows/closed-windows");
 const { isSmallWindow, newSmallWindowId, placeSmallWindow, smallWindowOptions } = require("./main/windows/small-window");
+const { text } = require("./main/app-language");
 const themeChrome = require("./main/windows/theme-chrome");
 const systemAppearance = require("./main/windows/system-appearance");
 const {
@@ -330,11 +331,11 @@ function runningReleaseVersion() {
 }
 
 function updateFileFilters() {
-  if (process.platform === "win32") return [{ name: "Windows Installer", extensions: ["exe"] }];
-  if (process.platform === "darwin") return [{ name: "macOS Disk Image", extensions: ["dmg"] }];
+  if (process.platform === "win32") return [{ name: text("Windows Installer", "Windows 安装程序"), extensions: ["exe"] }];
+  if (process.platform === "darwin") return [{ name: text("macOS Disk Image", "macOS 磁盘映像"), extensions: ["dmg"] }];
   return process.env.APPIMAGE
     ? [{ name: "AppImage", extensions: ["AppImage"] }]
-    : [{ name: "Debian Package", extensions: ["deb"] }];
+    : [{ name: text("Debian Package", "Debian 软件包"), extensions: ["deb"] }];
 }
 
 /**
@@ -422,7 +423,7 @@ async function spawnUpgrade(launch, extraArgs, updateChannel, onProgress = null,
         cleanupSignal();
         closeBridge();
         try { child.kill(); } catch { /* already exited */ }
-        reject(new Error("The update stopped answering."));
+        reject(new Error(text("The update stopped answering.", "更新程序停止了响应。")));
       }, UPDATER_SILENCE_MS);
       silence.unref?.();
     };
@@ -594,7 +595,7 @@ function initializeDesktopUpdates() {
     fullUpdate: shellContext?.fullUpdate || null,
     chooseSavePath: async (name) => {
       const result = await dialog.showSaveDialog({
-        title: "Download OpenProgram Update",
+        title: text("Download OpenProgram Update", "下载 OpenProgram 更新"),
         defaultPath: path.join(app.getPath("downloads"), name),
         filters: updateFileFilters(),
       });
@@ -950,7 +951,6 @@ function errorPageUrl(phase = "waiting") {
     port: WEB_PORT,
     holder: portHeldBy,
     setting: WEB_PORT_CHOICE.source,
-    chinese: Boolean(appLanguage?.chinese()),
     snapshot: phase === "waiting" ? readUpdateSnapshot() : null,
   });
 }
@@ -1241,7 +1241,7 @@ function resolveWorkerStartUrl({ fresh = false } = {}) {
       promise: (async () => {
         let heldBy = null;
         const url = await authenticatedStartUrl((holder) => {
-          heldBy = holder || "another program or account";
+          heldBy = holder || ""; // the page says it in words
         });
         if (generation !== workerStartUrlGeneration) return null;
         portHeldBy = heldBy;
@@ -2768,26 +2768,27 @@ function registerTabTransferIpc() {
 // With sealed versions there is always a way back, even when the backend is
 // broken: the shell's recovery page needs nothing from it.
 function goBackMenuItem() {
-  return { label: "Go back to a previous version", click: () => void shellContext.openRecovery("menu") };
+  return { label: text("Go back to a previous version", "回到之前的版本"), click: () => void shellContext.openRecovery("menu") };
 }
 
 /** Update menu entries while a downloaded version waits. */
 function restartToUpdateItems() {
   if (!menuReadyVersion) return [];
+  const restartLabel = text(`Restart to Update to ${menuReadyVersion}`, `重启以更新到 ${menuReadyVersion}`);
   if (menuScheduledInstall) {
     return [
       {
-        label: `Cancel Scheduled Update to ${menuReadyVersion}`,
+        label: text(`Cancel Scheduled Update to ${menuReadyVersion}`, `取消更新到 ${menuReadyVersion} 的计划`),
         click: () => { void desktopUpdates?.cancelScheduledInstall(); },
       },
       {
-        label: menuRequiresRestart ? `Restart to Update to ${menuReadyVersion}` : `Update to ${menuReadyVersion} Now`,
+        label: menuRequiresRestart ? restartLabel : text(`Update to ${menuReadyVersion} Now`, `立即更新到 ${menuReadyVersion}`),
         click: () => { void desktopUpdates?.install().catch(() => {}); },
       },
     ];
   }
   return [{
-    label: menuRequiresRestart ? `Restart to Update to ${menuReadyVersion}` : `Update to ${menuReadyVersion}`,
+    label: menuRequiresRestart ? restartLabel : text(`Update to ${menuReadyVersion}`, `更新到 ${menuReadyVersion}`),
     click: () => { void desktopUpdates?.install().catch(() => {}); },
   }];
 }
@@ -2796,7 +2797,7 @@ function applicationMenu(settingsItem) {
   return {
     label: INSTANCE.name,
     submenu: [
-      { role: "about", label: `About ${INSTANCE.name}` },
+      { role: "about", label: text(`About ${INSTANCE.name}`, `关于 ${INSTANCE.name}`) },
       ...(shellContext?.openRecovery ? [goBackMenuItem()] : []),
       ...restartToUpdateItems(),
       { type: "separator" },
@@ -2804,11 +2805,11 @@ function applicationMenu(settingsItem) {
       { type: "separator" },
       { role: "services" },
       { type: "separator" },
-      { role: "hide", label: `Hide ${INSTANCE.name}` },
+      { role: "hide", label: text(`Hide ${INSTANCE.name}`, `隐藏 ${INSTANCE.name}`) },
       { role: "hideOthers" },
       { role: "unhide" },
       { type: "separator" },
-      { role: "quit", label: `Quit ${INSTANCE.name}` },
+      { role: "quit", label: text(`Quit ${INSTANCE.name}`, `退出 ${INSTANCE.name}`) },
     ],
   };
 }
@@ -2839,23 +2840,23 @@ function buildMenu() {
   // The person's keys (main/keybindings.js); an action switched off has none.
   const keys = (id) => keybindings.accelerator(id);
   const selectTabItems = Array.from({ length: 9 }, (_, i) => ({
-    label: i === 8 ? "Last Tab" : `Tab ${i + 1}`,
+    label: i === 8 ? text("Last Tab", "最后一个标签页") : text(`Tab ${i + 1}`, `标签页 ${i + 1}`),
     accelerator: keys(i === 8 ? "tabs.selectLast" : `tabs.select${i + 1}`),
     click: shortcut({ action: "select-tab", index: i + 1 }),
   }));
-  const settingsItem = { label: isMac ? "Settings…" : "Settings", accelerator: keys("app.openSettings"), click: shortcut({ action: "open-settings" }) };
+  const settingsItem = { label: isMac ? text("Settings…", "设置…") : text("Settings", "设置"), accelerator: keys("app.openSettings"), click: shortcut({ action: "open-settings" }) };
   const template = [
     ...(isMac ? [applicationMenu(settingsItem)] : []),
     {
-      label: "File",
+      label: text("File", "文件"),
       submenu: [
-        { label: "New Chat", accelerator: keys("app.newChat"), click: shortcut({ action: "new-chat" }) },
-        { label: "Quick Entry", accelerator: keys("app.quickEntry"), click: () => { void quickEntry?.toggle(); } },
-        { label: "New Tab", accelerator: keys("tabs.new"), click: send("menu:new-tab") },
+        { label: text("New Chat", "新对话"), accelerator: keys("app.newChat"), click: shortcut({ action: "new-chat" }) },
+        { label: text("Quick Entry", "快捷悬浮输入"), accelerator: keys("app.quickEntry"), click: () => { void quickEntry?.toggle(); } },
+        { label: text("New Tab", "新标签页"), accelerator: keys("tabs.new"), click: send("menu:new-tab") },
         // Close Tab goes to the renderer; window close is Cmd+Shift+W.
-        { label: "Close Tab", accelerator: keys("tabs.close"), click: send("menu:close-tab") },
+        { label: text("Close Tab", "关闭标签页"), accelerator: keys("tabs.close"), click: send("menu:close-tab") },
         {
-          label: "Reopen Closed Tab or Window",
+          label: text("Reopen Closed Tab or Window", "重新打开关闭的标签页或窗口"),
           accelerator: keys("tabs.reopen"),
           // The page compares its last closed tab with the last closed window. Without a window (macOS) there is no page to ask.
           click: () => {
@@ -2863,7 +2864,7 @@ function buildMenu() {
             else void reopenClosedWindow().then((reopened) => reopened || ensureMainWindow());
           },
         },
-        { label: "Move Conversation to a Small Window or Back", accelerator: keys("tabs.smallWindow"), click: shortcut({ action: "small-window" }) },
+        { label: text("Move Conversation to a Small Window or Back", "将对话移至小窗口或移回"), accelerator: keys("tabs.smallWindow"), click: shortcut({ action: "small-window" }) },
         { type: "separator" },
         { role: "close", accelerator: "Shift+CmdOrCtrl+W" },
         // Windows and Linux have no application menu: Settings sits here.
@@ -2875,29 +2876,29 @@ function buildMenu() {
     {
       // The View menu's reload roles would reload the App window and drop
       // every web view; the renderer reloads the active page instead.
-      label: "View",
+      label: text("View", "显示"),
       submenu: [
         // The sidebar's list shows only the unread chats, and all again.
-        { label: "Unread Chats", accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
+        { label: text("Unread Chats", "未读对话"), accelerator: keys("app.toggleActivity"), click: shortcut({ action: "toggle-activity" }) },
         { type: "separator" },
-        ...(appInterface ? [...appInterface.menuItems({ accelerator: keys, localized: true }), { type: "separator" }] : []),
-        { label: "Reload", accelerator: keys("app.reload"), click: send("menu:reload") },
-        { label: "Force Reload", accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
+        ...(appInterface ? [...appInterface.menuItems({ accelerator: keys }), { type: "separator" }] : []),
+        { label: text("Reload", "重新加载"), accelerator: keys("app.reload"), click: send("menu:reload") },
+        { label: text("Force Reload", "忽略缓存重新加载"), accelerator: keys("app.forceReload"), click: send("menu:force-reload") },
         { role: "toggleDevTools" },
         { type: "separator" },
-        { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: () => applyWindowZoom(focusedContext(), "reset") },
-        { label: "Zoom In", accelerator: "CmdOrCtrl+Plus", click: () => applyWindowZoom(focusedContext(), "in") },
-        { label: "Zoom In", accelerator: "CmdOrCtrl+=", visible: false, acceleratorWorksWhenHidden: true, click: () => applyWindowZoom(focusedContext(), "in") },
-        { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: () => applyWindowZoom(focusedContext(), "out") },
+        { label: text("Actual Size", "实际大小"), accelerator: "CmdOrCtrl+0", click: () => applyWindowZoom(focusedContext(), "reset") },
+        { label: text("Zoom In", "放大"), accelerator: "CmdOrCtrl+Plus", click: () => applyWindowZoom(focusedContext(), "in") },
+        { label: text("Zoom In", "放大"), accelerator: "CmdOrCtrl+=", visible: false, acceleratorWorksWhenHidden: true, click: () => applyWindowZoom(focusedContext(), "in") },
+        { label: text("Zoom Out", "缩小"), accelerator: "CmdOrCtrl+-", click: () => applyWindowZoom(focusedContext(), "out") },
         { type: "separator" },
         { role: "togglefullscreen" },
       ],
     },
     {
-      label: "Tab",
+      label: text("Tab", "标签页"),
       submenu: [
-        { label: "Next Tab", accelerator: keys("tabs.next"), click: shortcut({ action: "next-tab" }) },
-        { label: "Previous Tab", accelerator: keys("tabs.previous"), click: shortcut({ action: "previous-tab" }) },
+        { label: text("Next Tab", "下一个标签页"), accelerator: keys("tabs.next"), click: shortcut({ action: "next-tab" }) },
+        { label: text("Previous Tab", "上一个标签页"), accelerator: keys("tabs.previous"), click: shortcut({ action: "previous-tab" }) },
         { type: "separator" },
         ...selectTabItems,
       ],
@@ -2905,7 +2906,7 @@ function buildMenu() {
     { role: "windowMenu" },
   ];
   const { menuInLanguage } = require("./main/menu-language");
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menuInLanguage(template, { chinese: Boolean(appLanguage?.chinese()), mac: isMac })));
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuInLanguage(template, isMac)));
 }
 
 // --------------------------------------------------------------------- boot
@@ -3402,9 +3403,9 @@ function registerWebTabIdentity() {
     ask: async ({ origin, purpose, webContents }) => {
       const options = {
         type: "question",
-        message: `${new URL(origin).host} wants to ${purpose}`,
+        message: text(`${new URL(origin).host} wants to ${purpose}`, `${new URL(origin).host} 想要${purpose}`),
         detail: origin,
-        buttons: ["Allow", "Block"],
+        buttons: [text("Allow", "允许"), text("Block", "阻止")],
         defaultId: 1,
         cancelId: 1,
         noLink: true,
@@ -3479,9 +3480,9 @@ function initDeferredDesktopServices() {
       onChange: () => workerTray?.render?.(),
       onShortcutRefused: (accelerator) => {
         if (!Notification.isSupported()) return;
-        new Notification({ title: "OpenProgram", body: appLanguage?.chinese()
-          ? `${accelerator} 已被其他程序占用，请在 设置 → 快捷键 里为实时控制换一个。`
-          : `Another program uses ${accelerator}. Choose another Live Control shortcut in Settings → Keyboard shortcuts.`,
+        new Notification({ title: "OpenProgram", body: text(
+          `Another program uses ${accelerator}. Choose another Live Control shortcut in Settings → Keyboard shortcuts.`,
+          `${accelerator} 已被其他程序占用，请在 设置 → 快捷键 里为实时控制换一个。`),
         }).show();
       },
       ensureMainWindow: () => ensureMainWindow(),
@@ -3558,7 +3559,6 @@ function initDeferredDesktopServices() {
     requestScreenPermission,
     uiOrigin: overlayUiOrigin,
     ownsPage,
-    chinese: () => Boolean(appLanguage?.chinese()),
     fetchJson: workerJson,
     // The App window the user was last in gets a screenshot sent to its conversation.
     targetWindow: () => focusedContext()?.win
@@ -3592,7 +3592,6 @@ function initDeferredDesktopServices() {
     uiOrigin: overlayUiOrigin,
     fetchJson: workerJson,
     postJson: postWorkerJson,
-    chinese: () => Boolean(appLanguage?.chinese()),
     openSettings: openSettingsPage,
     notify: systemNotice,
   });
@@ -3608,7 +3607,6 @@ function initDeferredDesktopServices() {
     postJson: postWorkerJson,
     rewrite: (target) => dictation.rewrite(target),
     ask: (context) => quickEntry.open(context),
-    chinese: () => Boolean(appLanguage?.chinese()),
     openSettings: openSettingsPage,
     notify: systemNotice,
     // The App's last window can have closed while the toolbar was open; off macOS the App then quits.
@@ -3704,7 +3702,7 @@ const registerMainWindow = () => registerSingleMainWindow({
         const { canceled, filePaths } = await dialog.showOpenDialog(win, {
           properties: ["openFile"],
           defaultPath: windows ? process.env.ProgramFiles : process.platform === "darwin" ? "/Applications" : "/usr/bin",
-          filters: windows ? [{ name: appLanguage?.chinese() ? "程序" : "Programs", extensions: ["exe"] }] : [],
+          filters: windows ? [{ name: text("Programs", "程序"), extensions: ["exe"] }] : [],
         });
         return canceled ? null : filePaths[0] || null;
       },
@@ -3790,7 +3788,6 @@ function registerAppShell() {
   const interfaceView = require("./main/app-interface");
   appInterface = interfaceView.createAppInterface({
     filePath: path.join(app.getPath("userData"), interfaceView.FILE_NAME),
-    chinese: () => appLanguage.chinese(),
     pages: () => [focusedContext()?.win, ...appWindows()].filter(Boolean).map((win) => win.webContents),
   });
   appInterface.onChange(() => { buildMenu(); workerTray?.render?.(); });
@@ -3800,13 +3797,13 @@ function registerAppShell() {
   // The View menu was built before its two check boxes were known.
   buildMenu();
   taskbar = require("./main/windows/taskbar").createTaskbar({
-    nativeImage: require("electron").nativeImage, appWindows, chinese: () => appLanguage.chinese(),
+    nativeImage: require("electron").nativeImage, appWindows,
   });
   if (taskbar) app.on("browser-window-created", (_event, win) => taskbar.adopt(win));
   const explorer = require("./main/windows/explorer-menu");
   const explorerMenu = explorer.createExplorerMenu({
     offered: process.platform === "win32" && app.isPackaged && !INSTANCE.development && !trialSandbox.inTrial(),
-    settingPath: path.join(app.getPath("userData"), explorer.FILE_NAME), chinese: () => appLanguage.chinese(),
+    settingPath: path.join(app.getPath("userData"), explorer.FILE_NAME),
   });
   appLanguage.onChange(() => { void explorerMenu.refresh(); });
   refreshExplorerMenu = explorerMenu.refresh;
@@ -3834,7 +3831,6 @@ function createBackgroundTray() {
     Menu,
     nativeImage: electron.nativeImage,
     nativeTheme: electron.nativeTheme,
-    language: () => appLanguage?.get() || "en",
     iconRoot: path.join(__dirname, "main", "worker", "tray"),
     probe: async () => ({ running: await probe(HEALTH_URL, 1000) }),
     open: showMainWindow,
@@ -3844,7 +3840,7 @@ function createBackgroundTray() {
       enabled: () => selectionToolbar.settings().enabled,
       set: (enabled) => selectionToolbar.set({ enabled }),
     },
-    interfaceItems: () => appInterface?.menuItems({ accelerator: (id) => keybindings.accelerator(id), localized: true }) || [],
+    interfaceItems: () => appInterface?.menuItems({ accelerator: (id) => keybindings.accelerator(id) }) || [],
     liveControl: liveControlBar ? () => { void liveControlBar.startOrStop().catch(() => {}); } : undefined,
     liveControlOn: () => Boolean(liveControlBar?.isOpen()),
     liveControlAccelerator: () => keybindings.accelerator("app.liveControl"),

@@ -9,10 +9,10 @@ real, where a symbol is actually defined, and what the type checker
 thinks of the file the agent just edited — against the working tree as
 it stands, not a pre-built index.
 
-One server per language per workspace, started on first use, cached for
-the life of the process, shut down at exit. A missing server binary is
-reported as ``unavailable``; the tools stay registered so the model
-learns installing it is possible.
+One server per language per workspace, started on first use, kept while
+it is used and at most four at rest, shut down at exit. A missing server
+binary is reported as ``unavailable``; the tools stay registered so the
+model learns installing it is possible.
 
 ## Files in this directory
 

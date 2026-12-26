@@ -46,7 +46,7 @@ from . import errors
 from .routing import connectors, registry
 from .actions import vocabulary
 from .contract import TYPES, Approval, Call, Provider, Steps, refused
-from .routing.dispatch import run_steps
+from .routing.dispatch import held_back, run_steps
 from .context import NAME, operator
 from .type_guides import _provider_of, _register_guides, _target_guides
 from . import context
@@ -541,7 +541,14 @@ def code_target(named: dict, session: str) -> tuple[Provider, dict]:
 def _forwarded(provider: Provider, call: dict, session: str) -> ToolReturn:
     """A call to another computer's OpenProgram: sent there whole, answered with that computer's result."""
     held = Call(conversation=session, agent=operator(session), check_cancelled=_check_cancelled)
+    names = [str(step.get("action") or "") for step in call.get("actions") or [] if isinstance(step, dict)]
+    names = names or [str(call.get("action") or ("code" if call.get("code") else "get_state"))]
+    # The other computer knows nothing of this conversation, so the whole call waits here.
+    acting = next((name for name in names if name not in vocabulary.READS), "")
     try:
+        stopped = held_back(held, acting) if acting else None
+        if stopped is not None:
+            return _headed(provider, stopped)
         with registry.operating(provider, held):
             result = provider.forward(call, held)
     except errors.CallError as exc:

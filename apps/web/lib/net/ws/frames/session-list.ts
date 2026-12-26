@@ -1,29 +1,28 @@
-import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { useAppActivity } from "@/lib/chat/run/app-activity";
 import { hasPendingFirstAck, hasPendingUserText } from "@/lib/chat/send/pending-user-text";
 import { hasUnansweredSend } from "@/lib/chat/send/returned-sends";
-import { forgetQueuedSends } from "@/lib/chat/send/send-queue";
 import { confirmSessionDeletion } from "@/lib/chat/session-deletion";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { draftListed } from "@/lib/live-control/saved-draft";
 import { cacheSessionList } from "@/lib/mobile/session-list-cache";
 import { markListArrived } from "@/lib/net/startup-ready";
+import { noteListStamp, requestFirstPage } from "@/lib/net/ws/session-list-requests";
 import { getSocket } from "@/lib/net/ws/socket";
 import {
   clearChannelRollback,
   confirmChannelRollback,
   consumeChannelRollback,
-  draftChannelChoiceHost,
-  dropDraftChannelChoice,
 } from "@/lib/runtime-bridge/actions/draft-channel-choice";
-import { applyConversationChannelState, newSession } from "@/lib/runtime-bridge/session/conversations";
-import { requestSessionLoad } from "@/lib/runtime-bridge/session/session-load";
+import { applyConversationChannelState } from "@/lib/runtime-bridge/session/conversations";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
+import type { ConversationCounts } from "@/lib/session-store/types";
 import { conversationSummary } from "@/lib/session-store/conversation-summary";
 import { recentConversations } from "@/lib/session-store/conversation-views";
-import { chatAckIsActive, isDraftSession, useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
+import { draftIsSaved } from "@/lib/tabs/navigation/draft-is-saved";
 import { visibleSessionIds } from "@/lib/tabs/navigation/shell-session";
-import type { FrameHandlers } from "./frame";
+import type { FrameConnection, FrameHandlers } from "./frame";
 
 interface SessionRow {
   id: string;
@@ -57,6 +56,8 @@ interface SessionRow {
   /** Project NAME this conversation belongs to (home-folder name for
    *  ad-hoc chats) — drives the sidebar's "group by project" view. */
   project?: string | null;
+  /** That project's id; none or an unknown one is the home project. */
+  project_id?: string | null;
   machine_id?: string | null;
   /** Sent only for a conversation that could not be brought into the present form: why. */
   not_converted?: string | null;
@@ -83,78 +84,39 @@ export interface SessionsListMeta {
   append?: boolean;
   has_more?: boolean;
   next_cursor?: number | null;
-  archived_count?: number;
-  total_active?: number;
+  counts?: ConversationCounts;
   include_archived?: boolean;
   project_id?: string | null;
+  /** Beside page 1, when the server could tell what changed since the last one:
+   *  the other rows that changed, and the ids of deleted conversations. */
+  changed?: SessionRow[];
+  removed?: string[];
   from_cache?: boolean;
 }
 
-function mergedRow(held: ConvSummary | undefined, c: SessionRow): ConvSummary {
-  if (!held) return conversationSummary({ ...c, unread: !!c.unread && !unreadOnScreen(c.id) });
-  const existing: Record<string, unknown> = { ...held };
-  if (c.created_at && (!existing.created_at || existing.created_at === 0)) {
-    existing.created_at = c.created_at;
-  }
-  if ("channel" in c) existing.channel = c.channel || null;
-  if ("account_id" in c) existing.account_id = c.account_id || null;
-  // The agent it runs in changes with its Harness chip: always current.
-  existing.harness = c.harness || null;
-  existing.model = c.model || null;
-  if (c.peer !== undefined) existing.peer = c.peer || null;
-  if (c.peer_display !== undefined) existing.peer_display = c.peer_display || null;
-  if (c.source !== undefined) existing.source = c.source || null;
-  if (c.origin !== undefined) existing.origin = c.origin || null;
-  if (c.preview !== undefined) existing.preview = c.preview || null;
-  // Conversation-management flags are authoritative from the
-  // server on every list — always overwrite (unlike title/preview
-  // which we only backfill) so a pin/archive/group change made in
-  // another tab propagates here on the next list.
-  if (c.pinned !== undefined) existing.pinned = !!c.pinned;
-  if (c.archived !== undefined) existing.archived = !!c.archived;
-  if (c.group !== undefined) existing.group = c.group || "";
-  if (c.status !== undefined) {
-    existing.status = c.status || undefined;
-  } else if (useSessionStore.getState().runningTasks[c.id]) {
-    // Preserve live status across cold-cache / partial hydration when a turn runs.
-    existing.status = existing.status || undefined;
-  }
-  if (c.unread !== undefined) existing.unread = !!c.unread && !unreadOnScreen(c.id);
-  if (c.sort_at !== undefined) existing.sort_at = c.sort_at || 0;
-  if (c.sort_since !== undefined) existing.sort_since = c.sort_since || 0;
-  existing.not_converted = c.not_converted || undefined;
-  if (c.project !== undefined) existing.project = c.project || "";
-  if (c.machine_id !== undefined) existing.machine_id = c.machine_id || null;
-  if (c.agent_id) existing.agent_id = c.agent_id;
-  if (c.created_at != null && existing.created_at == null) {
-    existing.created_at = c.created_at;
-  }
-  if (c.updated_at != null) existing.updated_at = c.updated_at;
-  if (c.title && !existing.title) existing.title = c.title;
-  return conversationSummary(existing);
+/** The one place that takes a row of the server: it is whole, and stands in the
+ *  place of the one held. Two things only this page knows: how the files stand to
+ *  the branch, and that the conversation is on screen. */
+function takeRow(row: SessionRow): ConvSummary {
+  return conversationSummary({
+    ...row,
+    workspace_alignment: useSessionStore.getState().conversations[row.id]?.workspace_alignment,
+    unread: !!row.unread && !unreadOnScreen(row.id),
+  });
 }
 
-/** The first send of a New chat lost its answer, and now the server lists the
- *  conversation: the chat is no draft any more, and a read says whether it
- *  holds the message. */
+/** The first send of a New chat lost its answer, or something was said there to
+ *  Live Control, and now the server lists the conversation: the chat is no
+ *  draft any more, and a read says what it holds. */
 function readListedDraft(sid: string): void {
-  if (!useSessionStore.getState().conversations[sid] || !isDraftSession(sid) || !hasUnansweredSend(sid)
-    || hasPendingUserText(sid)) return;
-  const shown = chatAckIsActive(sid);
-  useCenterTabs.getState().markSessionReady(sid);
-  if (!shown) return;
-  noteOpened(sid);
-  useSessionStore.getState().setCurrentConv(sid);
-  if (window.location.pathname === "/chat") history.replaceState(null, "", "/s/" + sid);
-  requestSessionLoad({ action: "load_session", session_id: sid });
+  if (!useSessionStore.getState().conversations[sid] || hasPendingUserText(sid)) return;
+  if (hasUnansweredSend(sid)) draftIsSaved(sid);
+  else draftListed(sid);
 }
 
 function keepListForNextStart(): void {
   cacheSessionList(() => recentConversations(useSessionStore.getState().conversations));
 }
-
-/** 上一条 sessions_list 消息里的会话 id 集合（首条到达前为 null）。 */
-let prevServerListedIds: Set<string> | null = null;
 
 export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta): void {
   const rows = Array.isArray(data) ? data : [];
@@ -163,8 +125,7 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
   if (meta?.append) {
     const listMeta = {
       loadingMoreSessions: false,
-      ...(typeof meta.archived_count === "number" ? { archivedCount: meta.archived_count } : {}),
-      ...(typeof meta.total_active === "number" ? { totalActive: meta.total_active } : {}),
+      counts: meta.counts,
       ...(meta.project_id
         ? {
             projectPage: {
@@ -179,54 +140,34 @@ export function handleSessionsList(data: SessionRow[], meta?: SessionsListMeta):
           }),
     };
     useSessionStore.getState().mergeConversations(
-      rows.filter((c) => c?.id).map((c) => mergedRow(held[c.id], c)),
+      rows.filter((c) => c?.id).map(takeRow),
       listMeta,
     );
     keepListForNextStart();
     return;
   }
 
-  const serverIds = new Set(rows.map((c) => c.id));
-  const partialFirstPage = meta?.include_archived === false;
-  const hasMore = !!meta?.has_more;
-  const cursor = meta?.next_cursor ?? null;
-
-  const kept = Object.values(held).filter((conv) => {
-    // No list names a private chat; its tab shows it until it is closed.
-    if (serverIds.has(conv.id) || conv.private) return true;
-    if (!partialFirstPage) return false;
-    // Keep hydrated archived rows and older active pages when receiving page 1.
-    if (conv.archived || conv.id === useSessionStore.getState().currentSessionId) return true;
-    return hasMore && cursor != null && (conv.updated_at || conv.created_at || 0) <= cursor;
-  });
+  const sid = useSessionStore.getState().currentSessionId;
+  // The rows take the place of all that is held but private chats, which no list names, and the open one. Beside what
+  // changed since the last list, the other rows of this computer stay; a linked one's are read again.
+  const kept = Object.values(held).filter((conv) =>
+    conv.private || conv.id === sid || (meta?.removed && !conv.machine_id));
   const convs = new Map(kept.map((conv) => [conv.id, conv]));
-  for (const c of rows) if (c?.id) convs.set(c.id, mergedRow(convs.get(c.id), c));
+  const listed = [...(meta?.changed ?? []), ...rows].filter((c) => c?.id);
+  for (const c of listed) convs.set(c.id, takeRow(c));
 
   if (!meta?.from_cache) {
     const archivedLoaded = meta?.include_archived !== undefined ? !!meta.include_archived : true;
-    const archivedCount = typeof meta?.archived_count === "number"
-      ? meta.archived_count
-      : rows.filter((c) => !!c.archived).length;
-    const totalActive = typeof meta?.total_active === "number"
-      ? meta.total_active
-      : [...convs.values()].filter((c) => !c.archived).length;
     useSessionStore.getState().setConversations([...convs.values()], {
-      archivedCount,
-      totalActive,
+      counts: meta?.counts,
       archivedLoaded,
-      hasMoreSessions: hasMore,
-      nextSessionsCursor: cursor,
+      hasMoreSessions: !!meta?.has_more,
+      nextSessionsCursor: meta?.next_cursor ?? null,
       loadingMoreSessions: false,
     });
-    const sid = useSessionStore.getState().currentSessionId;
     markListArrived(sid ?? null);
     keepListForNextStart();
-    for (const c of rows) if (c?.id) readListedDraft(c.id);
-
-    if (sid && !convs.has(sid) && !hasMore && prevServerListedIds?.has(sid)) {
-      newSession();
-    }
-    prevServerListedIds = serverIds;
+    for (const c of listed) readListedDraft(c.id);
   } else {
     useSessionStore.getState().setConversations([...convs.values()]);
   }
@@ -260,19 +201,15 @@ function reconcileSessionStatusWithRunningTask(
     });
   }
 }
-/** Patch (or insert when full summary is provided) a single conversation
- *  from a ``session_updated`` frame so activity bumps and edits reflect
- *  immediately without a full re-list. */
-export function handleSessionUpdated(
-  data: (Partial<SessionRow> & {
-    id?: string;
-    external_archive_sync?: { desired?: boolean; status?: string; reason?: string } | null;
-  }) | null,
+
+/** What became of an archive change in the app the conversation belongs to. */
+export function handleArchiveSyncState(
+  data: { session_id?: string; desired?: boolean; status?: string } | null,
 ): void {
-  if (!data || !data.id) return;
-  const syncState = data.external_archive_sync;
-  if (syncState?.status === "deferred") {
-    const msg = syncState.desired === false
+  const sid = data?.session_id;
+  if (!sid) return;
+  if (data.status === "deferred") {
+    const msg = data.desired === false
       ? translateText(
           "Unarchived locally; will sync once the external app is idle or running.",
           "已在本地取消归档，外部应用空闲或启动后将自动同步。",
@@ -281,122 +218,59 @@ export function handleSessionUpdated(
           "Archived locally; will sync once the external app is idle or running.",
           "已在本地归档，外部应用空闲或启动后将自动同步。",
         );
-    showToast(msg, { tone: "info", sessionId: data.id, key: `archive-sync:${data.id}` });
-  } else if (syncState?.status === "failed") {
+    showToast(msg, { tone: "info", sessionId: sid, key: `archive-sync:${sid}` });
+  } else if (data.status === "failed") {
     showToast(
       translateText(
         "Updated locally, but syncing archive state to the external app failed.",
         "已在本地更新，但同步外部应用归档状态失败。",
       ),
-      { tone: "warn", sessionId: data.id, key: `archive-sync:${data.id}` },
+      { tone: "warn", sessionId: sid, key: `archive-sync:${sid}` },
     );
   }
-  const held = useSessionStore.getState().conversations[data.id];
-  if (!held) {
-    // Allow full summary upserts (new session created, remote session bumped,
-    // or deep-link hydration) to insert into the list without a full broadcast.
-    if (typeof data.title !== "string" && data.created_at == null && data.updated_at == null) {
-      return;
-    }
-    useSessionStore.getState().upsertConversation(conversationSummary({
-      ...data,
-      title: data.title || data.id,
-      created_at: data.created_at ?? data.updated_at ?? 0,
-      updated_at: data.updated_at ?? data.created_at ?? 0,
-      unread: !!data.unread && !unreadOnScreen(data.id),
-    }));
-    keepListForNextStart();
-    if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
-    readListedDraft(data.id);
-    return;
-  }
-
-  const existing: Record<string, unknown> = { ...held };
-  if (typeof data.title === "string") existing.title = data.title;
-  if (data.pinned !== undefined) existing.pinned = !!data.pinned;
-  if (data.archived !== undefined) existing.archived = !!data.archived;
-  if (data.group !== undefined) existing.group = data.group || "";
-  if (data.status !== undefined) existing.status = data.status || undefined;
-  if (data.unread !== undefined) existing.unread = !!data.unread && !unreadOnScreen(data.id);
-  if (data.sort_at !== undefined) existing.sort_at = data.sort_at || 0;
-  if (data.sort_since !== undefined) existing.sort_since = data.sort_since || 0;
-  if (typeof data.agent_id === "string") existing.agent_id = data.agent_id;
-  if (data.created_at != null && (!existing.created_at || existing.created_at === 0)) {
-    existing.created_at = data.created_at;
-  }
-  if (data.updated_at != null) existing.updated_at = data.updated_at;
-  if (data.project !== undefined) existing.project = data.project || "";
-  if (data.machine_id !== undefined) existing.machine_id = data.machine_id || null;
-  if (data.harness !== undefined) existing.harness = data.harness || null;
-  if (data.model !== undefined) existing.model = data.model || null;
-  if (data.channel !== undefined) existing.channel = data.channel || null;
-  if (data.account_id !== undefined) existing.account_id = data.account_id || null;
-  if (data.peer !== undefined) existing.peer = data.peer || null;
-  if (data.peer_display !== undefined) existing.peer_display = data.peer_display || null;
-  if (data.source !== undefined) existing.source = data.source || null;
-  if (data.origin !== undefined) existing.origin = data.origin || null;
-  if (data.preview !== undefined) existing.preview = data.preview || null;
-
-  useSessionStore.getState().upsertConversation(conversationSummary(existing));
-  keepListForNextStart();
-  if ("status" in data) reconcileSessionStatusWithRunningTask(data.id, data.status);
-  readListedDraft(data.id);
 }
 
-export function handleSessionsBatchUpdated(
-  data: { ids?: string[]; patch?: Partial<SessionRow> } | null,
-): void {
-  if (!data || !Array.isArray(data.ids) || !data.ids.length || !data.patch) return;
-  const ids = data.ids.map(String).filter(Boolean);
-  const patch = data.patch;
-  const store = useSessionStore.getState();
-  const storePatch: Record<string, unknown> = {};
-  if ("archived" in patch) storePatch.archived = !!patch.archived;
-  if ("pinned" in patch) storePatch.pinned = !!patch.pinned;
-  if ("unread" in patch) storePatch.unread = !!patch.unread;
-  if ("group" in patch) storePatch.group = patch.group || "";
-  store.batchPatchConversations(ids, storePatch);
+/** A conversation's row as it is now, the moment it changed. */
+export function handleSessionUpdated(row: SessionRow | null): void {
+  if (!row?.id) return;
+  useSessionStore.getState().upsertConversation(takeRow(row));
   keepListForNextStart();
+  reconcileSessionStatusWithRunningTask(row.id, row.status);
+  readListedDraft(row.id);
 }
 
-export function handleSessionsBatchDeleted(
-  data: { session_ids?: string[] } | null,
-): void {
-  if (!data || !Array.isArray(data.session_ids) || !data.session_ids.length) return;
-  const ids = data.session_ids.map(String).filter(Boolean);
-  const store = useSessionStore.getState();
-  // First: clearing their run state would send what is queued.
-  forgetQueuedSends(ids);
-  store.batchRemoveConversations(ids);
-  void import("@/lib/tabs/navigation/open-session").then(({ forgetSessionAndRefocus }) => {
-    for (const id of ids) forgetSessionAndRefocus(id, { alreadyRemoved: true });
+/** The server has the conversation no longer. In the window that asked for it, this can come before the answer; in
+ *  the others it is the only word. */
+function conversationDeleted(sid: string, connection: FrameConnection): void {
+  if (!connection.current() || confirmSessionDeletion(sid, connection.socket)) return;
+  void import("@/lib/tabs/navigation/open-session").then(({ forgetDeletedSession }) => {
+    if (connection.current()) forgetDeletedSession(sid);
   });
-  keepListForNextStart();
 }
 
 let projectsChangedQueued = false;
 
 export const sessionListFrames: FrameHandlers = {
-  sessions_list: (msg) => {
+  sessions_list: (msg, connection) => {
     const d = msg.data;
-    const envelope = msg as {
-      append?: boolean;
-      has_more?: boolean;
-      next_cursor?: number | null;
-      archived_count?: number;
-      total_active?: number;
-      include_archived?: boolean;
-      project_id?: string | null;
-    };
+    const envelope = msg as Omit<SessionsListMeta, "from_cache"> & { broadcast?: boolean; stamp?: string };
+    // Much changed at once. The page sent with it does not name all of it.
+    if (envelope.broadcast) {
+      requestFirstPage(connection);
+      return;
+    }
+    if (envelope.stamp) noteListStamp(envelope.stamp);
     handleSessionsList((d ?? []) as never, {
       append: envelope.append,
       has_more: envelope.has_more,
       next_cursor: envelope.next_cursor,
-      archived_count: envelope.archived_count,
-      total_active: envelope.total_active,
+      counts: envelope.counts,
       include_archived: envelope.include_archived,
       project_id: envelope.project_id,
+      changed: envelope.changed,
+      removed: envelope.removed,
     });
+    for (const sid of envelope.removed ?? []) conversationDeleted(sid, connection);
     if (Array.isArray(d)) {
       if (envelope.append || envelope.project_id) useAppActivity.getState().merge(d);
       else useAppActivity.getState().seed(d);
@@ -405,31 +279,15 @@ export const sessionListFrames: FrameHandlers = {
   session_updated: ({ data: d }) => {
     handleSessionUpdated((d ?? null) as never);
   },
-  sessions_batch_updated: ({ data: d }) => {
-    handleSessionsBatchUpdated((d ?? null) as never);
+  session_counts: ({ data: d }) => {
+    useSessionStore.getState().setSessionsListMeta({ counts: d as unknown as ConversationCounts });
   },
-  sessions_batch_deleted: ({ data: d }) => {
-    const ids = Array.isArray((d as { session_ids?: unknown[] } | undefined)?.session_ids)
-      ? ((d as { session_ids: unknown[] }).session_ids)
-      : [];
-    for (const rawId of ids) {
-      if (typeof rawId === "string" && rawId) {
-        clearChannelRollback(rawId);
-        dropDraftChannelChoice(draftChannelChoiceHost, rawId, false);
-      }
-    }
-    handleSessionsBatchDeleted((d ?? null) as never);
+  archive_sync_state: ({ data: d }) => {
+    handleArchiveSyncState((d ?? null) as never);
   },
   session_deleted: (msg, connection) => {
-    // The broadcast can beat the direct reply, including on the
-    // requesting socket. In other windows it is the only confirmation.
     const sid = (msg as { session_id?: string }).session_id;
-    if (typeof sid === "string" && sid && connection.current() && !confirmSessionDeletion(sid, connection.socket)) {
-      void import("@/lib/tabs/navigation/open-session").then(({ forgetDeletedSession }) => {
-        if (!connection.current()) return;
-        forgetDeletedSession(sid);
-      });
-    }
+    if (sid) conversationDeleted(sid, connection);
   },
   session_channel_updated: ({ data: d }) => {
     const sid = d?.session_id as string | undefined;
@@ -457,7 +315,7 @@ export const sessionListFrames: FrameHandlers = {
       }
       const err = typeof d?.error === "string" && d.error.trim()
         ? d.error
-        : "Failed to update channel binding.";
+        : translateText("Failed to update channel binding.", "无法更新频道绑定。");
       showToast(err, { tone: "error", sessionId: sid });
     }
   },

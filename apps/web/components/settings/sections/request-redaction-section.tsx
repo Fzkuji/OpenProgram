@@ -18,6 +18,7 @@ import { SimpleSelect } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
+import { dateText, lastDays } from "@/lib/i18n/format";
 import { useChanged } from "@/lib/net/ws/changes";
 import { refreshSettings, setCachedSettings, useSettingsData } from "@/lib/prefs/settings-cache";
 import {
@@ -26,11 +27,8 @@ import {
 import { REQUEST_REDACTION_URL } from "@/lib/settings/settings-urls";
 import { SettingsRow, SettingsSection } from "../settings-ui";
 
-const LAST = { dateStyle: "medium", timeStyle: "short" } as const;
-const WHEN = { en: new Intl.DateTimeFormat(undefined, LAST), zh: new Intl.DateTimeFormat("zh-CN", LAST) };
-
 export function RequestRedactionSection() {
-  const { text, locale } = useTranslation();
+  const { text } = useTranslation();
   const view = useSettingsData<RedactionOverview>(REQUEST_REDACTION_URL);
   const [kind, setKind] = useState<OwnEntry["kind"]>("value");
   const [name, setName] = useState("");
@@ -82,7 +80,7 @@ export function RequestRedactionSection() {
       setBusy(false);
     }
   };
-  const when = (at: number) => WHEN[locale].format(at * 1000);
+  const when = (at: number) => dateText(text, at, "full");
   const named = (row: { label: string; label_zh: string; name: string }) => (
     <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
       {text(row.label, row.label_zh)}
@@ -110,7 +108,7 @@ export function RequestRedactionSection() {
         />
       ) : null}
       <SettingsRow
-        label={text(`Last ${summary.days} days`, `最近 ${summary.days} 天`)}
+        label={lastDays(text, summary.days)}
         description={summary.values
           ? text(`Replaced ${summary.values === 1 ? "once" : `${summary.values} times`} in ${summary.requests} ${summary.requests === 1 ? "request" : "requests"}`, `在 ${summary.requests} 个请求里替换了 ${summary.values} 次`)
             + (summary.different ? text(`, ${summary.different} different ${summary.different === 1 ? "value" : "values"}`, `，共 ${summary.different} 个不同的值`) : "")
@@ -135,7 +133,7 @@ export function RequestRedactionSection() {
       {view.allowed.map((row) => (
         <SettingsRow key={row.id} label={named(row)}
           description={row.scope === "always"
-            ? text("Providers get the real value, in every conversation.", "服务商收到真实值，适用于所有会话。")
+            ? text("Providers get the real value, in every conversation.", "服务商收到真实值，适用于所有对话。")
             : text(`Providers get the real value in ${row.project_name}.`, `在 ${row.project_name} 中，服务商收到真实值。`)}>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void change(`allowed/${row.id}`, undefined, "DELETE")}
             aria-label={text(`Hide ${row.name || row.label} again`, `重新隐去 ${row.name || row.label_zh}`)}>

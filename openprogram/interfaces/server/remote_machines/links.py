@@ -3,14 +3,17 @@
 For every switched-on machine with an ``openprogram`` connection this
 Worker keeps one WebSocket to that computer's Worker, signed in with the
 device credential from pairing. It asks for that computer's conversations
-and projects, holds the answers in memory while connected, and asks again
-whenever that computer says something changed. Nothing is written to disk.
+and projects, holds the answers in memory while connected, and takes the rows
+that computer sends into them; what a frame does not say it asks for again.
+Nothing is written to disk. Windows get no row from here: each conversation
+whose row is another one now is named to the sender of this computer's list
+(``session.listing.ListSender``).
 
 Lists here are this computer's items followed by each connected machine's:
 a conversation row carries the ``machine_id`` it lives on; a project's id
-becomes ``@<machine>/<id>`` so it never meets one of this computer's, and
-its ``machine_id`` is that machine, so the sidebar groups and marks it as
-it does a project on an SSH host. ``owner_of`` answers which machine a
+becomes ``@<machine>/<id>``, also where a row names it, so it never meets one
+of this computer's, and its ``machine_id`` is that machine, so the sidebar
+groups and marks it as it does a project on an SSH host. ``owner_of`` answers which machine a
 conversation id lives on, for ``forward``.
 
 Two entries that lead to one OpenProgram become one as soon as it is
@@ -29,9 +32,12 @@ import logging
 import ssl
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Callable, Iterable, Iterator
 
+from openprogram.host._platform import changes
 from openprogram.host._platform.asyncio import run_in_background
+from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 from .own_computers import while_connected
 
@@ -47,11 +53,13 @@ CHANGE_FRAMES = frozenset({
     "sessions_list", "projects_changed", "session_alias_changed",
     "running_task", "running_task_clear", "chat_ack", "app_activity",
 })
+#: Frames that say themselves what changed. Workers up to 1.16.1 send parts of rows, and several in one frame.
+ROW_FRAMES = frozenset({"session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted"})
 NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
 
 _lock = threading.Lock()
-# machine id -> rows / projects as that computer sent them
-_sessions: dict[str, list[dict]] = {}
+# machine id -> rows by conversation id / projects, as that computer sent them
+_sessions: dict[str, dict[str, dict]] = {}
 _projects: dict[str, list[dict]] = {}
 # conversation id -> machine id, for conversations listed or created there
 _owner: dict[str, str] = {}
@@ -118,7 +126,8 @@ def merge(keep: str, gone: str, *, credential_of: str = "", said: str = ""):
     from openprogram.host.machines import merge_machines
 
     machine = merge_machines(keep, gone, credential_of=credential_of, said=said)
-    with _lock:
+    ids = {machine.id, *machine.also}
+    with _telling([sid for sid, owner in list(_owner.items()) if owner in ids]):
         for old in machine.also:
             _earlier_ids[old] = machine.id
             for held in (_sessions, _projects, _route):
@@ -132,7 +141,7 @@ def merge(keep: str, gone: str, *, credential_of: str = "", said: str = ""):
                     owners.add(machine.id)
                     if len(owners) == 1:
                         _ambiguous_ids.discard(session_id)
-    _lists_changed()
+    _projects_changed()
     return machine
 
 
@@ -180,17 +189,51 @@ def route_of(machine_id: str) -> str:
         return _route.get(current_id(machine_id), "")
 
 
-def remote_session_rows(local_ids: set[str]) -> list[dict]:
-    """Every connected machine's conversation rows, marked with the machine; a local id wins."""
+def _project_of(machine_id: str) -> Callable[[dict], str | None]:
+    """``row -> project key`` for that machine's rows; the caller holds the lock.
+
+    The project a row names; that computer's home project for a row that names
+    none, or one its list does not have. A Worker up to 1.16.0 names none in its
+    rows: there the project that lists the conversation has it."""
+    projects = [project for project in _projects.get(machine_id) or [] if project.get("id")]
+    known = {str(project["id"]) for project in projects}
+    listed = {sid: str(project["id"]) for project in projects for sid in project.get("session_ids") or []}
+    home = next((str(project["id"]) for project in projects if project.get("is_default")), None)
+
+    def key(row: dict) -> str | None:
+        found = row.get("project_id")
+        if not found or (known and found not in known):
+            found = listed.get(row["id"]) or home
+        return project_key(machine_id, found) if found else None
+    return key
+
+
+def _rows_shown(ids: Iterable[str] | None = None) -> dict[str, dict]:
+    """The connected machines' rows as the list here has them, all or those of ``ids``: with the machine and its
+    project's key, and none for an id two machines have. The caller holds the lock."""
+    shown: dict[str, dict] = {}
+    for machine_id, rows in _sessions.items():
+        project_of = _project_of(machine_id)
+        for sid in rows if ids is None else [sid for sid in ids if sid in rows]:
+            if sid not in _ambiguous_ids:
+                shown[sid] = {**rows[sid], "machine_id": machine_id, "project_id": project_of(rows[sid])}
+    return shown
+
+
+def remote_session_rows(local_ids: set[str], only: Iterable[str] | None = None) -> list[dict]:
+    """Every connected machine's conversation rows, or those of the ids in ``only``, marked with the machine and its
+    project's key; a local id wins."""
     with _lock:
-        snapshot = {machine_id: list(rows) for machine_id, rows in _sessions.items()}
-        blocked = _ambiguous_ids.copy()
-    rows: list[dict] = []
-    for machine_id, items in snapshot.items():
-        for row in items:
-            if isinstance(row, dict) and row.get("id") and row["id"] not in local_ids and row["id"] not in blocked:
-                rows.append({**row, "machine_id": machine_id})
-    return rows
+        shown = _rows_shown(only)
+    return [row for sid, row in shown.items() if sid not in local_ids]
+
+
+def out_of_reach(session_id: str) -> bool:
+    """Whether another machine has the conversation and it is not listed all the same: that machine is not connected
+    any more, or two have one of this id."""
+    with _lock:
+        owners = _seen_owner.get(session_id)
+        return session_id in _ambiguous_ids or bool(owners) and owners.isdisjoint(_sessions)
 
 
 def remote_projects(local_session_ids: set[str]) -> list[dict]:
@@ -223,33 +266,44 @@ def remote_project_for(session_id: str) -> str | None:
     if machine_id is None:
         return None
     with _lock:
-        items = list(_projects.get(machine_id) or [])
-    for project in items:
-        if session_id in (project.get("session_ids") or []):
-            return project_key(machine_id, str(project["id"]))
-    default = next((p for p in items if p.get("is_default")), None)
-    return project_key(machine_id, str(default["id"])) if default else None
+        return _project_of(machine_id)(_sessions.get(machine_id, {}).get(session_id) or {"id": session_id})
 
 
-# ---- what pages are told -------------------------------------------------------
+# ---- the copies and what changes them ------------------------------------------
 
 
-def _lists_changed() -> None:
-    """Every page lists again: the merged conversations now, the projects on request."""
+@contextmanager
+def _telling(ids: Iterable[str], *, again: bool = False) -> Iterator[None]:
+    """Change the copies under the lock; those of ``ids`` whose row or machine is another one afterwards are named to
+    the sender. The machine counts too: a private conversation there has no row, and its deletion is told.
+    ``again``: a row that is the same is told too."""
+    ids = list(ids)
+
+    def known() -> dict[str, tuple]:
+        rows = _rows_shown(ids)
+        return {sid: (rows.get(sid), _owner.get(sid)) for sid in ids}
+
+    with _lock:
+        before = known()
+        yield
+        after = known()
+    changed = [sid for sid in ids if before[sid] != after[sid] or again and after[sid][0]]
+    if changed:
+        changes.signal(ROWS_TOPIC, *changed)
+
+
+def _projects_changed() -> None:
     try:
-        from openprogram.interfaces.server import server as _s
-        from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_sessions_list
-        broadcast_sessions_list()
-        _s._broadcast(json.dumps({"type": "projects_changed", "data": {}}))
+        from openprogram.interfaces.server.websocket_actions.project import _projects_changed as tell
+        tell()
     except Exception:
-        _log.debug("remote list broadcast failed", exc_info=True)
+        _log.debug("remote projects broadcast failed", exc_info=True)
 
 
 def _forget(machine_id: str) -> None:
-    with _lock:
-        had = machine_id in _sessions or machine_id in _projects
+    with _telling(_sessions.get(machine_id, ())):
         _sessions.pop(machine_id, None)
-        _projects.pop(machine_id, None)
+        had_projects = _projects.pop(machine_id, None) is not None
         _route.pop(machine_id, None)
         for sid in [sid for sid, owner in _owner.items() if owner == machine_id]:
             _owner.pop(sid, None)
@@ -257,125 +311,74 @@ def _forget(machine_id: str) -> None:
             _execution_owner.pop(eid, None)
         for cid in [cid for cid, owner in _command_owner.items() if owner == machine_id]:
             _command_owner.pop(cid, None)
-    if had:
-        _lists_changed()
+    if had_projects:
+        _projects_changed()
 
 
 def _store(machine_id: str, kind: str, items: list[dict]) -> None:
-    with _lock:
+    """That computer's whole list."""
+    held = _sessions.get(machine_id, {})
+    if kind == "sessions":
+        rows = {str(row["id"]): row for row in items if row.get("id") and not row.get("machine_id")}
+        _take(machine_id, {sid: rows.get(sid) for sid in {**held, **rows} if held.get(sid) != rows.get(sid)})
+    elif (before := _projects.get(machine_id)) != items:
+        with _telling(held):
+            if machine_id in _earlier_ids:
+                return  # Its connection is about to end.
+            _projects[machine_id] = items
+        if _without_conversations(before) != _without_conversations(items):
+            _projects_changed()
+
+
+def _without_conversations(projects: list[dict] | None) -> list[dict]:
+    """The projects without what their conversations change: the rows and the counts tell that."""
+    return [{name: value for name, value in project.items()
+             if name not in ("session_ids", "session_count", "unarchived_session_count")} for project in projects or ()]
+
+
+def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False) -> None:
+    """Put these rows into the copy of that computer's list; None takes one out."""
+    with _telling(rows, again=again):
         if machine_id in _earlier_ids:
             return  # Its connection is about to end.
-        if kind == "sessions":
-            clean = [row for row in items if isinstance(row, dict) and row.get("id") and not row.get("machine_id")]
-            if _sessions.get(machine_id) == clean:
-                return
-            prev_ids = {
-                str(r["id"]) for r in (_sessions.get(machine_id) or ())
-                if isinstance(r, dict) and r.get("id")
-            }
-            current_ids = {str(row["id"]) for row in clean}
-            _sessions[machine_id] = clean
-            for sid in prev_ids - current_ids:
-                if _owner.get(sid) == machine_id:
-                    _owner.pop(sid, None)
-            for row in clean:
-                sid = str(row["id"])
+        held = _sessions.setdefault(machine_id, {})
+        for sid, row in rows.items():
+            if row is not None:
+                held[sid] = row
                 _note_owner(sid, machine_id)
                 _owner.setdefault(sid, machine_id)
+            else:
+                held.pop(sid, None)
+                if _owner.get(sid) == machine_id:
+                    _owner.pop(sid)
+
+
+def _take_frame(machine_id: str, frame: dict) -> bool:
+    """Apply one of ``ROW_FRAMES``. False when it has a part of a row that is not held here: only that computer's list
+    has the rest."""
+    kind, data = frame["type"], frame.get("data") if isinstance(frame.get("data"), dict) else {}
+    if kind == "session_updated":
+        told = [(data.get("id"), data)]
+    elif kind == "session_deleted":
+        told = [(frame.get("session_id"), None)]
+    elif kind == "sessions_batch_updated":
+        told = [(sid, data.get("patch") or {}) for sid in data.get("ids") or ()]
+    else:
+        told = [(sid, None) for sid in data.get("session_ids") or ()]
+    held, rows, complete = _sessions.get(machine_id, {}), {}, True
+    for sid, row in told:
+        if not isinstance(sid, str) or not sid:
+            continue
+        # Each row of a list has the name of its project. Without it, it is a part of one, or a record.
+        if row is None or "project" in row:
+            rows[sid] = row
+        elif sid in held:
+            rows[sid] = {**held[sid], **row}
         else:
-            if _projects.get(machine_id) == items:
-                return
-            _projects[machine_id] = items
-    _lists_changed()
-
-
-def _apply_remote_session_updated(machine_id: str, data: dict) -> None:
-    sid = str(data.get("id") or "")
-    if not sid:
-        return
-    patched = {**data, "machine_id": machine_id}
-    with _lock:
-        _note_owner(sid, machine_id)
-        _owner.setdefault(sid, machine_id)
-        rows = _sessions.setdefault(machine_id, [])
-        for idx, row in enumerate(rows):
-            if isinstance(row, dict) and row.get("id") == sid:
-                rows[idx] = {**row, **patched}
-                break
-        else:
-            rows.append(patched)
-        blocked = sid in _ambiguous_ids
-    if blocked:
-        _lists_changed()
-        return
-    try:
-        from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "session_updated", "data": patched, "machine_id": machine_id}, default=str))
-    except Exception:
-        _log.debug("remote session_updated broadcast failed", exc_info=True)
-
-
-def _apply_remote_session_deleted(machine_id: str, session_id: str) -> None:
-    if not session_id:
-        return
-    with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") == session_id)]
-        if _owner.get(session_id) == machine_id:
-            _owner.pop(session_id, None)
-    try:
-        from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "session_deleted", "session_id": session_id, "machine_id": machine_id}, default=str))
-    except Exception:
-        _log.debug("remote session_deleted broadcast failed", exc_info=True)
-
-
-def _apply_remote_batch_updated(machine_id: str, data: dict) -> None:
-    ids = [str(i) for i in (data.get("ids") or []) if i]
-    patch = data.get("patch")
-    if (not ids or not isinstance(patch, dict)) and isinstance(data.get("items"), list):
-        items = [item for item in data["items"] if isinstance(item, dict) and item.get("id")]
-        ids = [str(item["id"]) for item in items]
-        if items:
-            first = {k: v for k, v in items[0].items() if k != "id"}
-            if all({k: v for k, v in item.items() if k != "id"} == first for item in items[1:]):
-                patch = first
-    if not ids or not isinstance(patch, dict) or not patch:
-        return
-    id_set = set(ids)
-    with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            for idx, row in enumerate(rows):
-                if isinstance(row, dict) and row.get("id") in id_set:
-                    rows[idx] = {**row, **patch}
-    try:
-        from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "sessions_batch_updated", "data": {"ids": ids, "patch": patch},
-                                 "machine_id": machine_id}, default=str))
-    except Exception:
-        _log.debug("remote sessions_batch_updated broadcast failed", exc_info=True)
-
-
-def _apply_remote_batch_deleted(machine_id: str, data: dict) -> None:
-    ids = [str(i) for i in (data.get("session_ids") or []) if i]
-    if not ids:
-        return
-    id_set = set(ids)
-    with _lock:
-        rows = _sessions.get(machine_id)
-        if rows is not None:
-            _sessions[machine_id] = [r for r in rows if not (isinstance(r, dict) and r.get("id") in id_set)]
-        for sid in ids:
-            if _owner.get(sid) == machine_id:
-                _owner.pop(sid, None)
-    try:
-        from openprogram.interfaces.server import server as _s
-        _s._broadcast(json.dumps({"type": "sessions_batch_deleted", "data": {"session_ids": ids},
-                                 "machine_id": machine_id}, default=str))
-    except Exception:
-        _log.debug("remote sessions_batch_deleted broadcast failed", exc_info=True)
+            complete = False
+    # That computer sends a row that did not change when it refused a change, which a window here may show already.
+    _take(machine_id, rows, again=True)
+    return complete
 
 
 # ---- the connection --------------------------------------------------------------
@@ -850,7 +853,7 @@ async def _session(machine_id: str, socket) -> None:
                     link = await asyncio.to_thread(_my_devices().proved, machine_id, _signed_in.get(machine_id, ""),
                                                    asked, data, say, route_of(machine_id))
                     asked = {}
-            elif frame.get("machine_id"):
+            elif frame.get("machine_id") or (isinstance(frame.get("data"), dict) and frame["data"].get("machine_id")):
                 # A paired Worker may itself be showing this event from a peer.
                 continue
             elif kind == "sessions_list" and isinstance(frame.get("data"), list):
@@ -871,7 +874,7 @@ async def _session(machine_id: str, socket) -> None:
                 if not isinstance(advertised, list):
                     advertised = [data.get("session_id")]
                 with _lock:
-                    owned = {row["id"] for row in _sessions.get(machine_id, [])}
+                    owned = set(_sessions.get(machine_id, ()))
                 ids = [sid for sid in advertised if isinstance(sid, str) and sid in owned
                        and not ambiguous(sid) and owner_of(sid) == machine_id]
                 if ids:
@@ -880,34 +883,9 @@ async def _session(machine_id: str, socket) -> None:
                         for sid in dict.fromkeys(ids):
                             _s._broadcast(json.dumps({"type": kind, "machine_id": machine_id,
                                                       "data": {"session_id": sid, "session_ids": [sid]}}))
-            elif kind == "session_updated" and isinstance(frame.get("data"), dict):
-                data = frame["data"]
-                sid = data.get("id")
-                if isinstance(sid, str) and not data.get("machine_id") and not await asyncio.to_thread(_is_local, sid):
-                    _apply_remote_session_updated(machine_id, data)
-            elif kind == "session_deleted":
-                sid = frame.get("session_id")
-                if isinstance(sid, str) and not ambiguous(sid) and not await asyncio.to_thread(_is_local, sid):
-                    _apply_remote_session_deleted(machine_id, sid)
-            elif kind in {"sessions_batch_updated", "sessions_batch_deleted"} and isinstance(frame.get("data"), dict):
-                data = dict(frame["data"])
-
-                def remote_id(sid: Any) -> bool:
-                    return isinstance(sid, str) and not ambiguous(sid) and not _is_local(sid)
-
-                def remove_local_ids(data: dict) -> None:
-                    for key in ("ids", "session_ids"):
-                        if isinstance(data.get(key), list):
-                            data[key] = [sid for sid in data[key] if remote_id(sid)]
-                    if isinstance(data.get("items"), list):
-                        data["items"] = [item for item in data["items"]
-                                         if isinstance(item, dict) and remote_id(item.get("id"))]
-
-                await asyncio.to_thread(remove_local_ids, data)
-                if kind == "sessions_batch_updated":
-                    _apply_remote_batch_updated(machine_id, data)
-                else:
-                    _apply_remote_batch_deleted(machine_id, data)
+            elif kind in ROW_FRAMES:
+                if not _take_frame(machine_id, frame):
+                    ask_later()
             elif kind in CHANGE_FRAMES:
                 ask_later()
     finally:
@@ -1056,6 +1034,7 @@ __all__ = [
     "merge",
     "open_best_socket",
     "open_socket",
+    "out_of_reach",
     "owner_of",
     "project_key",
     "remote_project_for",

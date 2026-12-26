@@ -82,7 +82,7 @@ WARMING = ("provider-warmup", "openprogram-tokenizer-load", "openprogram-functio
 LIST = {"history_version": 3, "include_archived": False, "limit": 150, "fields": [
     "id", "title", "created_at", "updated_at", "sort_at", "sort_since", "channel", "harness", "model", "account_id",
     "peer", "peer_display", "source", "origin", "agent_id", "preview", "pinned", "archived", "group", "status", "unread",
-    "project", "machine_id", "not_converted", "app_activity"]}
+    "project", "project_id", "machine_id", "not_converted", "app_activity"]}
 
 
 class Worker:

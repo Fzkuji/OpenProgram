@@ -53,9 +53,9 @@ class World:
         monkeypatch.setattr(hooks, "close_ownerless_run",
                             lambda _store, item: self.ownerless.append(item.status.value))
 
-    def admit(self, name="msg-1", *, kind="chat"):
+    def admit(self, name="msg-1", *, kind="chat", **asked):
         payload = {"version": 1, "kind": kind, "request": {
-            "user_text": "hello", "agent_id": "main", "source": "web", "user_already_persisted": True}}
+            "user_text": "hello", "agent_id": "main", "source": "web", "user_already_persisted": True, **asked}}
         revision = self.store.create_revision(manifest={"entrypoint": kind})
         return self.store.admit_execution(
             session_id=SESSION, revision_id=revision.revision_id, input_ref=f"agent-turn:{name}", input_hash=name,
@@ -313,8 +313,8 @@ def test_a_failure_keeps_the_partial_text_and_adds_its_cause(world):
 
 
 def test_a_failure_behind_a_running_turn_does_not_take_its_status(world):
-    """The failed turn reported itself; ``running`` is the other turn's."""
-    other = world.start(world.admit("msg-2"))
+    """The failed turn reported itself; ``running`` is that of the turn on another branch."""
+    other = world.start(world.admit("msg-2", branch_id="branch_beside"))
     started = world.start(world.admit())
     world.open_reply("error")
     world.finish(ExecutionStatus.FAILED, reason_code="agent_runner_error", started=started)
@@ -622,9 +622,8 @@ def test_settling_costs_a_completed_turn_one_row_and_no_flush_to_disk(world, mon
     monkeypatch.setattr(RunWrite, "put", counted)
     monkeypatch.setattr(ExecutionStore, "clear_ending_owed", counting_clear)
     monkeypatch.setattr(database, "flush_file", counting_flush)
-    turns = [world.start(world.admit(f"turn-{number}")) for number in range(20)]
-    for started in turns:
-        execution = world.finish(ExecutionStatus.COMPLETED, started=started)
+    for number in range(20):
+        execution = world.finish(ExecutionStatus.COMPLETED, name=f"turn-{number}")
         assert world.owed(execution) is None
     assert len(rows) == 20 and flushed == []
     assert all(table == "executions" and value["status"] == "completed" and "ending_owed" not in value

@@ -4,7 +4,7 @@
 <p class="note">为什么这样设计：<a href="../capabilities/agentic-programming/philosophy.zh.html">Agentic Programming 理念</a>。</p>
 
 <h2 id="automatic-context">自动上下文</h2>
-<p>每次 <code translate="no">Agent</code> 方法调用都是会话对话 DAG 的一个节点，与用户消息和 LLM 调用并列。嵌套调用自动串起来：<code translate="no">verify</code> 调用 LLM 时，已经能看到 <code translate="no">observe</code> 和 <code translate="no">click</code> 的返回。</p>
+<p>每次 <code translate="no">Agent</code> 方法调用都是对话 DAG 的一个节点，与用户消息和 LLM 调用并列。嵌套调用自动串起来：<code translate="no">verify</code> 调用 LLM 时，已经能看到 <code translate="no">observe</code> 和 <code translate="no">click</code> 的返回。</p>
 <pre translate="no"><code>login_flow ✓ 8.8s
 ├── observe ✓ 3.1s → "found login form at (200, 300)"
 ├── click ✓ 2.5s → "clicked login button"
@@ -35,7 +35,7 @@ class ExampleAgent(Agent):
 <thead class="sr"><tr><th scope="col">操作</th><th scope="col">效果</th></tr></thead>
 <tbody>
 <tr><th scope="row"><strong>分支</strong></th><td>从任意历史交流探索，保留原线索</td></tr>
-<tr><th scope="row"><strong>附加</strong></th><td>把另一会话的上下文作为带标签的用户消息带入</td></tr>
+<tr><th scope="row"><strong>附加</strong></th><td>把另一对话的上下文作为带标签的用户消息带入</td></tr>
 <tr><th scope="row"><strong>合并</strong></th><td>把两个或更多分支合成一个汇总回复</td></tr>
 </tbody>
 </table>
@@ -91,4 +91,4 @@ openprogram providers keys openai strategy evenly</code></pre>
 <p class="note"><a href="../reference/design/providers/auth/unified-account-management.zh.html">设计与状态</a>。</p>
 
 <h2 id="multi-agent">多 agent 与多 channel</h2>
-<p>会话已支持多个 <code translate="no">agent_id</code>：每行记录产生者，侧栏可按作者着色，channel（Telegram、Discord、Slack、微信）映射到按账户的身份。下一步：跨 channel 路由和声明式工具可用性。</p>
+<p>对话已支持多个 <code translate="no">agent_id</code>：每行记录产生者，侧栏可按作者着色，channel（Telegram、Discord、Slack、微信）映射到按账户的身份。下一步：跨 channel 路由和声明式工具可用性。</p>

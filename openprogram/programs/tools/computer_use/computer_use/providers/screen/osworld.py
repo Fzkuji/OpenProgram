@@ -200,6 +200,8 @@ class OSWorldScreen(Provider):
         for number, ((action, step), work) in enumerate(zip(steps, plan), 1):
             try:
                 call.check()
+                if number > 1 and not call.goes_on(action):
+                    break
             except errors.Timeout:
                 raise _ran_out(done, sent) from None
             if action == "get_state":

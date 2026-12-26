@@ -63,7 +63,7 @@ class Conversation:
         )
         self.journal.backup_before_edit(turn, str(path))
         path.write_text(text, encoding="utf-8", newline="")
-        self.journal.commit_after_edit(turn, str(path), operation="edit")
+        self.journal.commit_after_edit(turn, str(path), operation="edit", after=path.read_bytes())
 
     def reply(self, user: str) -> str:
         _append(self.store, self.sid, f"{user}_reply", "assistant", user)
@@ -273,9 +273,9 @@ def test_a_file_tool_records_in_the_checkpoint_of_the_turn_it_runs_in(store, wor
     def tool_edit(turn: str, path: Path) -> None:
         _store.set(shim)
         _current_turn_id.set(turn)
-        assert checkpoint_before_edit(str(path)) is True
+        assert checkpoint_before_edit(str(path))
         path.write_text(f"by {turn}\n", encoding="utf-8", newline="")
-        assert checkpoint_after_edit(str(path), "edit") is True
+        assert checkpoint_after_edit(str(path), "edit", after=path.read_bytes()) is True
 
     # The older prompt's turn edits after the newer prompt arrived.
     contextvars.copy_context().run(tool_edit, "a1_reply", mine)

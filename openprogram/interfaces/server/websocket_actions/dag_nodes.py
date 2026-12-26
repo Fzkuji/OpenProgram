@@ -16,9 +16,8 @@ The same ``idempotency_key`` again deletes nothing more and gets the first answe
 
 The store does the splice and keeps what undoes it for a day
 (``session_store/node_deletion.py``); this layer only refuses while a
-turn runs and re-syncs the server's head/message cache. The transcript
-publisher tells every open view its window went stale, so transcript and
-graph both redraw.
+turn runs and measures the context again. The transcript publisher tells
+every open view its window went stale, so transcript and graph both redraw.
 """
 from __future__ import annotations
 
@@ -28,18 +27,9 @@ import uuid
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
-def _after_graph_change(session_id: str, head_after) -> None:
-    from openprogram.interfaces.server import server as _s
-
-    # Always through _set_active_head, even when HEAD stayed: a splice
-    # rewrites the active branch itself, and only that call re-reads
-    # conv["messages"] (invalidating alone leaves the deleted rows in it).
-    _s._set_active_head(session_id, head_after)
-    _s.refresh_context_stats(session_id)
-
-
 def _apply(session_id: str, op) -> dict:
-    """Run ``op`` and refresh what the graph change touched."""
+    """Run ``op`` and measure the changed context again."""
+    from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
@@ -47,8 +37,7 @@ def _apply(session_id: str, op) -> dict:
     copies = [{"session_id": other, "title": (db.get_session_meta(other) or {}).get("title") or ""}
               for other in journal.get("copies") or ()]
     journal = {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
-    head = (db.get_session(session_id) or {}).get("head_id")
-    _after_graph_change(session_id, head)
+    _s.refresh_context_stats(session_id)
     return journal
 
 
@@ -62,13 +51,13 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
 
     session_id = cmd.get("session_id")
     data = {"session_id": session_id, "ok": False, "error": None}
-    owners: list[str] = []
+    held: list = []
     refusal = None
     # Every step below takes the conversation's lock: each runs in the
     # conversation's lane, off the event loop.
     if session_id and node_ids is not None:
         touched = await run_for_conversation(session_id, _s.branches_through, session_id, node_ids)
-        refusal, owners = await run_for_conversation(
+        refusal, held = await run_for_conversation(
             session_id, _s.reserve_branches_operation, session_id, touched, "branch",
             f"delete-{uuid.uuid4().hex}")
     if not session_id:
@@ -88,8 +77,8 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
             data["error"] = str(e)
         except Exception as e:  # noqa: BLE001
             data["error"] = f"{type(e).__name__}: {e}"
-    if owners:
-        await run_for_conversation(session_id, _s.release_branches_operation, session_id, owners)
+    if held:
+        await run_for_conversation(session_id, _s.release_branches_operation, held)
     await ws.send_text(json.dumps({"type": reply_type, "data": data}, default=str))
 
 

@@ -27,9 +27,6 @@ from openprogram.runtime.agent.questions import set_ask_user  # noqa: F401 -- se
 from openprogram.runtime.conversation.run_control import (  # noqa: F401 -- server namespace, read as server.<name>
     is_cancelled as _is_cancelled,
     clear_cancel as _clear_cancel,
-    register_active_runtime as _register_active_runtime,
-    unregister_active_runtime as _unregister_active_runtime,
-    has_active_runtime as _has_active_runtime,
 )
 from openprogram.runtime.execution.run_control import (  # noqa: F401 -- server namespace, read as server.<name>
     set_current_session_id as _set_current_session_id,
@@ -175,10 +172,8 @@ def _install_observability_and_siem() -> None:
 # the TUI decides how many rows fit for the current terminal size.
 WELCOME_STATS_SESSION_LIMIT = 48
 
-# Conversation storage (in-memory). The conv dict owns runtime +
-# metadata; the ``messages`` array is a derived view of SessionDB's
-# active branch.
-# Execution traces are DAG nodes in SessionDB, not a conv field.
+# The open conversations: settings, runtime and last usage of each. Its
+# messages, its head and its execution traces are read from the store.
 _sessions: dict[str, dict] = {}
 
 # Last (provider, model) the user picked from the chat ModelBadge
@@ -197,6 +192,7 @@ from .server_runtime.session_persistence import (  # noqa: F401 -- server namesp
     _emit_running_task_event,
     _emit_branch_running_task_event,
     _save_session,
+    append_user_message,
     _default_agent_id,
 )
 from .server_runtime.broadcasts import (  # noqa: F401 -- server namespace, read as server.<name>
@@ -211,23 +207,14 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     _remove_deleted_session_files,
     _stop_session_work,
     _get_or_create_session,
-    _canonical_foreground_task,
-    _reported_run_task,
     _is_run_active,
-    _is_selected_run_active,
-    _side_branch_tasks,
-    _any_branch_run_active,
-    _branch_run_active,
     _running_branches,
-    _try_reserve_branch_run,
-    _set_branch_run_execution,
-    _slot_location,
-    _slot_branch,
-    _emit_slot_state,
+    running_session_ids,
+    _tell_stopped,
     _selected_branch,
+    _selected_head,
     switch_branch,
     _run_identity,
-    _try_reserve_run,
     reserve_operation,
     repeated_request_refusal,
     reserve_branch_operation,
@@ -236,15 +223,8 @@ from .server_runtime.session_lifecycle import (  # noqa: F401 -- server namespac
     branches_through,
     running_branch_among,
     cancel_operation,
-    _try_reserve_run_locked,
-    _release_run_reservation,
-    _activate_run_reservation,
-    _finish_owned_run,
-    _take_owned_run,
-    _release_session_occupancy_for_execution,
 )
 from .server_runtime.context_stats import (  # noqa: F401 -- server namespace, read as server.<name>
-    _append_msg,
     _broadcast_context_stats,
     _resolve_context_window,
     _build_context_occupancy,
@@ -274,21 +254,6 @@ from .server_runtime.websocket_dispatch import (  # noqa: F401 -- server namespa
 _follow_up_queues: dict = {}
 _follow_up_lock = threading.Lock()
 _FOLLOW_UP_DISCONNECTED = object()
-
-# The run slots of every conversation branch, one table keyed by
-# (session_id, branch_key); each entry is the branch's foreground operation
-# (server_runtime/run_slots.py). ``_running_tasks`` is its view by session
-# (the selected branch) and ``_branch_running_tasks`` its view by
-# (session_id, branch_id) for the other branches; guarded by
-# ``_running_tasks_lock``.
-from .server_runtime.run_slots import BranchSlots as _BranchSlots  # noqa: E402
-from .server_runtime.run_slots import ClusterRunSlots as _ClusterRunSlots  # noqa: E402
-from .server_runtime.run_slots import SelectedSlots as _SelectedSlots  # noqa: E402
-
-_run_slots: dict = _ClusterRunSlots()
-_running_tasks = _SelectedSlots(_run_slots)  # session_id → {msg_id, op_kind, op_id, ...}
-_branch_running_tasks = _BranchSlots(_run_slots)
-_running_tasks_lock = threading.Lock()
 
 # Every frame that reports whether a session is running carries a
 # ``run_seq`` taken before it read that state. Frames reach a client out of
@@ -431,18 +396,6 @@ RUN_ACTIVE_ERROR = (
 )
 
 
-# DAG helpers live in openprogram.runtime.context.git. We keep ``advance_head``
-# as the in-memory mutation primitive but wrap it in ``_append_msg``
-# below so every webui write also flows into SessionDB. That makes the
-# dispatcher / channels worker / TUI see writes from the webui WS
-# handlers without waiting for the next ``_save_session``.
-from openprogram.runtime.context.git import (  # noqa: E402, F401 -- server namespace, read as server.<name>
-    advance_head as _raw_advance_head,
-    head_or_tip as _head_or_tip,
-    linear_history as _linear_history,
-)
-
-
 # Thinking-effort picker configs + runtime apply helpers live in
 # thinking_effort.py. Re-exported here for existing call sites.
 from openprogram.runtime.harnesses.thinking_effort import (  # noqa: E402, F401 -- server namespace, read as server.<name>
@@ -475,12 +428,6 @@ from .server_runtime import interface_link as _interface_link  # noqa: E402
 
 _core_interface_link.register(_interface_link)
 
-# Turns the runtime starts on its own take the same run slot as chat.
-from openprogram.runtime.conversation.run_control import run_slot as _run_slot  # noqa: E402
-from .server_runtime.session_lifecycle import ServerRunSlot as _ServerRunSlot  # noqa: E402
-
-_run_slot.register_run_slot(_ServerRunSlot())
-
 # The chat channels and speech the Server serves register their core links
 # (``openprogram.runtime.channel_link`` / ``speech_link``) on import.
 import openprogram.interfaces.channels  # noqa: E402,F401
@@ -490,14 +437,14 @@ _FILE_REQUEST_ACTIONS = frozenset({
     "project_file_tree", "project_file_search", "project_file_read",
     "project_text_search", "project_file_info", "project_folder_size",
     "project_file_operation_status",
-    "project_file_write", "project_file_create", "project_file_rename",
+    "project_file_create", "project_file_rename",
     "project_file_copy", "project_file_delete", "project_file_reveal",
     "review_scope", "review_file_diff", "review_revert_hunk", "review_stage",
     "review_agent", "turn_history_state", "revert_turn", "reapply_turn",
     "turn_operation_status",
 })
 _FILE_MUTATION_ACTIONS = frozenset({
-    "project_file_write", "project_file_create", "project_file_rename",
+    "project_file_create", "project_file_rename",
     "project_file_copy", "project_file_delete", "revert_turn", "reapply_turn",
     "review_revert_hunk", "review_stage",
 })
@@ -680,7 +627,6 @@ def _wire_mesh_runtime_handlers(owner_auth: Any) -> None:
                 "default",
                 content,
                 name="mesh-remote-turn",
-                reason_code="mesh_turn_activation_failed",
                 on_done=_on_done,
                 on_event=_on_event if emit_cb is not None else None,
                 source="mesh",
@@ -1178,11 +1124,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
         """The Utility host indexes for the searches of this process, from the first one on."""
         from openprogram.operations.utility_host import index_refresh
 
-        def running() -> set[str]:
-            with _running_tasks_lock:
-                return set(_running_tasks) | {key[0] for key in _branch_running_tasks}
+        from openprogram.runtime.execution.branch_holder import claims
 
-        return index_refresh.install(running)
+        return index_refresh.install(lambda: {claim.session_id for claim in claims()})
+
+    def _start_list_sender():
+        from openprogram.interfaces.server.websocket_actions.session.listing import ListSender
+
+        sender = ListSender()
+        sender.start()
+        return sender
 
     async def _timed_hook(hook):
         hook_began = time.monotonic()
@@ -1216,6 +1167,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
         await _timed_hook(_capture_loop)
         await _timed_hook(_subscribe_event_bus)
         index_refresh = await asyncio.to_thread(_install_index_refresh)
+        list_sender = await asyncio.to_thread(_start_list_sender)
+
+        def _stop_watches() -> None:
+            list_sender.close()
+            lag_watch.stop()
+            collection_watch.stop()
+            if full_collections is not None:
+                full_collections.stop()
+            stop_sample_requests()
+
         await asyncio.to_thread(_keep_prepared_process, True)
         # Independent thread-offloaded startup hooks run concurrently so
         # startup waits for the max rather than the sum of their delays.
@@ -1225,12 +1186,16 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # change reaches open pages as a roster notice), so it runs after the
         # port is bound.
         builtins_known = await _builtin_agents_recorded()
-        await asyncio.gather(
-            *(() if builtins_known else (_timed_hook(_install_builtin_agents),)),
-            _timed_hook(_recover_execution_control),
-            _timed_hook(_load_plugins),
-            _timed_hook(_start_skills_watcher),
-        )
+        try:
+            await asyncio.gather(
+                *(() if builtins_known else (_timed_hook(_install_builtin_agents),)),
+                _timed_hook(_recover_execution_control),
+                _timed_hook(_load_plugins),
+                _timed_hook(_start_skills_watcher),
+            )
+        except BaseException:
+            _stop_watches()  # no server comes up
+            raise
         await _timed_hook(_start_mcp_servers)
         _log(f"[startup] ready after {(time.monotonic() - began) * 1000:.0f} ms of startup steps")
         _server_ready.set()
@@ -1381,6 +1346,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             from openprogram.interfaces.server.frontend import watch_frontend
             from openprogram.interfaces.server.server_runtime.app_activity import publish as publish_app_activity
             from openprogram.interfaces.server.websocket_actions.session.batch import run_auto_archive_loop
+            from openprogram.interfaces.server.websocket_actions.project import _projects_changed
             from openprogram.interfaces.server.websocket_actions.session.listing import broadcast_external_changes
             from openprogram.runtime.conversation.limit_continuation import run_limit_continuations
             from openprogram.runtime.conversation.process_notices import run_exit_notices
@@ -1397,14 +1363,9 @@ def create_app(*, owner_auth=None, port: int = 18100):
             use_process(follow_in_utility_host)
 
             archive_sync.install(
-                on_result=lambda sid, state: _broadcast(json.dumps({
-                    "type": "session_updated",
-                    "data": {"id": sid, "external_archive_sync": state},
-                }, default=str))
+                on_result=lambda sid, state: _broadcast(json.dumps(
+                    {"type": "archive_sync_state", "data": {"session_id": sid, **state}}, default=str))
             )
-
-            def projects_changed() -> None:
-                _broadcast(json.dumps({"type": "projects_changed", "data": {}}))
 
             return [
                 # First: the loops below start turns, and none starts in a private chat of an earlier Worker.
@@ -1413,13 +1374,13 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 lambda: follow("job-notices", run_job_notices(checkpoint_stop)),
                 lambda: follow("limit-continuations", run_limit_continuations(checkpoint_stop)),
                 lambda: follow("memory-checkpoints", run_checkpoints(checkpoint_stop)),
-                lambda: follow("project-discovery", run_discovery(checkpoint_stop, projects_changed)),
+                lambda: follow("project-discovery", run_discovery(checkpoint_stop, _projects_changed)),
                 lambda: follow("frontend-watch", watch_frontend(
                     checkpoint_stop,
                     lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
                 lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
-                    on_projects_changed=projects_changed), "answer"),
+                    on_projects_changed=_projects_changed), "answer"),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
                 lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),
@@ -1461,11 +1422,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
             share_listener = sys.modules.get("openprogram.interfaces.server.share_listener")
             if share_listener is not None:
                 await share_listener.stop()
-            lag_watch.stop()
-            collection_watch.stop()
-            if full_collections is not None:
-                full_collections.stop()
-            stop_sample_requests()
+            _stop_watches()
             with _ws_lock:
                 active_ws = list(_ws_connections)
             if active_ws:
@@ -1625,7 +1582,7 @@ def create_app(*, owner_auth=None, port: int = 18100):
         # In a thread: a project whose folder is gone waits for a search of the disk.
         target, error = await asyncio.to_thread(_resolve, project_id, path)
         if target is None:
-            status = 403 if error == "path escapes project root" else 404
+            status = 403 if error.code == "INVALID_REQUEST" else 404
             return _PlainResponse(error, status_code=status, media_type="text/plain")
         target = filesystem_path(target)
         if not os.path.isfile(target):  # noqa: ASYNC240 - one stat of a local file

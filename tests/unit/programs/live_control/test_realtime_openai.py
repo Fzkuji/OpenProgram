@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import threading
 from typing import Any
 
 import pytest
@@ -17,10 +18,8 @@ from openprogram.programs.applications.live_control.realtime import (
     LiveEvent,
     RealtimeLiveSession,
 )
-from openprogram.programs.applications.live_control.decider import LocalDecider
 from openprogram.programs.applications.live_control.executor import LiveExecutor
 from openprogram.programs.applications.live_control.frames import FrameRing
-from openprogram.programs.applications.live_control.safety import SafetyGate
 from openprogram.programs.applications.live_control.session import LiveControlError
 
 
@@ -121,6 +120,7 @@ def test_default_beta_empty_omits_openai_beta_header_and_sends_ga_session_update
     sess = update["session"]
     assert sess["type"] == "realtime"
     assert sess["instructions"] == "Test system instructions"
+    assert sess["reasoning"] == {"effort": "minimal"}
     assert sess["tools"] == TOOLS
     assert sess["output_modalities"] == ["audio"]
     assert sess["audio"] == {
@@ -129,6 +129,7 @@ def test_default_beta_empty_omits_openai_beta_header_and_sends_ga_session_update
             "transcription": {"model": "gpt-transcribe"},
             "turn_detection": {
                 "type": "semantic_vad",
+                "eagerness": "high",
                 "create_response": True,
                 "interrupt_response": True,
             },
@@ -230,8 +231,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
         await up.incoming.put(json.dumps({
             "type": "response.function_call_arguments.done",
             "call_id": "call_1",
-            "name": "act",
-            "arguments": json.dumps({"lines": ["click 10 20"]}),
+            "name": "quick_step",
+            "arguments": json.dumps({"line": "scroll 10 20 0 100"}),
         }))
         await up.incoming.put(json.dumps({
             "type": "response.output_item.done",
@@ -248,8 +249,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
                 "id": "item_fc_1",
                 "type": "function_call",
                 "call_id": "call_1",
-                "name": "act",
-                "arguments": json.dumps({"lines": ["click 10 20"]}),
+                "name": "quick_step",
+                "arguments": json.dumps({"line": "scroll 10 20 0 100"}),
             },
         }))
         await up.incoming.put("__CLOSE__")
@@ -258,8 +259,8 @@ def test_tool_calls_from_output_item_done_only_not_function_call_arguments_done(
         tool_evs = [ev for ev in evs if ev.kind == "tool_call"]
         assert len(tool_evs) == 1
         assert tool_evs[0].call_id == "call_1"
-        assert tool_evs[0].name == "act"
-        assert tool_evs[0].arguments == {"lines": ["click 10 20"]}
+        assert tool_evs[0].name == "quick_step"
+        assert tool_evs[0].arguments == {"line": "scroll 10 20 0 100"}
         assert tool_evs[0].item_id == "item_fc_1"
         assert tool_evs[0].role == "assistant"
         assert evs[-1].kind == "closed"
@@ -655,7 +656,6 @@ def test_realtime_live_session_propagates_transcript_role_and_item_metadata():
             backend=b,
             ring=FrameRing(),
             executor=LiveExecutor(mode="dry-run"),
-            gate=SafetyGate(LocalDecider(), live=False),
             on_event=on_ev,
         )
         await rt.start()
@@ -673,3 +673,428 @@ def test_realtime_live_session_propagates_transcript_role_and_item_metadata():
         ]
 
     asyncio.run(scenario())
+
+
+def test_an_unchanged_screen_during_a_step_does_not_hold_the_server():
+    """The look at the screen while a step runs waits its interval whether or
+    not the screen changed: without it the loop never gave way, and neither
+    the step nor a stop could go on."""
+
+    class _Ring(FrameRing):
+        looks = 0
+
+        def newest(self):
+            self.looks += 1
+            # Ends the loop of a pump that never waits, or this test would not end.
+            assert self.looks < 200
+            return super().newest()
+
+    class _Backend:
+        frames = 0
+
+        async def send_frame(self, frame: Frame, *, note: str = "") -> None:
+            self.frames += 1
+
+    async def scenario():
+        ring, backend = _Ring(), _Backend()
+        ring.push(jpeg=b"same", width=640, height=400)
+        rt = RealtimeLiveSession(
+            backend=backend,
+            ring=ring,
+            executor=LiveExecutor(mode="dry-run"),
+            exec_frame_interval_s=0.05,
+        )
+        rt._executing_tool = True
+        pump = asyncio.create_task(rt._frame_pump())
+        done, _ = await asyncio.wait({pump}, timeout=0.3)
+        assert not done
+        pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)
+        assert backend.frames == 1
+        assert 2 <= ring.looks <= 10
+
+    asyncio.run(scenario())
+
+
+def test_an_answer_that_failed_and_the_reason_of_a_closed_connection_are_told(monkeypatch):
+    _patch_openai_gateway(monkeypatch)
+    up = _FakeUpstream(auto_updated=True)
+
+    async def fake_dial(_u, _h, _o):
+        return up
+
+    async def scenario():
+        backend = GatewayRealtimeBackend("openai/gpt-realtime-2.1", dialer=fake_dial)
+        await backend.connect("sys", TOOLS)
+        for msg in (
+            {"type": "conversation.item.input_audio_transcription.failed", "error": {"message": "not written down"}},
+            {"type": "response.done", "response": {"status": "completed"}},
+            {"type": "response.done", "response": {"status": "cancelled", "status_details": {"reason": "turn_detected"}}},
+            {"type": "response.done", "response": {"status": "failed", "status_details": {
+                "error": {"code": "insufficient_quota", "message": "You exceeded your quota."}}}},
+            {"type": "response.done", "response": {"status": "incomplete", "status_details": {"reason": "content_filter"}}},
+        ):
+            await up.incoming.put(json.dumps(msg))
+        await up.incoming.put(gw_rt.Closed(1011, "quota used up"))
+        evs = [ev async for ev in backend.events()]
+        assert [(ev.kind, ev.code) for ev in evs] == [
+            ("answered", ""), ("error", "insufficient_quota"), ("error", "content_filter"), ("closed", "")]
+        assert evs[1].text == "You exceeded your quota."
+        assert evs[2].text == "not_finished"
+        assert evs[3].text == "quota used up"
+
+    asyncio.run(scenario())
+
+
+class _Voice:
+    """A session on the real backend: what the service says, and what is sent to it."""
+
+    def __init__(self, monkeypatch, *, answers=None, **options) -> None:
+        _patch_openai_gateway(monkeypatch)
+        self.up = _FakeUpstream(auto_updated=True)
+        self.ups = [self.up]
+        self.asked: list[tuple[str, str]] = []
+        self.answers = list(answers or [("started", "")])
+
+        async def dial(_u, _h, _o):
+            if self.ups[-1].sent:
+                self.ups.append(_FakeUpstream(auto_updated=True))
+            return self.ups[-1]
+
+        def on_request(prompt, call_id):
+            self.asked.append((self.rt.request_words() or prompt, call_id))
+            return self.answers.pop(0)
+
+        self.rt = RealtimeLiveSession(
+            backend=GatewayRealtimeBackend("openai/gpt-realtime-2.1", dialer=dial), ring=FrameRing(),
+            executor=LiveExecutor(mode="background"), on_request=on_request, reconnect_backoffs=(0.0,), **options)
+
+    async def says(self, *messages) -> None:
+        for message in messages:
+            await self.ups[-1].incoming.put(message if isinstance(message, str) else json.dumps(message))
+        await _flush_loop(40)
+
+    async def calls(self, call_id: str, name: str, **arguments) -> None:
+        await self.says(
+            {"type": "response.created"},
+            {"type": "response.output_item.done", "item": {
+                "type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(arguments)}},
+            {"type": "response.done", "response": {"status": "completed"}})
+
+    async def answered(self) -> None:
+        await self.says({"type": "response.created"}, {"type": "response.done", "response": {"status": "completed"}})
+
+    def outputs(self) -> dict[str, Any]:
+        return {m["item"]["call_id"]: json.loads(m["item"]["output"]) for up in self.ups for m in up.sent
+                if m.get("item", {}).get("type") == "function_call_output"}
+
+    def texts(self) -> list[str]:
+        return [part["text"] for m in self.ups[-1].sent if m.get("item", {}).get("type") == "message"
+                for part in m["item"]["content"] if "text" in part]
+
+    def creates(self) -> int:
+        return sum(m["type"] == "response.create" for up in self.ups for m in up.sent)
+
+    def run(self, scenario) -> None:
+        async def held():
+            await self.rt.start()
+            try:
+                await asyncio.wait_for(scenario(), timeout=5.0)
+            finally:
+                await self.rt.close()
+
+        asyncio.run(held())
+
+
+def test_background_agent_is_answered_only_when_the_work_has_ended(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        # The words are written down after the call, and are what is handed over.
+        await voice.says({"type": "input_audio_buffer.speech_started", "item_id": "u1"},
+                         {"type": "input_audio_buffer.speech_stopped", "item_id": "u1"})
+        await voice.calls("job", "background_agent", prompt="open a mail")
+        assert voice.asked == []
+        await voice.says({"type": "conversation.item.input_audio_transcription.completed", "item_id": "u1",
+                          "transcript": "Write a mail to Ann."})
+        assert voice.asked == [("Write a mail to Ann.", "job")]
+        assert voice.outputs() == {} and voice.creates() == 0
+        voice.rt._speech_gap_s = 0.0
+        await asyncio.to_thread(voice.rt.finish_call, "job", "failed", "The mail is not sent.")
+        await _flush_loop(40)
+        result = voice.outputs()["job"]
+        assert result["status"] == "failed" and result["result"] == "The mail is not sent."
+        assert "did not work" in result["note"]
+        assert voice.creates() == 1
+
+    voice.run(scenario)
+
+
+def test_a_second_request_steers_and_is_answered_at_once(monkeypatch):
+    voice = _Voice(monkeypatch, answers=[("started", ""), ("steered", "")])
+
+    async def scenario():
+        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.calls("more", "background_agent", prompt="to Ann")
+        assert [call for _, call in voice.asked] == ["job", "more"]
+        assert voice.outputs() == {
+            "more": {"status": "steered", "note": "This was sent to steer the previous background agent task."}}
+        assert voice.creates() == 1
+
+    voice.run(scenario)
+
+
+def test_another_tool_is_answered_while_the_work_goes_on(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.calls("step", "quick_step", line='open "Mail"')
+        assert "background agent is working" in voice.outputs()["step"]["error"]
+        assert voice.creates() == 1
+        await voice.answered()
+        await voice.calls("hush", "remain_silent")
+        assert voice.outputs()["hush"] == {} and voice.creates() == 1
+        assert "job" not in voice.outputs()
+
+    voice.run(scenario)
+
+
+def test_progress_is_told_and_does_not_make_the_model_speak(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        await voice.calls("job", "background_agent", prompt="write a mail")
+        await asyncio.to_thread(voice.rt.progress, "Opening Mail")
+        await _flush_loop()
+        assert voice.texts() == ["[BACKEND] Opening Mail"] and voice.creates() == 0
+
+    voice.run(scenario)
+
+
+def test_a_result_for_a_call_of_a_lost_connection_is_told_in_a_message(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.says("__CLOSE__")
+        while voice.rt._conn_gen == 0:
+            await asyncio.sleep(0)
+        voice.rt.finish_call("job", "done", "The mail is sent.")
+        while voice.creates() == 0:
+            await asyncio.sleep(0)
+        assert voice.outputs() == {} and voice.texts()[-1].startswith("[BACKEND] ")
+        assert "status done" in voice.texts()[-1] and "The mail is sent." in voice.texts()[-1]
+
+    voice.run(scenario)
+
+
+def _speech(item: str) -> list[dict[str, Any]]:
+    return [{"type": "input_audio_buffer.speech_started", "item_id": item},
+            {"type": "input_audio_buffer.speech_stopped", "item_id": item}]
+
+
+def _words(item: str, text: str) -> dict[str, Any]:
+    return {"type": "conversation.item.input_audio_transcription.completed", "item_id": item, "transcript": text}
+
+
+def test_a_late_stop_ends_the_work_and_not_the_newer_request(monkeypatch):
+    told: list[str] = []
+    commands: list[str] = []
+    voice = _Voice(monkeypatch, on_event=lambda kind, _data: told.append(kind),
+                   on_voice_command=lambda action, _text: commands.append(action))
+
+    async def scenario():
+        await voice.says(*_speech("u1"), *_speech("u2"), _words("u1", "Stop."))
+        assert told.count("realtime.late_stop") == 1 and commands == []
+        await voice.says(_words("u2", "Open notes."))
+        await voice.calls("job", "background_agent", prompt="open notes")
+        assert voice.asked == [("Open notes.", "job")]
+
+    voice.run(scenario)
+
+
+def test_words_that_were_dealt_with_are_not_in_the_next_request(monkeypatch):
+    told: list[str] = []
+    voice = _Voice(monkeypatch, answers=[("started", ""), ("steered", "")], on_event=lambda kind, _data: told.append(kind))
+
+    async def scenario():
+        await voice.says(*_speech("u1"), _words("u1", "Did you feed the cat?"))
+        await voice.calls("hush", "remain_silent")
+        assert told.count("realtime.silent") == told.count("realtime.dealt_with") == 1
+        await voice.says(*_speech("u2"), _words("u2", "What is this?"))
+        await voice.answered()
+        assert told.count("realtime.dealt_with") == 2
+        await voice.says(*_speech("u3"), _words("u3", "Open notes."))
+        await voice.calls("job", "background_agent", prompt="open notes")
+        assert voice.asked == [("Open notes.", "job")]
+        await voice.answered()
+        assert told.count("realtime.dealt_with") == 2  # it was for the work
+        await voice.says(*_speech("u4"), _words("u4", ""))
+        assert told.count("realtime.dealt_with") == 3  # a noise
+
+    voice.run(scenario)
+
+
+def test_a_typed_instruction_ends_a_stop(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        voice.rt.halt()
+        voice.rt.accept()
+        voice.rt.finish_call("", "done", "Notes is open.")
+        while not voice.texts():
+            await asyncio.sleep(0)
+        await _flush_loop()
+        assert voice.creates() == 1
+
+    voice.run(scenario)
+
+
+def test_what_was_not_told_is_there_for_the_next_connection(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        voice.rt._reconnecting = True
+        voice.rt.finish_call("job", "done", "The mail is sent.")
+        await voice.rt._cleanup_after_failure("gone")
+        voice.rt.finish_call("other", "stopped", "")
+        voice.rt.notify_when_idle("Go on.")
+        await voice.rt.close()
+        result, note = voice.rt.waiting_notes()
+        assert "The mail is sent." in result and note == "Go on."
+        assert voice.rt.waiting_notes() == []
+
+    voice.run(scenario)
+
+
+@pytest.mark.parametrize("mode", ["background", "dry-run"])
+def test_earlier_work_is_told_at_every_connection_and_looked_up_when_asked_for(monkeypatch, mode):
+    threads: set[int] = set()
+
+    def background() -> str:
+        threads.add(threading.get_ident())
+        return f"<startup_context>{len(voice.ups)}</startup_context>"
+
+    def recall(query: str) -> str:
+        threads.add(threading.get_ident())
+        if query == "broken":
+            raise RuntimeError("no store")
+        return f"found {query}"
+
+    voice = _Voice(monkeypatch, background=background, on_recall=recall)
+    voice.rt.executor.mode = mode
+
+    async def until(there) -> None:
+        while not there():
+            await asyncio.sleep(0.001)
+
+    async def scenario():
+        asked = voice.up.sent[0]["session"]
+        assert "<startup_context>" in asked["instructions"] and "with recall" in asked["instructions"]
+        assert ("remember ..." in asked["instructions"]) is (mode != "dry-run")
+        assert "recall" in {tool["name"] for tool in asked["tools"]}
+        await voice.calls("r1", "recall", query="mail")
+        await until(lambda: "r1" in voice.outputs())
+        assert voice.outputs()["r1"] == {"ok": True, "found": "found mail"} and voice.creates() == 1
+        await voice.answered()
+        await voice.calls("r2", "recall", query="broken")
+        await until(lambda: "r2" in voice.outputs())
+        assert voice.outputs()["r2"]["ok"] is False
+        await voice.says("__CLOSE__")
+        await until(lambda: voice.rt._conn_gen == 1)
+        assert "<startup_context>" in voice.ups[-1].sent[0]["session"]["instructions"]
+        assert threading.get_ident() not in threads
+
+    voice.run(scenario)
+
+
+def test_a_quick_step_is_one_small_line_and_works_only_when_its_effect_is_seen(monkeypatch):
+    from openprogram.programs.applications.live_control import realtime
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    monkeypatch.setattr(realtime, "SETTLE_S", 0.0)
+    ran: list[str] = []
+
+    async def scenario():
+        pictures = iter([b"one", b"one", b"one", b"two"])
+        rt = RealtimeLiveSession(
+            backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"),
+            look=lambda: Frame(seq=1, ts=0.0, jpeg=next(pictures), width=1, height=1))
+
+        async def execute(cmd, _frame):
+            ran.append(cmd.raw)
+            return ExecResult(ok=True, via="mock")
+
+        rt.executor.execute = execute
+
+        async def step(line):
+            return await rt._handle_tool("quick_step", {"line": line})
+
+        for line in ("click 1 1", 'type "x"', "page click e1", 'open "Mail"\nscroll 1 1 0 9', ""):
+            assert (await step(line))["ok"] is False
+        assert ran == []
+        assert (await step("scroll 1 1 0 9"))["error"] == "nothing changed on the screen"
+        assert (await step("scroll 1 1 0 9"))["ok"] is True
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_answer_is_asked_for_again_and_the_answer_to_speech_is_waited_for(monkeypatch):
+    from openprogram.programs.applications.live_control import realtime
+
+    _patch_openai_gateway(monkeypatch)
+    monkeypatch.setattr(realtime, "_retry_delay", lambda _failed, _attempt: 0)
+    up = _FakeUpstream(auto_updated=True)
+
+    async def fake_dial(_u, _h, _o):
+        return up
+
+    def creates():
+        return sum(1 for m in up.sent if m["type"] == "response.create")
+
+    async def scenario():
+        backend = GatewayRealtimeBackend("openai/gpt-realtime-2.1", dialer=fake_dial)
+        await backend.connect("sys", TOOLS)
+        seen: list[LiveEvent] = []
+
+        async def pump():
+            async for ev in backend.events():
+                seen.append(ev)
+
+        async def says(*messages):
+            for message in messages:
+                await up.incoming.put(json.dumps(message))
+            await _flush_loop()
+            await _flush_loop()
+
+        task = asyncio.create_task(pump())
+        failed = {"type": "response.done", "response": {"status": "failed", "status_details": {
+            "error": {"code": "rate_limit_exceeded", "message": "Please try again in 1.2s."}}}}
+        try:
+            for attempt in range(1, realtime.ANSWER_RETRIES + 1):
+                await says({"type": "response.created"}, failed)
+                assert creates() == attempt and not seen
+            await says({"type": "response.created"}, failed)
+            assert creates() == realtime.ANSWER_RETRIES and [ev.code for ev in seen] == ["rate_limit_exceeded"]
+            # The service answers what was said by itself; a result that comes meanwhile waits for that answer.
+            await says({"type": "input_audio_buffer.speech_stopped"}, {"type": "input_audio_buffer.committed"})
+            assert seen[-1].kind == "speech_stopped"
+            await backend.send_tool_result("c1", {"ok": True}, respond=True)
+            assert creates() == realtime.ANSWER_RETRIES
+            await says({"type": "response.created"}, {"type": "response.done", "response": {"status": "completed"}})
+            assert creates() == realtime.ANSWER_RETRIES + 1
+        finally:
+            await backend.close()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_the_wait_the_service_names_is_kept():
+    from openprogram.programs.applications.live_control.realtime import _retry_delay
+
+    assert _retry_delay(LiveEvent("error", text="Please try again in 1.5s."), 0) == pytest.approx(1.6)
+    assert _retry_delay(LiveEvent("error", text="Please try again in 250ms."), 0) == pytest.approx(0.35)
+    assert [_retry_delay(LiveEvent("error", text="busy"), n) for n in range(3)] == [1.0, 2.0, 4.0]

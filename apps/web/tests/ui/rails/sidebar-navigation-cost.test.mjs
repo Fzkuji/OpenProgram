@@ -22,6 +22,9 @@ installLoader({
 const web = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)));
 const at = (y, m, d, h = 12) => Math.floor(new Date(y, m - 1, d, h).getTime() / 1000);
 
+const en = (english) => english;
+const zh = (_english, chinese) => chinese;
+
 /** Counts `new Intl.DateTimeFormat` while `run` runs. */
 async function countFormatters(run) {
   const Original = Intl.DateTimeFormat;
@@ -40,24 +43,24 @@ test('month labels are built with one formatter per locale and stay the same', a
   const options = {
     groupBy: 'none', status: 'active', source: 'all', lastActivity: 'all', sort: 'recency', sortDirection: 'desc',
     onlyIn: null, projectOf: () => null, isRunning: () => false, today: now,
-    labels: { pinned: 'Pinned', recents: 'Recents', today: 'Today', past7: 'Past 7 days', working: 'Working', completed: 'Completed' },
+    labels: { pinned: 'Pinned', recents: 'Recents', today: 'Today', past7: 'Last 7 days', working: 'Working', completed: 'Completed' },
   };
   const view = new ConversationView(listView(options));
   view.sync(Object.fromEntries(convs.map((conv) => [conv.id, conv])));
-  const sectionLabels = (locale) => listSections(view.content, { ...options, locale }).map((s) => s.label);
+  const sectionLabels = (text) => listSections(view.content, { ...options, text }).map((s) => s.label);
   let first;
   const made = await countFormatters(() => {
-    first = sectionLabels('en');
-    for (let i = 0; i < 5; i++) assert.deepEqual(sectionLabels('en'), first);
-    sectionLabels('zh');
+    first = sectionLabels(en);
+    for (let i = 0; i < 5; i++) assert.deepEqual(sectionLabels(en), first);
+    sectionLabels(zh);
   });
   assert.ok(made <= 2, `one formatter per locale, not one per row (${made} built)`);
   assert.deepEqual(first.slice(0, 3), ['September', 'August', 'July']);
-  const fixed = { today: 'Today', past7: 'Past 7 days' };
-  assert.equal(bucketLabel('m-2026-6', 'en', fixed), 'July');
-  assert.equal(bucketLabel('m-2026-6', 'zh', fixed), new Intl.DateTimeFormat('zh-CN', { month: 'long' }).format(new Date(2026, 6, 1)));
-  assert.equal(bucketLabel('y-2025', 'zh', fixed), '2025 年');
-  assert.equal(bucketLabel('today', 'en', fixed), 'Today');
+  const fixed = { today: 'Today', past7: 'Last 7 days' };
+  assert.equal(bucketLabel('m-2026-6', en, fixed), 'July');
+  assert.equal(bucketLabel('m-2026-6', zh, fixed), new Intl.DateTimeFormat('zh-CN', { month: 'long' }).format(new Date(2026, 6, 1)));
+  assert.equal(bucketLabel('y-2025', zh, fixed), '2025 年');
+  assert.equal(bucketLabel('today', en, fixed), 'Today');
 });
 
 async function bundle(name, entry, stubs) {
@@ -443,7 +446,11 @@ test('details of a kept list are asked for once the page is connected, not befor
   useSessionStore.setState({ wsStatus: 'connecting', currentSessionId: 'a', conversations: { a: { id: 'a', title: 'First' } } });
   await mount(createElement(QueryClientProvider, { client }, createElement(SessionDetail, { detailClickRef: { current: null } })));
   assert.deepEqual(asked, []);
-  await act(async () => { useSessionStore.setState({ wsStatus: 'open' }); await new Promise(resolve => setTimeout(resolve, 20)); });
+  await act(async () => { useSessionStore.setState({ wsStatus: 'open' }); });
+  // Until the answer shows, however busy the computer is.
+  for (let turn = 0; turn < 500 && !/Because\./.test(host.textContent); turn += 1) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
   assert.deepEqual(asked, ['a']);
   assert.match(host.textContent, /Because\./);
 });

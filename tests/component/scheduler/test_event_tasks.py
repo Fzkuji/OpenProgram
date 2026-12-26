@@ -276,7 +276,7 @@ def _saves(env, task, name, turn="run_reply", observed=False):
         return
     journal.backup_before_edit(turn, str(path))
     path.write_text("x")
-    journal.commit_after_edit(turn, str(path))
+    journal.commit_after_edit(turn, str(path), after=path.read_bytes())
 
 
 def _ended(env, task, tip="run_reply", status=task_runs.RESULT):

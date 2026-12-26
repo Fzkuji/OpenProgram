@@ -501,6 +501,35 @@ describe("DuplexVoiceController permission, session upgrade, and barge-in", () =
     assert.equal(env.streams[0].track.stopped, true);
   });
 
+  test("the microphone reopens the voice of the same session, also when its connection was lost for good", async () => {
+    const env = makeFakeAudioEnv();
+    const events = [];
+    const voice = { mode: "background", transport: "realtime", realtime_model: "openai/v", audio: { input_rate: 24000, output_rate: 24000 } };
+    for (const reconnectable of [false, true]) {
+      const controller = new DuplexVoiceController({
+        audioDeps: env.deps,
+        createWebSocket: (url) => {
+          events.push(url);
+          const ws = { readyState: 1, send() {}, close() {} };
+          queueMicrotask(() => ws.onopen?.());
+          return ws;
+        },
+        stopSession: async (id) => { events.push(`stop ${id}`); },
+        startRealtimeSession: async () => ({ ...voice, id: "lc_new", state: "listening" }),
+      });
+      await controller.start({
+        // The server connects the voice again; another session would not know the task.
+        currentSnapshot: { ...voice, id: "lc_old", state: "listening", reconnectable },
+        realtimeModel: "openai/v",
+        wsUrlForSession: (id) => id,
+        onLevel: () => {},
+        onSession: () => {},
+      });
+      controller.stop();
+    }
+    assert.deepEqual(events, ["lc_old", "lc_old"]);
+  });
+
   test("devicechange while active track stays live reopens onto new default mic and avoids loops", async () => {
     // Case A: without enumerateDevices, devicechange while track is still live reopens once.
     const envSimple = makeFakeAudioEnv();

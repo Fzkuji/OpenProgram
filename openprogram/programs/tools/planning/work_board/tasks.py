@@ -231,7 +231,7 @@ def edit(board: ProjectWorkBoard, args: dict[str, Any]) -> WorkItem:
     item = item_of(board, args.get("item_id"))
     if item.status == "in_progress" and any(args.get(name) is not None for name in ("title", "description", "depends_on", "agent", "worktree")):
         raise BoardError("running", "The task is being worked on; stop it before changing it, or write in its conversation.",
-                         "任务正在进行。请先停止再修改，或在它的会话中写消息。")
+                         "任务正在进行。请先停止再修改，或在它的对话中写消息。")
     title = None if args.get("title") is None else _title(args["title"])
     depends_on = None if args.get("depends_on") is None else _ids(board, args["depends_on"])
     parts: list[tuple[str, list[str]]] = []

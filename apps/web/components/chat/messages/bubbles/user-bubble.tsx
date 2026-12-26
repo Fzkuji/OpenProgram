@@ -16,6 +16,7 @@ import { useTranslation } from "@/lib/i18n";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useUserProfile } from "@/lib/prefs/user-profile";
 
+import { LiveControlMark } from "./live-control-mark";
 import { MessageActions } from "./message-actions";
 import { AttachmentChips } from "../attachments/user-attachments";
 import { parseAttachments } from "@/lib/chat/transcript/message-attachments";
@@ -190,6 +191,24 @@ export function isHiddenTranscriptRow(
   return false;
 }
 
+/** Whether a reply and the one drawn next to it (`side`: 1 after, -1 before)
+ *  read as one: the end of a background command started the later of the
+ *  two, and nobody wrote in between. */
+export function goesOnFrom(
+  order: readonly string[] | undefined,
+  rows: Readonly<Record<string, ChatMsg | undefined>> | undefined,
+  id: string,
+  side: 1 | -1,
+): boolean {
+  if (!order || !rows) return false;
+  let at = order.indexOf(id);
+  if (at < 0) return false;
+  do at += side; while (at >= 0 && at < order.length && isHiddenTranscriptRow(rows[order[at]], rows));
+  const beside = rows[order[at]];
+  const later = side === 1 ? beside : rows[id];
+  return beside?.role === "assistant" && !!later?.calledBy && rows[later.calledBy]?.source === "process_exit";
+}
+
 /** Consecutive user bubbles group tightly within 5 minutes when they belong
  *  to the same speaker/channel and neither is an exceptional standalone row. */
 export function canGroupUserMessages(first?: ChatMsg, second?: ChatMsg): boolean {
@@ -201,6 +220,7 @@ export function canGroupUserMessages(first?: ChatMsg, second?: ChatMsg): boolean
   if (first.status === "error" || second.status === "error") return false;
   if (second.chapterPinnedAt) return false;
   if ((first.source ?? "") !== (second.source ?? "")) return false;
+  if (!first.live_control !== !second.live_control) return false;
   if ((first.speaker ?? "") !== (second.speaker ?? "")) return false;
   const t1 = normalizeUnixSeconds(first.timestamp);
   const t2 = normalizeUnixSeconds(second.timestamp);
@@ -398,6 +418,7 @@ export function UserBubble({
           ].filter(Boolean).join(" · ")}
         </div>
       ) : null}
+      {msg.live_control && !editing && !groupedPrev ? <LiveControlMark className="user-channel-speaker" /> : null}
       {detachedAbove ? (
         <AttachmentChips variant="detached" sessionId={sessionId} items={attachments} pendingPreviews={pendingPreviews} />
       ) : null}

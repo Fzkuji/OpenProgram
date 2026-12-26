@@ -8,6 +8,7 @@ import { showCenterSurface } from "@/lib/desktop/bridge/bridge-events";
 import { connected } from "@/lib/desktop/bridge/bridge-open-path";
 import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
+import { countText } from "@/lib/i18n/format";
 import { api } from "@/lib/net/api";
 import { listSessionProjects } from "@/lib/projects/list-projects";
 import { useSessionStore } from "@/lib/session-store";
@@ -33,8 +34,8 @@ export async function openChatLink(raw: string): Promise<void> {
   if (!link) return;
   if (link.tooLong) {
     showToast(translateText(
-      `The link's message is longer than ${MAX_LINK_MESSAGE.toLocaleString("en")} characters, so no conversation was prepared.`,
-      `链接中的消息超过 ${MAX_LINK_MESSAGE.toLocaleString("en")} 个字符，因此没有准备对话。`), { tone: "error" });
+      `The link's message is longer than ${countText(translateText, MAX_LINK_MESSAGE)} characters, so no conversation was prepared.`,
+      `链接中的消息超过 ${countText(translateText, MAX_LINK_MESSAGE)} 个字符，因此没有准备对话。`), { tone: "error" });
     return;
   }
   const chat = openNewChat({ fresh: true });

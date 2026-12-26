@@ -25,6 +25,7 @@ from openprogram.programs.tools.computer_use.computer_use.routing.dispatch impor
 from openprogram.programs.tools.computer_use.computer_use.providers.screen import local as local_screen
 from openprogram.programs.tools.computer_use.computer_use.providers.screen.local import LocalScreen
 from openprogram.programs.tools.computer_use.computer_use.providers.screen.step_arguments import Policy
+from openprogram.programs.tools.computer_use.computer_use.providers import unchanged
 from openprogram.runtime.permissions.refusal import Refused
 from openprogram.programs.tools.computer_use.computer_use.providers.screen import (local as screen_local, shots as screen_shots)
 
@@ -112,8 +113,10 @@ class FakeDriver:
 @pytest.fixture(autouse=True)
 def _quick(monkeypatch):
     monkeypatch.setattr(screen_local, "SETTLE_SECONDS", 0)
+    monkeypatch.setattr(screen_local, "MOST_SECONDS", 0)
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
     screen_shots._shots.clear()
+    monkeypatch.setattr(unchanged, "_seen", {})
     yield
     screen_shots._shots.clear()
 
@@ -802,3 +805,32 @@ def test_mac_computer_public_point_and_key_methods(monkeypatch):
     monkeypatch.setattr(comp, "_attr", lambda _el, a: "AXSecureTextField" if a == "AXRole" else "")
     with pytest.raises(cu_base.ComputerUseError, match="AXSecureTextField"):
         comp.type_into(4242, "secret")
+
+
+# -- looking after a step ----------------------------------------------------------
+
+def test_the_screenshot_after_a_step_waits_for_its_effect_and_for_calm(screen, driver, monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.update(now=clock["now"] + seconds))
+    monkeypatch.setattr(screen_local, "MOST_SECONDS", 1.2)
+    frames = {"at": lambda since: b"before"}
+    driver.capture = lambda display, scale, **_: frames["at"](clock["now"] - began)
+    began = clock["now"]
+    _look(screen)
+
+    def click():
+        nonlocal began
+        began = clock["now"]
+        result = _run(screen, [("click", {"x": 10, "y": 10})])
+        return result, round(clock["now"] - began, 2)
+
+    result, took = click()
+    assert took <= 0.6 and unchanged.TEXT in result.text and not result.is_error
+    # It opens after 0.3 s and is still moving until 0.5 s.
+    frames["at"] = lambda since: b"before" if since < 0.3 else b"%d" % round(min(since, 0.5) * 100)
+    result, took = click()
+    assert result.images == [b"50"] and 0.5 <= took <= 0.75 and unchanged.TEXT not in result.text
+    # What never comes to rest is shown as it is after 1.2 s.
+    frames["at"] = lambda since: b"%d" % round(since * 100)
+    assert click()[1] <= 1.2

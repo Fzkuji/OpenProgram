@@ -1,6 +1,6 @@
 "use client";
 
-import { approvalDisplayText, COMMAND_TOOLS, readSandboxEscalation, type SandboxEscalation } from "./approvals/approval-display-text";
+import { askedTool, COMMAND_TOOLS } from "./approvals/approval-display-text";
 
 /** Questions use a current-question panel above the composer.
  * All answers are submitted together through the existing acknowledged wait
@@ -37,13 +37,14 @@ import { cn } from "@/lib/utils";
 import styles from "./question-mode.module.css";
 import { useWaitAnswer } from "./use-wait-answer";
 import { AnswerSummary } from "./answer-summary";
+import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useDecisionDrafts, type DecisionDraft, type DecisionAnswer } from "@/lib/chat/decisions/decision-drafts";
 import { submittedAnswer } from "@/lib/chat/decisions/decision-submissions";
 import approvalStyles from "../approval/approval-mode.module.css";
 import formStyles from "./form-mode.module.css";
 
 /** Wire value meaning "approved" in the approval protocol. Matches the
- *  locale-independent token accepted by ``_approval.await_user_approval``.
+ *  locale-independent token the durable wait store accepts.
  *  Not user-visible — the button labels are translated separately. */
 const APPROVE_ANSWER = "approve";
 
@@ -52,8 +53,8 @@ interface QuestionModeProps {
   onResolve: (id: string) => void;
 }
 
-/** Wire pick for an approval card. ``session`` lasts this conversation; ``always_path`` saves a blocked read path. */
-type ApprovalPick = "once" | "session" | "always" | "always_path" | "deny";
+/** Wire pick for an approval card. ``session`` lasts this conversation. */
+type ApprovalPick = "once" | "session" | "always" | "deny";
 
 /** 一步（一道题）的统一形状。kind 决定 body 怎么渲染、答案怎么收集。 */
 type Step =
@@ -63,12 +64,10 @@ type Step =
       prompt: string;
       detail?: string;
       risk?: "low" | "medium" | "high";
-      escalation?: SandboxEscalation;
       allowedScopes?: string[];
       tool?: string;
       args?: Record<string, unknown>;
       reason?: string;
-      writeRoot?: string;
     }
   | { kind: "form"; prompt: string; detail?: string; schema: Record<string, FormFieldSchema> };
 
@@ -87,12 +86,10 @@ function toSteps(q: PendingDecision): Step[] {
       prompt: q.prompt,
       detail: q.detail,
       risk: q.risk_level,
-      escalation: readSandboxEscalation(q.args),
       allowedScopes: q.allowedScopes,
       tool: q.tool,
       args: q.args,
       reason: q.reason,
-      writeRoot: q.writeRoot,
     }];
   }
   if (q.kind === "ask_many") {
@@ -140,12 +137,13 @@ function stepAnswered(step: Step, a: Answer): boolean {
   return true; // form 字段都有默认/可空，恒算已答
 }
 
-export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
+export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
   const { text } = useTranslation();
+  const q = inReadersLanguage(decision, text);
   const isMac = useIsMacPlatform();
   const submitShortcut = platformKeyCaps("⌘ ↵", isMac);
   const [discussionPending, setDiscussionPending] = useState(false);
-  const { sendAnswer, submission, answerPending, answerLocked } = useWaitAnswer(q, onResolve);
+  const { sendAnswer, submission, answerPending, answerLocked } = useWaitAnswer(decision, onResolve);
 
   const steps = toSteps(q);
   const draftKey = JSON.stringify([q.sessionId, q.id]);
@@ -208,13 +206,10 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
     if (q.kind === "approval") {
       const pick = (answers[0] as { pick: ApprovalPick | null }).pick;
       // ``APPROVE_ANSWER`` is a PROTOCOL value, not UI text — it must never
-      // follow the user's locale. ``_approval.await_user_approval`` accepts
-      // it verbatim; a localized string would fail the comparison in every
-      // language it doesn't happen to list.
+      // follow the user's locale: the wait store refuses other words.
       if (pick === "once") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "once" });
       else if (pick === "session") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "session" });
       else if (pick === "always") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "always" });
-      else if (pick === "always_path") void sendAnswer("execution.wait.answer", { answer: APPROVE_ANSWER, scope: "always_path" });
       else if (pick === "deny") void sendAnswer("execution.wait.decline");
       else return;
       return;
@@ -275,7 +270,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
   if (!cur) return null;
 
   const extraScopes = cur.kind === "approval"
-    ? (["session", "always", "always_path"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
+    ? (["session", "always"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
     : [];
 
   return (
@@ -290,7 +285,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
         </Badge>}
         <div className={styles.badge}>{discussionOpen ? (cur.kind === "approval"
           ? text("Deny with a note", "拒绝并说明") : text("Discuss this request", "讨论这个请求"))
-          : cur.kind === "approval" ? text("Approval required", "需要批准") : cur.prompt}</div>
+          : cur.kind === "approval" ? text("Approval required", "需要审批") : cur.prompt}</div>
         <div className={styles.headerActions}>
           <HoverTip label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}>
             <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed}
@@ -301,7 +296,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
           </HoverTip>
         </div>
       </div>
-      <MotionDrawer open={!collapsed}>
+      <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
       {submission && <div className={styles.submissionStatus} role="status" aria-live="polite" data-answer-status={submission.status}>
         {answerPending ? text("Submitting answer…", "正在提交回答…") : submission.error}
       </div>}
@@ -309,9 +304,9 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
         {cur.kind === "approval" ? (
           <StepBody step={cur} answer={curAns} onChange={(a) => patch(0, a)} />
         ) : discussionOpen ? (
-          <AnswerSummary decision={q} answer={undefined} />
+          <AnswerSummary decision={decision} answer={undefined} />
         ) : answerLocked && submittedAnswer(submission) !== undefined ? (
-          <AnswerSummary decision={q} answer={submittedAnswer(submission)} />
+          <AnswerSummary decision={decision} answer={submittedAnswer(submission)} />
         ) : (
           <div className={styles.questionList}>
             {q.kind === "ask_many" && q.prompt && <div className={styles.groupPrompt}>{q.prompt}</div>}
@@ -356,7 +351,7 @@ export function QuestionMode({ decision: q, onResolve }: QuestionModeProps) {
               </Button>
               {extraScopes.map((scope, idx) => {
                 const scopeLabel = scope === "session" ? text("Allow this conversation", "允许此对话")
-                  : scope === "always" ? text("Always allow", "始终允许") : text("Always allow this path", "始终允许此路径");
+                  : text("Always allow", "始终允许");
                 return (
                   <Button key={scope} type="button" variant="elevated" data-choice-number={String(idx + 3)}
                     aria-label={scopeLabel}
@@ -488,42 +483,34 @@ function StepBody({
   }
 
   // A website the user's rules ask about comes with its reason, which the general card shows.
-  if (step.kind === "approval" && step.tool === "computer_use" && !step.escalation && !step.reason && step.args) {
+  if (step.kind === "approval" && step.tool === "computer_use" && !step.reason && step.args) {
     const call = callTarget(step.args);
     const one = callStep(step.args);
     if (asksAboutComputerUse(call, one)) {
       return <ComputerUseApproval args={one} target={call} allowedScopes={step.allowedScopes} />;
     }
   }
-  if (step.kind === "approval" && step.tool === "terminal_use" && !step.escalation && step.args) {
+  if (step.kind === "approval" && step.tool === "terminal_use" && step.args) {
     return (
       <>
         {simple && step.args.action === "input"
           ? <PlainApproval tool="terminal_use" args={step.args} outsideSandbox={false} allowedScopes={step.allowedScopes} /> : null}
-        <TerminalApproval args={step.args} />
+        <TerminalApproval args={step.args} reason={step.reason} />
       </>
     );
   }
   if (step.kind === "approval") {
-    const esc = step.escalation;
-    const tool = (step.tool ?? "").replace(/:sandbox-escalation$/, "");
-    const { prompt, summary } = approvalDisplayText(step.prompt, step.detail, esc, text, tool);
+    const { tool, outsideSandbox } = askedTool(step.tool);
     const command = COMMAND_TOOLS.includes(tool) && typeof step.args?.command === "string"
       ? step.args.command
       : step.tool === "write_stdin" && typeof step.args?.chars === "string" ? step.args.chars : null;
     return (
       <>
-        <div className={styles.prompt}>{prompt}</div>
-        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={!!esc} allowedScopes={step.allowedScopes} /> : null}
+        <div className={styles.prompt}>{step.prompt}</div>
+        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={outsideSandbox} allowedScopes={step.allowedScopes} /> : null}
         {command ? <OperationCode value={command} language="bash" /> : null}
-        {/* An outside agent says why it asks, and what else allowing it opens, above what it asks for. */}
-        {summary && (esc || tool === "permissions") ? <pre className={approvalStyles.summary}>{summary}</pre> : null}
-        {!esc && tool !== "permissions" && step.args && Object.keys(step.args).length > 0 && (step.reason || step.writeRoot) ? (
-          <pre className={approvalStyles.summary}>{[
-            step.reason ?? "",
-            step.writeRoot ? text(`Allowing it for this conversation also lets it write to ${step.writeRoot}`, `本会话允许后，它还可以写入 ${step.writeRoot}`) : "",
-          ].filter(Boolean).join("\n")}</pre>
-        ) : null}
+        {/* Why it is asked, the rules a longer yes keeps, and what else allowing it opens, above what it asks for. */}
+        {step.reason ? <pre className={approvalStyles.summary}>{step.reason}</pre> : null}
         {step.args && Object.keys(step.args).length > 0 ? (
           command || simple ? (
             <>
@@ -533,7 +520,7 @@ function StepBody({
             </ExecutionDetails>
             </>
           ) : <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
-        ) : !esc && summary ? <OperationCode value={summary} language="text" /> : null}
+        ) : step.detail ? <OperationCode value={step.detail} language="text" /> : null}
       </>
     );
   }

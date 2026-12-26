@@ -1,27 +1,28 @@
 <title>侧栏状态按钮</title>
-<meta name="description" content="侧栏聊天列表上方的按钮：全部、运行中、需要处理、未读。">
+<meta name="description" content="侧栏聊天列表上方的按钮：全部、运行中、需要你处理、未读。">
 <h1>侧栏状态按钮</h1>
 
-<p>聊天列表上方那一行，每种状态一个按钮：<strong>全部</strong>、<strong>运行中</strong>、<strong>需要处理</strong>、<strong>未读</strong>，各带数量。点一个就只显示这些对话，仍然按项目排列；再点一次回到全部。一个对话只算在一种状态里，没有对话的状态不显示按钮。</p>
+<p>聊天列表上方那一行，每种状态一个按钮：<strong>全部</strong>、<strong>运行中</strong>、<strong>需要你处理</strong>、<strong>未读</strong>，各带数量。点一个就只显示这些对话，仍然按项目排列；再点一次回到全部。一个对话只算在一种状态里，没有对话的状态不显示按钮。</p>
 <p class="note">以前还有一个铃铛，按天列出同样的对话。它和这些按钮说的是同一件事，所以去掉了。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">部分</th><th scope="col">决定</th><th scope="col">原因</th></tr></thead>
 <tbody>
-<tr><th scope="row">运行中</th><td>正在工作的对话，不含在等回答的</td><td>在等回答的对话要用户来推动，所以算在“需要处理”里。</td></tr>
-<tr><th scope="row">需要处理</th><td>在等回答的对话，以及还没看过的失败对话</td><td>两者都要用户动手才会继续。</td></tr>
-<tr><th scope="row">未读</th><td>有结果还没看、既不在运行也不需要处理的对话</td><td>打开对话就清除。</td></tr>
+<tr><th scope="row">运行中</th><td>正在工作的对话，不含在等回答的</td><td>在等回答的对话要用户来推动，所以算在“需要你处理”里。</td></tr>
+<tr><th scope="row">需要你处理</th><td>在等回答的对话，以及还没看过的失败对话</td><td>两者都要用户动手才会继续。</td></tr>
+<tr><th scope="row">未读</th><td>有结果还没看、既不在运行也不需要你处理的对话</td><td>打开对话就清除。</td></tr>
+<tr><th scope="row">数量</th><td>“全部”显示服务端计算的未归档对话数，其他按钮计算已加载的对话</td><td>运行中、在等回答和未读的对话始终在列表的第一页，不会漏算。</td></tr>
 <tr><th scope="row">标记</th><td>状态就是<a href="session-status.zh.html">会话状态</a>里的那一个</td><td>按钮和行上的圆点不会矛盾。</td></tr>
 <tr><th scope="row">窄列表</th><td>列表窄于 400px 时，按钮只有圆点和数量；选中的那个从 290px 起带文字</td><td>在最窄的宽度下，所有按钮和筛选仍在一行里。</td></tr>
-<tr><th scope="row">选中“未读”时的 ⋯</th><td><strong>全部标为已读</strong>：WebSocket 动作 <code translate="no">mark_sessions_read</code> 清除这些 id 的 <code translate="no">unread</code> 和待处理消息，并广播 <code translate="no">session_updated</code>。不改变任何客户端的焦点。</td><td><code translate="no">mark_session_read</code> 还会记录这个连接的焦点，批量清除不能这样做。</td></tr>
-<tr><th scope="row">收起的侧栏</th><td>一个铃铛，带需要处理的数量；点它会展开侧栏并只看需要处理的</td><td>会卡住工作的状态一直看得到。</td></tr>
+<tr><th scope="row">选中“未读”时的 ⋯</th><td><strong>全部标为已读</strong>：WebSocket 动作 <code translate="no">mark_sessions_read</code> 清除这些 id 的 <code translate="no">unread</code> 和待处理消息，由<a href="session-list-scale.zh.html#change">列表的发送线程</a>告知每个窗口。不改变任何客户端的焦点。</td><td><code translate="no">mark_session_read</code> 还会记录这个连接的焦点，批量清除不能这样做。</td></tr>
+<tr><th scope="row">收起的侧栏</th><td>一个铃铛，带需要你处理的数量；点它会展开侧栏并只看需要你处理的</td><td>会卡住工作的状态一直看得到。</td></tr>
 <tr><th scope="row">重新打开后</th><td>回到“全部”</td><td>停在某一种状态会把其他对话藏起来，而用户这次并没有要求这样。</td></tr>
 <tr><th scope="row">快捷键</th><td><strong>Cmd+Option+U</strong>（<code translate="no">app.toggleActivity</code>）只看未读，再按一次切回；App 的“视图”菜单用加速键发送它</td><td>App 的菜单加速键在网页有焦点时也有效。</td></tr>
 </tbody>
 </table>
 
 <ul>
-<li><strong>代码</strong>：<code translate="no">activity.ts</code>（对话的状态）、<code translate="no">sections.ts</code>（每个按钮显示什么）、<code translate="no">list-toolbar.tsx</code>（按钮）、<code translate="no">activity-header.tsx</code>（⋯ 菜单）；后端 <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>。</li>
+<li><strong>代码</strong>：<code translate="no">conversation-state.ts</code>（对话的状态）、<code translate="no">sections.ts</code>（每个按钮显示什么）、<code translate="no">list-toolbar.tsx</code>（按钮）、<code translate="no">activity-header.tsx</code>（⋯ 菜单）；后端 <code translate="no">openprogram/interfaces/server/websocket_actions/session/lifecycle.py</code>。</li>
 <li><strong>测试</strong>：<code translate="no">apps/web/tests/sidebar/list-filters.test.mjs</code>、<code translate="no">apps/web/tests/ui/rails/sidebar-activity.test.mjs</code>、<code translate="no">tests/component/webui/runtime/test_session_unread_dot.py</code>。</li>
 </ul>
 

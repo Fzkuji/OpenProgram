@@ -5,7 +5,7 @@ it re-reads stored requests to resume a paused turn, continue one after a
 restart, or start a background process's notice. Fields added since then
 are therefore stored only when they say something.
 """
-from openprogram.runtime.agent.turns.request import TurnRequest
+from openprogram.runtime.agent.turns.request import TurnRequest, following_request
 from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
 from openprogram.runtime.conversation.production_driver.shared import normalize_agent_turn_payload
 
@@ -17,10 +17,10 @@ def test_an_ordinary_turn_stores_only_fields_the_previous_version_reads():
     assert not ADDED_SINCE_THE_PREVIOUS_VERSION & set(payload["request"])
 
 
-def test_a_copied_request_with_unset_marks_stores_none_of_them():
-    # A process notice copies the last request and writes its marks, unset or not.
-    request = dict(CanonicalAgentAdapter.payload_for(TurnRequest("s", "x", "a", "web"))["request"])
-    request.update(automation=None, detached=False, recall_query=None, resumes_message_id=None, last_round_text="")
+def test_a_following_request_with_unset_marks_stores_none_of_them():
+    # A process notice writes its marks, unset or not.
+    request = following_request(CanonicalAgentAdapter.payload_for(TurnRequest("s", "x", "a", "web"))["request"],
+                                user_text="ended", automation=None, detached=False)
     payload = normalize_agent_turn_payload({"version": 1, "kind": "chat", "request": request})
     assert not ADDED_SINCE_THE_PREVIOUS_VERSION & set(payload["request"])
 

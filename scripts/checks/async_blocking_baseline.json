@@ -582,10 +582,10 @@
     "store default_store": 1
   },
   "openprogram/interfaces/server/websocket_actions/session/batch.py": {
-    "import openprogram.runtime.context.session_database": 4,
+    "import openprogram.runtime.context.session_database": 3,
     "import openprogram.runtime.conversation.always_on.runtime": 1,
     "import openprogram.runtime.harnesses.archive_sync": 1,
-    "store default_db": 4
+    "store default_db": 3
   },
   "openprogram/interfaces/server/websocket_actions/session/chapter.py": {
     "import openprogram.interfaces.server.ws_errors": 1,
@@ -601,14 +601,12 @@
     "store default_db": 1
   },
   "openprogram/interfaces/server/websocket_actions/session/lifecycle.py": {
-    "import openprogram.runtime.agent_registry": 2,
-    "import openprogram.runtime.context.session_database": 5,
+    "import openprogram.runtime.context.session_database": 3,
     "import openprogram.runtime.conversation.always_on": 1,
     "import openprogram.runtime.conversation.always_on.runtime": 1,
     "import openprogram.runtime.conversation.turn_runtime.next_prompt": 1,
     "import openprogram.runtime.harnesses.archive_sync": 1,
-    "store default_db": 4,
-    "store default_db.list_sessions": 1
+    "store default_db": 2
   },
   "openprogram/interfaces/server/websocket_actions/session/listing.py": {
     "import openprogram.interfaces.server.server_runtime.waiting": 1
@@ -964,13 +962,9 @@
     "import openprogram.models.gateway.conversion": 1,
     "import openprogram.models.providers.adapters.google.google": 1
   },
-  "openprogram/programs/applications/live_control/planner.py": {
-    "import openprogram.programs.applications.live_control.handoff": 1
-  },
   "openprogram/programs/applications/live_control/realtime.py": {
     "import openprogram.models.gateway": 1,
-    "import openprogram.models.gateway.conversion": 1,
-    "import openprogram.programs.applications.live_control.handoff": 1
+    "import openprogram.models.gateway.conversion": 1
   },
   "openprogram/programs/applications/office_editor/host.py": {
     "os.open": 1

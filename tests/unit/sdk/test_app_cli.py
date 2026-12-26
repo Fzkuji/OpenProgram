@@ -8,7 +8,7 @@ from typing import Any, Literal, Optional, Union
 import pytest
 
 from openprogram import App, Cancelled, check_cancelled
-from openprogram.host.cancellation import set_cancellation_check
+from openprogram.host import cancellation
 from openprogram.interfaces.sdk import App as LegacyApp
 from openprogram.runtime.agent.tool_schema import callable_to_tool_spec
 
@@ -250,7 +250,7 @@ def test_cli_invalid_args_return_nonzero_with_usage(argv: list[str]) -> None:
     assert err.getvalue().strip() != ""
 
 
-def test_cooperative_cancellation_returns_130() -> None:
+def test_cooperative_cancellation_returns_130(monkeypatch: pytest.MonkeyPatch) -> None:
     app = App("cancel_demo")
 
     @app.command
@@ -265,11 +265,9 @@ def test_cooperative_cancellation_returns_130() -> None:
 
     out = io.StringIO()
     err = io.StringIO()
-    set_cancellation_check(_cancel_immediately)
-    try:
-        code = app.main(["work"], stdout=out, stderr=err)
-    finally:
-        set_cancellation_check(None)
+    # Put back afterwards: the one of the runtime is installed once per process.
+    monkeypatch.setattr(cancellation, "_cancellation_check", _cancel_immediately)
+    code = app.main(["work"], stdout=out, stderr=err)
 
     assert code == 130
     assert "Cancelled." in err.getvalue()

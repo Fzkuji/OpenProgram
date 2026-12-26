@@ -128,12 +128,10 @@ def test_cold_start_fetches_with_three_second_timeout(tmp_path, monkeypatch):
 
     class _Resp:
         headers = {"content-type": "application/json"}
+        content = b'{"openai": {"name": "OpenAI", "models": {}}}'
 
         def raise_for_status(self):
             pass
-
-        def json(self):
-            return {"openai": {"name": "OpenAI", "models": {}}}
 
     class _Client:
         def __enter__(self):
@@ -162,12 +160,10 @@ def test_successful_fetch_writes_disk_cache(tmp_path, monkeypatch):
 
     class _Resp:
         headers = {"content-type": "application/json"}
+        content = b'{"groq": {"name": "Groq", "models": {}}}'
 
         def raise_for_status(self):
             pass
-
-        def json(self):
-            return {"groq": {"name": "Groq", "models": {}}}
 
     class _Client:
         def __enter__(self):
@@ -188,9 +184,17 @@ def test_successful_fetch_writes_disk_cache(tmp_path, monkeypatch):
     try:
         data = models_dev._load()
         assert "groq" in data
-        assert json.loads(cache.read_text())["groq"]["name"] == "Groq"
+        assert cache.read_bytes() == _Resp.content
     finally:
         _reset_mem_cache()
+
+
+def test_a_catalogue_cut_short_gives_nothing_of_it(tmp_path, monkeypatch, caplog):
+    cache = tmp_path / "models_dev.json"
+    cache.write_text('{"openai": {"name": "OpenAI", "models": {}}, "groq": {"name"', encoding="utf-8")
+    monkeypatch.setattr(models_dev, "_disk_cache_path", lambda: cache)
+    assert models_dev._read_disk_cache() == {}
+    assert [record.source for record in caplog.records] == ["models_dev_cache"]
 
 
 def test_structured_output_tri_state_survives_disk_model_and_web_listing(
@@ -271,21 +275,19 @@ def test_structured_output_tri_state_survives_real_fetch_persist_reload_and_web(
 
     class Response:
         headers = {"content-type": "application/json"}
+        content = json.dumps({
+            "acme": {
+                "name": "Acme",
+                "models": {
+                    "yes": {"structured_output": True},
+                    "no": {"structured_output": False},
+                    "unknown": {},
+                },
+            }
+        }).encode()
 
         def raise_for_status(self):
             pass
-
-        def json(self):
-            return {
-                "acme": {
-                    "name": "Acme",
-                    "models": {
-                        "yes": {"structured_output": True},
-                        "no": {"structured_output": False},
-                        "unknown": {},
-                    },
-                }
-            }
 
     class Client:
         def __enter__(self):

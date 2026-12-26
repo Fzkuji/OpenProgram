@@ -173,8 +173,8 @@ test("close and send failure clean the exact pending request", async () => {
 
 test("mutation retries keep one key until a terminal receipt", async () => {
   const payload = { project_id: "project-a", path: "notes.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
-  assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+  const key = idempotencyKeyFor("project_file_copy", payload);
+  assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
   let attempts = 0;
   const result = await wsMutationRequest(
     key,
@@ -185,7 +185,7 @@ test("mutation retries keep one key until a terminal receipt", async () => {
   );
   assert.equal(result?.operation_id, "op-1");
   assert.equal(attempts, 2);
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("large payload summaries stay bounded and in-progress keys remain stable", async () => {
@@ -197,13 +197,13 @@ test("large payload summaries stay bounded and in-progress keys remain stable", 
     content,
   }));
   for (const payload of payloads) {
-    const key = idempotencyKeyFor("project_file_write", payload);
-    assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+    const key = idempotencyKeyFor("project_file_copy", payload);
+    assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
     await wsMutationRequest(key, async () => ({
       status: "in_progress",
       operation_id: `op-${key}`,
     }), { maxAttempts: 1, deadlineMs: 0, reconcile: false });
-    assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+    assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
   }
   const after = mutationRegistryStats();
   assert.ok(after.entries - before.entries <= 4);
@@ -219,7 +219,7 @@ test("registry refuses unfinished operations at capacity without growing", async
   let refused = false;
   for (let index = 0; index < 256; index += 1) {
     try {
-      const key = idempotencyKeyFor("project_file_write", {
+      const key = idempotencyKeyFor("project_file_copy", {
         project_id: "project-capacity",
         path: `file-${index}.txt`,
         content: "pending",
@@ -268,21 +268,21 @@ test("in-progress mutation reaches recovery_required at its deadline", async () 
   // Reuse the first retained identity from the preceding capacity test so
   // the test does not need to allocate another registry entry.
   const payload = { project_id: "project-capacity", path: "file-0.txt", content: "pending" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const result = await wsMutationRequest(key, async () => ({
     status: "in_progress", operation_id: "op-deadline",
   }), { maxAttempts: 1, deadlineMs: 0, reconcile: false });
   assert.equal(result?.status, "recovery_required");
   assert.equal(result?.error_code, "RECOVERY_REQUIRED");
   assert.equal(result?.operation_id, "op-deadline");
-  assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+  assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("aborting a request retains its key for a later durable replay", async () => {
   // Reuse a retained identity from the capacity test; no new registry entry
   // is needed to verify that an abort preserves the durable key.
   const payload = { project_id: "project-capacity", path: "file-1.txt", content: "pending" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   let serverCalls = 0;
   let release;
   const firstController = new AbortController();
@@ -301,12 +301,12 @@ test("aborting a request retains its key for a later durable replay", async () =
   const replay = await second;
   assert.equal(replay?.operation_id, "op-abort-replay");
   assert.equal(serverCalls, 1);
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("reconciliation asks for a retained key without replaying write content", async () => {
   const payload = { project_id: "project-reconcile", path: "pending.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   reconcileWsMutation(key);
@@ -320,7 +320,7 @@ test("reconciliation asks for a retained key without replaying write content", a
       request_id: frame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "in_progress",
       operation_id: "op-reconcile",
@@ -335,19 +335,19 @@ test("reconciliation asks for a retained key without replaying write content", a
       request_id: terminalFrame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "ready",
       operation_id: "op-reconcile",
     },
   }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("status query errors retain the key until an identified terminal receipt", async () => {
   const payload = { project_id: "project-status-error", path: "pending.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   reconcileWsMutation(key);
@@ -359,13 +359,13 @@ test("status query errors retain the key until an identified terminal receipt", 
       request_id: frame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "error",
       error_code: "AUTH_REQUIRED",
     },
   }));
-  assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+  assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
   await receiptChanged(key);
   frame = socket.sent.at(-1);
   socket.emit("message", JSON.stringify({
@@ -374,19 +374,19 @@ test("status query errors retain the key until an identified terminal receipt", 
       request_id: frame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "ready",
       operation_id: "op-status-error",
     },
   }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("reconciliation rejects a terminal receipt for another operation", async () => {
   const payload = { project_id: "project-operation-mismatch", path: "same.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   reconcileWsMutation(key);
@@ -398,7 +398,7 @@ test("reconciliation rejects a terminal receipt for another operation", async ()
       request_id: firstFrame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "in_progress",
       operation_id: "op-expected",
@@ -412,14 +412,14 @@ test("reconciliation rejects a terminal receipt for another operation", async ()
       request_id: secondFrame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "ready",
       operation_id: "op-other",
     },
   }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+  assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
   await receiptChanged(key);
   const thirdFrame = socket.sent.at(-1);
   socket.emit("message", JSON.stringify({
@@ -428,19 +428,19 @@ test("reconciliation rejects a terminal receipt for another operation", async ()
       request_id: thirdFrame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "ready",
       operation_id: "op-expected",
     },
   }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("all shared callers detach independently while one receipt completes", async () => {
   const payload = { project_id: "project-shared", path: "same.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   let release;
   let sends = 0;
   const callers = [];
@@ -467,7 +467,7 @@ test("all shared callers detach independently while one receipt completes", asyn
 
 test("wsMutationRequest automatically starts status reconciliation", async () => {
   const payload = { project_id: "project-auto-reconcile", path: "same.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   const result = await wsMutationRequest(key, async () => ({
@@ -483,19 +483,19 @@ test("wsMutationRequest automatically starts status reconciliation", async () =>
       request_id: frame.request_id,
       action: "project_file_operation_status",
       project_id: payload.project_id,
-      operation_action: "project_file_write",
+      operation_action: "project_file_copy",
       idempotency_key: key,
       status: "ready",
       operation_id: "op-auto",
     },
   }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("pre-aborted callers do not invoke the durable request", async () => {
   const payload = { project_id: "project-pre-abort", path: "same.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const controller = new AbortController();
   controller.abort();
   let sends = 0;
@@ -504,7 +504,7 @@ test("pre-aborted callers do not invoke the durable request", async () => {
     return { status: "ready", operation_id: "unexpected" };
   }, { signal: controller.signal }), null);
   assert.equal(sends, 0);
-  assert.equal(idempotencyKeyFor("project_file_write", payload), key);
+  assert.equal(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("turn reconciliation uses its own receipt action and exact operation", async () => {
@@ -593,7 +593,7 @@ test("turn unknown receipts remain retained until an identified terminal", async
 
 test("reset prevents a pending operation from starting a late reconciler", async () => {
   const payload = { project_id: "project-reset", path: "same.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   let release;
@@ -662,7 +662,7 @@ test("timeouts and wsListen unsubscribe release the shared listener", async () =
 
 test("reconciliation asks again only when told: the key's receipt or a reconnect", async () => {
   const payload = { project_id: "project-told", path: "pending.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   const socket = new FakeSocket();
   setSocket(socket);
   const answer = (status) => {
@@ -671,7 +671,7 @@ test("reconciliation asks again only when told: the key's receipt or a reconnect
       type: "project_file_operation_status_result",
       data: {
         request_id: frame.request_id, action: "project_file_operation_status",
-        project_id: payload.project_id, operation_action: "project_file_write",
+        project_id: payload.project_id, operation_action: "project_file_copy",
         idempotency_key: key, status, operation_id: "op-told",
       },
     }));
@@ -693,12 +693,12 @@ test("reconciliation asks again only when told: the key's receipt or a reconnect
   assert.equal(socket.sent.length, 3, "the key's receipt asks once");
   answer("ready");
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.notEqual(idempotencyKeyFor("project_file_write", payload), key);
+  assert.notEqual(idempotencyKeyFor("project_file_copy", payload), key);
 });
 
 test("an in-progress write is sent again when its receipt changes, not on a timer", async () => {
   const payload = { project_id: "project-held", path: "held.txt", content: "v1" };
-  const key = idempotencyKeyFor("project_file_write", payload);
+  const key = idempotencyKeyFor("project_file_copy", payload);
   let sends = 0;
   const request = wsMutationRequest(key, async () => {
     sends += 1;

@@ -97,11 +97,11 @@ class WindowReading:
         data = bitmap.representationUsingType_properties_(appkit.NSBitmapImageFileTypePNG, {})
         return bytes(data), float(config.width()) / rw if rw else scale
 
-    def capture_window(self, pid: int, frame, *, region=None) -> tuple[bytes | None, float]:
+    def capture_window(self, pid: int, frame, *, region=None, window_id: int = 0) -> tuple[bytes | None, float]:
         """PNG of the window of ``pid`` at ``frame`` (x, y, width, height in points, origin top left), or of
         ``region`` of it, and its pixels per point; None when no such window is on the window server. For a
-        browser target that captures its own window (Safari)."""
-        return self._capture(int(pid), tuple(frame), region=region)
+        browser target that captures its own window (Safari), and for Live Control, which knows its ``window_id``."""
+        return self._capture(int(pid), tuple(frame), window_id, region=region)
 
     def busy_screenshot(self, session: str, query: str, busy) -> Observation | None:
         """A screenshot of the front normal window of an app that does not answer, or None.

@@ -57,12 +57,8 @@ def _in_process(monkeypatch, stops_after, signal_after) -> bool:
 
     monkeypatch.setattr(run_control, "cancel_execution", cancel)
 
-    class _Adapter:
-        def fail_admission(self, *_args, **_kwargs):
-            pass
-
     run = print_turn.PrintRun(session_id="s")
-    print_turn._stop_run(_Adapter(), types.SimpleNamespace(execution_id="e"), finished, {}, run)
+    print_turn._stop_run(types.SimpleNamespace(execution_id="e"), finished, {}, run)
     return not run.left_running
 
 

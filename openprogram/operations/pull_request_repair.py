@@ -389,21 +389,18 @@ def _start_turn(session_id: str, *, key: str, text: str) -> None:
     """Start the turn in the conversation, with the settings of its last chat request."""
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.conversation import process_notices
-    from openprogram.runtime.conversation.run_control import is_turn_running, is_worker_stopping
     from openprogram.runtime.execution import default_store
 
     store = default_store()
 
-    def target() -> tuple[str, Any, Any]:
-        if is_worker_stopping() or is_turn_running(session_id) or store.list_nonterminal(session_id=session_id):
-            return "wait", None, None
+    def target() -> tuple[Any, Any]:
         if default_db().get_session(session_id) is None:
             raise _Gone(session_id)
         execution, payload = process_notices._latest_chat(store.list_for_session(session_id), store)
         source = store.get_execution_input(execution.execution_id) if execution else None
         if source is None:
             raise _Gone(session_id)
-        return "ok", payload, source
+        return payload, source
 
     if not process_notices.admit_notice(
         session_id, source_name=_SOURCE, key=f"{_SOURCE}:{key}", store=store,

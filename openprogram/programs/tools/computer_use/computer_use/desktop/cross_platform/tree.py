@@ -225,6 +225,10 @@ def rebind(state, index: int, nodes: list[Node], elements: list):
     return state.elements[index]
 
 
+# What a state says instead of a tree when no element changed.
+NO_CHANGES = "(no changes in the Accessibility tree)"
+
+
 def diff(previous: Snapshot | None, nodes: list[Node]) -> tuple[str, bool]:
     """Return ``(text, is_diff)`` for nodes already given indices by :func:`number`.
 
@@ -248,7 +252,7 @@ def diff(previous: Snapshot | None, nodes: list[Node]) -> tuple[str, bool]:
             out.append("+ " + node.line().strip())
             changed += 1
     if not out:
-        return "(no changes in the Accessibility tree)", True
+        return NO_CHANGES, True
     if changed >= max(12, len(current) // 2):
         return render(nodes), False
     return "\n".join(out), True

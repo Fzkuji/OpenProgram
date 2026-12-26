@@ -3,7 +3,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { TranscriptRows } from '../../src/screens/repl/transcriptRows.js';
-import { showText } from '../../src/screens/repl/wsHandlers/handleChatResponse.js';
+import { handleChatResponse, showText } from '../../src/screens/repl/wsHandlers/handleChatResponse.js';
+import { setLanguage } from '../../src/i18n.js';
 
 type Frame = Record<string, any>;
 
@@ -239,10 +240,10 @@ describe('TranscriptRows', () => {
     const tool = { type: 'tool', tool: 'read', tool_call_id: 'c', input: '{}', result: 'ok', full_output: { total_lines: 9 } };
     const blocks = [{ type: 'thinking', text: 'why' }, { type: 'text', text: 'one' }, tool, { type: 'text', text: 'two' }];
     const rows = held(0);
-    expect(running(rows, 2, blocks).calls).toEqual([tool]);
+    expect(running(rows, 2, blocks).calls).toEqual([{ ...tool, state: 'done' }]);
     expect(rows.streaming?.blocks).toMatchObject([
       { kind: 'thinking', text: 'why', startedAt: expect.any(Number), endedAt: expect.any(Number) }, { kind: 'text', text: 'one' },
-      { kind: 'tool', call: { callId: 'c', status: 'done', result: 'ok', totalLines: 9 } }, { kind: 'text', text: 'two' },
+      { kind: 'tool', call: { callId: 'c', state: 'done', result: 'ok', totalLines: 9 } }, { kind: 'text', text: 'two' },
     ]);
     rows.load({ turns: [{ id: 'u', rows: [user('u'), answer('a', 'done', blocks)] }] as any, window: window(0, 1, 3) }, false);
     expect(rows.drawn.committed[1]?.blocks).toHaveLength(4);
@@ -254,12 +255,12 @@ describe('TranscriptRows', () => {
     const rows = held(0);
     const call = (tool: string, id: string, extra: Frame = {}) => ({ type: 'tool', tool, tool_call_id: id, input: '{}', ...extra });
     running(rows, 2, [call('bash', 'a'), call('task_start', '1'), { type: 'text', text: 'hi' }, call('task_step', '2')]);
-    const status = () => rows.streaming?.blocks?.flatMap((block) => (block.kind === 'tool' ? [block.call.status] : []));
-    expect(status()).toEqual(['running', 'running', 'running']);
+    const states = () => rows.streaming?.blocks?.flatMap((block) => (block.kind === 'tool' ? [block.call.state] : []));
+    expect(states()).toEqual(['running', 'running', 'running']);
     rows.update({ session_id: 's', view: 's', stamp: 'record:9', previous: 2, revision: 3, changes: [{
       kind: 'item_upsert', turnId: 'u', rowId: 'a', list: 'blocks', index: 0, item: call('bash', 'a', { result: 'no', is_error: true }),
     }] });
-    expect(status()).toEqual(['error', 'running', 'running']);
+    expect(states()).toEqual(['failed', 'running', 'running']);
     const board = [{ subject: 'A', status: 'pending' }];
     rows.board(board, 'Plan');
     expect(rows.streaming?.blocks?.[3]).toMatchObject({ call: { board, boardTitle: 'Plan' } });
@@ -285,6 +286,44 @@ describe('TranscriptRows', () => {
     text(rows, 8, ' still');
     expect(shown(rows)).toEqual(['cleared']);
     expect(rows.streaming?.text).toBe('going on still');
+  });
+});
+
+describe('a reply that failed', () => {
+  const failed = { ...answer('a', 'error', []), errorDetail: '[error] raw', errorReason: 'auth',
+    errorHeadline: 'Cursor is not signed in.', errorHeadlineZh: 'Cursor 没有登录。' };
+  const failure = (rows: TranscriptRows) => rows.drawn.committed.find((turn) => turn.id === 'a')?.failure;
+  const opened = (row: Frame) => {
+    const rows = new TranscriptRows(vi.fn());
+    rows.load({ turns: [{ id: 'u', rows: [user('u'), row] as any }], window: window(0, 1) }, false);
+    return rows;
+  };
+  const watched = () => {
+    const rows = held(1);
+    running(rows);
+    const pushSystem = vi.fn();
+    const ctx = { conversationId: 's', transcript: rows, turn: { replyId: 'a' }, pushSystem, finishTurn: vi.fn() } as any;
+    // The error frame comes before the update that settles the row.
+    handleChatResponse({ type: 'error', session_id: 's', content: '[error] raw', error_detail: '[error] raw' } as any, ctx, vi.fn());
+    rows.update({ session_id: 's', view: 's', stamp: 'record:9', previous: 2, revision: 3, changes: [
+      { kind: 'row_upsert', turnId: 'u', afterRowId: 'u', row: failed as any },
+    ] });
+    expect(pushSystem).not.toHaveBeenCalled();
+    return rows;
+  };
+  it('says why in its own row, the same live and opened again, in both languages', () => {
+    expect(failure(watched())).toEqual({ said: 'Cursor is not signed in.', detail: '[error] raw' });
+    expect(failure(opened(failed))).toEqual(failure(watched()));
+    setLanguage('zh');
+    try {
+      expect(failure(opened(failed))?.said).toBe('Cursor 没有登录。');
+      expect(failure(watched())?.said).toBe('Cursor 没有登录。');
+    } finally {
+      setLanguage('en');
+    }
+    const { errorHeadline: _en, errorHeadlineZh: _zh, ...untold } = failed;
+    expect(failure(opened(untold))?.said).toBe('This reply could not be completed.');
+    expect(failure(opened(answer('a')))).toBeUndefined();
   });
 });
 

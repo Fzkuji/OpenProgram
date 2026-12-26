@@ -14,6 +14,7 @@ const mocks={
  '@/components/avatar':'export const Avatar=()=>null;',
  '@/lib/prefs/user-profile':'export const useUserProfile=()=>({name:"User",avatar:{}});',
  './message-actions':'export const MessageActions=()=>null;',
+ './live-control-mark':'export const LiveControlMark=()=>null;',
  './use-avatar-align':'export const useAvatarAlign=()=>({containerRef:{current:null},avatarTop:0});',
  '../attachments/user-attachments':'export const AttachmentChips=()=>null;',
  '@/lib/chat/transcript/message-attachments':'export const parseAttachments=text=>({attachments:[],text,recordings:[]});',

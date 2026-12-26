@@ -7,7 +7,8 @@ import openprogram
 
 EXPECTED_SOURCES = {
     "files": {
-        "apply_patch", "bash", "edit", "glob", "grep", "list",
+        # changing is no tool: the tools that change files go through it.
+        "apply_patch", "bash", "changing", "edit", "glob", "grep", "list",
         "read", "terminal_use", "translate_document", "worktree", "write", "write_stdin",
     },
     "web": {

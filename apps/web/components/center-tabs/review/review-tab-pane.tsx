@@ -479,7 +479,7 @@ const data = await requestReviewScope({
     }
   }, [shownLine]);
   const sourceLabel = scopeState.source === "git"
-    ? "Git workspace"
+    ? text("Git workspace", "Git 工作区")
     : text("Mutation journal", "修改日志");
   const scopeLabels: Record<ReviewScope, string> = {
     turn: text("This turn", "本轮"),

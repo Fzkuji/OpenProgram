@@ -8,6 +8,7 @@
  * folder now at its recorded place is the project's own.
  */
 import { wsRequest } from "@/lib/net/ws/ws-request";
+import { translateText } from "@/lib/i18n";
 
 export interface ProjectLocation {
   id: string;
@@ -87,7 +88,7 @@ export async function relocateProject(
     },
     "project_relocated",
   );
-  return reply ?? { ok: false, error: "no reply" };
+  return reply ?? { ok: false, error: translateText("No reply from the worker.", "后端没有响应。") };
 }
 
 /** Claim the folder now at the project's recorded path as its own. */

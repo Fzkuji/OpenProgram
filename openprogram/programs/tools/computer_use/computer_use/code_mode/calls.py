@@ -21,6 +21,7 @@ until the conversation goes away or the interpreter is idle for six hours.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 import math
@@ -244,6 +245,9 @@ class _StepTracker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: list[dict[str, str]] = []
+        # Why the rest of the call's steps is not sent (``routing.dispatch.set_hold``); code that catches the
+        # first refusal gets the same one again.
+        self.held: ToolReturn | None = None
 
     def record(self, action: str, status: str, detail: str = "") -> dict[str, str]:
         entry = {"action": action, "status": status, "detail": detail}
@@ -286,7 +290,14 @@ def _adapter(provider: Provider, surface: vocabulary.Surface, method: str, subje
             before = active.step_count if active is not None else 0
             entry = tracker.record(action, "running") if tracker is not None else None
             try:
-                result = run_steps(provider, step_subject, [(action, step)], call)
+                if tracker is not None and tracker.held is not None and action not in vocabulary.READS:
+                    result = tracker.held
+                else:
+                    result = run_steps(provider, step_subject, [(action, step)], call)
+                if isinstance(result.json_data, dict) and result.json_data.get("held"):
+                    result = replace(result, is_error=True)
+                    if tracker is not None:
+                        tracker.held = result
             except BaseException as exc:
                 if entry is not None:
                     status = ("failed" if action in vocabulary.READS or getattr(exc, "action_dispatched", None) is False

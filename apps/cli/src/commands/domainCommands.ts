@@ -9,6 +9,7 @@ import { stringWidth } from '../runtime/ink/stringWidth.js';
 import {
   gatewayQuotas, gatewayStatus, httpError, modelRows, remoteStatus, taskChange, taskRows, voiceStatus,
 } from './workerResponses.js';
+import { countText, dateText } from '../../../web/lib/i18n/format.ts';
 import { tr } from '../i18n.js';
 
 /** Slash commands safe or needed mid-turn so they run immediately instead of waiting in the queue. */
@@ -136,7 +137,7 @@ function formatTableLines(rows: string[][]): string[] {
 
 function requireSession(ctx: ControlContext, cmd: string): string | null {
   if (ctx.currentConversation) return ctx.currentConversation;
-  ctx.pushSystem(tr(`/${cmd} needs an active conversation.`, `/${cmd} 需要一个活动会话。`));
+  ctx.pushSystem(tr(`/${cmd} needs an active conversation.`, `/${cmd} 需要一个活动对话。`));
   return null;
 }
 
@@ -145,7 +146,7 @@ function moveProject(ctx: SessionPickerContext, sid: string, projectId: string):
     action: 'move_session_to_project', session_id: sid, project_id: projectId,
   }, data => {
     if (data.ok !== true) { ctx.pushSystem(tr('/project move unconfirmed.', '/project move 未得到确认。')); return; }
-    ctx.pushSystem(tr(`Moved session ${sid} -> project ${projectId}.`, `已将会话 ${sid} 移至项目 ${projectId}。`));
+    ctx.pushSystem(tr(`Moved session ${sid} -> project ${projectId}.`, `已将对话 ${sid} 移至项目 ${projectId}。`));
   });
 }
 
@@ -190,7 +191,7 @@ function checkHarness(ctx: SessionPickerContext, id: string, asked: boolean): vo
     if (!found) return;
     const label = found.label || found.id;
     if (found.error === 'this_computer_only') {
-      if (asked) ctx.pushSystem(tr(`${label} runs on this computer only, and this conversation's project is on another machine.`, `${label} 只能在本机运行，而此会话的项目位于另一台电脑上。`));
+      if (asked) ctx.pushSystem(tr(`${label} runs on this computer only, and this conversation's project is on another machine.`, `${label} 只能在本机运行，而此对话的项目位于另一台电脑上。`));
       return;
     }
     if (found.missingEnv?.length) {
@@ -198,7 +199,7 @@ function checkHarness(ctx: SessionPickerContext, id: string, asked: boolean): vo
       return;
     }
     if (found.checkError || found.error === 'unreachable') {
-      ctx.pushSystem(found.checkError || found.detail || tr('The machine of this conversation does not answer.', '此会话所在的电脑没有响应。'));
+      ctx.pushSystem(found.checkError || found.detail || tr('The machine of this conversation does not answer.', '此对话所在的电脑没有响应。'));
       return;
     }
     if (!found.installed) {
@@ -243,12 +244,12 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
   const unchecked = rows.filter(row => row.state === 'unchecked');
   if (!ids.length) {
     const again = unchecked.length
-      ? tr(`The agent does not say when its conversations were last active. /harness import ${id} all reads the ${unchecked.length} that were read before again, and adds what is new.`, `该 Agent 不提供会话的最近活动时间。/harness import ${id} all 会重新读取之前读过的 ${unchecked.length} 个会话，并添加新内容。`)
+      ? tr(`The agent does not say when its conversations were last active. /harness import ${id} all reads the ${unchecked.length} that were read before again, and adds what is new.`, `该 Agent 不提供对话的最近活动时间。/harness import ${id} all 会重新读取之前读过的 ${unchecked.length} 个对话，并添加新内容。`)
       : '';
     if (!open.length && again) { say(again); return; }
-    if (!open.length) { say(rows.length ? tr('Its conversations are all here already.', '它的会话都已在这里。') : tr('No conversations found on this computer.', '本机上没有找到会话。')); return; }
+    if (!open.length) { say(rows.length ? tr('Its conversations are all here already.', '它的对话都已在这里。') : tr('No conversations found on this computer.', '本机上没有找到对话。')); return; }
     const shown = open.slice(0, 20).map(row => [
-      row.source_id, row.state, row.updated_at ? new Date(row.updated_at * 1000).toLocaleDateString() : '-', row.title,
+      row.source_id, row.state, dateText(tr, row.updated_at, 'date') || '-', row.title,
     ]);
     say([
       tr(`${open.length} to import:`, `可导入 ${open.length} 个：`), ...formatTableLines(shown),
@@ -260,7 +261,7 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
   }
   const wanted = ids[0] === 'all' ? [...open, ...unchecked].map(row => row.source_id) : ids;
   const unknown = ids[0] === 'all' ? [] : ids.filter(one => !rows.some(row => row.source_id === one));
-  if (unknown.length) { say(tr(`Not one of its conversations: ${unknown.join(', ')}`, `不是它的会话：${unknown.join(', ')}`)); return; }
+  if (unknown.length) { say(tr(`Not one of its conversations: ${unknown.join(', ')}`, `不是它的对话：${unknown.join(', ')}`)); return; }
   if (!wanted.length) { say(tr('Nothing new to import.', '没有新内容可导入。')); return; }
   let done = 0; let failed = 0;
   for (let at = 0; at < wanted.length; at += 4) {
@@ -271,12 +272,12 @@ async function importConversations(ctx: SessionPickerContext, id: string, ids: s
       if (status === 'failed') failed += 1;
     }
   }
-  say(tr(`Imported ${done} conversation${done === 1 ? '' : 's'}${failed ? tr(`; ${failed} could not be read`, `；${failed} 个无法读取`) : ''}. /resume opens them.`, `已导入 ${done} 个会话${failed ? tr(`; ${failed} could not be read`, `；${failed} 个无法读取`) : ''}。用 /resume 打开。`));
+  say(tr(`Imported ${done} conversation${done === 1 ? '' : 's'}${failed ? tr(`; ${failed} could not be read`, `；${failed} 个无法读取`) : ''}. /resume opens them.`, `已导入 ${done} 个对话${failed ? tr(`; ${failed} could not be read`, `；${failed} 个无法读取`) : ''}。用 /resume 打开。`));
 }
 
 /** Why an agent's conversations could not be read, by the Worker's code. */
 const HISTORY_ERRORS: Record<string, string> = {
-  get not_supported() { return tr('the agent does not list its conversations to other programs.', '该 Agent 不向其他程序提供会话列表。'); },
+  get not_supported() { return tr('the agent does not list its conversations to other programs.', '该 Agent 不向其他程序提供对话列表。'); },
   get not_signed_in() { return tr('the agent is not signed in; /harness check says how to.', '该 Agent 未登录；/harness check 会说明如何登录。'); },
   get not_installed() { return tr('the agent is not installed on this computer.', '本机未安装该 Agent。'); },
   get unknown_harness() { return tr('not an ACP agent; /harness list shows the ids.', '不是 ACP Agent；/harness list 可查看 ID。'); },
@@ -315,7 +316,7 @@ function switchHarness(ctx: SessionPickerContext, sid: string, harness: string):
       const confirmed = data?.unchanged === true || (data?.switched === true
         && (!ctx.branchId || data.branch_id === ctx.branchId)
         && !!data.chat && (data.chat.harness ?? 'openprogram') === harness);
-      if (data?.session_id !== sid || !confirmed) ctx.pushSystem(tr('/harness unconfirmed. Check the session settings.', '/harness 未得到确认。请检查会话设置。'));
+      if (data?.session_id !== sid || !confirmed) ctx.pushSystem(tr('/harness unconfirmed. Check the session settings.', '/harness 未得到确认。请检查对话设置。'));
       else {
         ctx.pushSystem(tr(`Harness set to ${harness}.`, `执行 harness 已设为 ${harness}。`));
         if (ACP_AGENT.test(harness)) checkHarness(ctx, harness, false);
@@ -409,7 +410,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         return true;
       }
       if (sub === 'import') {
-        if (!rest[1]) { ctx.pushSystem(tr('Use /harness import <id> to list the conversations an ACP agent keeps itself.', '用 /harness import <id> 列出 ACP Agent 自己保存的会话。')); return true; }
+        if (!rest[1]) { ctx.pushSystem(tr('Use /harness import <id> to list the conversations an ACP agent keeps itself.', '用 /harness import <id> 列出 ACP Agent 自己保存的对话。')); return true; }
         ctx.pushSystem(rest[2] ? tr(`Importing from ${rest[1]}…`, `正在从 ${rest[1]} 导入…`) : tr(`Asking ${rest[1]}…`, `正在询问 ${rest[1]}…`));
         void importConversations(ctx, rest[1], rest.slice(2));
         return true;
@@ -539,7 +540,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       const objective = action === '--set' || action === 'persistent';
       if (!ctx.currentConversation && !objective) {
         ctx.pushSystem(verb === 'help'
-          ? tr('/goal set <objective> or /goal persistent [24h] <objective> starts a Goal. Open a conversation to use /goal status, pause, resume, stop, cancel, edit, budget, deadline, wake or verify.', '/goal set <objective> 或 /goal persistent [24h] <objective> 开始一个目标。打开会话后可使用 /goal status、pause、resume、stop、cancel、edit、budget、deadline、wake 或 verify。')
+          ? tr('/goal set <objective> or /goal persistent [24h] <objective> starts a Goal. Open a conversation to use /goal status, pause, resume, stop, cancel, edit, budget, deadline, wake or verify.', '/goal set <objective> 或 /goal persistent [24h] <objective> 开始一个目标。打开对话后可使用 /goal status、pause、resume、stop、cancel、edit、budget、deadline、wake 或 verify。')
           : tr('No goal set. /goal set <objective> to set one.', '尚未设置目标。用 /goal set <objective> 设置。'));
         return true;
       }
@@ -554,7 +555,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       requestControl(ctx, '/rename', { action: 'rename_session', session_id: sid, title: arg }, data => {
         if (data.status !== 'ok' || !data.title) { ctx.pushSystem(tr(`/rename failed: ${data.status || tr('missing title', '缺少标题')}`, `/rename 失败：${data.status || tr('missing title', '缺少标题')}`)); return; }
         ctx.setConversationTitle?.(data.title);
-        ctx.pushSystem(tr(`Renamed session -> "${data.title}".`, `会话已重命名为“${data.title}”。`));
+        ctx.pushSystem(tr(`Renamed session -> "${data.title}".`, `对话已重命名为“${data.title}”。`));
       });
       return true;
     }
@@ -565,12 +566,12 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
       requestControl(ctx, '/delete', { action: 'delete_session', session_id: target }, data => {
         if (data.error_code === 'disk_full') {
           ctx.pushSystem(tr('The disk is full and this conversation is in use, so it was not deleted. Clear something with /storage, then try again.',
-            '磁盘已满，且该会话正在使用，因此没有删除。请先用 /storage 清理一些内容，再试一次。'));
+            '磁盘已满，且该对话正在使用，因此没有删除。请先用 /storage 清理一些内容，再试一次。'));
           return;
         }
-        if (data.status !== 'deleted') { ctx.pushSystem(tr(`/delete failed for session ${target}.`, `会话 ${target} 的 /delete 失败。`)); return; }
+        if (data.status !== 'deleted') { ctx.pushSystem(tr(`/delete failed for session ${target}.`, `对话 ${target} 的 /delete 失败。`)); return; }
         if (target === ctx.currentConversation) ctx.resetConversation?.();
-        ctx.pushSystem(tr(`Deleted session ${target}.`, `已删除会话 ${target}。`));
+        ctx.pushSystem(tr(`Deleted session ${target}.`, `已删除对话 ${target}。`));
       });
       return true;
     }
@@ -592,7 +593,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
         const billed = usagePrice(totals.billed_cost, unpriced > 0 || incomplete);
         const included = usagePrice(totals.included_cost, unknown > unpriced || incomplete);
         const lines = [
-          tr(`Usage${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}: ${Number(totals.total_tokens ?? 0).toLocaleString('en-US')} tokens (${String(totals.events ?? 0)} calls)`, `用量${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}：${Number(totals.total_tokens ?? 0).toLocaleString('en-US')} 个 token（${String(totals.events ?? 0)} 次调用）`),
+          tr(`Usage${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}: ${countText(tr, Number(totals.total_tokens ?? 0))} tokens (${String(totals.events ?? 0)} calls)`, `用量${days ? tr(` (last ${days}d)`, `（最近 ${days} 天）`) : ''}：${countText(tr, Number(totals.total_tokens ?? 0))} 个 token（${String(totals.events ?? 0)} 次调用）`),
           tr(`Billed: ${billed}  Included list: ${included}`, `计费：${billed}  套餐内目录价：${included}`),
         ];
         if (models.length) {
@@ -600,7 +601,7 @@ export function handleDomainSlash(line: string, ctx: DomainSlashContext): boolea
             ...formatTableLines(
               models.map((m) => [
                 `${String(m.provider ?? '')}/${String(m.model ?? '')}`,
-                `${Number(m.total_tokens ?? 0).toLocaleString('en-US')} tok`,
+                `${countText(tr, Number(m.total_tokens ?? 0))} tok`,
                 m.included ? tr('Included', '套餐内') : usagePrice(m.cost, Number(m.unpriced_events ?? 0) > 0),
               ]),
             ),

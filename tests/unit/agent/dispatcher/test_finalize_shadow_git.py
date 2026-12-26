@@ -59,7 +59,7 @@ def test_exact_mutation_summary_is_persisted(store, tmp_path):
     journal = CheckpointStore(store._session_dir(session_id))
     journal.backup_before_edit(msg_id, str(target))
     target.write_text("one\ntwo\n", encoding="utf-8")
-    journal.commit_after_edit(msg_id, str(target), operation="edit")
+    journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
 
     summary = persist_turn_file_summary(session_id, msg_id)
 
@@ -94,7 +94,7 @@ def test_mutation_summary_embeds_the_card_row_cap(store, tmp_path):
         target.write_text("before\n", encoding="utf-8")
         journal.backup_before_edit(msg_id, str(target))
         target.write_text("after\n", encoding="utf-8")
-        journal.commit_after_edit(msg_id, str(target), operation="edit")
+        journal.commit_after_edit(msg_id, str(target), operation="edit", after=target.read_bytes())
 
     summary = persist_turn_file_summary(session_id, msg_id)
 

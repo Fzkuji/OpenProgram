@@ -102,8 +102,9 @@ _WAIT_KINDS = frozenset({"ask", "confirm", "approval", "form", "ask_many", "syst
 _HUMAN_TAKEOVER_ACTIONS = frozenset({"handback", "resume", "completed", "cancel"})
 _MAX_WAIT_REQUEST_BYTES = 256 * 1024
 _MAX_WAIT_ANSWER_BYTES = 64 * 1024
-_APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
-_APPROVAL_SCOPES = frozenset({"once", "session", "always", "always_path"})
+#: What an approval is answered with. Anything else is refused here, so a resolved approval is a yes.
+APPROVAL_ANSWERS = frozenset({"approve", "allow", "允许", "yes", "是"})
+_APPROVAL_SCOPES = frozenset({"once", "session", "always"})
 #: The whole answer kept for a protected form (``approvals/secure_input.py``): that it was filled in.
 SECURE_INPUT_ANSWER = {"status": "filled"}
 _CONFIRM_ANSWERS = frozenset({"确认", "取消", "yes", "no", "y", "n", "true", "false", "ok" , "是", "否"})
@@ -146,9 +147,17 @@ class WaitRecord:
             "answer_ref": self.answer_ref, "outcome": self.outcome,
             "created_at": self.created_at, "expires_at": self.expires_at,
             "resolved_at": self.resolved_at, "updated_at": self.updated_at,
-            "request": dict(self.request), "policy_snapshot": dict(self.policy_snapshot),
+            "request": shown_request(self.kind, self.request), "policy_snapshot": dict(self.policy_snapshot),
             "answer": self.answer,
         }
+
+
+def shown_request(kind: str, request: Mapping[str, Any]) -> dict[str, Any]:
+    """What a client reads of a wait's request: an approval keeps facts, and the words of its card are made here."""
+    if kind != "approval":
+        return dict(request)
+    from openprogram.runtime.permission_link import card_fields
+    return {**request, **card_fields(request)}
 
 
 def question_frame_data(wait: WaitRecord, *, session_id: str | None,
@@ -160,7 +169,7 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
     shows what the live card showed: the reviewed ``shown_args`` (a retry's
     candidate, say) rather than the raw call arguments.
     """
-    request = wait.request
+    request = shown_request(wait.kind, wait.request)
     return {
         "id": wait.wait_id,
         "session_id": session_id,
@@ -175,15 +184,14 @@ def question_frame_data(wait: WaitRecord, *, session_id: str | None,
         "allow_custom": request.get("allow_custom", True),
         "detail": request.get("detail", ""),
         # kind="form" carries its field schema; kind="ask_many" its
-        # questions list. Approval's danger summary rides in ``detail``.
+        # questions list.
         "schema": request.get("schema", {}),
         "questions": request.get("questions", []),
         "tool": request.get("tool"),
         "args": request.get("shown_args", request.get("args")),
         "risk_level": request.get("risk_level"),
-        # An outside agent's approval: why it asks, and a folder it would also write to.
-        **({"reason": request["reason"]} if request.get("reason") else {}),
-        **({"write_root": request["write_root"]} if request.get("write_root") else {}),
+        # An approval: why it is asked and the rules a longer yes keeps, and its words in Chinese.
+        **{key: request[key] for key in ("prompt_zh", "options_zh", "reason", "reason_zh") if request.get(key)},
         # A foreground sub-agent's card in its caller's conversation names it.
         **({"asked_by": request["asked_by"]} if request.get("asked_by") else {}),
         # kind="secure_input": the page or command that asks, and the fields.
@@ -630,7 +638,7 @@ class DurableWaitStore:
         if kind == "approval":
             if not isinstance(answer, Mapping) or set(answer) != {"answer", "scope"}:
                 raise cls._invalid_answer("approval answer must contain answer and scope")
-            if answer.get("answer") not in _APPROVAL_ANSWERS:
+            if answer.get("answer") not in APPROVAL_ANSWERS:
                 raise cls._invalid_answer("approval answer is not an explicit approval")
             allowed_scopes = policy.get("allowed_scopes", ["once"])
             if (

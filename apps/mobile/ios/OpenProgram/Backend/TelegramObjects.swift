@@ -598,9 +598,10 @@ extension TelegramCatalogue {
     /// pins and deletes them. Its members are the computer's agents and its
     /// name is the computer's, so the forum's rights say members are not
     /// added, nothing is pinned in a chat and its info is not changed here.
+    /// Its title counts its chats, which Telegram takes from here as they come and go.
     func channel(_ project: Project) -> Api.Chat {
         let date = self.begun(project.channel) ?? 1_700_000_000
-        return .channel(.init(flags: bits(8, 13, 14, 18, 30), flags2: bits(19), id: project.channel, accessHash: 1, title: project.name, username: nil, photo: .chatPhotoEmpty, date: date, restrictionReason: nil, adminRights: .chatAdminRights(.init(flags: bits(3, 13))), bannedRights: nil, defaultBannedRights: .chatBannedRights(.init(flags: bits(10, 15, 17), untilDate: 0)), participantsCount: nil, usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, emojiStatus: nil, level: nil, subscriptionUntilDate: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedMonoforumId: nil, linkedCommunityId: nil, pinnedMsgId: nil))
+        return .channel(.init(flags: bits(8, 13, 14, 17, 18, 30), flags2: bits(19), id: project.channel, accessHash: 1, title: project.name, username: nil, photo: .chatPhotoEmpty, date: date, restrictionReason: nil, adminRights: .chatAdminRights(.init(flags: bits(3, 13))), bannedRights: nil, defaultBannedRights: .chatBannedRights(.init(flags: bits(10, 15, 17), untilDate: 0)), participantsCount: self.count(in: project.channel), usernames: nil, storiesMaxId: nil, color: nil, profileColor: nil, emojiStatus: nil, level: nil, subscriptionUntilDate: nil, botVerificationIcon: nil, sendPaidMessagesStars: nil, linkedMonoforumId: nil, linkedCommunityId: nil, pinnedMsgId: nil))
     }
 
     /// The topic the message under a row lies in. Telegram has it with the

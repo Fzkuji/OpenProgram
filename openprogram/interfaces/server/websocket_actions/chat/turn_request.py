@@ -134,6 +134,8 @@ class _ChatRequest:
     # A recorded branch that is not the selected one, named by the message's
     # ``branch_id``: the turn runs there, beside the selected branch.
     side_branch_id: str | None = None
+    # The branch taken for the message (``branch_holder.Claim``).
+    claim: Any = None
     # This turn's own model, effort and permission mode (``turn_*`` keys,
     # sent by ``openprogram --print``): never saved on the branch.
     turn_model: str | None = None

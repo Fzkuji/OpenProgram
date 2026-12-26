@@ -182,9 +182,11 @@ def _raise_model_unavailable(requested) -> None:
             "disabled — re-fetch the provider's model list in Settings → "
             "Providers, or pick another model."
         )
+        zh = (f"模型 {requested!r} 不可用，它可能已从服务商的目录中移除，或服务商已关闭。"
+              "请在“设置 → 模型服务”中重新获取该服务商的模型列表，或选择其他模型。")
     else:
-        msg = NO_MODEL_CONFIGURED
-    raise LLMError(message=msg, reason=ErrorReason.INVALID_REQUEST, retryable=False)
+        msg, zh = NO_MODEL_CONFIGURED, "还没有设置模型。请在模型菜单里选择一个（或在“设置 → 模型服务”中启用），然后重新发送消息。"
+    raise LLMError(message=msg, zh=zh, reason=ErrorReason.INVALID_REQUEST, retryable=False)
 
 
 def log_resolved_tools(req: "TurnRequest", tools: Optional[list]) -> None:

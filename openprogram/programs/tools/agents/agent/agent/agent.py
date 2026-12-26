@@ -245,8 +245,8 @@ def _isolated_worktree(session_id: str, label: str, job_id: str):
     except WorktreeError as exc:
         return None, f"[agent error] {exc}"
     # The sub-agent's prompt says that it runs (``project_commands.standing_note``).
-    from openprogram.host.project_commands import prepare_new
-    prepare_new(wt.worktree_path)
+    from openprogram.host.project_commands import folder_in_worktree, prepare_new
+    prepare_new(folder_in_worktree(wt.worktree_path, wt.source_repo, project_workdir_for(session_id)))
     return wt, None
 
 
@@ -663,13 +663,6 @@ def _create_standalone_session(
         values["knowledge"] = list(parent_cfg["knowledge"])
     if values:
         db.update_branch_config(new_sid, None, values)
-
-    try:
-        from openprogram.runtime import interface_link
-        if not parent_row.get("private"):
-            interface_link.broadcast({"type": "session_updated", "data": db.get_session(new_sid) or {"id": new_sid}})
-    except Exception:  # noqa: BLE001 - UI refresh only
-        _log.debug("standalone session broadcast failed for %s", new_sid, exc_info=True)
     return new_sid, None
 
 

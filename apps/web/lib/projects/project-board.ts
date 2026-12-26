@@ -113,7 +113,7 @@ export function stateLabel(state: BoardState, text: Text): string {
     case "interrupted": return text("Interrupted", "已中断");
     case "budget": return text("Cost limit reached", "已达费用上限");
     case "not_started": return text("Could not start", "未能启动");
-    case "conversation_deleted": return text("Conversation deleted", "会话已删除");
+    case "conversation_deleted": return text("Conversation deleted", "对话已删除");
     case "blocked": return text("Blocked", "受阻");
     case "done": return text("Done", "已完成");
     case "removed": return text("Removed", "已移除");
@@ -174,7 +174,7 @@ export function actionLabel(action: TaskAction, task: BoardTask, text: Text): st
     case "continue": return text("Go on", "继续");
     case "start": return task.state === "ready" || task.state === "sent_back" ? text("Start", "开始") : text("Start again", "重新开始");
     case "stop": return task.state === "queued" ? text("Take out of the queue", "移出队列") : text("Stop", "停止");
-    case "open": return text("Open conversation", "打开会话");
+    case "open": return text("Open conversation", "打开对话");
     case "edit": return text("Edit", "编辑");
     case "split": return text("Split into parts", "拆分");
     case "complete": return text("Mark as done", "标记为已完成");

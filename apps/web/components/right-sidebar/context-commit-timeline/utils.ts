@@ -3,26 +3,6 @@
 import type { CommitItem, CommitMeta } from "./types";
 import { sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
 
-export function fmtRelTime(ts: number, text?: (en: string, zh: string) => string): string {
-  const tr = text ?? ((en: string) => en);
-  const now = Date.now() / 1000;
-  const d = Math.max(0, now - ts);
-  if (d < 60) {
-    const n = Math.round(d);
-    return tr(`${n}s ago`, `${n} 秒前`);
-  }
-  if (d < 3600) {
-    const n = Math.round(d / 60);
-    return tr(`${n}m ago`, `${n} 分钟前`);
-  }
-  if (d < 86400) {
-    const n = Math.round(d / 3600);
-    return tr(`${n}h ago`, `${n} 小时前`);
-  }
-  const n = Math.round(d / 86400);
-  return tr(`${n}d ago`, `${n} 天前`);
-}
-
 /** Fire-and-forget WS send. No-op if the socket isn't connected;
  *  the caller re-fires on reconnect via the auto-refresh path. */
 export function wsSend(obj: unknown): boolean {

@@ -127,7 +127,7 @@ def _message_id(session_id: str, named: str) -> str:
     number = int(named)
     if not 0 < number <= len(branch):
         raise ValueError(tr(f"There is no message {number}; the conversation has {len(branch)}.",
-                            f"没有第 {number} 条消息；这个会话有 {len(branch)} 条。"))
+                            f"没有第 {number} 条消息；这个对话有 {len(branch)} 条。"))
     return str(branch[number - 1]["id"])
 
 

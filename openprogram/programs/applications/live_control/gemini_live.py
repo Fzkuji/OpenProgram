@@ -20,7 +20,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from .frames import Frame
-from .realtime import LiveEvent, call_event
+from .realtime import LiveEvent, call_event, close_reason
 
 _log = logging.getLogger(__name__)
 
@@ -33,7 +33,9 @@ DEFAULT_CONNECT_TIMEOUT_S = 10.0
 DEFAULT_IDLE_DISCONNECT_S = 100.0
 RESUME_HANDLE_TTL_S = 7200.0  # Gemini Live resumption handles remain valid for 2 hours.
 
-NON_BLOCKING_TOOLS = frozenset({"annotate", "say"})
+NON_BLOCKING_TOOLS = frozenset({"annotate", "remain_silent"})
+# The end of a connection that says nothing about the service itself; another one is opened.
+CONNECTION_LOST_CODES = frozenset({None, 1000, 1001, 1006, 1012})
 _NON_GEMINI_PROVIDERS = frozenset({
     "openai",
     "openai-codex",
@@ -178,6 +180,9 @@ class GeminiLiveBackend:
     max_fps: float = DEFAULT_MAX_FPS
     input_sample_rate: int = INPUT_SAMPLE_RATE
     output_sample_rate: int = OUTPUT_SAMPLE_RATE
+    # The model waits for the answer to a call and says nothing before. So work that takes long is answered at once,
+    # and its result comes as a message.
+    holds_calls: bool = False
 
     def __init__(
         self,
@@ -217,6 +222,9 @@ class GeminiLiveBackend:
         self._paused_at: float | None = None
         self._idle_disconnected = False
         self._go_away_pending = False
+        self._answering = False
+        # A message of ours cut off what the model was saying.
+        self._cut_by_text = False
         self._last_activity_t = self._clock()
 
         self.resume_handle: str | None = None
@@ -234,6 +242,11 @@ class GeminiLiveBackend:
     @property
     def idle_disconnected(self) -> bool:
         return self._idle_disconnected
+
+    @property
+    def _active_response(self) -> bool:
+        """A message sent while the model speaks would cut it off."""
+        return self._answering
 
     @property
     def cancelled_tool_ids(self) -> frozenset[str]:
@@ -334,6 +347,7 @@ class GeminiLiveBackend:
 
         self._cm = cm
         self._session = session
+        self._answering = self._cut_by_text = False
         self._last_activity_t = self._clock()
         return session
 
@@ -356,7 +370,8 @@ class GeminiLiveBackend:
             self._reconnected_event.set()
         for note in pending_notes:
             try:
-                await self.send_text(note, respond=False)
+                # The answer that the result would have brought was lost with the connection.
+                await self.send_text(note, respond=True)
             except Exception:
                 _log.debug("failed to deliver GoAway outcome note after reconnect", exc_info=True)
                 self._pending_go_away_notes.append(note)
@@ -502,10 +517,13 @@ class GeminiLiveBackend:
     async def send_text(self, text: str, *, respond: bool = False) -> None:
         if self._closed or not text:
             return
+        if self._idle_disconnected and self._session is None:
+            await self._reconnect(reason="text_after_idle", only_if_idle_disconnected=True)
         session = self._session
         if session is None:
             raise RuntimeError("Gemini Live session is not connected")
         self._last_activity_t = self._clock()
+        self._cut_by_text = self._cut_by_text or self._answering
         if hasattr(session, "send_client_content"):
             await session.send_client_content(
                 turns=[{"role": "user", "parts": [{"text": text}]}],
@@ -601,7 +619,10 @@ class GeminiLiveBackend:
         sc = _attr(msg, "server_content", "serverContent")
         if sc is not None:
             if bool(_attr(sc, "interrupted")):
-                out.append(LiveEvent(kind="barge_in", role="user"))
+                if self._cut_by_text:
+                    self._answering = False
+                else:
+                    out.append(LiveEvent(kind="barge_in", role="user"))
 
             in_tr = _attr(sc, "input_transcription", "inputTranscription")
             if in_tr is not None:
@@ -645,6 +666,8 @@ class GeminiLiveBackend:
 
             if bool(_attr(sc, "turn_complete", "turnComplete")):
                 saw_turn_complete = True
+            if saw_turn_complete or bool(_attr(sc, "interrupted")):
+                self._cut_by_text = False
 
         go_away = _attr(msg, "go_away", "goAway")
         if go_away is not None:
@@ -684,7 +707,15 @@ class GeminiLiveBackend:
                             self._call_names.pop(ev.call_id, None)
                             continue
                         yield ev
-                    if saw_go_away and not self._in_flight_tools and not self._closed:
+                    if turn_done:
+                        yield LiveEvent("answered")
+                    if turn_done or any(ev.kind == "barge_in" for ev in parsed):
+                        self._answering = False
+                    elif any(ev.role == "assistant" and ev.kind != "tool_call" for ev in parsed):
+                        self._answering = True
+                    # An answer being given is heard to its end first: the notice comes some time before the end.
+                    if ((saw_go_away or self._go_away_pending and turn_done) and not self._answering
+                            and not self._in_flight_tools and not self._closed):
                         await self._reconnect(reason="go_away")
                         break
             except asyncio.CancelledError:
@@ -699,9 +730,9 @@ class GeminiLiveBackend:
                     self._reconnected_event.clear()
                     continue
                 code = getattr(exc, "code", None)
-                if code not in (None, 1000):
-                    yield LiveEvent(kind="error", text=str(exc))
-                yield LiveEvent("closed")
+                if code not in CONNECTION_LOST_CODES:
+                    yield LiveEvent(kind="error", text=str(exc), code=str(code))
+                yield LiveEvent("closed", text=close_reason(exc))
                 return
 
             if self._closed:

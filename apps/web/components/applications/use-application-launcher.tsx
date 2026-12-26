@@ -43,7 +43,7 @@ export function useApplicationLauncher(onOpened?: () => void) {
           readCurrentProject(currentSessionId, activeChatKey ? pendingProjectsByChat[activeChatKey] ?? null : null),
           applicationRequest<LaunchContext>(`/api/applications/${encodeURIComponent(application.id)}/launch-context`),
         ]);
-        if (project === undefined) throw new Error(text("Could not read this chat’s project", "无法读取此会话的项目"));
+        if (project === undefined) throw new Error(text("Could not read this chat’s project", "无法读取此对话的项目"));
         const found = projectToOpenOn(project?.id, context);
         if (!found) {
           setChoice({ application, sessionId, projects: context.projects, elsewhere: project?.name ?? "" });
@@ -83,7 +83,7 @@ export function useApplicationLauncher(onOpened?: () => void) {
           <DialogHeader>
             <DialogTitle>{text(`Choose a project for ${name}`, `选择用 ${name} 打开的项目`)}</DialogTitle>
             <DialogDescription>
-              {choice.elsewhere ? text(`This chat's project “${choice.elsewhere}” has no folder on this computer. `, `这个会话的项目“${choice.elsewhere}”在这台电脑上没有文件夹。`) : ""}
+              {choice.elsewhere ? text(`This chat's project “${choice.elsewhere}” has no folder on this computer. `, `这个对话的项目“${choice.elsewhere}”在这台电脑上没有文件夹。`) : ""}
               {text("Applications open folders on this computer.", "应用只能打开这台电脑上的文件夹。")}
             </DialogDescription>
           </DialogHeader>
