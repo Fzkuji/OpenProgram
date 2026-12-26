@@ -72,6 +72,27 @@ class ProviderInfo:
 # settings UI just won't render rows for ids that aren't in
 # /api/search-providers/list. The TUI picker is similar.
 _CATALOG: dict[str, ProviderInfo] = {
+    "keenable": ProviderInfo(
+        name="Keenable",
+        description=(
+            "Semantic web search API returning ranked pages with markdown "
+            "snippets, supporting pro and realtime modes plus site and date "
+            "filters."
+        ),
+        tier="Pay-as-you-go",
+        signup_url="https://docs.keenable.ai",
+        docs_url="https://docs.keenable.ai/api-reference/search",
+        setup_steps=[
+            "Create a Keenable API key following docs.keenable.ai",
+            "Paste it into the API key field below (or set KEENABLE_API_KEY)",
+        ],
+        description_zh="语义网页搜索 API，返回按相关性排序的页面与 Markdown 摘要，支持 pro 与 realtime 模式及站点和日期过滤。",
+        tier_zh="按量付费",
+        setup_steps_zh=[
+            "参考 docs.keenable.ai 创建 Keenable API key",
+            "粘贴到下方的 API key 输入框（或设置 KEENABLE_API_KEY）",
+        ],
+    ),
     "tavily": ProviderInfo(
         name="Tavily",
         description=(

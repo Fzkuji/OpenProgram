@@ -115,6 +115,7 @@ _AUDITED_FIXED_ORIGINS = MappingProxyType(
             {
                 "https://api.exa.ai",
                 "https://api.firecrawl.dev",
+                "https://api.keenable.ai",
                 "https://api.minimax.io",
                 "https://api.minimaxi.com",
                 "https://api.moonshot.ai",
