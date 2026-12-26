@@ -18,11 +18,12 @@ from openprogram.host._platform import command_shell
 from openprogram.host.backend import local
 from openprogram.host.sandbox import windows_write_limit as limit
 
+pytestmark = pytest.mark.usefixtures("windows_sandbox_owner")
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="integrity levels are a part of Windows")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _what_is_made_here_belongs_to_the_user(tmp_path_factory):
+@pytest.fixture(scope="module")
+def windows_sandbox_owner(tmp_path_factory):
     """In a terminal of an administrator new files belong to the administrators.
 
     A sandboxed command has no administrator rights, so it could not enter the
@@ -32,25 +33,27 @@ def _what_is_made_here_belongs_to_the_user(tmp_path_factory):
     if sys.platform != "win32" or not ctypes.windll.shell32.IsUserAnAdmin():
         yield
         return
-    api = ctypes.WinDLL("advapi32", use_last_error=True)
-
-    def set_owner(sid: bytes) -> None:
+    api = limit._api()
+    with limit._own_token(0x8 | 0x80) as token:  # QUERY | ADJUST_DEFAULT
+        previous = limit._token_information(token, 4)  # TokenOwner, including the SID it points to
+        sid = limit._user_sid()
         held = ctypes.create_string_buffer(sid, len(sid))
-        owner = ctypes.c_void_p(ctypes.addressof(held))  # TOKEN_OWNER
-        with limit._own_token(0x8 | 0x80) as token:  # QUERY | ADJUST_DEFAULT
-            assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
-
-    set_owner(limit._user_sid())
-    # Tests of other files made these two before; PowerShell needs every folder above the one it starts in.
-    base = tmp_path_factory.getbasetemp()
-    for folder in (base.parent, base):
-        subprocess.run(["icacls", str(folder), "/grant", f"{os.environ['USERNAME']}:(RX)"], check=True, capture_output=True)
-    yield
-    set_owner(limit._sid("S-1-5-32-544"))
+        owner = ctypes.c_void_p(ctypes.addressof(held))
+        assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
+    try:
+        # These ancestors can predate the fixture. PowerShell needs to traverse both.
+        base = tmp_path_factory.getbasetemp()
+        for folder in (base.parent, base):
+            subprocess.run(["icacls", str(folder), "/grant", f"{os.environ['USERNAME']}:(RX)"],
+                           check=True, capture_output=True)
+        yield
+    finally:
+        with limit._own_token(0x8 | 0x80) as token:
+            assert api.SetTokenInformation(token, 4, previous, ctypes.sizeof(owner)), ctypes.get_last_error()
 
 
 @pytest.fixture
-def sandboxed(monkeypatch):
+def sandboxed(monkeypatch, windows_sandbox_owner):
     """A computer without WSL2 whose Sandbox switch is on."""
     monkeypatch.delenv("OPENPROGRAM_WINDOWS_SANDBOX", raising=False)
     monkeypatch.setattr(sandbox.platform_environment, "windows_wsl_sandbox_reason", lambda: "no WSL2 here")

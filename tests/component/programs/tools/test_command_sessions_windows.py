@@ -18,7 +18,8 @@ import pytest
 from openprogram.host._platform.command_shell import host_shell
 from openprogram.host._platform.processes import process_alive
 from tests.component.programs.tools.test_command_sessions import tools  # noqa: F401 - the fixture
-from tests.component.security.test_windows_write_limit import sandboxed  # noqa: F401 - the fixture
+# This file and the write-limit tests can run in different Windows jobs.
+from tests.component.security.test_windows_write_limit import sandboxed, windows_sandbox_owner  # noqa: F401
 from tests.support.waiting import wait_until
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows command sessions")
