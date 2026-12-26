@@ -28,7 +28,8 @@ from .grok import GrokKind, grok_like
 KIGI = GrokKind(
     id="kigi", name="Kigi", aliases=("kigi-cli",), ua=("kigi",),
     env="KIGI_SHARE_DIR", dir=".kigi", proc=r"(^|/)kigi( |$)",
-    notice="Kigi reads its settings at start-up — restart open kigi sessions to use this.",
+    notice=("Kigi reads its settings at start-up — restart open kigi sessions to use this.",
+            "Kigi 在启动时读取设置；请重启已打开的 kigi 对话。"),
 )
 
 

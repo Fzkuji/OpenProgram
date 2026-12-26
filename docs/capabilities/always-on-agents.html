@@ -123,6 +123,7 @@
 <tbody>
 <tr><th scope="row">Delivery</th><td>Arrives as the next turn, marked as a message from the sender's conversation rather than from you. Waits for a running turn to end; it never interrupts it.</td></tr>
 <tr><th scope="row">Reply</th><td>When that turn ends its answer returns to the sender as an automated notice, with how long it took and what it cost. If the turn failed or was stopped, the sender is told that instead, with the reason.</td></tr>
+<tr><th scope="row">Not delivered</th><td>When the branch it was sent to is deleted, or its turn cannot be started within about three minutes of tries, the message goes back to the sender with its text and the reason. Later messages go on.</td></tr>
 <tr><th scope="row">Passed on</th><td>If the receiver messages a third conversation, each answer returns to whoever sent that message: the receiver gets the third's answer and can follow up.</td></tr>
 <tr><th scope="row">Address</th><td>A conversation's title or ID, an Agent's name, or a branch address from <code translate="no">list_agents</code>. An empty conversation takes the message as its first turn.</td></tr>
 <tr><th scope="row">Permissions</th><td>Each turn runs under its own conversation's Agent, mode and rules.</td></tr>

@@ -71,6 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
@@ -858,7 +859,7 @@ def reopen_windows() -> str:
                 deadline = time.monotonic() + WINDOWS_CLOSE_WAIT
                 while _windows_app_pids():
                     if time.monotonic() > deadline:
-                        return "The Codex app is still open. Quit it and open it again."
+                        return tr("The Codex app is still open. Quit it and open it again.", "Codex 应用仍在运行。请退出并重新打开它。")
                     time.sleep(POLL)
                 break
             time.sleep(POLL)
@@ -867,11 +868,12 @@ def reopen_windows() -> str:
         deadline = time.monotonic() + WINDOWS_CLOSE_WAIT
         while not _windows_app_pids():
             if time.monotonic() > deadline:
-                return "The Codex app quit, but didn't open again. Open it yourself."
+                return tr("The Codex app quit, but didn't open again. Open it yourself.", "Codex 应用已退出，但没有重新打开。请自行打开。")
             time.sleep(POLL)
         return ""
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"OpenProgram couldn't reopen the Codex app ({exc}). Quit it and open it again."
+        return tr(f"OpenProgram couldn't reopen the Codex app ({exc}). Quit it and open it again.",
+                  f"OpenProgram 无法重新打开 Codex 应用（{exc}）。请退出并重新打开它。")
 
 
 def relaunch_app() -> str:
@@ -881,7 +883,7 @@ def relaunch_app() -> str:
     if sys.platform == "win32":
         return reopen_windows()
     if sys.platform != "darwin":
-        return "OpenProgram reopens the Codex app on macOS and Windows only."
+        return tr("OpenProgram reopens the Codex app on macOS and Windows only.", "OpenProgram 只在 macOS 和 Windows 上重新打开 Codex 应用。")
     from types import SimpleNamespace
     from ..agents.running import find_app
     from ..agents.running import restart_app as reopen
@@ -1311,10 +1313,12 @@ def problem() -> str:
     with _watch_lock:
         snag, stuck = _watch.snag, _watch.stuck
     if snag:
-        return "The Codex app hit an error after its app-server restarted: quit it and open it again."
+        return tr("The Codex app hit an error after its app-server restarted: quit it and open it again.",
+                  "Codex 应用在它的 app-server 重启后出错：请退出并重新打开它。")
     if stuck:
-        return ("The Codex app is still on what it read before Codex's provider changed, and OpenProgram "
-                "couldn't restart it: quit it and open it again.")
+        return tr("The Codex app is still on what it read before Codex's provider changed, and OpenProgram "
+                  "couldn't restart it: quit it and open it again.",
+                  "Codex 应用仍使用 Codex 的服务商更改之前读取的设置，OpenProgram 无法重启它：请退出并重新打开它。")
     return ""
 
 
@@ -1354,7 +1358,8 @@ def restart_server(home: Path, bundle: Optional[Path] = None, wait: float = BACK
     try:
         pids = app_servers(home)
     except OSError as exc:
-        return f"OpenProgram couldn't list the Codex app's app-servers: {exc}"
+        return tr(f"OpenProgram couldn't list the Codex app's app-servers: {exc}",
+                  f"OpenProgram 无法列出 Codex 应用的 app-server 进程：{exc}")
     if bundle is not None:
         inside = str(bundle).rstrip("/") + "/Contents/"
         try:
@@ -1362,12 +1367,13 @@ def restart_server(home: Path, bundle: Optional[Path] = None, wait: float = BACK
         except (OSError, subprocess.SubprocessError):
             pass
     if not pids:
-        return "The Codex app's app-server isn't running."
+        return tr("The Codex app's app-server isn't running.", "Codex 应用的 app-server 没有运行。")
     for pid in pids:
         try:
             end_server(pid)
         except OSError as exc:
-            return f"The Codex app's app-server couldn't be ended ({exc}). Quit the app and open it again."
+            return tr(f"The Codex app's app-server couldn't be ended ({exc}). Quit the app and open it again.",
+                      f"无法结束 Codex 应用的 app-server（{exc}）。请退出该应用并重新打开。")
     _watch_crash(time.time())
     ensure_watching(home)
     deadline = time.monotonic() + GONE_WAIT
@@ -1386,8 +1392,9 @@ def restart_server(home: Path, bundle: Optional[Path] = None, wait: float = BACK
             break
         time.sleep(POLL)
     if not gone:
-        return "The Codex app's app-server didn't end. Quit the app and open it again."
-    return "The Codex app started no new app-server: quit it and open it again."
+        return tr("The Codex app's app-server didn't end. Quit the app and open it again.",
+                  "Codex 应用的 app-server 没有结束。请退出该应用并重新打开。")
+    return tr("The Codex app started no new app-server: quit it and open it again.", "Codex 应用没有启动新的 app-server：请退出并重新打开它。")
 
 
 # The app's error page after its app-server ended (magpie codex_app_crash.go)

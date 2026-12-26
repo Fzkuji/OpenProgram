@@ -26,14 +26,17 @@ class UpdateRoute(str, Enum):
 
 
 INSTALL_GUIDE = "https://github.com/Fzkuji/OpenProgram/blob/main/docs/install/install.html"
+#: In English and Chinese.
 UPDATE_GUIDANCE = {
     UpdateRoute.DESKTOP_APP: (
         "This copy runs inside the desktop App, so the App updates it. "
-        "Open Settings in the App and use Check for updates."
+        "Open Settings in the App and use Check for updates.",
+        "这一份在桌面 App 中运行，由 App 更新。请打开 App 的“设置”，使用“检查更新”。",
     ),
     UpdateRoute.REINSTALL: (
         "This copy was installed some other way, for example with pip, so it cannot update itself. "
-        f"Install the latest version by following {INSTALL_GUIDE}"
+        f"Install the latest version by following {INSTALL_GUIDE}",
+        f"这一份用其他方式安装（例如 pip），不能自行更新。请按此说明安装最新版本：{INSTALL_GUIDE}",
     ),
 }
 

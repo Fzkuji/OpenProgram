@@ -30,6 +30,7 @@ import logging
 import time
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.models.auth.credential_provider import (
     ProviderAuthConfig,
     register_provider_config,
@@ -81,10 +82,12 @@ def _classify_exchange_error(exc: Exception) -> AuthError:
         return AuthNeedsReauthError(
             f"GitHub Copilot refused the GitHub token ({exc}); sign in again.",
             provider_id=PROVIDER_ID,
+            zh=f"GitHub Copilot 拒绝了 GitHub 令牌（{exc}）；请重新登录。",
         )
     return AuthRefreshError(
         f"GitHub Copilot session token exchange failed: {exc}",
         provider_id=PROVIDER_ID,
+        zh=f"换取 GitHub Copilot 会话令牌失败：{exc}",
     )
 
 
@@ -95,6 +98,7 @@ def _exchange_session_token(cred: Credential, *, force_refresh: bool = False) ->
         raise AuthNeedsReauthError(
             "GitHub Copilot credential has no token; sign in again.",
             provider_id=PROVIDER_ID,
+            zh="GitHub Copilot 凭据中没有令牌；请重新登录。",
         )
     if _is_copilot_session_token(raw):
         return raw
@@ -124,7 +128,7 @@ def import_pasted_token(token: str) -> Credential:
         value = value[7:].strip()
     if not value:
         from openprogram.models.auth.types import AuthConfigError
-        raise AuthConfigError("empty token — nothing to save", provider_id=PROVIDER_ID)
+        raise AuthConfigError("empty token — nothing to save", provider_id=PROVIDER_ID, zh="令牌为空，未保存任何内容")
     return Credential(
         provider_id=PROVIDER_ID,
         kind="token",
@@ -194,7 +198,7 @@ async def device_code_login(ui: LoginUi) -> Credential:
 
     def _on_auth(info) -> None:
         _spawn(ui.open_url(info.url))
-        msg = getattr(info, "instructions", "") or f"Open {info.url} to sign in"
+        msg = getattr(info, "instructions", "") or tr(f"Open {info.url} to sign in", f"请打开 {info.url} 登录")
         _spawn(ui.show_progress(msg))
 
     def _on_progress(m: str) -> None:
@@ -258,6 +262,7 @@ def refresh_session_token(cred: Credential) -> Credential:
         raise AuthNeedsReauthError(
             "GitHub Copilot credential has no GitHub token; sign in again.",
             provider_id=PROVIDER_ID,
+            zh="GitHub Copilot 凭据中没有 GitHub 令牌；请重新登录。",
         )
     source_cred = dataclasses.replace(
         stored,

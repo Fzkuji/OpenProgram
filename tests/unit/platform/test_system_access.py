@@ -453,3 +453,20 @@ def test_cleanup_retired_runtime_tcc_and_list_registration(monkeypatch):
         {'request_capability': 'screen_recording', 'timeout': 10.0},
     ]
 
+
+def test_windows_does_not_offer_macos_steps_for_unsupported_permissions(monkeypatch):
+    from openprogram.host._platform.language import speaking
+
+    monkeypatch.setattr(system_access.platform, 'system', lambda: 'Windows')
+    monkeypatch.setattr(system_access, '_windows_desktop_status', lambda: ('unknown', 'No answer.', ''))
+    rows = {row['id']: row for row in system_access.report()['capabilities']}
+    calendar = rows['calendar']
+    assert calendar['status'] == 'unsupported'
+    assert calendar['instruction'] == calendar['instruction_zh'] == ''
+    assert calendar['detail'] == 'Windows has no system permission of this kind.'
+    assert calendar['detail_zh'] == 'Windows 没有这项系统权限。'
+    with speaking('zh'):
+        doctor = next(row for row in system_access.doctor_rows() if row['id'] == 'system_access:calendar')
+        assert doctor['label'] == calendar['label_zh']
+        assert calendar['detail_zh'] in doctor['detail']
+        assert 'Mac' not in doctor['detail']

@@ -30,6 +30,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from openprogram.host._platform.language import current, said, speaking, tr
+
 from . import agy_accounts
 
 _log = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ WAIT = 600.0
 #: What is said before an account is added (magpie ``AntigravityRisk``).
 RISK = ("Google may suspend an Antigravity account it sees used from another agent. Use one you can afford to "
         "lose.")
+RISK_ZH = "Google 可能会停用被其他 Agent 使用的 Antigravity 账号。请使用即使失去也没有关系的账号。"
 
 
 @dataclass
@@ -65,6 +68,7 @@ class Flow:
     message: str = ""
     error: str = ""
     claimed: bool = False
+    language: str = field(default_factory=current)  # of the person signing in
     server: Optional[ThreadingHTTPServer] = field(default=None, repr=False)
     done: threading.Event = field(default_factory=threading.Event, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -88,7 +92,8 @@ def authorize_url(redirect: str, state: str, challenge: str) -> str:
     if not client_id:
         raise agy_accounts.SwitchRefused(
             "Antigravity OAuth client credentials are not configured; install agy or set "
-            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET"
+            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET",
+            zh="没有配置 Antigravity OAuth 客户端凭据；请安装 agy，或设置 OPENPROGRAM_AGY_CLIENT_ID 和 OPENPROGRAM_AGY_CLIENT_SECRET",
         )
     query = {"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
              "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent", "state": state,
@@ -103,7 +108,8 @@ def start(*, open_browser: bool = False) -> dict[str, Any]:
     if not client_id or not client_secret:
         raise agy_accounts.SwitchRefused(
             "Antigravity OAuth client credentials are not configured; install agy or set "
-            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET"
+            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET",
+            zh="没有配置 Antigravity OAuth 客户端凭据；请安装 agy，或设置 OPENPROGRAM_AGY_CLIENT_ID 和 OPENPROGRAM_AGY_CLIENT_SECRET",
         )
     flow = Flow(id=secrets.token_urlsafe(12), state=secrets.token_urlsafe(24), verifier=secrets.token_urlsafe(48))
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(flow))
@@ -114,7 +120,8 @@ def start(*, open_browser: bool = False) -> dict[str, Any]:
     with _flows_lock:
         _flows[flow.id] = flow
     threading.Thread(target=server.serve_forever, name="agy-sign-in", daemon=True).start()
-    timer = threading.Timer(WAIT, lambda: _finish(flow, "canceled", error="the sign-in waited too long; start it again"))
+    late = tr("the sign-in waited too long; start it again", "登录等待时间过长，请重新开始")
+    timer = threading.Timer(WAIT, lambda: _finish(flow, "canceled", error=late))
     timer.daemon = True
     timer.start()
     if open_browser:
@@ -175,7 +182,8 @@ def exchange(code: str, verifier: str, redirect: str) -> tuple[str, str]:
     if not client_id or not client_secret:
         raise agy_accounts.SwitchRefused(
             "Antigravity OAuth client credentials are not configured; install agy or set "
-            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET"
+            "OPENPROGRAM_AGY_CLIENT_ID and OPENPROGRAM_AGY_CLIENT_SECRET",
+            zh="没有配置 Antigravity OAuth 客户端凭据；请安装 agy，或设置 OPENPROGRAM_AGY_CLIENT_ID 和 OPENPROGRAM_AGY_CLIENT_SECRET",
         )
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect,
             "client_id": client_id, "client_secret": client_secret,
@@ -183,19 +191,21 @@ def exchange(code: str, verifier: str, redirect: str) -> tuple[str, str]:
     try:
         status_code, body = agy_accounts.post_form(agy_accounts.TOKEN_URL, form)
     except Exception as exc:  # noqa: BLE001 - said, never the tokens
-        raise agy_accounts.SwitchRefused(f"Google couldn't be reached ({type(exc).__name__})") from exc
+        raise agy_accounts.SwitchRefused(f"Google couldn't be reached ({type(exc).__name__})",
+                                         zh=f"无法连接 Google（{type(exc).__name__}）") from exc
     if status_code != 200:
-        raise agy_accounts.SwitchRefused(f"the sign-in was refused ({status_code}): {agy_accounts._refusal(body)}")
+        raise agy_accounts.SwitchRefused(f"the sign-in was refused ({status_code}): {agy_accounts._refusal(body)}",
+                                         zh=f"登录被拒绝（{status_code}）：{agy_accounts._refusal(body)}")
     access, refresh = body.get("access_token"), body.get("refresh_token")
     if not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh:
-        raise agy_accounts.SwitchRefused("Google sent back no token")
+        raise agy_accounts.SwitchRefused("Google sent back no token", zh="Google 没有返回令牌")
     try:
         who_status, who = agy_accounts.post_form(TOKENINFO_URL, {"access_token": access})
     except Exception as exc:  # noqa: BLE001
-        raise agy_accounts.SwitchRefused("Google didn't say whose account this is") from exc
+        raise agy_accounts.SwitchRefused("Google didn't say whose account this is", zh="Google 没有说明这是谁的账号") from exc
     email = who.get("email") if who_status == 200 else None
     if not isinstance(email, str) or not email:
-        raise agy_accounts.SwitchRefused("Google didn't say whose account this is")
+        raise agy_accounts.SwitchRefused("Google didn't say whose account this is", zh="Google 没有说明这是谁的账号")
     expires = body.get("expires_in")
     expires_in = int(expires) if isinstance(expires, (int, float)) else 3600
     return email, agy_accounts.stored_json(access, refresh, expires_in, email)
@@ -214,31 +224,36 @@ def _answer(flow: Flow, path: str, query: dict[str, list[str]]) -> tuple[int, by
         return 404, b"not found"
     one = {key: values[0] for key, values in query.items() if values}
     if flow.status != "waiting":
-        return 200, _page(False, "This sign-in is over", "Start it again from OpenProgram.")
+        return 200, _page(False, tr("This sign-in is over", "这次登录已经结束"), tr("Start it again from OpenProgram.", "请在 OpenProgram 中重新开始。"))
     if one.get("error"):
         message = one.get("error_description") or one["error"]
         _finish(flow, "failed", error=message)
-        return 200, _page(False, "Sign-in didn't finish", message)
+        return 200, _page(False, tr("Sign-in didn't finish", "登录没有完成"), message)
     if one.get("state") != flow.state or not one.get("code"):
         # not ours: someone else's page, or a stale tab
-        return 200, _page(False, "This link isn't from OpenProgram's sign-in", "Start it again from OpenProgram.")
+        return 200, _page(False, tr("This link isn't from OpenProgram's sign-in",
+                                    "这个链接不属于 OpenProgram 的登录"), tr("Start it again from OpenProgram.",
+                                                                                  "请在 OpenProgram 中重新开始。"))
     if not _claim(flow):
-        return 200, _page(False, "This sign-in is already finishing", "OpenProgram shows the account when it's done.")
+        return 200, _page(False, tr("This sign-in is already finishing",
+                                    "这次登录正在完成"), tr("OpenProgram shows the account when it's done.",
+                                                                         "完成后，OpenProgram 会显示这个账号。"))
     try:
         email, stored = exchange(one["code"], flow.verifier, flow.redirect)
-        said = agy_accounts.add_signed_in(email, stored)
+        added = agy_accounts.add_signed_in(email, stored)
     except (agy_accounts.SwitchRefused, OSError) as exc:
-        _finish(flow, "failed", error=str(exc))
-        return 200, _page(False, "Sign-in didn't finish", str(exc))
-    _finish(flow, "done", user=email, message=said)
-    return 200, _page(True, "You're signed in", f"{said} You can close this tab.")
+        _finish(flow, "failed", error=said(exc))
+        return 200, _page(False, tr("Sign-in didn't finish", "登录没有完成"), said(exc))
+    _finish(flow, "done", user=email, message=added)
+    return 200, _page(True, tr("You're signed in", "登录完成"), f"{added} {tr('You can close this tab.', '可以关闭这个标签页。')}")
 
 
 def _handler(flow: Flow) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - http.server's name
             parts = urlsplit(self.path)
-            code, body = _answer(flow, parts.path, parse_qs(parts.query))
+            with speaking(flow.language):
+                code, body = _answer(flow, parts.path, parse_qs(parts.query))
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -257,17 +272,19 @@ def paste(flow_id: str, address: str) -> dict[str, Any]:
     with _flows_lock:
         flow = _flows.get(flow_id)
     if flow is None:
-        raise agy_accounts.SwitchRefused("no such sign-in")
+        raise agy_accounts.SwitchRefused("no such sign-in", zh="没有这次登录")
     if flow.status != "waiting":
-        raise agy_accounts.SwitchRefused("this sign-in is over; start it again")
+        raise agy_accounts.SwitchRefused("this sign-in is over; start it again", zh="这次登录已经结束，请重新开始")
     parts = urlsplit((address or "").strip())
     want = urlsplit(flow.redirect)
     if parts.scheme != "http" or not parts.query:
-        raise agy_accounts.SwitchRefused("paste the whole address the browser ended on, starting with http://")
+        raise agy_accounts.SwitchRefused("paste the whole address the browser ended on, starting with http://",
+                                         zh="请粘贴浏览器最后所在页面的完整地址，以 http:// 开头")
     query = parse_qs(parts.query)
     if (parts.port != want.port or (parts.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1")
             or parts.path != want.path or (query.get("state") or [""])[0] != flow.state):
-        raise agy_accounts.SwitchRefused("that address isn't from this sign-in: paste the one its browser tab ended on")
+        raise agy_accounts.SwitchRefused("that address isn't from this sign-in: paste the one its browser tab ended on",
+                                         zh="这个地址不属于这次登录：请粘贴这次登录的浏览器标签页最后所在的地址")
     _answer(flow, parts.path, query)
     if flow.status == "failed":
         raise agy_accounts.SwitchRefused(flow.error)

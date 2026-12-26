@@ -127,3 +127,25 @@ def test_a_connection_keeps_the_language_it_named_last() -> None:
     client_language.note(socket, {"action": "chat", "language": "klingon"})
     assert client_language.of_socket(socket) == "en"
     assert client_language.of_socket(object()) == "", "a stand-in without headers has told nothing"
+
+
+def test_a_sentence_and_an_error_raised_with_it_carry_the_chinese() -> None:
+    refused = ValueError(language.Both("Title cannot be empty", "标题不能为空"))
+    kept = language.Both.of(refused)
+    assert json.dumps({"error": kept}) == '{"error": "Title cannot be empty"}' and str(refused) == kept
+    assert (kept.zh, language.chinese_of(refused), language.chinese_of(ValueError("only English"))) == (
+        "标题不能为空", "标题不能为空", "")
+    assert language.said(refused) == "Title cannot be empty"
+    with language.speaking("zh"):
+        assert language.said(refused) == language.said(kept) == "标题不能为空"
+        assert language.said("only English") == "only English"
+
+
+def test_a_stored_command_error_is_worded_for_whoever_reads_it() -> None:
+    from openprogram.interfaces.server.ws_errors import in_reader_language, operation_error_frame
+
+    stored = json.loads(json.dumps(operation_error_frame({"action": "chat"}, code="machine_unreachable")["data"]))
+    assert in_reader_language(stored) == stored and stored["message"] == "That computer is not connected"
+    with language.speaking("zh"):
+        assert in_reader_language(stored) == {**stored, "message": "那台电脑没有连接"}
+        assert in_reader_language({**stored, "message": "its own words"})["message"] == "its own words"

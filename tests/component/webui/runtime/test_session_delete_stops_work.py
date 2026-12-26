@@ -62,15 +62,15 @@ def test_stop_session_work_cancels_roots_waits_operations_and_inbox(monkeypatch)
     )
     monkeypatch.setattr(
         inbox, "clear",
-        lambda sid, *, reason: cleared.append((sid, reason)) or 0,
+        lambda sid, reason_code: cleared.append((sid, reason_code)) or 0,
     )
 
-    result = _s._stop_session_work(session_id, reason="deleted")
+    result = _s._stop_session_work(session_id)
 
     assert result == ["root"]
     assert cancelled == [("root", "cancel.session")]
     assert waits_cancelled == ["orphan-wait"]
-    assert cleared == [(session_id, "deleted")]
+    assert cleared == [(session_id, "delivery.deleted")]
     # What runs without an execution sees its stop; its owner gives the branch back.
     assert compact.stop.is_set() and compact.given
     monkeypatch.undo()
@@ -85,7 +85,7 @@ def test_delete_session_stops_work_before_removing_the_repo(monkeypatch):
     order: list[str] = []
     monkeypatch.setattr(
         _s, "_stop_session_work",
-        lambda sid, *, reason: order.append(f"stop:{sid}") or [],
+        lambda sid: order.append(f"stop:{sid}") or [],
     )
     monkeypatch.setattr(
         session_db, "default_db",
@@ -107,7 +107,7 @@ def test_delete_session_failure_resends_the_real_list(monkeypatch):
 
     listed: list[object] = []
     broadcasts: list[dict] = []
-    monkeypatch.setattr(_s, "_stop_session_work", lambda sid, *, reason: [])
+    monkeypatch.setattr(_s, "_stop_session_work", lambda sid: [])
 
     def _fail(_sid):
         raise OSError("repo busy")

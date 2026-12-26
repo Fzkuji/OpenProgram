@@ -10,6 +10,8 @@ from __future__ import annotations
 import sys
 from urllib.parse import quote, urlencode
 
+from openprogram.host._platform.language import tr
+
 #: The longest message a link prepares, in characters, as the page has it (MAX_LINK_MESSAGE).
 MAX_MESSAGE = 10_000
 #: Windows browsers hand a program a longer address cut or not at all.
@@ -30,7 +32,8 @@ def run(args) -> int:
         message = sys.stdin.read()
     message = message.strip()
     if len(message) > MAX_MESSAGE:
-        print(f"The message has {len(message):,} characters; a link prepares at most {MAX_MESSAGE:,}.", file=sys.stderr)
+        print(tr(f"The message has {len(message):,} characters; a link prepares at most {MAX_MESSAGE:,}.",
+                 f"消息有 {len(message):,} 个字符；一个链接最多可以准备 {MAX_MESSAGE:,} 个。"), file=sys.stderr)
         return 2
     from openprogram.state.paths import get_active_profile
     # The development App has a scheme of its own.
@@ -41,8 +44,10 @@ def run(args) -> int:
     link = chat_link(message, args.project or "", args.model or "", base=base)
     print(link)
     if not args.web and len(link) > LONG_LINK:
-        print(f"This link has {len(link):,} characters. On Windows a browser opens an App link only up to about "
-              f"{LONG_LINK:,}; shorten the message, or use --web.", file=sys.stderr)
+        print(tr(f"This link has {len(link):,} characters. On Windows a browser opens an App link only up to about "
+                 f"{LONG_LINK:,}; shorten the message, or use --web.",
+                 f"这个链接有 {len(link):,} 个字符。在 Windows 上，浏览器只能打开不超过约 {LONG_LINK:,} 个字符的 App 链接；"
+                 "请缩短消息，或使用 --web。"), file=sys.stderr)
     return 0
 
 

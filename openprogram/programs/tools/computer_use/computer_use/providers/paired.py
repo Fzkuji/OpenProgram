@@ -41,6 +41,7 @@ import time
 from typing import Any
 
 from openprogram.host import machines
+from openprogram.host._platform.language import Both
 from openprogram.host.machines import Machine
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
@@ -250,7 +251,7 @@ def _forward(target: PairedTarget, call_args: dict, call: Call) -> ToolReturn:
                                         "call may have run there.") from exc
         return _answer(machine, route, response)
     message = "; ".join(reasons) or "no address"
-    status.note(machine, False, message)
+    status.note(machine, False, Both(message, "；".join(reasons).replace(": another computer", "：是另一台电脑") or "没有地址"))
     raise errors.MachineUnreachable(f"{machine.name} is offline ({message}); nothing was sent.")
 
 
@@ -292,7 +293,8 @@ def _answer(machine: Machine, route: str, response) -> ToolReturn:
             f"{machine.name} does not let paired devices operate it; nothing was sent. Its owner turns it on there: "
             "Settings → Permissions → Let paired devices operate this computer.")
     if response.status_code == 401:
-        status.note(machine, False, "the other computer revoked this one; pair again")
+        status.note(machine, False, Both("the other computer revoked this one; pair again",
+                                         "另一台电脑已撤销这台电脑的访问权限，请重新配对"))
         raise errors.MachineUnreachable(f"{machine.name} revoked this computer; pair it again in Settings → "
                                         "Devices. Nothing was sent.")
     if response.status_code == 404:

@@ -23,15 +23,16 @@ _SAID: dict[str, tuple[str, str]] = {
     "blocked": ("The provider's network refused the address you connect from. Switch your proxy node or turn off the VPN, "
                 "then try again.", "模型服务的网络拒绝了你当前的出口地址。请更换代理节点或关闭 VPN 后重试。"),
     "context": ("This conversation is too long. Compact it or start a new chat.", "对话太长。请压缩或新开对话。"),
-    "policy": ("The provider blocked this request (content policy).", "提供商按内容政策拦截了此请求。"),
-    "provider": ("Temporary provider error. Try again.", "提供商临时错误，请重试。"),
+    "policy": ("The provider blocked this request (content policy).", "服务商按内容政策拦截了此请求。"),
+    "provider": ("Temporary provider error. Try again.", "服务商临时错误，请重试。"),
     "transport": ("Temporary network error. Try again.", "网络临时错误，请重试。"),
     "timeout": ("The request timed out. Try again.", "请求超时，请重试。"),
     "rate_limit": ("Rate limited. Try again shortly.", "请求过于频繁，请稍后重试。"),
 }
 #: What :func:`headline` reads of a stored reply, in its order.
 _KEPT = ("error_reason", "error_cause", "error_retry_after_s", "error_detail")
-_UNSAID = ("This reply could not be completed.", "本次回复未能完成。")
+#: Of a failed reply without a headline. ``scripts/generators/wire_types.py`` writes it for the phone App.
+UNSAID = ("This reply could not be completed.", "本次回复未能完成。")
 
 #: A provider names the tool and the place in its schema only in the text of its refusal.
 _REJECTED_TOOL = re.compile(
@@ -72,7 +73,7 @@ def words_of(reply: Mapping[str, Any], text: Any) -> tuple[Any, Any]:
     if reply.get("status") not in ("error", "failed") and reply.get("type") != "error":
         return text, text
     kept = {**reply, "error_detail": reply.get("error_detail") or text}
-    return headline(*map(kept.get, _KEPT)) or _UNSAID
+    return headline(*map(kept.get, _KEPT)) or UNSAID
 
 
-__all__ = ["headline", "headline_fields", "words_of"]
+__all__ = ["UNSAID", "headline", "headline_fields", "words_of"]

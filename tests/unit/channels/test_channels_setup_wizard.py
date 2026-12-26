@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.cli.commands.background_processes import channels_setup as ch_setup
 
 
@@ -20,6 +21,8 @@ def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Redirect ``get_state_dir`` so accounts/bindings persist under tmp."""
     monkeypatch.setattr("openprogram.state.paths.get_state_dir",
                         lambda: tmp_path)
+    monkeypatch.setattr(ch_setup._worker, "current_worker_pid", lambda: None)
+    monkeypatch.setattr(ch_setup._worker, "spawn_detached", lambda: pytest.fail("Unexpected worker launch"))
     return tmp_path
 
 
@@ -41,56 +44,29 @@ def _stub_prompts(monkeypatch: pytest.MonkeyPatch, *,
                   channel="wechat", account="default",
                   agent="main", routing_label=None,
                   start_worker=False):
-    """Replace the questionary helpers with deterministic stubs.
-
-    Each call to ``_choose_one`` returns the next queued answer; ditto
-    ``_text``, ``_confirm``. Tests that need a different sequence
-    pass their own.
-    """
-    choose_answers = [channel]                 # 1. channel
-    if account is not None:
-        choose_answers.append(account)         # 2. account_id
-    choose_answers.append(agent)               # 3. agent
-    if routing_label is None:
-        # default: catch-all at index 0
-        routing_label_resolver = lambda choices: choices[0]
-    else:
-        routing_label_resolver = lambda choices: next(
-            (c for c in choices if routing_label in c), choices[0])
-
-    text_answers = []
-    confirm_answers = [start_worker]
-
-    state = {"choose": iter(choose_answers),
-             "text": iter(text_answers),
-             "confirm": iter(confirm_answers)}
+    """Enter the account either in a text field or in the existing-account picker."""
+    answers = iter((channel, account, agent))
+    confirms = iter((start_worker,))
 
     def _choose_stub(prompt, choices, default=None):
         try:
-            ans = next(state["choose"])
+            answer = next(answers)
         except StopIteration:
-            ans = routing_label_resolver(choices)
-            return ans
-        # Channel-account picker: the wizard prefixes existing accounts
-        # with " (existing)". Match plain id forms too.
-        for c in choices:
-            if ans == c or c.startswith(f"{ans} (") or c.startswith(f"{ans}"):
-                return c
-        # Routing rule prompt — ans isn't in choices, fall through to
-        # routing resolver.
-        return routing_label_resolver(choices)
+            if routing_label is None:
+                return default
+            matches = [choice for choice in choices if choice.startswith(routing_label)]
+            assert len(matches) == 1, (routing_label, choices)
+            return matches[0]
+        for choice in choices:
+            if choice in (answer, f"{answer} (existing)", f"{answer}（已有）"):
+                return choice
+        pytest.fail(f"Missing choice {answer!r} for {prompt!r}: {choices!r}")
 
     def _text_stub(prompt, default=""):
-        try:
-            return next(state["text"])
-        except StopIteration:
-            return default
+        return next(answers, default)
 
     def _confirm_stub(prompt, default=True):
-        try:
-            return next(state["confirm"])
-        except StopIteration:
-            return default
+        return next(confirms, default)
 
     monkeypatch.setattr(ch_setup, "_choose_one", _choose_stub)
     monkeypatch.setattr(ch_setup, "_text", _text_stub)
@@ -102,7 +78,8 @@ def _stub_prompts(monkeypatch: pytest.MonkeyPatch, *,
 # Tests
 # ---------------------------------------------------------------------------
 
-def test_setup_wechat_full_flow(state_dir, stub_agents,
+@pytest.mark.parametrize("language, placeholder", [("en", "<code>"), ("zh", "<配对码>")])
+def test_setup_wechat_full_flow(state_dir, stub_agents, language, placeholder,
                                  monkeypatch: pytest.MonkeyPatch,
                                  capsys: pytest.CaptureFixture[str]) -> None:
     """First-time wechat setup: no existing account, login fakes the
@@ -124,7 +101,8 @@ def test_setup_wechat_full_flow(state_dir, stub_agents,
     monkeypatch.setattr("openprogram.interfaces.channels.implementations.wechat.login_account",
                         _fake_login)
 
-    rc = ch_setup.run()
+    with speaking(language):
+        rc = ch_setup.run()
     assert rc == 0
 
     # Account file landed
@@ -138,7 +116,7 @@ def test_setup_wechat_full_flow(state_dir, stub_agents,
     assert rules[0]["agent_id"] == "main"
     assert rules[0]["match"] == {"channel": "wechat", "account_id": "default"}
     output = capsys.readouterr().out
-    assert "channels access approve wechat <code>" in output
+    assert f"openprogram channels access approve wechat {placeholder}" in output
     assert "channels access policy" not in output
 
 
@@ -243,14 +221,15 @@ def test_setup_aborts_when_no_agents(state_dir,
     assert rc == 1
 
 
+@pytest.mark.parametrize("language, skip", [("en", "Skip"), ("zh", "跳过")])
 def test_setup_skip_binding_keeps_clean_state(
-    state_dir, stub_agents, monkeypatch: pytest.MonkeyPatch,
+    state_dir, stub_agents, language, skip, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Choosing 'skip' on the routing prompt should still finish setup
     successfully and leave bindings empty so the user can /attach
     later from the TUI."""
     _stub_prompts(monkeypatch, channel="wechat", account="default",
-                   agent="main", routing_label="Skip",
+                   agent="main", routing_label=skip,
                    start_worker=False)
 
     monkeypatch.setattr(
@@ -258,7 +237,8 @@ def test_setup_skip_binding_keeps_clean_state(
         lambda account_id: {"bot_token": "fake", "ilink_bot_id": "bot"},
     )
 
-    rc = ch_setup.run()
+    with speaking(language):
+        rc = ch_setup.run()
     assert rc == 0
 
     from openprogram.interfaces.channels import bindings

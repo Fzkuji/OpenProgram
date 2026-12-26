@@ -19,6 +19,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from openprogram.host._platform.language import Both
+
 logger = logging.getLogger(__name__)
 
 
@@ -317,7 +319,7 @@ def _ensure_git_history(base: Path) -> None:
     if shutil.which("git") is None:
         raise TransactionError(
             "GIT_UNAVAILABLE",
-            "Git is required for Memory history but was not found",
+            Both("Git is required for Memory history but was not found", "记忆的历史需要 Git，但没有找到 Git"),
             details={"memory_committed": False, "git_committed": False},
         )
     if base in _git_initialized:
@@ -401,6 +403,6 @@ def _ensure_git_history(base: Path) -> None:
     except (OSError, subprocess.CalledProcessError) as exc:
         raise TransactionError(
             "GIT_UNAVAILABLE",
-            f"Memory Git history could not be initialized: {exc}",
+            Both(f"Memory Git history could not be initialized: {exc}", f"无法初始化记忆的 Git 历史：{exc}"),
             details={"memory_committed": False, "git_committed": False},
         ) from exc

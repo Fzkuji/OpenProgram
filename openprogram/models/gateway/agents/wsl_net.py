@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.processes import console_text
 
 _log = logging.getLogger(__name__)
@@ -575,10 +576,13 @@ def firewall_command() -> str:
 def unreachable_detail(agent: str, distro: str, addr: str) -> str:
     """What an agent's row says when nothing answers at ``addr`` from its
     distro (magpie ``unreachable``'s WSL detail)."""
-    return (f"{agent} is pointed at OpenProgram at {addr}, where OpenProgram listens for WSL, but nothing answers "
-            f"there from WSL {distro}: Windows' firewall keeps WSL out. Allow OpenProgram in when Windows asks, or, "
-            f"in PowerShell as administrator: {firewall_command()}. On Windows 11, networkingMode=mirrored under "
-            "[wsl2] in %UserProfile%\\.wslconfig lets WSL reach OpenProgram at 127.0.0.1 instead.")
+    return tr(f"{agent} is pointed at OpenProgram at {addr}, where OpenProgram listens for WSL, but nothing answers "
+              f"there from WSL {distro}: Windows' firewall keeps WSL out. Allow OpenProgram in when Windows asks, or, "
+              f"in PowerShell as administrator: {firewall_command()}. On Windows 11, networkingMode=mirrored under "
+              "[wsl2] in %UserProfile%\\.wslconfig lets WSL reach OpenProgram at 127.0.0.1 instead.",
+              f"{agent} 使用的 OpenProgram 地址是 {addr}，OpenProgram 在该地址为 WSL 监听，但从 WSL {distro} 访问没有响应：Windows 防火墙阻止了 WSL。"
+              f"请在 Windows 询问时允许 OpenProgram，或在管理员 PowerShell 中运行：{firewall_command()}。在 Windows 11 上，也可以在 "
+              "%UserProfile%\\.wslconfig 的 [wsl2] 下设置 networkingMode=mirrored，让 WSL 通过 127.0.0.1 访问 OpenProgram。")
 
 
 def _off_loopback(addr: str) -> bool:

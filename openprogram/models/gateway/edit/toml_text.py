@@ -22,7 +22,7 @@ def toml_load(text: str, where: str = "config") -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigUnreadable(f"{where} is not valid TOML: {exc}") from exc
+        raise ConfigUnreadable(f"{where} is not valid TOML: {exc}", zh=f"{where} 不是有效的 TOML：{exc}") from exc
 
 
 def toml_value(value: Any) -> str:
@@ -393,7 +393,8 @@ def toml_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[st
         if span is None:
             present, _node = get_path(expected, ".".join(p.replace(".", "\\.") for p in parts[:-1]))
             if present and not _implied(lines, _norm(owner)):
-                raise ConfigUnreadable(f"{where} defines [{owner}] in a form this edit does not change")
+                raise ConfigUnreadable(f"{where} defines [{owner}] in a form this edit does not change",
+                                       zh=f"{where} 中 [{owner}] 的写法不能由这项编辑更改")
             _ensure_newline(lines, newline)
             if lines and lines[-1].strip():
                 lines.append(newline)
@@ -404,5 +405,5 @@ def toml_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[st
         set_path(expected, ".".join(p.replace(".", "\\.") for p in parts), value)
     edited = "".join(lines)
     if toml_load(edited, where) != expected:
-        raise ConfigUnreadable(f"{where} could not be edited without changing other settings")
+        raise ConfigUnreadable(f"{where} could not be edited without changing other settings", zh=f"无法在不改动其他设置的情况下编辑 {where}")
     return edited

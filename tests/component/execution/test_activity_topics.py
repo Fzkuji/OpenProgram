@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+from types import SimpleNamespace
 
 from openprogram.runtime.conversation import topics
 from openprogram.runtime.conversation.topics import Ask, annotate_runs, read_book, sort_asks
@@ -23,6 +24,78 @@ def answering(monkeypatch, *replies):
 
     monkeypatch.setattr(topics, "_ask_model", model)
     return calls
+
+
+def test_a_turn_leaves_a_large_history_for_the_chart_without_reading_its_text(tmp_path, monkeypatch):
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.projections import activity_runs
+
+    # The first turn in an older conversation must not start a backfill.
+    sid = "old-history"
+    ids = [f"u{i}" for i in range(topics._BATCH + 1)]
+    reads, notices = [], []
+
+    def read(message_id):
+        reads.append(message_id)
+        return SimpleNamespace(id=message_id, output=f"publish the release for {message_id}")
+
+    index = SimpleNamespace(head_id="last", get=read)
+    store = SimpleNamespace(read_index=lambda _sid, reader: reader(index), _session_dir=lambda _sid: tmp_path)
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    monkeypatch.setattr(activity_runs, "branch_view", lambda *_: SimpleNamespace(asks=lambda: ids))
+    monkeypatch.setattr(topics, "_runs_changed", notices.append)
+    monkeypatch.setattr(topics, "_running", set())
+    monkeypatch.setattr(topics, "_waiting_charts", set())
+    monkeypatch.setattr(topics, "_retry_at", {})
+    calls = answering(monkeypatch, ["Deploy"] * topics._BATCH, ["Review"], ["Fix"])
+
+    def finish_turn():
+        started = []
+
+        def thread(target, args, **_):
+            return SimpleNamespace(start=lambda: started.append(lambda: target(*args)))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(topics, "threading", SimpleNamespace(Thread=thread))
+            topics.sort_after_turn(sid)
+        assert len(started) == 1
+        started[0]()
+
+    finish_turn()
+    assert reads == [] and calls == []
+    assert sid not in topics._running and sid not in topics._retry_at
+    assert notices == []  # nothing changed and no chart was waiting
+    assert not (tmp_path / topics.TOPICS_FILE).exists()
+
+    # A chart opened while the automatic pass is checking the branch must
+    # learn that it can now request the backfill.
+    def open_during_check(session_id, reader):
+        assert annotate_runs(session_id, tmp_path, [], ids)
+        return reader(index)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "read_index", open_during_check)
+        finish_turn()
+    assert notices == [sid]
+    assert sid not in topics._waiting_charts
+    assert reads == [] and calls == []
+
+    # Opening the chart starts the whole backfill immediately, in order.
+    with monkeypatch.context() as patch:
+        patch.setattr(topics, "_start", topics._running.add)
+        assert annotate_runs(sid, tmp_path, [], ids)
+    topics._sort_session(sid)
+    assert reads == ids
+    assert calls == [(None, ids[:-1]), ("Deploy", ids[-1:])]
+    assert not annotate_runs(sid, tmp_path, [], ids)
+
+    # Once caught up, only the new text is needed, with the previous topic.
+    reads.clear()
+    ids.append("new")
+    finish_turn()
+    assert reads == ["new"]
+    assert calls[-1] == ("Review", ["new"])
+    assert set(read_book(tmp_path).messages) == set(ids)
 
 
 def test_a_topic_that_returns_keeps_its_identity(tmp_path, monkeypatch):
@@ -85,7 +158,8 @@ def test_opening_a_chart_starts_one_backfill_and_a_failure_waits(tmp_path, monke
     started = threading.Event()
     release = threading.Event()
 
-    def stuck(session_id):
+    def stuck(session_id, after_turn):
+        assert not after_turn
         started.set()
         release.wait(5)
         with topics._lock:
@@ -93,6 +167,7 @@ def test_opening_a_chart_starts_one_backfill_and_a_failure_waits(tmp_path, monke
             topics._retry_at[session_id] = topics.time.monotonic() + 600
 
     monkeypatch.setattr(topics, "_sort_session", stuck)
+    monkeypatch.setattr(topics, "_waiting_charts", set())
     asks = ["u1"]
     assert annotate_runs("backfill", tmp_path, [], asks) is True
     assert started.wait(5)

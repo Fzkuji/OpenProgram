@@ -63,6 +63,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import Agent, App, Members, Wiring, Write
@@ -133,12 +134,13 @@ def _current(path: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
     except ValueError:
         doc = None
     if not isinstance(doc, dict):
-        raise unreadable(path, "isn't JSON OpenBot reads")
+        raise unreadable(path, "isn't JSON OpenBot reads", zh="不是 OpenBot 可以读取的 JSON")
     if doc.get("version") != 1 or isinstance(doc.get("version"), bool):
-        raise unreadable(path, f"says version {doc.get('version')!r}, not the 1 OpenBot reads, so it is left alone")
+        raise unreadable(path, f"says version {doc.get('version')!r}, not the 1 OpenBot reads, so it is left alone",
+                         zh=f"版本是 {doc.get('version')!r}，不是 OpenBot 读取的版本 1，因此保持原样")
     providers = doc.get("providers")
     if not isinstance(providers, list):
-        raise unreadable(path, "providers is not a list")
+        raise unreadable(path, "providers is not a list", zh="providers 不是列表")
     ours = next((p for p in providers if isinstance(p, dict) and p.get("id") == PROVIDER_ID), None)
     return doc, ours
 
@@ -320,8 +322,9 @@ def _notice() -> str:
     (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(PROCESS):
-        return ("OpenBot reads its custom endpoints at start-up — restart OpenBot to see OpenProgram's models in its "
-                "model picker, before adding or editing an endpoint there.")
+        return tr("OpenBot reads its custom endpoints at start-up — restart OpenBot to see OpenProgram's models in its "
+                  "model picker, before adding or editing an endpoint there.",
+                  "OpenBot 在启动时读取自定义端点；请重启 OpenBot，在模型菜单中查看 OpenProgram 的模型，然后再在那里添加或编辑端点。")
     return ""
 
 

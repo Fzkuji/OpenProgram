@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from openprogram.host._platform.language import tr
 from openprogram.runtime.speech_link import TranscriptionError
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.state.extra_packages import NUMPY, ExtraPackages
@@ -75,14 +76,15 @@ _MODEL_URL = f"https://huggingface.co/ggerganov/whisper.cpp/resolve/{_MODEL_REVI
 
 
 class VoiceError(TranscriptionError):
-    """A phrase that was not transcribed. The message says why; ``code`` lets a page say it in its own language.
+    """A phrase that was not transcribed. The message says why, and ``zh`` says it in Chinese; ``code`` lets a page
+    say it in its own words.
 
     The codes are ``no_engine``, ``no_key``, ``key_refused``, ``limit``, ``unreachable``, ``too_long``,
     ``download``, ``slow`` and ``local``; ``service`` names the company asked, where there is one.
     """
 
-    def __init__(self, message: str, code: str = "", service: str = "") -> None:
-        super().__init__(message)
+    def __init__(self, message: str, code: str = "", service: str = "", *, zh: str = "") -> None:
+        super().__init__(message, zh=zh)
         self.code = code
         self.service = service
 
@@ -162,7 +164,8 @@ def install_local_package(progress: Callable[[float], None] | None = None) -> No
         return
     if not local_package_offered():
         raise VoiceError("whisper.cpp is not installed. Install it with "
-                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.", "no_engine")
+                         "`brew install whisper-cpp`, or pick another engine in Settings → Voice.", "no_engine",
+                         zh="没有安装 whisper.cpp。请用 `brew install whisper-cpp` 安装，或在“设置 → 语音”中选择其他引擎。")
     with _LOCAL_PACKAGES_LOCK:
         if local_runnable():
             return
@@ -170,7 +173,7 @@ def install_local_package(progress: Callable[[float], None] | None = None) -> No
         try:
             LOCAL_PACKAGES.install()
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            raise VoiceError(f"Could not download whisper.cpp: {exc}", "download") from exc
+            raise VoiceError(f"Could not download whisper.cpp: {exc}", "download", zh=f"无法下载 whisper.cpp：{exc}") from exc
         finally:
             _announce_download()
     if progress is not None:
@@ -270,7 +273,8 @@ def download_local_model(model: str, progress: Callable[[float], None] | None = 
         except VoiceError:
             raise
         except Exception as exc:
-            raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download") from exc
+            raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download",
+                             zh=f"无法下载 Whisper 模型 {model}：{exc}") from exc
         finally:
             _FRACTIONS.pop(model, None)
             _announce_download()
@@ -309,7 +313,8 @@ def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | N
                                   follow_redirects=True, timeout=120) as response:
                     if response.status_code != 200:
                         raise VoiceError(f"Could not download the Whisper model {model} "
-                                         f"(HTTP {response.status_code}).", "download")
+                                         f"(HTTP {response.status_code}).", "download",
+                                         zh=f"无法下载 Whisper 模型 {model}（HTTP {response.status_code}）。")
                     # Content-Length counts encoded bytes; compare only unencoded bodies.
                     encoded = response.headers.get("content-encoding", "identity") != "identity"
                     expected = None if encoded else response.headers.get("content-length")
@@ -323,16 +328,20 @@ def _fetch_model(model: str, target: Path, progress: Callable[[float], None] | N
                         if progress is not None and total:
                             progress(written / total)
             except httpx.HTTPError as exc:
-                raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download") from exc
+                raise VoiceError(f"Could not download the Whisper model {model}: {exc}", "download",
+                                 zh=f"无法下载 Whisper 模型 {model}：{exc}") from exc
         if expected and expected.isdigit() and written != int(expected):
             raise VoiceError(f"The Whisper model {model} download was incomplete "
-                             f"({written} of {expected} bytes). Try again.", "download")
+                             f"({written} of {expected} bytes). Try again.", "download",
+                             zh=f"Whisper 模型 {model} 的下载不完整（{written} / {expected} 字节）。请重试。")
         if written == 0:
-            raise VoiceError(f"The Whisper model {model} download was empty. Try again.", "download")
+            raise VoiceError(f"The Whisper model {model} download was empty. Try again.", "download",
+                             zh=f"下载的 Whisper 模型 {model} 是空文件。请重试。")
         wanted = LOCAL_MODEL_SHA256.get(model)
         if wanted and digest.hexdigest() != wanted:
             raise VoiceError(f"The Whisper model {model} that was downloaded is not the one this "
-                             "version was checked with. Try again.", "download")
+                             "version was checked with. Try again.", "download",
+                             zh=f"下载的 Whisper 模型 {model} 不是这个版本检查过的文件。请重试。")
         replace_file(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -362,10 +371,10 @@ def _run_local(audio: bytes, *, model: str, language: str, timed: bool) -> str:
         try:
             done = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=300)
         except subprocess.TimeoutExpired as exc:
-            raise VoiceError("Local transcription took longer than 5 minutes.", "slow") from exc
+            raise VoiceError("Local transcription took longer than 5 minutes.", "slow", zh="本地语音识别的时间超过 5 分钟。") from exc
     if done.returncode != 0:
         tail = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["no output"]
-        raise VoiceError(f"whisper.cpp failed: {tail[0]}", "local")
+        raise VoiceError(f"whisper.cpp failed: {tail[0]}", "local", zh=f"whisper.cpp 运行失败：{tail[0]}")
     return done.stdout
 
 
@@ -418,7 +427,8 @@ def _request_http(engine: str, audio: bytes, *, model: str, language: str, respo
     name = "OpenAI" if engine == "openai" else "Groq"
     if not key:
         raise VoiceError(f"No {name} API key. Add one in Settings → Model Services, "
-                         "or pick another engine in Settings → Voice.", "no_key", name)
+                         "or pick another engine in Settings → Voice.", "no_key", name,
+                         zh=f"没有 {name} API 密钥。请在“设置 → 模型服务”中添加，或在“设置 → 语音”中选择其他引擎。")
     data: dict[str, Any] = {"model": model, "response_format": response_format}
     if language != "auto":
         data["language"] = language
@@ -436,14 +446,15 @@ def _request_http(engine: str, audio: bytes, *, model: str, language: str, respo
                 files={"file": ("phrase.wav", audio, "audio/wav")},
             )
     except (httpx.HTTPError, URLPolicyError) as exc:
-        raise VoiceError(f"Transcription request failed: {exc}", "unreachable", name) from exc
+        raise VoiceError(f"Transcription request failed: {exc}", "unreachable", name, zh=f"语音识别请求失败：{exc}") from exc
     if response.status_code != 200:
         try:
             detail = response.json().get("error", {}).get("message") or response.text
         except Exception:
             detail = response.text
         code = {401: "key_refused", 403: "key_refused", 402: "limit", 429: "limit"}.get(response.status_code, "")
-        raise VoiceError(f"Transcription failed (HTTP {response.status_code}): {detail[:300]}", code, name)
+        raise VoiceError(f"Transcription failed (HTTP {response.status_code}): {detail[:300]}", code, name,
+                         zh=f"语音识别失败（HTTP {response.status_code}）：{detail[:300]}")
     return response.json()
 
 
@@ -494,14 +505,16 @@ def engine_status(settings: VoiceSettings | None = None) -> list[dict[str, Any]]
     model_ready = local_model_path(local_model).is_file()
     return [
         {"id": "openai", "available": bool(_provider_key("openai")),
-         "detail": "API key set" if _provider_key("openai") else "no API key"},
+         "detail": tr("API key set", "已设置 API 密钥") if _provider_key("openai") else tr("no API key", "没有 API 密钥")},
         {"id": "groq", "available": bool(_provider_key("groq")),
-         "detail": "API key set" if _provider_key("groq") else "no API key"},
+         "detail": tr("API key set", "已设置 API 密钥") if _provider_key("groq") else tr("no API key", "没有 API 密钥")},
         {"id": "local", "available": offered,
-         "detail": ("model ready" if model_ready and local_runnable()
-                    else f"downloads ggml-{local_model}.bin on first use" if local_runnable()
-                    else f"downloads whisper.cpp and ggml-{local_model}.bin on first use")
-         if offered else "whisper.cpp not installed",
+         "detail": (tr("model ready", "模型已就绪") if model_ready and local_runnable()
+                    else tr(f"downloads ggml-{local_model}.bin on first use",
+                            f"第一次使用时下载 ggml-{local_model}.bin") if local_runnable()
+                    else tr(f"downloads whisper.cpp and ggml-{local_model}.bin on first use",
+                            f"第一次使用时下载 whisper.cpp 和 ggml-{local_model}.bin"))
+         if offered else tr("whisper.cpp not installed", "没有安装 whisper.cpp"),
          "model_ready": model_ready and local_runnable(),
          # What the first phrase waits for: the size in MB, and how far a download in progress is (0 to 1).
          "download_mb": 0 if model_ready else LOCAL_MODEL_SIZES.get(local_model, 0),
@@ -538,12 +551,13 @@ def status() -> dict[str, Any]:
 
 def _engine_for(audio: bytes) -> tuple[str, str, VoiceSettings]:
     if len(audio) > MAX_AUDIO_BYTES:
-        raise VoiceError("The recording is too long to transcribe in one piece.", "too_long")
+        raise VoiceError("The recording is too long to transcribe in one piece.", "too_long", zh="录音太长，不能一次识别。")
     settings = read_settings()
     engine = resolve_engine(settings)
     if engine is None:
         raise VoiceError("No speech engine is set up. Add an OpenAI or Groq key in "
-                         "Settings → Model Services, or install whisper.cpp.", "no_engine")
+                         "Settings → Model Services, or install whisper.cpp.", "no_engine",
+                         zh="没有设置语音识别引擎。请在“设置 → 模型服务”中添加 OpenAI 或 Groq 密钥，或安装 whisper.cpp。")
     return engine, model_for(engine, settings), settings
 
 

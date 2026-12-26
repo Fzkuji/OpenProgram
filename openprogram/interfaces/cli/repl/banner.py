@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from openprogram.host._platform.language import tr
+
 
 def _tool_inventory() -> tuple[int, list[str]]:
     from openprogram.programs import list_available, list_registered_agent_tools
@@ -45,18 +47,18 @@ def _application_inventory() -> tuple[int, list[str]]:
 
 
 def _section_text(label: str, items: list[str], count: int, accent: str,
-                  empty_msg: str = "none") -> "Text":  # noqa: F821
+                  empty_msg: str = "") -> "Text":  # noqa: F821
     from rich.text import Text
     t = Text()
     t.append(f"{label} ", style="bold")
     t.append(f"({count})\n", style="dim")
     if count == 0:
-        t.append(empty_msg, style="dim italic")
+        t.append(empty_msg or tr("none", "无"), style="dim italic")
         return t
     preview = items[:6]
     t.append(", ".join(preview), style=accent)
     if count > len(preview):
-        t.append(f" (+{count - len(preview)} more)", style="dim")
+        t.append(tr(f" (+{count - len(preview)} more)", f"（另有 {count - len(preview)} 个）"), style="dim")
     return t
 
 
@@ -112,11 +114,11 @@ def _print_banner(console, provider: str, model: str,
     header = Table.grid(padding=(0, 1))
     header.add_column(style="dim", justify="right")
     header.add_column()
-    header.add_row("Model:", Text(f"{provider} / {pretty_model}", style="bold cyan"))
+    header.add_row(tr("Model:", "模型："), Text(f"{provider} / {pretty_model}", style="bold cyan"))
     if agent_id:
-        header.add_row("Agent:", Text(agent_id, style="green"))
+        header.add_row(tr("Agent:", "Agent："), Text(agent_id, style="green"))
     if session_id:
-        header.add_row("Session:", Text(session_id, style="dim"))
+        header.add_row(tr("Session:", "对话："), Text(session_id, style="dim"))
 
     # --- Inventory grid (Tools/Skills then Applications) ---
     grid = Table.grid(padding=(0, 2), expand=True)
@@ -124,25 +126,25 @@ def _print_banner(console, provider: str, model: str,
     grid.add_column(ratio=1)
 
     grid.add_row(
-        _section_text("Tools", tool_names, tool_count, "cyan"),
-        _section_text("Skills", [n for n, _ in skill_items], skill_count,
-                      "magenta", empty_msg="no skills loaded"),
+        _section_text(tr("Tools", "工具"), tool_names, tool_count, "cyan"),
+        _section_text(tr("Skills", "技能"), [n for n, _ in skill_items], skill_count,
+                      "magenta", empty_msg=tr("no skills loaded", "没有加载技能")),
     )
     grid.add_row(Text(""), Text(""))  # spacer
     grid.add_row(
-        _section_text("Applications", app_names, app_count, "yellow",
-                      empty_msg="no applications registered"),
+        _section_text(tr("Applications", "应用"), app_names, app_count, "yellow",
+                      empty_msg=tr("no applications registered", "没有已注册的应用")),
         Text(""),
     )
 
     # --- Footer: totals + /help hint -----------------------------
     footer = Text()
-    footer.append(f"{tool_count} tools", style="cyan")
+    footer.append(tr(f"{tool_count} tools", f"{tool_count} 个工具"), style="cyan")
     footer.append(" · ")
-    footer.append(f"{skill_count} skills", style="magenta")
+    footer.append(tr(f"{skill_count} skills", f"{skill_count} 个技能"), style="magenta")
     footer.append(" · ")
-    footer.append(f"{app_count} apps", style="yellow")
-    footer.append(" · /help for commands", style="dim")
+    footer.append(tr(f"{app_count} apps", f"{app_count} 个应用"), style="yellow")
+    footer.append(tr(" · /help for commands", " · 用 /help 查看命令"), style="dim")
 
     panel_body = Table.grid(padding=(1, 0))
     panel_body.add_row(header)

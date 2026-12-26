@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import AsyncIterator, Iterator
 
+from openprogram.host._platform.language import Both
 from openprogram.host._platform import locking
 
 # A refresh is one HTTPS POST with a 30 s timeout; wait a little longer
@@ -66,7 +67,7 @@ def held(credential_file: Path, timeout: float = REFRESH_LOCK_TIMEOUT_S) -> Iter
     try:
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"another process is refreshing {credential_file}")
+                raise TimeoutError(Both(f"another process is refreshing {credential_file}", f"另一个进程正在续期 {credential_file}"))
             time.sleep(delay)
             delay = min(_POLL_S, delay * 2.0)
     except BaseException:
@@ -88,7 +89,7 @@ async def held_async(credential_file: Path, timeout: float = REFRESH_LOCK_TIMEOU
     try:
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"another process is refreshing {credential_file}")
+                raise TimeoutError(Both(f"another process is refreshing {credential_file}", f"另一个进程正在续期 {credential_file}"))
             await asyncio.sleep(delay)
             delay = min(_POLL_S, delay * 2.0)
     except BaseException:

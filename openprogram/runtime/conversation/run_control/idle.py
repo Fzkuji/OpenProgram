@@ -4,8 +4,8 @@ A notice or a queued message for a conversation that is mid-turn waits
 until it is not. Nothing is looked at on a timer for that: these sources
 say when it may have happened, and the waiter checks then.
 
-* ``TURN_ENDED_TOPIC``: a turn's cancel token was retired, or a claim of a
-  branch was released.
+* ``TURN_ENDED_TOPIC``: a turn's cancel token was retired, its end was
+  stored, or a claim of a branch was released.
 * ``run_tables`` commits to ``executions`` or ``job_finalizations``: an
   execution or a Job reached another state (a background one ended).
 * ``runs``: a Job was written (its status in ``jobs.json``).

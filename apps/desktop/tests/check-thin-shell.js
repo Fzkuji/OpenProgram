@@ -973,7 +973,7 @@ async function checkLoader() {
     // `--recovery` opens the page the same way Shift does, where Shift can't be read.
     process.argv.push("--recovery");
     const asked = fakeElectron();
-    assert.equal(runShell(asked.electron, { shiftHeld: noShift }).phase, "shift");
+    assert.equal(runShell(asked.electron, { shiftHeld: () => assert.fail("explicit recovery needs no probe") }).phase, "shift");
     process.argv.pop();
     await settle();
     assert.match(asked.windows[0].file, /recovery\.html$/);
@@ -1013,9 +1013,19 @@ async function checkLoader() {
     process.resourcesPath = previousResources;
   }
 
-  assert.equal(shiftHeld("darwin", () => ({ stdout: `${1 << 17}\n` })), true);
-  assert.equal(shiftHeld("darwin", () => ({ stdout: "0\n" })), false);
-  assert.equal(shiftHeld("darwin", () => ({ stdout: "" })), false, "not being able to tell means no");
+  {
+    const seedDirectory = path.join(path.sep, "openprogram-mac-seed");
+    const noProcess = () => assert.fail("Mac startup must not wait for a child process to read Shift");
+    const checked = [];
+    const read = (value) => (file) => { checked.push(file); return () => value; };
+    assert.equal(shiftHeld("darwin", noProcess, { seedDirectory, load: read(true) }), true);
+    assert.equal(shiftHeld("darwin", noProcess, { seedDirectory, load: read(false) }), false);
+    assert.deepEqual(checked, Array(2).fill(path.join(seedDirectory, "shift-held.node")));
+    const missing = () => { throw new Error("old or unavailable module"); };
+    assert.equal(shiftHeld("darwin", noProcess, { seedDirectory, load: missing }), false);
+    assert.equal(shiftHeld("darwin", noProcess, { seedDirectory, load: read("error") }), false);
+    assert.equal(shiftHeld("darwin", noProcess, { load: read(true) }), false);
+  }
   {
     const seedDirectory = path.join(path.sep, "openprogram-win-seed");
     const winCalls = [];

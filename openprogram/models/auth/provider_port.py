@@ -67,7 +67,7 @@ def sign_in_steps(provider_id: str) -> Any:
     provider = _providers.get("sign_in_steps")
     steps = provider(provider_id) if provider else None
     if steps is None:
-        raise AuthConfigError(f"no sign-in steps for {provider_id!r}")
+        raise AuthConfigError(f"no sign-in steps for {provider_id!r}", zh=f"没有 {provider_id} 的登录步骤")
     return steps
 
 

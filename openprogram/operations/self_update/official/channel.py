@@ -161,7 +161,7 @@ def unseal(blob: bytes) -> tuple[bytes, bytes]:
         raise ReleaseError(f"the update pointer is unreadable: {exc}") from exc
     if not isinstance(value, dict) or not isinstance(value.get("signed"), str) \
             or not isinstance(value.get("signature"), str):
-        raise ReleaseError("this build does not read this update pointer")
+        raise ReleaseError("this build does not read this update pointer", "这个版本不支持当前的更新指针格式")
     return value["signed"].encode("utf-8"), value["signature"].encode("ascii", "replace")
 
 
@@ -181,7 +181,7 @@ def parse(data: bytes, signature: bytes, *, name: str, trusted_keys: Iterable[st
     except ValueError as exc:
         raise ReleaseError(f"the update pointer is unreadable: {exc}") from exc
     if not isinstance(value, dict) or value.get("schema") != SCHEMA:
-        raise ReleaseError("this build does not read this update pointer")
+        raise ReleaseError("this build does not read this update pointer", "这个版本不支持当前的更新指针格式")
     if value.get("pointer") != POINTER_WORDS.get(name):
         raise ReleaseError(f"the signed pointer is {value.get('pointer')!r}, not {name}")
     if name == ANNOUNCED and value.get("announce") is not True:
@@ -267,7 +267,8 @@ def note_seen(layout: Layout, channel: Channel) -> None:
     if channel.sequence < seen:
         raise ReleaseError(
             f"the published update {channel.sequence} is older than {seen}, which this installation has already "
-            "seen; it is refused so old code cannot be pushed back"
+            "seen; it is refused so old code cannot be pushed back",
+            f"发布的更新 {channel.sequence} 早于这一份已经见过的 {seen}；已拒绝，以防止退回旧代码",
         )
     if channel.sequence > seen or pointer not in pointers:
         pointers[pointer] = max(seen, channel.sequence)
@@ -312,7 +313,7 @@ class DirectoryTransport(Transport):
         except FileNotFoundError:
             return None
         except OSError as exc:
-            raise Unreachable(f"{name} could not be read: {exc}") from exc
+            raise Unreachable(f"{name} could not be read: {exc}", f"无法读取 {name}：{exc}") from exc
 
     def spans(
         self, pack: str, spans: list[Span], directory: Path,
@@ -329,7 +330,7 @@ class DirectoryTransport(Transport):
                     if on_span is not None:
                         on_span(span, target)
         except OSError as exc:
-            raise ReleaseError(f"{pack} could not be read: {exc}") from exc
+            raise ReleaseError(f"{pack} could not be read: {exc}", f"无法读取 {pack}：{exc}") from exc
         return files
 
 
@@ -357,7 +358,7 @@ class HttpTransport(Transport):
         self.base_url = base_url.rstrip("/")
         self.local = _loopback(self.base_url)
         if not self.base_url.startswith("https://") and not self.local:
-            raise ReleaseError(f"updates are read over HTTPS, not {self.base_url}")
+            raise ReleaseError(f"updates are read over HTTPS, not {self.base_url}", f"更新只通过 HTTPS 读取，不能使用 {self.base_url}")
         bridge_url = (os.environ.get(BRIDGE_URL_VARIABLE) or "").strip().rstrip("/")
         bridge_token = (os.environ.get(BRIDGE_TOKEN_VARIABLE) or "").strip()
         if (
@@ -394,9 +395,9 @@ class HttpTransport(Transport):
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=github._curl_environment(),
             )
         except FileNotFoundError as exc:
-            raise ReleaseError("updates need the curl command, and it is not installed") from exc
+            raise ReleaseError("updates need the curl command, and it is not installed", "更新需要 curl 命令，但没有安装它") from exc
         except subprocess.TimeoutExpired as exc:
-            raise ReleaseError("an update download took too long") from exc
+            raise ReleaseError("an update download took too long", "下载更新超时") from exc
 
     def _bridge_request(
         self,
@@ -471,7 +472,7 @@ class HttpTransport(Transport):
                 if attempt + 1 < self.ATTEMPTS:
                     time.sleep(min(attempt + 1, 2))
             if data is None:
-                raise Unreachable(f"{name} could not be read ({problem})")
+                raise Unreachable(f"{name} could not be read ({problem})", f"无法读取 {name}（{problem}）")
             with self._lock:
                 self._fetched += len(data)
             return data
@@ -482,7 +483,7 @@ class HttpTransport(Transport):
             try:
                 data = github.release_file(url)
             except github.DownloadFailed as exc:
-                raise Unreachable(str(exc)) from exc
+                raise Unreachable(str(exc), f"无法读取 {name}：{exc}") from exc
         else:
             with tempfile.TemporaryDirectory(prefix="openprogram-small-") as scratch:
                 target = Path(scratch) / "body"
@@ -492,7 +493,8 @@ class HttpTransport(Transport):
                 if done.returncode == 0 and status == "404":
                     return None
                 if done.returncode != 0 or status != "200":
-                    raise Unreachable(f"{name} could not be read: HTTP {status or done.returncode}")
+                    raise Unreachable(f"{name} could not be read: HTTP {status or done.returncode}",
+                                      f"无法读取 {name}：HTTP {status or done.returncode}")
                 data = target.read_bytes()
         if data is not None:
             with self._lock:
@@ -522,7 +524,7 @@ class HttpTransport(Transport):
                 except github.DownloadFailed as exc:
                     message = str(exc)
                     raise ReleaseError(
-                        message if message.startswith(pack) else f"{pack} could not be reached: {exc}"
+                        message if message.startswith(pack) else f"{pack} could not be reached: {exc}", f"无法访问 {pack}：{exc}"
                     ) from exc
             with self._lock:
                 self._final[pack] = resolved
@@ -587,7 +589,7 @@ class HttpTransport(Transport):
                 time.sleep(min(failures, 2))
         retry_sharing_violation(lambda: piece.unlink(missing_ok=True))
         retry_sharing_violation(lambda: target.unlink(missing_ok=True))
-        raise ReleaseError(f"{pack} could not be downloaded: {problem}")
+        raise ReleaseError(f"{pack} could not be downloaded: {problem}", f"无法下载 {pack}：{problem}")
 
     def spans(
         self, pack: str, spans: list[Span], directory: Path,

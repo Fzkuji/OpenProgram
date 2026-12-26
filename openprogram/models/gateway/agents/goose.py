@@ -40,6 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from . import model_rows, telemetry
@@ -147,8 +148,9 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"Goose\.app/", r"(^|/)goose( |$)"):
-        return ("Goose loads its providers at start-up — quit and reopen Goose "
-                "(and open goose sessions) to use OpenProgram's models.")
+        return tr("Goose loads its providers at start-up — quit and reopen Goose "
+                  "(and open goose sessions) to use OpenProgram's models.",
+                  "Goose 在启动时加载服务商；请退出并重新打开 Goose（以及已打开的 goose 对话），以使用 OpenProgram 的模型。")
     return ""
 
 

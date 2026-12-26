@@ -12,6 +12,7 @@ import json
 import sys
 from typing import Any
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 
@@ -31,8 +32,9 @@ _TEXT_OPTIONS = (
     ("--channel", "channel", "Chat channel: telegram, wechat, discord, or slack"),
     ("--chat", "chat", "Only messages of this chat, by its id"),
 )
-_WHAT = {"started": "started", "passed": "no run", "held": "waits", "dropped": "left out", "refused": "not started",
-         "failed": "check failed", "gap": "was off", "baseline": "begins"}
+_WHAT = {"started": ("started", "已启动"), "passed": ("no run", "未运行"), "held": ("waits", "等待中"), "dropped": ("left out", "已略过"),
+         "refused": ("not started", "未启动"), "failed": ("check failed", "检查失败"), "gap": ("was off", "当时未运行"),
+         "baseline": ("begins", "开始")}
 
 
 def add_event_options(parser: Any) -> None:
@@ -77,7 +79,7 @@ def event_of(args: Any) -> dict[str, Any] | None:
         try:
             arguments = json.loads(getattr(args, "event_arguments", None) or "{}")
         except ValueError as exc:
-            raise ValueError("--arguments must be a JSON object") from exc
+            raise ValueError(tr("--arguments must be a JSON object", "--arguments 必须是 JSON 对象")) from exc
         event["service"] = {"server": server, "tool": tool, "arguments": arguments}
     return event
 
@@ -89,23 +91,34 @@ def _worker(method: str, path: str, body: dict[str, Any] | None = None) -> tuple
 
 
 def _refusal(status: int, answer: Any) -> str:
-    said = answer.get("error") if isinstance(answer, dict) else None
-    return str(said.get("message") if isinstance(said, dict) else said or f"The Worker answered with HTTP {status}.")
+    from openprogram.interfaces.cli.worker_client import problem
+
+    error = answer.get("error") if isinstance(answer, dict) else None
+    return tr(str(error.get("message") if isinstance(error, dict) else error or f"The Worker answered with HTTP {status}."),
+              problem(answer if isinstance(answer, dict) else None, f"Worker 返回了 HTTP {status}。"))
 
 
 def _when(at: Any) -> str:
     return dt.datetime.fromtimestamp(float(at)).strftime("%Y-%m-%d %H:%M") if at else "-"
 
 
+def _reason(row: dict[str, Any]) -> str:
+    return tr(row["en"], row.get("zh") or row["en"])
+
+
 def _print_state(state: dict[str, Any]) -> None:
-    print(f"last check: {_when(state.get('checked_at'))}   next check: {_when(state.get('next_check'))}   "
-          f"runs in the last hour: {state['runs_last_hour']} of {state['most_runs']}   waiting: {state['waiting']}")
+    last, following = _when(state.get("checked_at")), _when(state.get("next_check"))
+    print(tr(f"last check: {last}   next check: {following}   "
+             f"runs in the last hour: {state['runs_last_hour']} of {state['most_runs']}   waiting: {state['waiting']}",
+             f"上次检查：{last}   下次检查：{following}   "
+             f"最近一小时运行：{state['runs_last_hour']}/{state['most_runs']}   等待中：{state['waiting']}"))
     if state.get("error"):
-        terminal.say("failed", state["error"][0])
-    rows = [[_when(row["at"]), _WHAT.get(row["what"], row["what"]) + (f" x{row['count']}" if row["count"] > 1 else ""),
-             "; ".join(filter(None, [row.get("title") or ", ".join(row.get("titles") or []), row["en"]]))]
+        terminal.say("failed", tr(*state["error"]))
+    rows = [[_when(row["at"]), tr(*_WHAT.get(row["what"], (row["what"], row["what"]))) + (f" x{row['count']}" if row["count"] > 1 else ""),
+             tr("; ", "；").join(filter(None, [row.get("title") or ", ".join(row.get("titles") or []), _reason(row)]))]
             for row in state.get("activity") or []]
-    print(format_table(["when", "what", "event"], rows) if rows else "Nothing has happened yet.")
+    print(format_table([tr("when", "时间"), tr("what", "结果"), tr("event", "事件")], rows) if rows
+          else tr("Nothing has happened yet.", "还没有任何事件。"))
 
 
 def _state(task_id: str, *, as_json: bool) -> int:
@@ -113,7 +126,7 @@ def _state(task_id: str, *, as_json: bool) -> int:
 
     task = service.get_task(task_id)
     if task is None or task.get("type") != "event":
-        return emit_error(f"Event task {task_id!r} not found", as_json=as_json, hint="openprogram scheduler list")
+        return emit_error(tr(f"Event task {task_id!r} not found", f"没有事件任务 {task_id!r}"), as_json=as_json, hint="openprogram scheduler list")
     state = event_tasks.view(task)
     if as_json:
         emit_json(state)
@@ -129,10 +142,11 @@ def _ask(task_id: str, verb: str, *, as_json: bool) -> int:
     if as_json:
         emit_json(answer)
     elif answer.get("busy"):
-        print("A check of this task is going on.")
+        print(tr("A check of this task is going on.", "正在检查这个任务。"))
     else:
         started = answer["started_now"]
-        print(f"Started a run for {started} event{'' if started == 1 else 's'}." if started else "Nothing new to start a run for.")
+        print(tr(f"Started a run for {started} event{'' if started == 1 else 's'}.", f"已为 {started} 个事件启动运行。") if started
+              else tr("Nothing new to start a run for.", "没有需要启动运行的新事件。"))
         _print_state(answer)
     return 1 if answer.get("error") else 0
 
@@ -141,9 +155,9 @@ def _try(args: Any, *, as_json: bool) -> int:
     try:
         event = event_of(args)
     except ValueError as exc:
-        return emit_error(str(exc), as_json=as_json, code=2)
+        return emit_error(said(exc), as_json=as_json, code=2)
     if event is None:
-        return emit_error("Pass --on and what to look at", as_json=as_json, code=2, hint="openprogram scheduler try --help")
+        return emit_error(tr("Pass --on and what to look at", "请指定 --on 和要查看的内容"), as_json=as_json, code=2, hint="openprogram scheduler try --help")
     status, answer = _worker("POST", "/api/scheduler/event-sources/try", event)
     if status != 200:
         return emit_error(_refusal(status, answer), as_json=as_json)
@@ -151,17 +165,18 @@ def _try(args: Any, *, as_json: bool) -> int:
         emit_json(answer)
         return 1 if answer["error"] else 0
     if answer["error"]:
-        return emit_error(answer["error"][0])
+        return emit_error(tr(*answer["error"]))
     if answer["note"][0]:
-        print(answer["note"][0])
+        print(tr(*answer["note"]))
     for item in answer["items"]:
-        print(f"fits:         {item['title']}")
+        print(tr(f"fits:         {item['title']}", f"符合：  {item['title']}"))
     for row in answer["passed_over"]:
-        print(f"does not fit: {row['title']} ({row['en']})")
+        print(tr(f"does not fit: {row['title']} ({row['en']})", f"不符合：{row['title']}（{_reason(row)}）"))
     return 0
 
 
-_SECRETS = {"mail": "App password", "calendar": "iCalendar address", "repository": "Access token"}
+_SECRETS = {"mail": ("App password", "应用专用密码（授权码）"), "calendar": ("iCalendar address", "iCalendar 地址"),
+            "repository": ("Access token", "访问令牌")}
 
 
 def _update_account(args: Any, *, as_json: bool) -> int:
@@ -170,21 +185,24 @@ def _update_account(args: Any, *, as_json: bool) -> int:
 
     kept = next((row for row in event_accounts.accounts() if row["id"] == args.account_id), None)
     if kept is None:
-        return emit_error(f"Account {args.account_id!r} not found", as_json=as_json, hint="openprogram scheduler accounts")
+        return emit_error(tr(f"Account {args.account_id!r} not found", f"没有账号 {args.account_id!r}"), as_json=as_json, hint="openprogram scheduler accounts")
     fields = {"name": args.name or kept["name"], "user": args.user, "host": args.server or kept.get("host"),
               "port": args.port or kept.get("port")}
     try:
         with contextlib.suppress(EOFError):  # nothing on standard input: the kept one stays
-            fields["secret"] = terminal.read_secret(f"{_SECRETS[kept['kind']]} (not shown; empty keeps the present one): ")
+            label = tr(*_SECRETS[kept["kind"]])
+            fields["secret"] = terminal.read_secret(tr(f"{label} (not shown; empty keeps the present one): ",
+                                                       f"{label}（不显示；留空则保留现有的）："))
         account = account_check.update(args.account_id, fields)
     except KeyboardInterrupt:
-        return emit_error("Nothing was changed", as_json=as_json)
+        return emit_error(tr("Nothing was changed", "没有任何改动"), as_json=as_json)
     except (ValueError, SourceError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(account)
     else:
-        print(f"Changed account {account['id']!r}: {account['name']}. The tasks that read it keep it.")
+        print(tr(f"Changed account {account['id']!r}: {account['name']}. The tasks that read it keep it.",
+                 f"已更改账号 {account['id']!r}：{account['name']}。读取它的任务继续使用它。"))
     return 0
 
 
@@ -198,39 +216,43 @@ def _accounts(args: Any, *, as_json: bool) -> int:
         if as_json:
             emit_json({"accounts": rows})
         elif not rows:
-            print("No accounts. Add one with: openprogram scheduler accounts add mail --user you@example.com")
+            print(tr("No accounts. Add one with: openprogram scheduler accounts add mail --user you@example.com",
+                     "没有账号。添加一个：openprogram scheduler accounts add mail --user you@example.com"))
         else:
-            print(format_table(["id", "kind", "name", "server"],
+            print(format_table(["id", tr("kind", "类型"), tr("name", "名称"), tr("server", "服务器")],
                                [[row["id"], row["kind"], row["name"], str(row.get("host") or "")] for row in rows]))
         return 0
     if verb == "remove":
         if not event_accounts.remove(args.account_id):
-            return emit_error(f"Account {args.account_id!r} not found", as_json=as_json, hint="openprogram scheduler accounts")
+            return emit_error(tr(f"Account {args.account_id!r} not found", f"没有账号 {args.account_id!r}"), as_json=as_json, hint="openprogram scheduler accounts")
         if as_json:
             emit_json({"deleted": True, "id": args.account_id})
         else:
-            print(f"Removed account {args.account_id!r}. Tasks that read it fail their checks until they get another one.")
+            print(tr(f"Removed account {args.account_id!r}. Tasks that read it fail their checks until they get another one.",
+                     f"已移除账号 {args.account_id!r}。读取它的任务在改用其他账号之前会检查失败。"))
         return 0
     if verb == "update":
         return _update_account(args, as_json=as_json)
     from openprogram.runtime.scheduler.event_sources import account_check
 
-    asked = f"{_SECRETS[args.account_kind]} (not shown): "
+    label = tr(*_SECRETS[args.account_kind])
+    asked = tr(f"{label} (not shown): ", f"{label}（不显示）：")
     known = event_accounts.mail_provider(args.user or "") if args.account_kind == "mail" else {}
     if known.get("help") and not as_json:
-        print(f"Where to get the app password: {known['help']}", file=sys.stderr)
+        print(tr(f"Where to get the app password: {known['help']}", f"如何生成应用专用密码：{known['help']}"), file=sys.stderr)
     try:
         secret = terminal.read_secret(asked)
         account = account_check.add({"kind": args.account_kind, "name": args.name, "user": args.user,
                                      "host": args.server, "port": args.port, "secret": secret})
     except (EOFError, KeyboardInterrupt):
-        return emit_error("No password, address or token was given", as_json=as_json)
+        return emit_error(tr("No password, address or token was given", "没有给出密码、地址或令牌"), as_json=as_json)
     except (ValueError, SourceError) as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(account)
     else:
-        print(f"Added {account['kind']} account {account['id']!r}: {account['name']}")
+        print(tr(f"Added {account['kind']} account {account['id']!r}: {account['name']}",
+                 f"已添加 {account['kind']} 账号 {account['id']!r}：{account['name']}"))
     return 0
 
 

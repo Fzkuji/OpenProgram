@@ -14,7 +14,7 @@ export function ProgramLoadState({ entry }: { entry: ProgramExplorerEntry }) {
   const kept = keptVersionFailure(entry, text);
   const message = kept
     ? (showFullError ? kept.fullError : kept.message)
-    : entry.load_error || entry.load_note;
+    : text(entry.load_error || (entry.load_note ?? ""), entry.load_error_zh || entry.load_error || entry.load_note_zh || (entry.load_note ?? ""));
   return (
     <div className={`${styles.loadState} ${entry.load_state === "error" ? styles.loadStateError : ""}`} role="status" data-testid="programs-load-state">
       <strong>{kept ? kept.title : entry.load_state === "error"

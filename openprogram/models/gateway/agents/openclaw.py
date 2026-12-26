@@ -37,6 +37,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from . import context_cap
 from .base import Agent, Members, Wiring, Write
 
@@ -140,8 +142,9 @@ def _wire(at: Wiring) -> list[Write]:
 
 
 def _notice() -> str:
-    return ("OpenClaw takes this up without a restart. A chat that already has a model keeps it: "
-            "send /model default in that chat to move it onto this one.")
+    return tr("OpenClaw takes this up without a restart. A chat that already has a model keeps it: "
+              "send /model default in that chat to move it onto this one.",
+              "OpenClaw 不需要重启即可使用。已有模型的对话保持原来的模型：在该对话中发送 /model default 可以改用这里的模型。")
 
 
 def agent() -> Agent:

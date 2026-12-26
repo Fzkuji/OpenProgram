@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from openprogram.host._platform.language import tr
+from openprogram.interfaces.wait_refusal import WAIT_REFUSALS
 
 _log = logging.getLogger(__name__)
 
@@ -41,16 +42,8 @@ def not_yours_reply() -> str:
     return tr("Only the person whose message led to this question can answer it.", "只有发起这个问题的人可以回答它。")
 
 
-def _expired_reply() -> str:
-    return tr("This question is over; it may have been answered already.", "该问题已失效（可能已被回答）。")
-
-
 _ALLOW = frozenset({"允许", "同意", "批准", "是", "allow", "approve", "yes", "y", "ok"})
 _REFUSE = frozenset({"拒绝", "不允许", "否", "decline", "deny", "reject", "no", "n"})
-#: The conflicts that say the wait is over, not that the answer is wrong.
-_WAIT_IS_OVER = frozenset({
-    "wait_generation", "wait_not_found", "stale_live_owner", "terminal", "not_found",
-})
 
 
 class _NotUnderstood(ValueError):
@@ -131,13 +124,13 @@ def try_handle_question_command(
             value=value,
         ))
         if dispatch.command.status.value not in {"accepted", "applying", "applied"}:
-            return _expired_reply()
+            return _over(dispatch.command.rejection_code)
     except ExecutionAuthorizationError:
         return tr("You may not answer this question.", "你没有权限回答这个问题。")
     except Exception as error:  # noqa: BLE001 - every failure gets a reply
         code = getattr(error, "code", "") if isinstance(error, ExecutionStoreError) else ""
-        if code in _WAIT_IS_OVER:
-            return _expired_reply()
+        if code in WAIT_REFUSALS and WAIT_REFUSALS[code]["over"]:
+            return _over(code)
         if code == "invalid_wait_answer":
             return _not_understood(q)
         _log.warning("answer to %s was not recorded", qid, exc_info=True)
@@ -145,6 +138,11 @@ def try_handle_question_command(
                   f"没能提交你的回答（{code or type(error).__name__}），问题还在等待，请再发一次。")
     get_question_registry().wake(qid)
     return tr("✓ Declined.", "✓ 已拒绝该问题。") if declined else tr("✓ Your answer is recorded.", "✓ 已记录你的回答。")
+
+
+def _over(code: Optional[str]) -> str:
+    refusal = WAIT_REFUSALS.get(code or "") or WAIT_REFUSALS["wait_not_open"]
+    return tr(refusal["message"], refusal["message_zh"])
 
 
 def _not_understood(q) -> str:

@@ -16,7 +16,7 @@ The same ``idempotency_key`` again deletes nothing more and gets the first answe
 
 The store does the splice and keeps what undoes it for a day
 (``session_store/node_deletion.py``); this layer only refuses while a
-turn runs and measures the context again. The transcript publisher tells
+turn runs. The transcript publisher tells
 every open view its window went stale, so transcript and graph both redraw.
 """
 from __future__ import annotations
@@ -24,21 +24,19 @@ from __future__ import annotations
 import json
 import uuid
 
+from openprogram.host._platform.language import said
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
 def _apply(session_id: str, op) -> dict:
-    """Run ``op`` and measure the changed context again."""
-    from openprogram.interfaces.server import server as _s
+    """Run ``op`` and name the other conversations that hold a copy."""
     from openprogram.runtime.context.session_database import default_db
 
     db = default_db()
     journal = op(session_id)
     copies = [{"session_id": other, "title": (db.get_session_meta(other) or {}).get("title") or ""}
               for other in journal.get("copies") or ()]
-    journal = {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
-    _s.refresh_context_stats(session_id)
-    return journal
+    return {**journal, "copies": [copy for copy in copies if db.is_created(copy["session_id"])]}
 
 
 async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
@@ -64,17 +62,17 @@ async def _run(ws, cmd: dict, reply_type: str, op, node_ids=None) -> None:
         data["error"] = "session_id required"
     elif refusal is not None:
         # The turn on that branch may be writing under the nodes we'd remove.
-        data.update(error=refusal["error"], code=refusal.get("code"),
+        data.update(error=said(refusal["error"]), code=refusal.get("code"),
                     blocking=refusal.get("blocking"))
     elif node_ids is None and await run_for_conversation(session_id, _s._is_run_active, session_id):
-        data["error"] = _s.RUN_ACTIVE_ERROR
+        data["error"] = said(_s.RUN_ACTIVE_ERROR)
     else:
         try:
             journal = await run_for_conversation(session_id, _apply, session_id, op)
             data.update(ok=True, op_id=journal.get("op_id"),
                         deleted=len(journal.get("deleted") or []), copies=journal["copies"])
         except NodeDeletionError as e:
-            data["error"] = str(e)
+            data["error"] = said(e)
         except Exception as e:  # noqa: BLE001
             data["error"] = f"{type(e).__name__}: {e}"
     if held:

@@ -130,14 +130,18 @@ def test_guide_mode_realtime_tools_operate_nothing_and_prompts_follow_mode():
     guide = {"annotate", "overlay", "remain_silent"}
     assert {tool["name"] for tool in realtime_tools_for_mode("dry-run")} == guide
     from openprogram.programs.applications.live_control import host
-    expected = guide | {"background_agent", "quick_step"}
+    expected = guide | {"run_task", "quick_step", "computer_status", "manage_tasks", "use_tool"}
+    if host.system() == "darwin":
+        expected.update({"show_app", "app_action"})
     assert {t["name"] for t in realtime_tools_for_mode("drive")} == expected
     if host.system() == "darwin":
         expected.add("window_steps")
     assert {t["name"] for t in realtime_tools_for_mode("background")} == expected
-    assert "annotate" in voice_prompt("dry-run") and "background_agent" not in voice_prompt("dry-run")
-    assert "background_agent" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
+    assert "annotate" in voice_prompt("dry-run") and "run_task" not in voice_prompt("dry-run")
+    assert "run_task" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
 
+    for mode in ("drive", "background"):
+        assert "show_app" in voice_prompt(mode)
     # RealtimeLiveSession connects with mode-scoped tools & prompt.
     captured: dict[str, object] = {}
 
@@ -288,7 +292,7 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     cg_rows: list[dict] = []
 
     fake_cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda *_a: list(cg_rows),
         CGEventPost=lambda *a: hid_posts.append(a),

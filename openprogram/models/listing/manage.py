@@ -18,6 +18,7 @@ import logging
 import time
 from typing import Any, Optional
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.models.auth.types import AuthConfigError, Credential
 
 _log = logging.getLogger(__name__)
@@ -27,8 +28,8 @@ class CredentialEditError(AuthConfigError):
     """A change the provider's list refused; ``status`` is the HTTP status the
     web route answers with, ``extra`` the fields it adds (such as a key ``check``)."""
 
-    def __init__(self, message: str, *, status: int = 400, provider_id: str = "", **extra: Any) -> None:
-        super().__init__(message, provider_id=provider_id)
+    def __init__(self, message: str, *, status: int = 400, provider_id: str = "", zh: str = "", **extra: Any) -> None:
+        super().__init__(message, provider_id=provider_id, zh=zh)
         self.status = status
         self.extra = extra
 
@@ -173,7 +174,7 @@ def _find(provider: str, cid: str) -> Credential:
     from openprogram.models.auth.store import get_store
     cred = get_store().find(provider, cid)
     if cred is None:
-        raise CredentialEditError("no such credential", status=404, provider_id=provider)
+        raise CredentialEditError("no such credential", status=404, provider_id=provider, zh="没有这个凭据")
     return cred
 
 
@@ -226,14 +227,15 @@ def check_key(provider: str, key: str, *, replace: Optional[str] = None) -> dict
         cred = _find(provider, replace)
         if cred.kind != "api_key" or cred.read_only:
             raise CredentialEditError("only a stored API key can be replaced; sign in again instead",
-                                      provider_id=provider)
+                                      provider_id=provider,
+                                      zh="只能更换保存的 API 密钥；这一项请重新登录")
         provider, base_url = cred.provider_id, cred.payload.base_url or None
     else:
         provider = canonical_provider(provider)
     try:
         require_api_key(key)
     except Exception as exc:
-        raise CredentialEditError(str(exc), provider_id=provider) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     probe = _probe_or_none(provider, key, base_url)
     if probe is not None:
         _checked[_check_key_id(provider, key, base_url)] = (time.monotonic(), probe)
@@ -245,7 +247,8 @@ def _refuse_rejected(provider: str, probe) -> None:
     from openprogram.models.listing.key_check import check_of
     if probe is not None and probe.status == INVALID_CREDENTIAL:
         raise CredentialEditError(f"{provider} rejected that key", provider_id=provider,
-                                  check=check_of(provider, probe))
+                                  check=check_of(provider, probe),
+                                  zh=f"{provider} 拒绝了这个密钥")
 
 
 def apply_check(provider: str, cred_id: str, probe) -> None:
@@ -258,13 +261,13 @@ def apply_check(provider: str, cred_id: str, probe) -> None:
         clear(provider, cred_id)
     elif status == "quota":
         mark(provider, cred_id, "quota", until_ms=int(time.time() * 1000) + QUOTA_HOLD_MS,
-             code="quota", message=probe.detail or "no balance")
+             code="quota", message=probe.detail or "no balance", message_zh=getattr(probe, "detail_zh", None) or "")
     elif status == "invalid_key":
         from openprogram.models.auth.store import get_store
         cred = get_store().find(provider, cred_id)
         kind = "invalid_key" if cred is None or cred.kind in ("api_key", "credential_process") \
             else "needs_login"
-        mark(provider, cred_id, kind, code=kind, message=probe.detail or "refused")
+        mark(provider, cred_id, kind, code=kind, message=probe.detail or "refused", message_zh=getattr(probe, "detail_zh", None) or "")
 
 
 def _label(value: str) -> str:
@@ -272,7 +275,7 @@ def _label(value: str) -> str:
     try:
         return normalize_account_label(value, allow_empty=True)
     except ValueError as exc:
-        raise CredentialEditError(str(exc)) from None
+        raise CredentialEditError(str(exc), zh=chinese_of(exc)) from None
 
 
 def add_api_key(provider: str, key: str, *, label: str = "", validate: bool = True,
@@ -297,7 +300,7 @@ def add_api_key(provider: str, key: str, *, label: str = "", validate: bool = Tr
     except CredentialEditError:
         raise
     except AuthConfigError as exc:
-        raise CredentialEditError(str(exc), provider_id=provider) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     cred.label = _label(label)
     store = get_store()
     first = not store.stored(provider).credentials
@@ -329,7 +332,7 @@ def edit(provider: str, cid: str, *, label: Optional[str] = None,
     store = get_store()
     cred = store.update(provider, cid, _change)
     if cred is None:
-        raise CredentialEditError("no such credential", status=404, provider_id=provider)
+        raise CredentialEditError("no such credential", status=404, provider_id=provider, zh="没有这个凭据")
     store.changed(provider, credential=cid)
     return credential_row(cred)
 
@@ -339,7 +342,7 @@ def remove(provider: str, cid: str) -> None:
     from openprogram.models.usage.quota import forget_accounts
     from openprogram.models.auth.store import get_store
     if not get_store().remove_credential(provider, cid):
-        raise CredentialEditError("no such credential", status=404, provider_id=provider)
+        raise CredentialEditError("no such credential", status=404, provider_id=provider, zh="没有这个凭据")
     forget_accounts()
 
 
@@ -367,11 +370,12 @@ def replace(provider: str, cid: str, key: str, *, validate: bool = True) -> dict
     cred = _find(provider, cid)
     if cred.kind != "api_key" or cred.read_only:
         raise CredentialEditError("only a stored API key can be replaced; sign in again instead",
-                                  provider_id=provider)
+                                  provider_id=provider,
+                                  zh="只能更换保存的 API 密钥；这一项请重新登录")
     try:
         require_api_key(key)
     except Exception as exc:
-        raise CredentialEditError(str(exc), provider_id=provider) from None
+        raise CredentialEditError(str(exc), provider_id=provider, zh=chinese_of(exc)) from None
     probe = _probe_or_none(cred.provider_id, key, cred.payload.base_url or None) if validate else None
     _refuse_rejected(cred.provider_id, probe)
 
@@ -399,13 +403,15 @@ def reorder(provider: str, order: list) -> dict:
     if not isinstance(order, list) or not all(isinstance(i, str) for i in order) \
             or len(set(order)) != len(order):
         raise CredentialEditError("order must list every credential id exactly once",
-                                  provider_id=provider)
+                                  provider_id=provider,
+                                  zh="顺序必须列出每个凭据的 ID，且每个只出现一次")
 
     def _order(pool) -> None:
         if set(order) != {c.id for c in pool.credentials}:
             # Well formed, but not this list: it changed since the page read it.
             raise CredentialEditError("the list changed; read it again and reorder",
-                                      status=409, provider_id=provider)
+                                      status=409, provider_id=provider,
+                                      zh="列表已变化；请重新读取后再排序")
         by_id = {c.id: c for c in pool.credentials}
         pool.credentials = [by_id[i] for i in order]
 
@@ -420,7 +426,8 @@ def set_strategy(provider: str, strategy: str) -> dict:
     from openprogram.models.auth.store import get_store
     from openprogram.models.auth.types import STRATEGIES
     if strategy not in STRATEGIES:
-        raise CredentialEditError(f"strategy must be one of {', '.join(STRATEGIES)}", provider_id=provider)
+        raise CredentialEditError(f"strategy must be one of {', '.join(STRATEGIES)}", provider_id=provider,
+                                  zh=f"使用顺序必须是以下之一：{'、'.join(STRATEGIES)}")
 
     def _set(pool) -> None:
         pool.strategy = strategy

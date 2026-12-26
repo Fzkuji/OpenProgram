@@ -282,6 +282,19 @@ def test_sentinel_records_progress(repo, monkeypatch, tmp_path, capsys):
     assert "updated_at" in saved
 
 
+def test_a_chinese_reader_sees_chinese_steps_and_the_record_stays_english(repo, monkeypatch, tmp_path, capsys):
+    from openprogram.host._platform.language import speaking
+
+    sentinel = tmp_path / "upgrade-state.json"
+    monkeypatch.setattr(up, "_sentinel_path", lambda: sentinel)
+    monkeypatch.setattr(up, "_git", _fake_git(repo, fetch_head=_sha(repo)))
+    with speaking("zh"):
+        assert up.run_upgrade(channel="stable") == 0
+    out = capsys.readouterr().out
+    assert "[成功] 查找新代码" in out and f"已经是 {_sha(repo)[:12]}" in out
+    assert json.loads(sentinel.read_text())["steps"][0]["detail"] == f"already at {_sha(repo)[:12]}"
+
+
 def test_dry_run_writes_no_sentinel(repo, monkeypatch, tmp_path, capsys):
     sentinel = tmp_path / "upgrade-state.json"
     monkeypatch.setattr(up, "_sentinel_path", lambda: sentinel)

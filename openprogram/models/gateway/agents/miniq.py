@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Live, Wiring, Write
 
 PROTOCOL = "chat_completions"
@@ -158,8 +160,10 @@ def daemon_behind(folder: Path) -> bool:
 
 
 NOTICE = "Restart miniQ to use this: its running daemon keeps the provider it started with."
+NOTICE_ZH = "请重启 miniQ：正在运行的守护进程仍使用启动时的服务商。"
 NOTICE_WSL = ("miniQ in WSL {distro}: OpenProgram tells its running daemon; if it still answers with the old "
               "model, restart miniQ there.")
+NOTICE_WSL_ZH = "WSL {distro} 中的 miniQ：OpenProgram 会通知正在运行的守护进程；如果它仍用旧模型回答，请在那里重启 miniQ。"
 
 
 def _agent_at(folder: Callable[[], Path], agent_id: str, name: str, notice: Callable[[], str],
@@ -203,7 +207,7 @@ def _agent_at(folder: Callable[[], Path], agent_id: str, name: str, notice: Call
 
 
 def _notice() -> str:
-    return NOTICE if daemon_behind(data_dir()) else ""
+    return tr(NOTICE, NOTICE_ZH) if daemon_behind(data_dir()) else ""
 
 
 def agent() -> Agent:
@@ -241,16 +245,16 @@ def agent_in(distro: str, home: Path, *, live: bool = True, noted: Any = None) -
 
     def notice() -> str:
         # said after every change, as magpie's WSL agents say theirs
-        return NOTICE_WSL.format(distro=distro)
+        return tr(NOTICE_WSL, NOTICE_WSL_ZH).format(distro=distro)
     made = _agent_at(lambda: _wsl_data_dir(home, noted), WSL_PREFIX + distro, f"miniQ (WSL {distro})", notice, bin_name="")
     agent_id, wire, hooks = made.id, made.wire, made.live
 
     def wire_here(at: Wiring) -> list[Write]:
         if not live:
-            raise AgentConfigError(f"WSL {distro} isn't running; start it to change its miniQ")
-        why = noted.unreached(".local", "share", "miniq") if hasattr(noted, "unreached") else ""
-        if why:
-            raise AgentConfigError(why)
+            raise AgentConfigError(f"WSL {distro} isn't running; start it to change its miniQ",
+                                   zh=f"WSL {distro} 没有运行；请先启动它，再更改其中的 miniQ")
+        if hasattr(noted, "require_reach"):
+            noted.require_reach(".local", "share", "miniq")
         if noted is not None:
             from .wsl_rows import note
             note(at.record, noted)

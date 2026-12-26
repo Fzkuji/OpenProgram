@@ -27,12 +27,19 @@ SILENCE_PEAK = 300
 
 _INSTALL = ("`winget install Gyan.FFmpeg`" if sys.platform == "win32"
             else "`brew install ffmpeg` (macOS) or your package manager")
+_INSTALL_ZH = ("`winget install Gyan.FFmpeg`" if sys.platform == "win32"
+               else "`brew install ffmpeg`（macOS）或系统的软件包管理器")
 MISSING = ("ffmpeg is not installed, so recorded audio cannot be converted for transcription. "
            f"Install it with {_INSTALL}, then restart OpenProgram.")
+MISSING_ZH = f"没有安装 ffmpeg，因此无法转换录音以进行识别。请用 {_INSTALL_ZH} 安装，然后重启 OpenProgram。"
 
 
 class AudioError(RuntimeError):
-    """A recording could not be converted; the message says why."""
+    """A recording could not be converted; the message says why, and ``zh`` says it in Chinese."""
+
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
 
 
 def ffmpeg() -> str | None:
@@ -70,16 +77,16 @@ def to_wav(source: Path) -> bytes:
             return data
     tool = ffmpeg()
     if not tool:
-        raise AudioError(MISSING)
+        raise AudioError(MISSING, zh=MISSING_ZH)
     argv = [tool, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source),
             "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-f", "wav", "pipe:1"]
     try:
         done = subprocess.run(argv, capture_output=True, timeout=120)
     except subprocess.TimeoutExpired as exc:
-        raise AudioError("ffmpeg took longer than 2 minutes to convert the audio.") from exc
+        raise AudioError("ffmpeg took longer than 2 minutes to convert the audio.", zh="ffmpeg 转换音频的时间超过 2 分钟。") from exc
     if done.returncode != 0 or not done.stdout:
         tail = done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] or ["no output"]
-        raise AudioError(f"ffmpeg could not convert the audio: {tail[0]}")
+        raise AudioError(f"ffmpeg could not convert the audio: {tail[0]}", zh=f"ffmpeg 无法转换这段音频：{tail[0]}")
     return done.stdout
 
 

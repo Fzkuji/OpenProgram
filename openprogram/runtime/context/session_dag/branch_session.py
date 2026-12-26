@@ -43,6 +43,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from openprogram.host._platform.language import Both
 from openprogram.state.store.session.nodes import Call, ROLE_USER, is_spawn_branch_root
 from openprogram.state.store.session.reading.parts import attach_of, extra_of, extra_text
 
@@ -239,7 +240,7 @@ def copy_tip(session_id: str, *, running: bool, store: Any = None) -> str:
     session_id = (session_id or "").strip()
     source = store.get_session(session_id) if session_id else None
     if source is None:
-        raise BranchSessionError("unknown_session", f"unknown session {session_id!r}")
+        raise BranchSessionError("unknown_session", Both(f"unknown session {session_id!r}", f"没有对话 {session_id!r}"))
     by_id = {n.id: n for n in store.get_nodes(session_id)}
     cur: Optional[str] = source.get("head_id")
     seen: set[str] = set()
@@ -253,7 +254,7 @@ def copy_tip(session_id: str, *, running: bool, store: Any = None) -> str:
             return cur
         caller = node.caller if node.caller not in (None, "", ROOT_ID) else None
         cur = node.predecessor or caller
-    raise BranchSessionError("unknown_message", "this conversation has no finished turn to copy yet")
+    raise BranchSessionError("unknown_message", Both("this conversation has no finished turn to copy yet", "这个对话还没有可以复制的已完成的轮次"))
 
 
 FORK_PREVIEW_CHARS = 40
@@ -343,12 +344,12 @@ def branch_session(
     session_id = (session_id or "").strip()
     msg_id = (msg_id or "").strip()
     if not session_id:
-        raise BranchSessionError("unknown_session", "session_id is required")
+        raise BranchSessionError("unknown_session", Both("session_id is required", "需要 session_id"))
     if not msg_id:
-        raise BranchSessionError("unknown_message", "msg_id is required")
+        raise BranchSessionError("unknown_message", Both("msg_id is required", "需要 msg_id"))
     source = store.get_session(session_id)
     if source is None:
-        raise BranchSessionError("unknown_session", f"unknown session {session_id!r}")
+        raise BranchSessionError("unknown_session", Both(f"unknown session {session_id!r}", f"没有对话 {session_id!r}"))
 
     # Point-in-time copies: a turn running in the source keeps mutating
     # its live nodes while this reads them.
@@ -357,16 +358,16 @@ def branch_session(
     hidden = store.withdrawn(session_id)
     target = None if msg_id in hidden else by_id.get(msg_id)
     if target is None or (target.metadata or {}).get("display") == "root":
-        raise BranchSessionError("unknown_message", f"unknown message {msg_id!r} in {session_id!r}")
+        raise BranchSessionError("unknown_message", Both(f"unknown message {msg_id!r} in {session_id!r}", f"对话 {session_id!r} 中没有消息 {msg_id!r}"))
     if not _is_chain_turn(target):
         raise BranchSessionError(
             "not_a_turn",
-            "a function-internal node is not a conversation turn and cannot start a branch",
+            Both("a function-internal node is not a conversation turn and cannot start a branch", "函数内部的节点不是对话的一轮，不能从它开始分支"),
         )
     if str((target.metadata or {}).get("status") or "") in _UNFINISHED_STATUSES:
         raise BranchSessionError(
             "reply_in_progress",
-            "this reply is still being written; branch from it once it finishes",
+            Both("this reply is still being written; branch from it once it finishes", "这条回复仍在写入；请在它完成后再从它创建分支"),
         )
 
     chain, selected = _collect(nodes, msg_id, session_id)
@@ -414,7 +415,7 @@ def branch_session(
             node = by_id.get(cursor)
             cursor = node.predecessor if node is not None else None
         if cursor != msg_id:
-            raise BranchSessionError("unknown_branch", "The message does not belong to the selected branch.")
+            raise BranchSessionError("unknown_branch", Both("The message does not belong to the selected branch.", "这条消息不属于所选的分支。"))
     if selected_branch is None:
         active = source.get("active_branch_id")
         if active in candidates:
@@ -422,7 +423,7 @@ def branch_session(
         elif len(candidates) == 1:
             selected_branch = candidates[0]
         elif len(candidates) > 1:
-            raise BranchSessionError("branch_selection_required", "Select which branch configuration to copy.")
+            raise BranchSessionError("branch_selection_required", Both("Select which branch configuration to copy.", "请选择要复制哪个分支的配置。"))
     if selected_branch is not None:
         config = config_for_branch(source, selected_branch)
         source = {**source, **config, "extra_meta": {**(source.get("extra_meta") or {}), **config}}

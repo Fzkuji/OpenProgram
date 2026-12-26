@@ -346,6 +346,28 @@ def _in_terminal(profile: shellfn.Profile, args, **options) -> subprocess.Comple
     return subprocess.run([*shell, str(profile.path), *args], text=True, capture_output=True, **options)
 
 
+def test_terminal_launcher_loads_without_site_packages():
+    from openprogram.models.gateway.agents import codex_cli_launch
+
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])",
+         codex_cli_launch.__file__],
+        check=True, timeout=15,
+    )
+
+
+def test_terminal_launcher_reports_incomplete_configuration_in_the_readers_language(tmp_path):
+    from openprogram.host._platform.language import speaking
+    from openprogram.models.gateway.agents.codex_cli_launch import _launch_defaults
+
+    private = tmp_path / "openprogram-cli"
+    private.mkdir()
+    (private / ".cli-connected").touch()
+    for language, message in (("zh", "网关配置不完整"), ("en", "gateway configuration is incomplete")):
+        with speaking(language), pytest.raises(ValueError, match=message):
+            _launch_defaults("codex", tmp_path, [], {})
+
+
 def test_desktop_and_terminal_route_independently(homes, monkeypatch):
     from openprogram.models.gateway import keys
     from openprogram.models.gateway.agents import codex_cli, engine

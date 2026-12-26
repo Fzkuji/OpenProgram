@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from typing import Any, Mapping
-from ..attempts import AttemptConflict
+from ..attempts import AttemptConflict, Failure
 from ..event_effects import EndingNotSettled, settle_ending, settling
 from ..recovery.checkpoints import CheckpointFragment
 from ..model import CommandKind, CommandStatus, ExecutionStatus, TERMINAL_EXECUTION_STATUSES, _thaw_json
@@ -756,7 +756,7 @@ class SafePointsOperations:
         outcome: str,
         command_id: str | None = None,
         reason_code: str | None = None,
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> AttemptCompletion:
         if target not in TERMINAL_EXECUTION_STATUSES:
             raise AttemptConflict(

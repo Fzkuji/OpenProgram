@@ -138,19 +138,19 @@ def _card(**facts) -> dict:
     # Why, once, and what a longer yes covers; then the call, whole and once.
     ({"tool": "bash:sandbox-escalation", "kept_rules": ["bash(curl *)"], "asked_sites": [["pay.example", "ask"]],
       "args": {"command": "curl x", "sandbox_permissions": "require_escalated", "justification": "Needs the network"}},
-     ["Running a command outside the sandbox", "Needs the network", "",
+     ["Run this command outside the sandbox?", "Needs the network", "",
       "Your website rules ask first: pay.example (set to ask).", "",
       "Allowed for this conversation or always, this is what is no longer asked about:", "bash(curl *)", "curl x"],
-     ["\u5728\u6c99\u7bb1\u5916\u8fd0\u884c\u547d\u4ee4", "Needs the network", "",
+     ["\u5141\u8bb8\u5728\u6c99\u7bb1\u5916\u6267\u884c\u8fd9\u6761\u547d\u4ee4\uff1f", "Needs the network", "",
       "\u7f51\u7ad9\u89c4\u5219\u8981\u6c42\u5148\u8be2\u95ee\uff1apay.example\uff08\u8bbe\u4e3a\u8be2\u95ee\uff09\u3002", "",
       "\u9009\u62e9\u201c\u5141\u8bb8\u6b64\u5bf9\u8bdd\u201d\u6216\u201c\u59cb\u7ec8\u5141\u8bb8\u201d\u540e\uff0c\u4e0d\u518d\u8be2\u95ee\u7684\u662f\uff1a", "bash(curl *)", "curl x"]),
     # A long call, whose middle the computer's detail leaves out.
     ({"tool": "write", "args": {"file_path": "/w/a.txt", "content": "z" * 3000}},
-     ["Editing a.txt", "Path: /w/a.txt", "Content:", "z" * 3000],
-     ["\u4fee\u6539 a.txt", "\u8def\u5f84\uff1a/w/a.txt", "\u5185\u5bb9\uff1a", "z" * 3000]),
+     ["Run write?", "Path: /w/a.txt", "Content:", "z" * 3000],
+     ["\u5141\u8bb8\u6267\u884c write\uff1f", "\u8def\u5f84\uff1a/w/a.txt", "\u5185\u5bb9\uff1a", "z" * 3000]),
     # A plan is its text and not an argument.
     ({"tool": "exit_plan_mode", "args": {"plan": "1. Read\n2. Write"}},
-     ["Planning", "1. Read\n2. Write"], ["\u6574\u7406\u65b9\u6848", "1. Read\n2. Write"]),
+     ["Approve this plan?", "1. Read\n2. Write"], ["\u6279\u51c6\u8fd9\u4e2a\u8ba1\u5212\uff1f", "1. Read\n2. Write"]),
 ])
 def test_an_approval_the_computer_words_is_read_in_the_language_of_the_phone(connect, facts, said, chinese):  # noqa: F811
     assert Asked(connect, **_card(**facts)).text == "\n".join(said)

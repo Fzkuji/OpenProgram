@@ -49,6 +49,7 @@ from openprogram.state.secrets.envelope import (
     resolve_keyring,
     rotate_master_key,
 )
+from tests.support.state_backend import own_state_backend  # noqa: F401
 
 
 def _auth_state() -> OwnerAuthState:
@@ -333,6 +334,7 @@ def test_sandbox_ssrf_idor_env_scrub_pty_and_e2b_delete(tmp_path, monkeypatch):
         reset_api_key_store()
 
 
+@pytest.mark.usefixtures("own_state_backend")
 def test_byok_vault_keyring_and_v1_files_isolation(tmp_path, monkeypatch):
     state = _isolate_home(tmp_path, monkeypatch)
     reset_api_file_store()

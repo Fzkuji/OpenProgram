@@ -74,14 +74,18 @@ def _with_counts(counts: dict) -> dict:
     return {"counts": counts, "archived_count": counts["archived"], "total_active": counts["active"]}
 
 
-def _project_member_ids(project_id: str) -> set[str] | None:
-    """The ids of a project's conversations, also of one on a linked computer; None when there is no such project."""
+def _project_member_ids(project_id: str) -> set[str]:
+    """The conversations of a local or linked project.
+
+    An unknown project has no members. Only a request without a project
+    may use None to search or list conversations without a filter.
+    """
     from openprogram.interfaces.server.remote_machines.links import project_key, split_project_key
     from openprogram.state.store.project import project_store as _ps
 
     if (there := split_project_key(project_id)) is not None:
         return {row["id"] for row in _linked_rows(set()) if row["project_id"] == project_key(*there)}
-    return None if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
+    return set() if _ps.get_project(project_id) is None else set(_ps.conversation_ids(project_id))
 
 
 def _all_db_rows() -> list[dict]:
@@ -608,6 +612,8 @@ async def handle_list_sessions(ws, cmd: dict):
     the fields of a row the client reads. With ``limit`` the answer is the
     first page, and beside it what else changed (``build_page_since``).
     """
+    from openprogram.interfaces.server.rbac import limited_access
+
     local_only = cmd.get("local_only") is True
     include_archived = cmd.get("include_archived")
     if include_archived is None:
@@ -656,7 +662,8 @@ async def handle_list_sessions(ws, cmd: dict):
         "append": bool(before_ts is not None or project_id is not None),
         "has_more": page["has_more"],
         "next_cursor": page["next_cursor"],
-        **_with_counts(page["counts"]),
+        # The totals include every project ID, even on a filtered page.
+        **({} if project_id and limited_access(getattr(ws, "scope", None)) else _with_counts(page["counts"])),
         "include_archived": include_archived,
         "local_only": local_only,
         "project_id": project_id,

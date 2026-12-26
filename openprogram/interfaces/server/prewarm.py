@@ -96,6 +96,14 @@ _TURN_MODULES = (
     "openprogram.runtime.execution.projections.activity_runs",
     "openprogram.runtime.execution.run_control.wakeups",
     "openprogram.runtime.harnesses.execution",
+    # First turn's Agent tool description. Only load the roster code here:
+    # the turn checks installations and project-specific Agents as usual.
+    "openprogram.runtime.harnesses.antigravity.agy",
+    "openprogram.runtime.harnesses.cursor.client",
+    "openprogram.runtime.harnesses.gemini_cli.client",
+    "openprogram.runtime.harnesses.hermes.client",
+    "openprogram.runtime.agent_registry.delegation",
+    "openprogram.runtime.agent_registry.markdown_imports",
     "openprogram.runtime.agent_registry.gating",
     "openprogram.runtime.permissions.attended",
     "openprogram.runtime.permissions.rule",

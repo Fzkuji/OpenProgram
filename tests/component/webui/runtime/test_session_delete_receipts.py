@@ -42,7 +42,7 @@ def isolated(tmp_path, monkeypatch):
             broadcasts.append(json.loads(text))
 
     monkeypatch.setattr(server, "_broadcast", broadcast)
-    monkeypatch.setattr(server, "_stop_session_work", lambda sid, **kw: stopped.append(sid))
+    monkeypatch.setattr(server, "_stop_session_work", lambda sid: stopped.append(sid))
     return store, broadcasts, stopped
 
 

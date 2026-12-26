@@ -32,6 +32,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from ..edit import ConfigText, ConfigUnreadable
 from . import context_cap, keychain, reach
 from .base import Agent, Field, Live, Pick, Wiring, Write, find_tool
@@ -52,6 +54,8 @@ SAVED = "saved"
 KEYCHAIN_NOTE = ("Zed reads a provider's API key from macOS' keychain only. OpenProgram saves its own gateway key there "
                  "as you connect Zed, for Zed to read; it reads nothing there, and macOS may ask you to allow it. "
                  "Turning this off or disconnecting Zed takes the key out")
+KEYCHAIN_NOTE_ZH = ("Zed 只从 macOS 钥匙串读取服务商的 API 密钥。连接 Zed 时，OpenProgram 会在那里保存自己的网关密钥，供 Zed 读取；它不读取其中的内容，"
+                    "macOS 可能会请你允许。关闭此项或断开 Zed 时会删除该密钥")
 PROCESSES = r"(^|/)(zed|zeditor|zed-editor)( |$)"
 
 
@@ -212,7 +216,7 @@ def _take_out() -> None:
     try:
         keychain.remove_url_password(url, "Bearer")
     except keychain.CredentialError as exc:
-        raise AgentConfigError(f"take Zed's gateway credential out: {exc}") from exc
+        raise AgentConfigError(f"take Zed's gateway credential out: {exc}", zh=f"移除 Zed 的网关凭据：{exc}") from exc
     _note_saved("", "")
 
 
@@ -228,16 +232,18 @@ def save_credential(url: str, key: str) -> None:
     if sys.platform == "darwin":
         if not permitted():
             raise AgentConfigError("Zed reads its API key from macOS' keychain only: turn on Save Key in Keychain in "
-                                   "Zed's advanced settings first, then pick its model")
+                                   "Zed's advanced settings first, then pick its model",
+                                   zh="Zed 只从 macOS 钥匙串读取 API 密钥：请先在 Zed 的高级设置中开启“Save Key in Keychain”，然后选择模型")
         app = app_path()
         if not app:
-            raise AgentConfigError("configure Zed gateway credential: cannot find Zed.app to authorize access")
+            raise AgentConfigError("configure Zed gateway credential: cannot find Zed.app to authorize access",
+                                   zh="配置 Zed 的网关凭据：找不到 Zed.app，无法授权访问")
         trusted = [app]
     try:
         keychain.save_url_password(url, "Bearer", key, label="zed-github-account", trusted=trusted,
                                    windows_target=f"zed:url={url}", permitted=permitted())
     except keychain.CredentialError as exc:
-        raise AgentConfigError(f"configure Zed gateway credential: {exc}") from exc
+        raise AgentConfigError(f"configure Zed gateway credential: {exc}", zh=f"配置 Zed 的网关凭据：{exc}") from exc
 
 
 def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
@@ -277,19 +283,22 @@ def _notice() -> str:
     from .running import any_running
     record = stash.entry("zed") or {}
     if sys.platform == "darwin" and record.get("address") not in (None, worker_base_url(stable=True)):
-        return ("OpenProgram's address changed, and Zed's key for it is saved in macOS' keychain only as you ask: "
-                "pick Zed's model again.")
+        return tr("OpenProgram's address changed, and Zed's key for it is saved in macOS' keychain only as you ask: "
+                  "pick Zed's model again.",
+                  "OpenProgram 的地址已变化，而 Zed 使用的密钥只在你操作时保存到 macOS 钥匙串：请重新选择 Zed 的模型。")
     if (record.get("live") or {}).get("credential") == "":
-        return ("Zed has no key for OpenProgram, as Save Key in Keychain is off: turn it on, or disconnect Zed.")
+        return tr("Zed has no key for OpenProgram, as Save Key in Keychain is off: turn it on, or disconnect Zed.",
+                  "“Save Key in Keychain”已关闭，因此 Zed 没有 OpenProgram 的密钥：请开启它，或断开 Zed。")
     if any_running(PROCESSES):
-        return ("Restart Zed if it still asks for an API key: OpenProgram has saved its gateway credential "
-                "in the system credential store.")
+        return tr("Restart Zed if it still asks for an API key: OpenProgram has saved its gateway credential "
+                  "in the system credential store.",
+                  "如果 Zed 仍要求 API 密钥，请重启它：OpenProgram 已把网关凭据保存到系统的凭据存储中。")
     return ""
 
 
 def agent() -> Agent:
     permission = [Field(KEYCHAIN, "Save Key in Keychain", quiet=True, kept=True, keychain=True,
-                        options=lambda: [("on", "On", KEYCHAIN_NOTE)])] if sys.platform == "darwin" else []
+                        options=lambda: [("on", tr("On", "开启"), tr(KEYCHAIN_NOTE, KEYCHAIN_NOTE_ZH))])] if sys.platform == "darwin" else []
     return Agent(
         id="zed", name="Zed", icon="zed", kind="ide", protocol="openai-chat", bin="zed", dir=home,
         path=config_path, fields=[Field("model", "Model"), *permission], ua=("zed",), wire=_wire,

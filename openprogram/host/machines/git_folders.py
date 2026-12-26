@@ -16,6 +16,7 @@ def where_folder_is(machine_id: str) -> Iterator[None]:
     if not machine_id or machine_id == "local":
         yield
         return
+    from openprogram.host._platform.language import Both
     from openprogram.host.machines import get_environment
     from openprogram.host.machines.remote import RefusedFS, RemoteFS
     from openprogram.state.worktree.folder_git import on_machine
@@ -24,7 +25,8 @@ def where_folder_is(machine_id: str) -> Iterator[None]:
     if machine is not None and not machine.remote_files:
         yield
         return
-    fs = RemoteFS(machine) if machine is not None else RefusedFS(f"machine {machine_id!r} runs no commands")
+    fs = RemoteFS(machine) if machine is not None else RefusedFS(
+        Both(f"machine {machine_id!r} runs no commands", f"机器 {machine_id!r} 不能运行命令"))
     with on_machine(fs.run, machine_id):
         yield
 

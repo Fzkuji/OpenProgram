@@ -119,13 +119,20 @@ class ApfsVolume:
     name: str = NAME
 
     def _images(self) -> list[tuple[str, dict]]:
-        """(volume device, what diskutil says) of every volume on a disk in memory."""
+        """RAM volumes mounted here or still unmounted, with their physical stores."""
         found = []
         for image in plistlib.loads(_output("/usr/bin/hdiutil", "info", "-plist"))["images"]:
             if not str(image.get("image-path", "")).startswith("ram://"):
                 continue
-            devices = [entity["dev-entry"] for entity in image.get("system-entities", ())]
-            for device in devices:
+            entities = image.get("system-entities", ())
+            devices = [entity["dev-entry"] for entity in entities]
+            for entity in entities:
+                # Asking diskutil about an unrelated mount can block in the
+                # kernel. hdiutil already identifies it as somebody else's.
+                place = entity.get("mount-point")
+                if place and Path(place) != self.folder:
+                    continue
+                device = entity["dev-entry"]
                 if not re.fullmatch(r"/dev/disk\d+s\d+", device):
                     continue
                 try:

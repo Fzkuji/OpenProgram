@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import Agent, Wiring, Write
@@ -199,8 +200,9 @@ def make(build: Build) -> Agent:
     def notice() -> str:
         from .running import any_running
         if any_running(*build.procs):
-            return (f"{build.name} reads its settings as a session starts — open sessions keep the model they "
-                    "have; new ones use this.")
+            return tr(f"{build.name} reads its settings as a session starts — open sessions keep the model they "
+                      "have; new ones use this.",
+                      f"{build.name} 在对话开始时读取设置：已打开的对话仍使用原来的模型，新对话使用这里的设置。")
         return ""
 
     return Agent(

@@ -351,7 +351,7 @@ export function applyErrorText(
       "回退可能没有完成，继续之前请检查文件和这段对话。",
     );
   }
-  if (error && /changed since/i.test(error)) {
+  if (error && /changed since|stale_plan/i.test(error)) {
     return text("Files changed since the check. Review the changes and rewind again.", "检查之后文件有变化，请确认后重新回退。");
   }
   if (status === 409 && error && /run|active|busy/i.test(error)) {

@@ -35,17 +35,13 @@ struct ComputerSetting: Equatable {
         guard let key = item["key"] as? String else {
             return nil
         }
-        func text(_ name: String) -> String? {
-            let chinese = AppLanguage.isChinese ? item[name + "_zh"] as? String : nil
-            return [chinese, item[name] as? String].compactMap { $0 }.first(where: { !$0.isEmpty })
-        }
         self.key = key
-        self.group = text("group") ?? ""
-        self.label = text("label") ?? key
-        self.help = text("help") ?? ""
+        self.group = AppLanguage.read(item, "group") ?? ""
+        self.label = AppLanguage.read(item, "label") ?? key
+        self.help = AppLanguage.read(item, "help") ?? ""
         let labels = item["choice_labels"] as? [String: [String: String]] ?? [:]
         self.choices = (item["choices"] as? [String] ?? []).map { value in
-            Choice(value: value, label: labels[value]?[AppLanguage.isChinese ? "zh" : "en"] ?? value)
+            Choice(value: value, label: labels[value]?[AppLanguage.name] ?? value)
         }
         switch item["widget"] as? String {
         case "toggle":
@@ -161,8 +157,8 @@ extension TelegramWorld {
                 completion(.unanswered)
                 return
             }
-            if let error = answer["error"] {
-                completion(.refused(error as? String ?? ""))
+            if answer["error"] != nil {
+                completion(.refused(AppLanguage.reason(answer) ?? ""))
                 return
             }
             completion(.saved(answer["value"] ?? value, note: answer["note"] as? String))

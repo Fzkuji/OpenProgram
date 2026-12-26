@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import host, session
-from .executor import InputMode
+
+if TYPE_CHECKING:
+    from .executor import InputMode
 
 _log = logging.getLogger(__name__)
 SERVICE = "live_control"

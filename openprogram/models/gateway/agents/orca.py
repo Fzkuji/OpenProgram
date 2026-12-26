@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from . import along
 from .base import Agent, App, Live, Wiring, app_bundles
 
@@ -47,8 +49,11 @@ APP = App(bundle_id="com.stablyai.orca", names=("Orca.app",), win="orca/Orca.exe
           linux_name="Orca", linux_scheme="orca")
 
 NOTICE = "Orca's new sessions run on OpenProgram; sessions already open keep what they had."
+NOTICE_ZH = "Orca 的新对话使用 OpenProgram；已打开的对话保持原来的设置。"
 NO_ENGINE = "Orca runs Codex and Claude Code: install either one, then connect Orca"
+NO_ENGINE_ZH = "Orca 运行 Codex 和 Claude Code：请安装其中一个，然后连接 Orca"
 NO_MODEL = "add a model to OpenProgram first, then connect Orca"
+NO_MODEL_ZH = "请先在 OpenProgram 中添加模型，然后连接 Orca"
 
 #: The system Orca's folders are looked for on (``darwin``, ``windows``,
 #: ``linux``); ``None`` is this one. Tests stand in another.
@@ -176,7 +181,7 @@ def model_for(engine: Agent) -> str:
     rows = enabled_model_refs()
     ids = [str(row["id"]) for row in rows]
     if not ids:
-        raise AgentConfigError(NO_MODEL)
+        raise AgentConfigError(NO_MODEL, zh=NO_MODEL_ZH)
     try:
         path = engine.path()
         current = read_doc("toml" if path.suffix == ".toml" else "json", path).get("model")
@@ -229,7 +234,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
         return kept
     engines = installed()
     if not engines:
-        raise AgentConfigError(NO_ENGINE)
+        raise AgentConfigError(NO_ENGINE, zh=NO_ENGINE_ZH)
     now: list[Agent] = []
     for engine in engines:
         if wired(engine.id):
@@ -250,9 +255,9 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
 
 def _disconnect(kept: dict[str, Any]) -> None:
     from .engine import AgentConfigError
-    refused = along.follows(agent())
+    refused, refused_zh = along.follows(agent())
     if refused:
-        raise AgentConfigError(refused)
+        raise AgentConfigError(refused, zh=refused_zh)
     for engine in off_takes():
         leave(engine)
 
@@ -260,24 +265,27 @@ def _disconnect(kept: dict[str, Any]) -> None:
 def _check() -> str:
     engines = installed()
     if not engines:
-        return NO_ENGINE
+        return tr(NO_ENGINE, NO_ENGINE_ZH)
     off = [engine.name for engine in engines if not wired(engine.id)]
     if not off:
         return ""
     names = along.and_list(off)
-    return (f"Orca runs {names} on {'its' if len(off) == 1 else 'their'} own settings, and "
-            f"{'it is' if len(off) == 1 else 'they are'} off OpenProgram now, so Orca's sessions on "
-            f"{'it' if len(off) == 1 else 'them'} don't reach OpenProgram: connect {names} again.")
+    return tr(f"Orca runs {names} on {'its' if len(off) == 1 else 'their'} own settings, and "
+              f"{'it is' if len(off) == 1 else 'they are'} off OpenProgram now, so Orca's sessions on "
+              f"{'it' if len(off) == 1 else 'them'} don't reach OpenProgram: connect {names} again.",
+              f"Orca 按 {'、'.join(off)} 各自的设置运行它们，而它们现在没有使用 OpenProgram，"
+              f"因此 Orca 在它们上的对话没有连接到 OpenProgram：请重新连接 {'、'.join(off)}。")
 
 
 def _notice() -> str:
     if not on():
         return ""
-    notes = [NOTICE]
+    notes = [tr(NOTICE, NOTICE_ZH)]
     names = [engine.name for engine in off_takes()]
     if names:
-        notes.append(f"Orca runs {', '.join(names)} with their own settings, so OpenProgram connected them too; "
-                     "turning Orca off disconnects them again.")
+        notes.append(tr(f"Orca runs {', '.join(names)} with their own settings, so OpenProgram connected them too; "
+                        "turning Orca off disconnects them again.",
+                        f"Orca 按 {'、'.join(names)} 各自的设置运行它们，因此 OpenProgram 也连接了它们；停用 Orca 时会一并断开。"))
     return " ".join(notes)
 
 

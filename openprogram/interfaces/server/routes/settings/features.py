@@ -11,6 +11,7 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.server.routes.self_updates import require_owner
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
 
@@ -32,13 +33,13 @@ def register(app):
         try:
             require_owner(request)
         except ProjectionAccessError:
-            return _refusal(403, "Only the owner can change what this computer downloads.")
+            return _refusal(403, tr("Only the owner can change what this computer downloads.", "只有所有者可以更改这台电脑下载的内容。"))
         try:
             act(identifier)
         except features.UnknownFeature:
-            return _refusal(404, "No such feature.")
+            return _refusal(404, tr("No such feature.", "没有这项功能。"))
         except (features.NotRemovable, RuntimeError) as exc:
-            return _refusal(409, str(exc))
+            return _refusal(409, said(exc))
         return JSONResponse(features.report(), headers=_HEADERS)
 
     @app.post("/api/features/{identifier}/install")

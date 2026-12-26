@@ -1257,9 +1257,6 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
   pendingDecisions: [],
   enqueueDecision: (d) =>
     set((state) => {
-      // A list fetched before the run ended must not bring its card back:
-      // no later frame would take it down again.
-      if (d.executionId && state.executionUpdateOrders[d.executionId]?.terminal) return {};
       const previous = state.pendingDecisions.find((p) => p.id === d.id);
       const task = state.runningTasks[d.sessionId];
       if (!d.anchorId && !previous?.anchorId && task?.reply_id && task.execution_id === d.executionId) {

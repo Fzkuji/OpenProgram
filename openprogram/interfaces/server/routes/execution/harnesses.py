@@ -22,6 +22,7 @@ import contextlib
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.interfaces.server.websocket_actions import harnesses as harness_actions
 from openprogram.runtime.events import emit_ws_frame
 
@@ -99,7 +100,7 @@ def switch_harness(session_id: str, body: dict) -> tuple[int, dict]:
         try:
             machine = of_session(session_id)
         except MachineAgentError as exc:
-            return 409, {"error": "harness_unavailable", "code": "unreachable", "message": str(exc)}
+            return 409, {"error": "harness_unavailable", "code": "unreachable", "message": said(exc)}
         entry = read_harness(harness, machine=machine)
         why = _unavailable(entry)
         if why:
@@ -203,7 +204,7 @@ def agent_sessions(harness: str) -> tuple[int, dict]:
     try:
         return 200, {"candidates": list_sessions(harness)}
     except HistoryError as exc:
-        return _HISTORY_STATUS.get(exc.code, 502), {"error": str(exc), "code": exc.code}
+        return _HISTORY_STATUS.get(exc.code, 502), {"error": said(exc), "code": exc.code}
 
 
 def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
@@ -214,7 +215,7 @@ def import_agent_sessions(harness: str, body: dict) -> tuple[int, dict]:
     try:
         results = import_sessions(harness, ids)
     except HistoryError as exc:
-        return _HISTORY_STATUS.get(exc.code, 502), {"error": str(exc), "code": exc.code}
+        return _HISTORY_STATUS.get(exc.code, 502), {"error": said(exc), "code": exc.code}
     if any(row.get("moved") for row in results):
         # An open conversation reads which project it is in from the list of projects.
         from openprogram.interfaces.server.websocket_actions.project import _projects_changed

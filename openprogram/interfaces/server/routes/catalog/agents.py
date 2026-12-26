@@ -8,6 +8,8 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.language import said, tr
+
 
 _TOOL_MODES = {"automatic", "selected", "none"}
 _SESSION_SCOPES = {
@@ -246,7 +248,7 @@ def register(app: FastAPI) -> None:
             else:
                 agent = _agents.create_from_name(spec.name, **creation)
         except (TypeError, ValueError) as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         return JSONResponse(content={"agent": agent.to_dict()}, status_code=201)
 
     @app.get("/api/agents/{agent_id}")
@@ -255,7 +257,7 @@ def register(app: FastAPI) -> None:
 
         agent = _agents.get(agent_id)
         if agent is None:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         return JSONResponse(content={"agent": agent.to_dict()})
 
     @app.patch("/api/agents/{agent_id}")
@@ -286,15 +288,15 @@ def register(app: FastAPI) -> None:
                 replace_tool_policy=True,
             )
         except _agents.AgentNotFound:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         except _agents.AgentRevisionConflict as exc:
             return JSONResponse(
-                content={"error": str(exc), "agent": exc.current.to_dict()}, status_code=409,
+                content={"error": said(exc), "agent": exc.current.to_dict()}, status_code=409,
             )
         except _agents.AgentPreconditionRequired as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=428)
+            return JSONResponse(content={"error": said(exc)}, status_code=428)
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         return JSONResponse(content={"agent": agent.to_dict()})
 
     @app.post("/api/agents/{agent_id}/default")
@@ -302,11 +304,11 @@ def register(app: FastAPI) -> None:
         from openprogram.runtime.agent_registry import manager as _agents
 
         if _agents.get(agent_id) is None:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         try:
             agent = _agents.set_default(agent_id)
         except _agents.AgentNotFound:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         return JSONResponse(content={"agent": agent.to_dict()})
 
     @app.post("/api/agents/{agent_id}/duplicate")
@@ -314,7 +316,7 @@ def register(app: FastAPI) -> None:
         from openprogram.runtime.agent_registry import manager as _agents
 
         if _agents.get(agent_id) is None:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         raw = body or {}
         try:
             explicit_id = raw.get("id")
@@ -328,7 +330,7 @@ def register(app: FastAPI) -> None:
                 agent_id, target_id=target_id, name=target_name,
             )
         except (TypeError, ValueError) as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         return JSONResponse(content={"agent": agent.to_dict()}, status_code=201)
 
     @app.get("/api/agents-md")
@@ -357,7 +359,7 @@ def register(app: FastAPI) -> None:
 
         agent = _agents.get(agent_id)
         if agent is None:
-            return JSONResponse(content={"error": "agent not found"}, status_code=404)
+            return JSONResponse(content={"error": tr("agent not found", "没有这个 Agent")}, status_code=404)
         return JSONResponse(content={
             "agent_id": agent_id,
             "config": dict(agent.always_on or {}),
@@ -374,8 +376,8 @@ def register(app: FastAPI) -> None:
         try:
             validate_agent_delete(_agents.get(agent_id))
         except LookupError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=404)
+            return JSONResponse(content={"error": said(exc)}, status_code=404)
         except PermissionError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=409)
+            return JSONResponse(content={"error": said(exc)}, status_code=409)
         _agents.delete(agent_id)
         return Response(status_code=204)

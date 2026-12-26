@@ -249,6 +249,9 @@ def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_pat
 
     other = threading.Thread(target=take_the_lock)
     other.start()
+    # Keep the writer in pytest. Git waits in read(), so if the test worker
+    # dies it sees EOF instead of waiting forever for a writer in open().
+    writer = os.open(patch, os.O_RDWR | os.O_NONBLOCK)
     try:
         if runner == "deadline":
             with pytest.raises(subprocess.TimeoutExpired):
@@ -259,6 +262,7 @@ def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_pat
         other.join()
         assert holder[0].poll() is None and lock.exists()
     finally:
+        os.close(writer)
         other.join()
         holder[0].terminate()
         holder[0].wait()

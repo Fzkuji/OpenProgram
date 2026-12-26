@@ -21,6 +21,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from . import context_cap
 from .base import Agent, Wiring, Write
 from .model_rows import listed, listed_field
@@ -68,7 +70,8 @@ def _app() -> bool:
 def _notice() -> str:
     from .running import any_running
     if sys.platform == "win32" or any_running(r"Pencil\.app/", r"pen\.dev\.app/", r"(^|/)[Pp]encil( |$)"):
-        return "Pencil reads its custom models at start-up — restart Pencil to see OpenProgram's models in its model picker."
+        return tr("Pencil reads its custom models at start-up — restart Pencil to see OpenProgram's models in its model picker.",
+                  "Pencil 在启动时读取自定义模型；请重启 Pencil，在模型菜单中查看 OpenProgram 的模型。")
     return ""
 
 

@@ -71,6 +71,7 @@ import { isAgentRunning, isLive, isSettled, isStopped } from "@/lib/chat/transcr
 import { isRawToolSchemaError } from "@/lib/chat/transcript/tool-schema-error";
 import { continuedRows, fallbackBlocks as flatBlocks, joinedReply } from "@/lib/chat/transcript/restart-continuation";
 import { useSimpleView } from "@/lib/interface-view/store";
+import { UNSAID_FAILURE } from "@/lib/net/ws/wire.generated";
 import { useRowSessionId } from "../list/transcript-view-scope";
 
 const QuotaErrorCard = lazy(() => import("./quota-reply-card").then((m) => ({ default: m.QuotaErrorCard })));
@@ -150,7 +151,7 @@ function LegacyRuntimeTrace({ children: calls, sessionId }: { children: ChatMsg[
 export function errorHeadline(msg: ChatMsg, text: (en: string, zh: string) => string): string {
   return msg.errorHeadline
     ? text(msg.errorHeadline, msg.errorHeadlineZh || msg.errorHeadline)
-    : text("This reply could not be completed.", "本次回复未能完成。");
+    : text(UNSAID_FAILURE.message, UNSAID_FAILURE.message_zh);
 }
 
 /** The steps inside a strip, made only while the strip is open. */

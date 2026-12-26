@@ -1,9 +1,45 @@
 """Server context stats."""
 from __future__ import annotations
+
+import logging
+import threading
+from collections import defaultdict
+
 from .. import server as state
+
+_log = logging.getLogger(__name__)
+
+#: One count of a conversation at a time: each looks first whether it is still due.
+_counting: dict[str, threading.RLock] = defaultdict(threading.RLock)
+_rev_lock = threading.Lock()
+
+
+def counting(session_id: str) -> threading.RLock:
+    """Held while the context of ``session_id`` is counted and its stats are replaced."""
+    with _rev_lock:
+        return _counting[session_id]
+
+
+def note_change(conv: dict | None) -> None:
+    """What the shown branch sends changed: from now on its last count is of what it was."""
+    if conv is not None:
+        with _rev_lock:
+            conv["_context_rev"] = int(conv.get("_context_rev") or 0) + 1
+
+
+def is_behind(conv: dict) -> bool:
+    """Whether the shown branch changed since the last count that was sent."""
+    stats = conv.get("_last_context_stats") or {}
+    return int(stats.get("_context_rev") or 0) != int(conv.get("_context_rev") or 0)
 
 
 def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, exec_runtime=None):
+    """Broadcast a measured count (:func:`_measured_count`)."""
+    with counting(session_id):
+        _measured_count(session_id, msg_id, chat_runtime, exec_runtime)
+
+
+def _measured_count(session_id: str, msg_id: str, chat_runtime, exec_runtime) -> None:
     """Broadcast chat & exec token usage stats to frontend: the numbers of the ring.
 
     What the count is made of stays here (``_last_context_breakdown``); the
@@ -18,6 +54,7 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
     conv = state._sessions.get(session_id)
     if not conv:
         return
+    rev, head_id = int(conv.get("_context_rev") or 0), _counted_head(session_id)
 
     _zero = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0}
 
@@ -74,7 +111,7 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
     # previous reading as the conversation's last measurement.
     measured = int((conv.get("_chat_usage") or {}).get("context_tokens") or 0)
     occupancy = state._build_context_occupancy(
-        session_id, conv, measured_total=measured, window=context_window,
+        session_id, conv, head_id=head_id, measured_total=measured, window=context_window,
         request_input_estimate=int((conv.get("_chat_usage") or {}).get("request_input_estimate") or 0),
         running_turn=bool(getattr(chat_runtime, "running_turn", False)),
         store=True,
@@ -94,7 +131,8 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
         "model": chat_model,
         "context_window": occupancy["window"],
         **occupancy,
-        "_context_rev": int(conv.get("_context_rev") or 0),
+        "head_id": head_id,
+        "_context_rev": rev,
     }
     conv["_last_context_stats"] = stats
     state._broadcast_chat_response(session_id, msg_id, stats)
@@ -116,11 +154,15 @@ def _resolve_context_window(provider_name, model) -> int | None:
 def _counted_head(session_id: str) -> str | None:
     """The message a count of the selected branch ends at: the head, or the
     message that a reply still being written answers. That reply grows under
-    the same id, so a count of it would not hold."""
+    the same id, so a count of it would not hold. ``None`` when it cannot be read."""
     from openprogram.runtime.context.session_database import default_db
 
-    head_id = state._selected_head(session_id)
-    node = default_db().get_node(session_id, head_id) if head_id else None
+    try:
+        head_id = state._selected_head(session_id)
+        node = default_db().get_node(session_id, head_id) if head_id else None
+    except Exception:  # noqa: BLE001 - the last record is shown then
+        _log.debug("head of %s not read", session_id, exc_info=True)
+        return None
     if node is not None and node.predecessor and (node.metadata or {}).get("status") == "running":
         return node.predecessor
     return head_id
@@ -149,6 +191,7 @@ def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=N
     """
     from openprogram.runtime.context.token_accounting import session_stats as _cs
 
+    rev = int((conv or {}).get("_context_rev") or 0)
     try:
         head_id = head_id or _counted_head(session_id)
         key = (_cs.breakdown_key(session_id, head_id, window)
@@ -183,7 +226,7 @@ def _build_context_occupancy(session_id, conv, *, head_id=None, measured_total=N
                 request_estimate=request_input_estimate,
             )
             finalized["head_id"] = head_id
-            finalized["_context_rev"] = int(conv.get("_context_rev") or 0)
+            finalized["_context_rev"] = rev
             conv["_last_context_breakdown"] = finalized
             if store and estimated_total is None and rows is None:
                 from openprogram.runtime.context.token_accounting import context_record
@@ -375,8 +418,7 @@ def session_context_stats(
 
     ``/context`` calls this so the panel's headline total is byte-identical
     to the ring's. A measured reading stays measured only while the graph
-    has not moved since; ``refresh_context_stats`` is what flips it back to
-    ``estimated`` when it has.
+    has not moved since (``note_change`` says that it has).
 
     The window is resolved now from the model of the branch ``head_id``
     ends (the session's selected one without it), never taken from the
@@ -409,20 +451,30 @@ def session_context_stats(
 
 
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
-    """Re-estimate and broadcast after the graph moved under the session.
-
-    Compaction landing, a model switch, a branch checkout or delete all
-    change what the next request will carry while no request is in flight.
-    Each one calls this, and the ring follows the graph immediately instead
-    of waiting for the next reply.
+    """Re-estimate and broadcast after a change of what the next request
+    carries that moved no message: a compaction, another model, a sub-agent's
+    card. A moved branch and an ended turn are counted without a call
+    (``context_count``).
     """
-    conv = state._sessions.get(session_id)
-    if conv is None:
-        return
-    conv["_context_rev"] = int(conv.get("_context_rev") or 0) + 1
-    # Older canonical WebSocket turns persisted provider usage but never
-    # broadcast context_stats. Recover that measurement on session load when
-    # it is newer than the saved badge and no later branch edit occurred.
+    note_change(state._sessions.get(session_id))
+    estimate(session_id, msg_id)
+
+
+def estimate(session_id: str, msg_id: str = "") -> None:
+    """Count the shown branch as it is now, and broadcast the estimate."""
+    with counting(session_id):
+        conv = state._sessions.get(session_id)
+        if conv is not None:
+            _estimated_count(session_id, msg_id, conv)
+
+
+def _estimated_count(session_id: str, msg_id: str, conv: dict) -> None:
+    rev, head_id = int(conv.get("_context_rev") or 0), _counted_head(session_id)
+    # A turn that ran while the conversation was not open here (another
+    # process, an older version) stored its usage and sent no count. That
+    # measurement is taken when it is newer than the saved count, of the
+    # shown branch, and nothing was written since. A count made here
+    # (``_context_rev``) already had what the turns here reported.
     measured_total = None
     try:
         import json
@@ -435,7 +487,8 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         usage_at = float(usage.get("last_updated_at") or 0)
         previous_at = float(previous.get("timestamp") or 0)
         session_at = float(session.get("updated_at") or 0)
-        if (usage.get("context_usage_version") == 2
+        if ("_context_rev" not in previous and usage.get("context_usage_version") == 2
+                and usage.get("branch_id") in (None, session.get("active_branch_id"))
                 and usage_at > previous_at and session_at <= usage_at
                 and int(usage.get("last_prompt_tokens") or 0) > 0):
             measured_total = (int(usage["last_prompt_tokens"])
@@ -456,7 +509,7 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         else None
     )
     occupancy = state._build_context_occupancy(
-        session_id, conv, measured_total=measured_total,
+        session_id, conv, head_id=head_id, measured_total=measured_total,
         window=state._conv_context_window(conv),
         offset=reusable_offset,
         store=True,
@@ -472,7 +525,8 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
         # Resolved now; the stored record's window is never carried over.
         "context_window": occupancy["window"],
         **occupancy,
-        "_context_rev": conv["_context_rev"],
+        "head_id": head_id,
+        "_context_rev": rev,
     }
     # A last measurement the window cannot hold was a sum of several
     # passes, recorded before such counts were refused; it is not shown.

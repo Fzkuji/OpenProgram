@@ -90,5 +90,7 @@ def agent() -> Agent:
         # the IDE's agent reaches WSL projects too (magpie air_wsl.go)
         live=air_wsl.live(config_path),
         notice=air_notice(config_path(), "In your JetBrains IDE (2026.3, or 2026.2 with the Air plugin), pick "
-                                         "OpenProgram in Air's agent menu — restart the IDE if it isn't listed yet."),
+                                         "OpenProgram in Air's agent menu — restart the IDE if it isn't listed yet.",
+                          "在 JetBrains IDE（2026.3，或装有 Air 插件的 2026.2）中，在 Air 的 Agent 菜单里选择 OpenProgram；"
+                          "如果还没有列出，请重启 IDE。"),
     )

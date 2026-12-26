@@ -29,7 +29,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Optional
 
-from openprogram.host._platform.language import speaking, tr
+from openprogram.host._platform.language import chinese_of, speaking, tr
 from openprogram.state.identity_header import (
     IDENTITY_HEADER_PART_MAX_CHARS,
     normalize_identity_header_part,
@@ -725,7 +725,7 @@ class Channel(abc.ABC):
                                      peer_kind=ch_msg.chat_type, peer_id=peer_id, form=form, folder=folder)
             except Exception as e:  # noqa: BLE001 - 回给用户, 不让命令无声结束
                 _log.warning("[%s:%s] research report not made", self.platform_id, self.account_id, exc_info=True)
-                self._reply(peer_id, tr(str(e), getattr(e, "zh", "") or f"报告没有生成：{e}"), ch_msg.thread_id)
+                self._reply(peer_id, tr(str(e), chinese_of(e) or f"报告没有生成：{e}"), ch_msg.thread_id)
                 return
             sent = self.send_file(peer_id, path, thread_id=ch_msg.thread_id or None)
         if not sent:

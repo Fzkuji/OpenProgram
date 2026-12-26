@@ -68,6 +68,18 @@ ROUTINGS = [
      "Turns go to the account that has answered fastest lately, by its time to the first token; those within a "
      "tenth of each other keep their order. One not measured lately gets one turn in five"),
 ]
+ROUTINGS_ZH = {
+    "order": ("按顺序", "Codex 的请求使用它登录的账号；前一个账号额度用尽、达到速率限制或失败时，由轮换中的下一个接替"),
+    "drain": ("用尽为止", "Codex 的请求一直使用一个账号，直到用尽，然后转到轮换中的下一个并留在那里：排在它前面的账号在此期间恢复额度时不会切换回去"),
+    "pace-drain": ("到期前逐个使用", "Codex 的请求使用每小时将失效的剩余额度最多的账号（选择方式与“到期前使用”相同），直到用尽或失败；然后以同样方式选择下一个"),
+    "rotate": ("轮流", "你发送的每条消息依次使用列表中的下一个账号；Codex 为它进行的工具调用留在同一账号上。切换会损失一部分提示词缓存"),
+    "usage": ("用量最少的优先", "每次请求使用剩余额度最多的账号"),
+    "pace": ("到期前使用", "每次请求使用重置前每小时将失效的剩余额度最多的账号；5 小时用量达到 90% 的账号等到其他账号都无法回答时才使用，"
+             "每周用量达到 90% 的账号仍会在重置前用完"),
+    "weight": ("按权重", "请求按每个账号旁设置的权重（Weights）分配：权重为 3 的账号处理的请求是权重为 1 的三倍，在几次请求之内平均分布"),
+    "free": ("免费的优先", "在某些账号上免费的模型（付费套餐中 Codex 的自动审查）优先使用这些账号，按它们的顺序；其余按各自的顺序"),
+    "fast": ("速度优先", "请求使用最近回答最快的账号，按首个 token 的时间衡量；相差不到十分之一的保持原来的顺序。最近没有测量过的账号每五次得到一次请求"),
+}
 ROUTING_VALUES = frozenset(value for value, *_ in ROUTINGS)
 #: The routings that stay on an account until it is used up (magpie ``SpentShareOf``).
 UNTIL_USED_UP = ("order", "drain", "pace-drain")
@@ -87,6 +99,7 @@ ACCESS_ONLY_LAPSE = ("{who}'s access token has expired, and it is kept access to
 #: Why Codex is never signed in to an account kept access token only (magpie ``errCodexAccessOnlySwitch``).
 ACCESS_ONLY_SWITCH = ("{who} is kept access token only: OpenProgram's turns use it, but Codex itself isn't signed in "
                       "to it, as Codex would renew its sign-in")
+ACCESS_ONLY_SWITCH_ZH = "{who} 只保存了访问令牌：OpenProgram 的请求使用它，但 Codex 本身不登录这个账号，因为 Codex 会续期登录"
 
 
 def _kept() -> dict[str, str]:

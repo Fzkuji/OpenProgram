@@ -27,6 +27,7 @@ it does, asks the person its approvals and keeps the record.
 - **`steering.py`** — Messages the person sends while an outside agent's turn runs
 - **`thinking_effort.py`** — Thinking / reasoning-effort picker config + runtime apply helpers
 - **`tools_relay.py`** — An MCP server on stdio that passes each message on to the Worker
+- **`turn.py`** — What the turns of all outside agents have in common: their state, their calls' cards, and how a call ends
 - **`turn_files.py`** — What an outside agent's turn changes in the files
 - **`usage.py`** — External turn evidence kept separate from host provider receipts
 

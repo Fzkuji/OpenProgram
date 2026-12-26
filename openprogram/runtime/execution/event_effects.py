@@ -931,7 +931,7 @@ class ExecutionEventEffects(EndingProjection):
             from openprogram.runtime.events import emit_ws_frame
             from openprogram.runtime.execution.projections.public import execution_update_frame
 
-            sessions = self._announce_owned_state(execution)
+            sessions = self._announce_owned_state(execution, created=event.kind == "execution.created")
             payload = self._payload(event, execution)
             if sessions:
                 payload.update(self._shown_state(execution, sessions))
@@ -1014,7 +1014,7 @@ class ExecutionEventEffects(EndingProjection):
             _log.debug("open calls of %s unreadable", execution.execution_id, exc_info=True)
         return shown
 
-    def _announce_owned_state(self, execution: ExecutionRecord) -> list[str]:
+    def _announce_owned_state(self, execution: ExecutionRecord, *, created: bool) -> list[str]:
         """What a run's state decides changed with it: the resources list of
         the conversations above it (a page's control, a run's membership)
         and their open system-access waits. A step of a run that keeps running,
@@ -1032,9 +1032,14 @@ class ExecutionEventEffects(EndingProjection):
             sessions = sessions_above_execution(self.store, execution)
             state = (execution.status, execution.reason_code,
                      None if execution.status.value in {"queued", "running"} else execution.status_version)
-            if self._announced.get(execution.execution_id) != state:
+            previous = self._announced.get(execution.execution_id)
+            if previous != state:
                 conversation_changes.changed(*sessions, stored=False)
-                changes.signal(SYSTEM_ACCESS_WAITS_TOPIC, *sessions)
+                # Only a paused run can hold a system-access wait. On the first
+                # update after a restart the previous status might have been paused.
+                was_paused = previous[0] is ExecutionStatus.PAUSED if previous else not created
+                if execution.status is ExecutionStatus.PAUSED or was_paused:
+                    changes.signal(SYSTEM_ACCESS_WAITS_TOPIC, *sessions)
                 self._announced[execution.execution_id] = state
             if _has_ended(execution):
                 self._announced.pop(execution.execution_id, None)

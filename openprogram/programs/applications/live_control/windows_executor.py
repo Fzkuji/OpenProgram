@@ -196,8 +196,9 @@ class WindowsExecutor(LiveExecutor):
         self._emit_cue(self.target_app or "Desktop", found.screen_point, cmd.verb)
         return found.screen_point, found
 
-    def _exec_open(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
-        epoch, mode = self._epoch, self.mode
+    def _exec_open(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None,
+                   epoch: int | None = None) -> ExecResult:
+        epoch, mode = self._epoch if epoch is None else epoch, self.mode
         return self._run(cmd, frame, cursor, "input" if mode == "drive" else "window",
                          lambda: self._open(str(cmd.args["app"]), epoch, mode))
 
@@ -232,12 +233,12 @@ class WindowsExecutor(LiveExecutor):
             self._clicked = (hwnd, desktop.active_window(self.target_app))
             return ExecResult(ok=True, via="input" if mode == "drive" else "window", observed={"pid": aim.owner.pid})
 
-    def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
+    def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None,
+                    epoch: int) -> ExecResult:
         if cmd.verb == "release" and str(cmd.args["key"]) == "all":
             self.release_all()
             return ExecResult(ok=True, via="input", cursor=cursor)
         token = self._screen.token()
-        epoch = self._epoch
         return self._run(cmd, frame, cursor, "input", lambda: self._drive(cmd, frame, cursor, token, epoch))
 
     def _drive(self, cmd: Command, frame: Frame | None, cursor, token: int, epoch: int) -> ExecResult:
@@ -313,8 +314,8 @@ class WindowsExecutor(LiveExecutor):
             return ("down" if dy > 0 else "up"), min(20_000.0, abs(dy)), scale
         return ("right" if dx > 0 else "left"), min(20_000.0, abs(dx)), scale
 
-    def _exec_background(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
-        epoch = self._epoch
+    def _exec_background(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None,
+                         epoch: int) -> ExecResult:
         if cmd.verb == "hold" or cmd.verb == "release":
             # Kept for the steps that follow; a posted click or key names its modifiers itself.
             key = str(cmd.args["key"])
@@ -366,8 +367,6 @@ class WindowsExecutor(LiveExecutor):
         window = found.window_id if found is not None else 0
         aim = self._aim(cmd, cursor, window)
         self._check(cmd, aim)
-        if verb == "move":
-            return ExecResult(ok=True, via="window", cursor=cursor)
         plain = verb == "click" and str(cmd.args["button"]) == "left" and int(cmd.args["count"]) == 1 and not modifiers
         element = found.entry.ax_element if found is not None and found.entry is not None else None
         machine = locks.machine_key("local")
@@ -389,7 +388,9 @@ class WindowsExecutor(LiveExecutor):
                 raise _Refused("target_changed")
             if ended():
                 raise _Stopped()
-            if verb in ("click", "double"):
+            if verb == "move":
+                computer.move_point(aim.hwnd, cursor)
+            elif verb in ("click", "double"):
                 computer.click_point(aim.hwnd, cursor, "left" if verb == "double" else str(cmd.args["button"]),
                                      2 if verb == "double" else min(3, int(cmd.args["count"])), "+".join(modifiers))
                 self._clicked = (aim.hwnd, desktop.active_window(self.target_app))

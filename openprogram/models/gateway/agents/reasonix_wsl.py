@@ -38,6 +38,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 from . import wsl_net
 from .base import Agent, Wiring
 
@@ -49,19 +51,31 @@ _VERSION = re.compile(r"(?:^|[^\w.])v?(\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z][0-9A-Za
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 RESTART = "Reasonix in WSL {distro} reads its settings at start-up — start a new reasonix process to use this."
+RESTART_ZH = "WSL {distro} 中的 Reasonix 在启动时读取设置；请启动新的 reasonix 进程。"
 NOT_MIRRORED = ("WSL {distro} is in {net} networking, not mirrored, so its Reasonix was pointed at Windows ({url}) "
                 "rather than 127.0.0.1; it reaches OpenProgram there only while the gateway listens beyond 127.0.0.1 "
                 "and Windows' firewall lets WSL in. For 127.0.0.1, set networkingMode=mirrored under [wsl2] in "
                 "%UserProfile%\\.wslconfig and run wsl --shutdown, then pick the model again.")
+NOT_MIRRORED_ZH = ("WSL {distro} 使用 {net} 网络，不是镜像网络，因此其中的 Reasonix 使用 Windows 的地址（{url}），不使用 127.0.0.1；"
+                   "只有网关在 127.0.0.1 之外的地址监听，并且 Windows 防火墙允许 WSL 访问时，它才能连接 OpenProgram。要使用 127.0.0.1，"
+                   "请在 %UserProfile%\\.wslconfig 的 [wsl2] 下设置 networkingMode=mirrored，运行 wsl --shutdown，然后重新选择模型。")
 NO_MODE = ("OpenProgram couldn't ask WSL {distro} its networking mode (it has no wslinfo) and "
            "%UserProfile%\\.wslconfig doesn't set it to mirrored, so its Reasonix was pointed at Windows ({url}) "
            "rather than 127.0.0.1; it reaches OpenProgram there only while the gateway listens beyond 127.0.0.1 "
            "and Windows' firewall lets WSL in. For 127.0.0.1, set networkingMode=mirrored under [wsl2] in "
            "%UserProfile%\\.wslconfig and run wsl --shutdown, then pick the model again.")
+NO_MODE_ZH = ("OpenProgram 无法查询 WSL {distro} 的网络模式（其中没有 wslinfo），%UserProfile%\\.wslconfig 也没有把它设为镜像网络，"
+              "因此其中的 Reasonix 使用 Windows 的地址（{url}），不使用 127.0.0.1；只有网关在 127.0.0.1 之外的地址监听，"
+              "并且 Windows 防火墙允许 WSL 访问时，它才能连接 OpenProgram。要使用 127.0.0.1，"
+              "请在 %UserProfile%\\.wslconfig 的 [wsl2] 下设置 networkingMode=mirrored，运行 wsl --shutdown，然后重新选择模型。")
 NO_RELAY = ("WSL {distro} is in {net} networking with localhostForwarding=false in %UserProfile%\\.wslconfig, "
             "so 127.0.0.1 there, where its Reasonix was pointed, isn't relayed to Windows, where OpenProgram "
             "listens. Remove localhostForwarding=false under [wsl2] (it is on by default) and run wsl --shutdown.")
+NO_RELAY_ZH = ("WSL {distro} 使用 {net} 网络，并在 %UserProfile%\\.wslconfig 中设置了 localhostForwarding=false，"
+               "因此其中的 Reasonix 使用的 127.0.0.1 不会转发到 OpenProgram 所在的 Windows。"
+               "请删除 [wsl2] 下的 localhostForwarding=false（默认开启），然后运行 wsl --shutdown。")
 ASLEEP = "WSL {distro} isn't running: OpenProgram shows what it last saw there, and starts it only to change something."
+ASLEEP_ZH = "WSL {distro} 没有运行：OpenProgram 显示上次在其中看到的内容，只在需要更改时启动它。"
 
 #: Where installers put a command a login shell's PATH may not have (magpie ``wslbin``).
 _BIN_DIRS = ('"$HOME/.bun/bin" "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/.volta/bin" '
@@ -420,13 +434,13 @@ def gateway_url(d: Distro, at: Wiring, cfg: str) -> str:
 def notice(d: Distro, cfg: str, url: str) -> str:
     """What is said after a change: start a new process; how the distro
     reaches the gateway when it isn't at 127.0.0.1; that it is stopped."""
-    said = [RESTART.format(distro=d.name)]
+    said = [tr(RESTART, RESTART_ZH).format(distro=d.name)]
     if no_relay(d, cfg):
-        said.append(NO_RELAY.format(distro=d.name, net=d.net))
+        said.append(tr(NO_RELAY, NO_RELAY_ZH).format(distro=d.name, net=d.net))
     elif not mirrored(d, cfg) and d.gateway:
-        said.append((NO_MODE if d.net == "" else NOT_MIRRORED).format(distro=d.name, net=d.net, url=url))
+        said.append((tr(NO_MODE, NO_MODE_ZH) if d.net == "" else tr(NOT_MIRRORED, NOT_MIRRORED_ZH)).format(distro=d.name, net=d.net, url=url))
     if not d.running:
-        said.append(ASLEEP.format(distro=d.name))
+        said.append(tr(ASLEEP, ASLEEP_ZH).format(distro=d.name))
     return " ".join(said)
 
 
@@ -447,10 +461,12 @@ def agent_for(d: Distro) -> Agent:
 
     place = reasonix.Place(id=agent_id(d), name=f"Reasonix (WSL {d.name})", dir=lambda: reasonix_dir(d),
                            v1=v1, cold=not d.running,
-                           unreached=("" if d.link != "" else
-                                      f"~/.reasonix in WSL {d.name} is a link OpenProgram couldn't follow "
-                                      "(readlink -f there failed), so nothing is written through it; check where "
-                                      "it points from a shell there"))
+                           unreached=None if d.link != "" else (
+                               f"~/.reasonix in WSL {d.name} is a link OpenProgram couldn't follow "
+                               "(readlink -f there failed), so nothing is written through it; check where "
+                               "it points from a shell there",
+                               f"WSL {d.name} 中的 ~/.reasonix 是 OpenProgram 无法跟随的链接（在其中运行 readlink -f 失败），"
+                               "因此不通过它写入任何内容；请在那里的 Shell 中检查它指向哪里"))
     found = reasonix.agent_at(place, detect=lambda: True, notice=said)
     own = found.check
 

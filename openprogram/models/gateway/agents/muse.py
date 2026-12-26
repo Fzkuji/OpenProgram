@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 from . import model_rows
 from .base import Agent, Field, Pick, Wiring, Write
 
@@ -63,7 +65,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)muse( |$)"):
-        return "Muse Code reads its settings at start-up — restart open muse sessions to use this."
+        return tr("Muse Code reads its settings at start-up — restart open muse sessions to use this.",
+                  "Muse Code 在启动时读取设置；请重启已打开的 muse 对话。")
     return ""
 
 

@@ -134,3 +134,19 @@ def test_a_401_credits_error_is_a_spent_quota_not_a_rejected_key():
     assert should_failover(exc) is False
     assert classify_error(RuntimeError("Unauthorized: insufficient balance")) == (ErrorReason.AUTHORIZATION, False)
     assert classify_error(_http(401, "Unauthorized"), http_status=401) == (ErrorReason.AUTHENTICATION, False)
+
+
+def test_a_failure_that_carries_its_chinese_is_still_told_apart():
+    """The Chinese beside a sentence says nothing about its cause: a sign-in, a lost connection and a refusal of ours."""
+    from openprogram.host._platform.language import Both
+    from openprogram.models.auth.types import AuthNeedsReauthError
+    from openprogram.models.providers.failures.errors import read_failure
+
+    def read(error):
+        found = read_failure(error)
+        return found.reason, found.retryable
+
+    assert read(AuthNeedsReauthError("sign in again", zh="请重新登录"))[0] == "auth"
+    for plain, both in ((TimeoutError("the helper timed out"), TimeoutError(Both("the helper timed out", "辅助命令超时"))),
+                        (ConnectionError("Connection refused"), ConnectionError(Both("Connection refused", "连接被拒绝")))):
+        assert read(both) == read(plain) == ("transport", True)

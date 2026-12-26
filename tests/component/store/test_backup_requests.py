@@ -220,6 +220,12 @@ def test_a_backups_folder_that_cannot_be_used_is_named_and_the_page_still_opens(
     page = client.get("/api/backups").json()
     assert str(state / "backups") in page["folder_error"] and page["backups"] == []
     assert page["last_backup"]["code"] == "folder_missing"
+    # The reason is kept in English with its Chinese beside it; a refusal comes in the language of who asked.
+    assert page["last_backup"]["error_zh"].startswith("备份文件夹不存在")
+    from openprogram.interfaces.server.client_language import ClientLanguageMiddleware
+
+    refused = type(client)(ClientLanguageMiddleware(client.app)).post("/api/backups", json={}, headers={"Accept-Language": "zh-CN"})
+    assert refused.json() == {"error": page["last_backup"]["error_zh"], "code": "folder_missing"}
     monkeypatch.setattr("openprogram.state.settings.setting_value", lambda _key: "daily")
     with pytest.raises(requests.BackupError):
         requests.take_due_backup()

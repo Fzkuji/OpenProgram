@@ -99,12 +99,12 @@ class _Attempts:
             self.store.create(request)
         except ActiveUpdateError as exc:
             # Not this candidate's fault, so replay must not drop a commit over it.
-            raise ReleaseError(f"another update is running: {exc}") from exc
+            raise ReleaseError(f"another update is running: {exc}", f"另一个更新正在进行：{exc}") from exc
         self.update_id = request.update_id
         self._control = controlling(self.store.root / request.update_id)
         if not self._control.__enter__():
             self._release_control()
-            raise ReleaseError("another controller already holds this update")
+            raise ReleaseError("another controller already holds this update", "另一个控制进程正在处理这个更新")
         try:
             self.store.transition(request.update_id, UpdatePhase.TRIAL, expected_phase=UpdatePhase.PREPARING,
                                   detail={"turn_released": True, **(self.hold_marks or {})})
@@ -223,7 +223,7 @@ def _runtime(layout: Layout | None, controller_version: str | None) -> tuple[Lay
     if layout is None or controller_version is None:
         runtime = current_runtime()
         if runtime is None:
-            raise ReleaseError("this installation does not run from the version store")
+            raise ReleaseError("this installation does not run from the version store", "这一份不是从版本库运行的")
         layout, controller_version = runtime.layout, runtime.version
     return layout, controller_version
 
@@ -237,7 +237,8 @@ def _controlled(
     free_slot(target, host)
     busy = _busy(target)
     if busy is not None:
-        return replay.ReplayResult(outcome=replay.ABORTED, message=f"Update {busy} is running; try again when it finishes.")
+        return replay.ReplayResult(outcome=replay.ABORTED, message=f"Update {busy} is running; try again when it finishes.",
+                                   message_zh=f"更新 {busy} 正在进行，请在它完成后重试。")
     attempts = _Attempts(target, layout, host or LiveHost(target, layout), controller_version, hold,
                          on_progress=on_progress)
     lifecycle = replay.Lifecycle(trial=attempts.trial, activate=attempts.hold if hold else attempts.activate)
@@ -245,7 +246,7 @@ def _controlled(
     result = run(layout, lifecycle, mint_update_id(), parent)
     if attempts.held and result.outcome == replay.ACTIVATED:
         result.outcome = PREPARED
-        result.message = f"{result.release or 'The update'} is ready."
+        result.message, result.message_zh = f"{result.release or 'The update'} is ready.", f"{result.release or '更新'} 已准备就绪。"
     if attempts.update_id is not None:
         result.impact = target.load(attempts.update_id).state.detail.get("impact")
         attempts.host.retention()
@@ -296,11 +297,13 @@ def activate_held(
     with controlling(target.root / update_id) as acquired:
         if not acquired:
             return replay.ReplayResult(outcome=replay.ABORTED, release=name,
-                                       message=f"{name} is already being applied; try again when it finishes.")
+                                       message=f"{name} is already being applied; try again when it finishes.",
+                                       message_zh=f"正在应用 {name}，请在完成后重试。")
         current = target.load(update_id)
         if not is_held(current):
             return replay.ReplayResult(outcome=replay.ABORTED, release=name,
-                                       message=f"{name} is no longer waiting for a restart.")
+                                       message=f"{name} is no longer waiting for a restart.",
+                                       message_zh=f"{name} 已不在等待重启。")
         if not _installed_shell_hosts(layout, candidate_version(current)):
             # Prepared with the App shell staged beside the App: it runs only in that App, after the swap.
             if _staged_app_ready(layout):
@@ -321,6 +324,7 @@ def activate_held(
         _hand_over(update_id, target)
         return replay.ReplayResult(outcome=replay.ACTIVATED, release=name, version=candidate_version(record),
                                    message=f"Switched to {name}; its checks finish in the background.",
+                                   message_zh=f"已切换到 {name}，它的检查会在后台完成。",
                                    impact=current.state.detail.get("impact"))
     result = _held_outcome(current)
     if is_terminal(current.state.phase):
@@ -344,13 +348,14 @@ def _held_outcome(record: UpdateRecord) -> replay.ReplayResult:
     name = str(state.detail.get("target") or "the update")
     reason = str(state.detail.get("reason") or state.phase.value)
     if state.phase is UpdatePhase.SUCCEEDED:
-        result = replay.ReplayResult(outcome=replay.ACTIVATED, release=name, message=f"Updated to {name}.")
+        result = replay.ReplayResult(outcome=replay.ACTIVATED, release=name, message=f"Updated to {name}.",
+                                     message_zh=f"已更新到 {name}。")
     elif state.phase is UpdatePhase.ROLLED_BACK:
-        result = replay.ReplayResult(outcome=replay.ROLLED_BACK, release=name,
-                                     message=f"{name} was returned to the previous version: {reason}")
+        message, zh = replay.went_back(name, reason)
+        result = replay.ReplayResult(outcome=replay.ROLLED_BACK, release=name, message=message, message_zh=zh)
     else:
-        result = replay.ReplayResult(outcome=replay.ABORTED, release=name,
-                                     message=f"{name} was not applied, and the installation is unchanged: {reason}")
+        message, zh = replay.not_applied(name, reason)
+        result = replay.ReplayResult(outcome=replay.ABORTED, release=name, message=message, message_zh=zh)
     result.version, result.impact = candidate_version(record), state.detail.get("impact")
     return result
 
@@ -387,7 +392,7 @@ def _staged_app_ready(layout: Layout) -> bool:
 def _held_result(record: UpdateRecord) -> replay.ReplayResult:
     name = str(record.state.detail.get("target") or "The update")
     return replay.ReplayResult(outcome=PREPARED, release=name, version=candidate_version(record),
-                               message=f"{name} is ready.", impact=record.state.detail.get("impact"))
+                               message=f"{name} is ready.", message_zh=f"{name} 已准备就绪。", impact=record.state.detail.get("impact"))
 
 
 def _about(record: UpdateRecord | None, found=None) -> dict:

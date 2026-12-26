@@ -38,7 +38,7 @@
 <tbody>
 <tr><th scope="row">模板目录、选择器、就绪评分</th><td>Agent 列表就是模板列表。新建 Agent 从空白开始。</td></tr>
 <tr><th scope="row">团队对象、组织架构导入、创建名册的 setup Bot</th><td>用户自己开对话，Agent 在对话之间交接。</td></tr>
-<tr><th scope="row">大名册</th><td>每个供应商或部门一个 Bot，是按组织架构摆放 Agent。<a href="https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop">Building agents: when to fold subagents into your main agent loop</a> 建议默认一个循环，按上下文而不是问题类型拆分，只在可测量地更好时才单独设 Agent。十个职业 Agent 是供挑选的配置，不是一起运行的团队。</td></tr>
+<tr><th scope="row">大名册</th><td>每个服务商或部门一个 Bot，是按组织架构摆放 Agent。<a href="https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop">Building agents: when to fold subagents into your main agent loop</a> 建议默认一个循环，按上下文而不是问题类型拆分，只在可测量地更好时才单独设 Agent。十个职业 Agent 是供挑选的配置，不是一起运行的团队。</td></tr>
 <tr><th scope="row">只路由到编程 CLI 的协调者</th><td>这里的 Agent 本身就是编程 Agent。</td></tr>
 <tr><th scope="row">领域包</th><td>购物、打电话、交易、增长循环、退出流程都是 Agent 之上的技能和程序。支付和交易不属于内置范围。</td></tr>
 <tr><th scope="row">托管账户上的网关和队列</th><td>那些因产品运行在共享云电脑上才需要。这里的工作在用户机器上，通过 HTTP API 和渠道访问。</td></tr>
@@ -131,7 +131,7 @@
 <tbody>
 <tr><th scope="row">07 <a href="https://github.com/jeremybrasher/grokbot-skills">jeremybrasher/grokbot-skills</a></th><td>技能集合（调试、头脑风暴、写作、任务观察等），每个技能一个文件夹并保留上游来源和许可证，分数过线才收录。</td><td>各技能不同</td></tr>
 <tr><th scope="row">08 <a href="https://github.com/YannisKiefer/grokbot-x">YannisKiefer/grokbot-x</a></th><td>X 内容循环：找帖子、起草、通过 Typefully 发布、记录结果；每晚的关卡只保留能提高留出分数的写作技能修改。</td><td>MIT</td></tr>
-<tr><th scope="row">09 <a href="https://github.com/mykemueller1-ctrl/grok-bot-restaurant-scout">mykemueller1-ctrl/grok-bot-restaurant-scout</a></th><td>一家公司的配置：带每日例行任务和三个技能的食品品牌侦察员，以及生成的 238 个 Agent（每个供应商一个），搜集投诉作为销售线索。</td><td>未说明</td></tr>
+<tr><th scope="row">09 <a href="https://github.com/mykemueller1-ctrl/grok-bot-restaurant-scout">mykemueller1-ctrl/grok-bot-restaurant-scout</a></th><td>一家公司的配置：带每日例行任务和三个技能的食品品牌侦察员，以及生成的 238 个 Agent（每个服务商一个），搜集投诉作为销售线索。</td><td>未说明</td></tr>
 <tr><th scope="row">10 <a href="https://github.com/steve228uk/grok-bot-shopping">steve228uk/grok-bot-shopping</a></th><td>商品搜索、商家结账、折扣码测试、订单跟踪。只在用户设定的额度内付款。</td><td>未说明</td></tr>
 <tr><th scope="row">11 <a href="https://github.com/function1st/PhoneZero">function1st/PhoneZero</a></th><td>运行时加电话技能。第一个技能打电话订餐厅座位，并报告一个明确的结果。</td><td>MIT</td></tr>
 <tr><th scope="row">12 <a href="https://github.com/shawnyeager/unlist">shawnyeager/unlist</a></th><td>从人物搜索网站移除姓名：站点清单、生成的信件、发送记录和跟进日期。</td><td>未说明</td></tr>

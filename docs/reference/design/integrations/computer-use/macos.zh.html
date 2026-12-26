@@ -68,7 +68,7 @@
 <tr><th scope="row">拒绝的路径</th><td>相对路径、不存在的路径、程序包和启动器（<code translate="no">.app</code>、<code translate="no">.command</code>、shell 脚本、<code translate="no">.workflow</code>、安装包、位置文件）、带可执行位的文件，以及终端应用（它们会运行打开的东西）都会被拒绝。</td></tr>
 <tr><th scope="row">最小化</th><td>最小化的窗口或被隐藏的应用仍然给出树；截图要等 <code translate="no">show_window</code> 取消最小化（<code translate="no">AXMinimized</code>）或取消隐藏应用后才有，这两者都不会激活应用。</td></tr>
 <tr><th scope="row">其他桌面空间</th><td>在另一个桌面空间的窗口就地读取和操作。</td></tr>
-<tr><th scope="row">查找</th><td><code translate="no">AXWindows</code> 只列当前桌面空间的窗口，所以应用里不在屏幕上、又没有被已列出窗口对应上的普通窗口（第 0 层，至少 80×60），用 SkyLight 的远程令牌查找：以 pid、<code translate="no">0</code>、<code translate="no">'coco'</code> 和元素 id 调用 <code translate="no">_AXUIElementCreateWithRemoteToken</code>，元素 id 从零开始试（最多 4000），直到每个窗口 id 都找到元素，做法同 AltTab；结果按应用缓存，直到这组窗口 id 变化。</td></tr>
+<tr><th scope="row">查找</th><td>应用的 <code translate="no">AXWindows</code> 可能漏掉其他桌面空间的窗口。对于没有对应元素、位于屏幕外的普通窗口（第 0 层，至少 80×60），通过 SkyLight 的 <code translate="no">_AXUIElementCreateWithRemoteToken</code> 依次查询元素。单次辅助功能请求设有超时。整次搜索最多尝试 4000 个元素，达到时间上限后停止发出请求。按进程和窗口编号集合缓存结果，未找到全部窗口时仅短暂缓存。</td></tr>
 <tr><th scope="row">那里的投递</th><td>ScreenCaptureKit 能截这样的窗口，SkyLight 的指针通道也能送达，但不论走哪条通道，窗口服务器都会丢掉发给它的按键，所以在那里 <code translate="no">type_text</code> 和 <code translate="no">paste</code> 改为设置焦点元素的 <code translate="no">AXSelectedText</code>，<code translate="no">press_key</code> 报告按键送不到，<code translate="no">show_window</code> 说明窗口留在原桌面空间。</td></tr>
 <tr><th scope="row">移动</th><td>窗口无法移动：macOS 14.5 起只有 Dock 能移动窗口（其他进程调用 <code translate="no">SLSMoveWindowsToManagedSpace</code> 需要放宽系统完整性保护，yabai 的文档写明了这一点）。</td></tr>
 </tbody>

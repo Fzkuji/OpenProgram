@@ -15,6 +15,8 @@ from __future__ import annotations
 import sys
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both, said, tr
+
 Probe = Callable[[], dict]
 
 
@@ -26,14 +28,15 @@ def _sandbox() -> dict:
 
 def _sandbox_network_domains() -> dict:
     if sys.platform != "darwin":
-        return {"available": False, "reason": "Per-domain network rules in the sandbox are enforced on macOS only."}
+        return {"available": False, "reason": Both("Per-domain network rules in the sandbox are enforced on macOS only.",
+                                                    "沙箱按域名的网络规则只在 macOS 上生效。")}
     return _sandbox()
 
 
 def _computer_use_app() -> dict:
     from openprogram.programs.tools.computer_use.computer_use.desktop.backends import support
     state = support()
-    return {"available": bool(state["available"]), "reason": str(state.get("reason") or "")}
+    return {"available": bool(state["available"]), "reason": state.get("reason") or ""}
 
 
 def _computer_use_code() -> dict:
@@ -41,7 +44,8 @@ def _computer_use_code() -> dict:
     if code.available():
         return {"available": True, "reason": ""}
     if sys.platform != "darwin":
-        return {"available": False, "reason": "computer_use code runs in the macOS sandbox only."}
+        return {"available": False, "reason": Both("computer_use code runs in the macOS sandbox only.",
+                                                    "computer_use 的代码只能在 macOS 的沙箱中运行。")}
     return {"available": False, "reason": _sandbox()["reason"]}
 
 
@@ -53,14 +57,14 @@ def _application(name: str):
 def _workflow_recording() -> dict:
     recorder = _application("workflow_recording")
     if recorder is None:
-        return {"available": False, "reason": "Workflow recording is not enabled."}
+        return {"available": False, "reason": Both("Workflow recording is not enabled.", "没有启用工作流录制。")}
     return recorder.support()
 
 
 def _live_control() -> dict:
     lc = _application("live_control")
     if lc is None:
-        return {"available": False, "reason": "Live Control is not enabled."}
+        return {"available": False, "reason": Both("Live Control is not enabled.", "没有启用实时控制。")}
     return lc.support()
 
 
@@ -84,7 +88,7 @@ def _reveal() -> dict:
     try:
         file_manager.reveal_command("")
     except file_manager.NoFileManager as exc:
-        return {"available": False, "reason": str(exc)}
+        return {"available": False, "reason": Both.of(exc)}
     return {"available": True, "reason": ""}
 
 
@@ -98,18 +102,20 @@ def _background_browser() -> dict:
     if background_browser.available():
         missing = background_browser.missing_libraries()
         if missing:
-            return {"available": False, "reason": background_browser.libraries_warning(missing)[0]}
+            return {"available": False, "reason": Both(*background_browser.libraries_warning(missing))}
         return {"available": True, "reason": ""}
     return {"available": False,
-            "reason": "No browser to start: download Chromium in Settings > Features, or install Google Chrome "
-                      "or Microsoft Edge."}
+            "reason": Both("No browser to start: download Chromium in Settings > Features, or install Google Chrome "
+                           "or Microsoft Edge.",
+                           "没有可以启动的浏览器：请在“设置 → 功能”中下载 Chromium，或安装 Google Chrome 或 Microsoft Edge。")}
 
 
 def _worker_service() -> dict:
     from openprogram.host._platform.environment import worker_service_backend
     if worker_service_backend() is not None:
         return {"available": True, "reason": ""}
-    return {"available": False, "reason": f"No login service for the worker on {sys.platform}."}
+    return {"available": False, "reason": Both(f"No login service for the worker on {sys.platform}.",
+                                               f"{sys.platform} 上没有 Worker 的登录服务。")}
 
 
 def _conversational_update() -> dict:
@@ -123,8 +129,9 @@ def _conversational_update() -> dict:
     if managed():
         return {"available": True, "reason": ""}
     return {"available": False,
-            "reason": "Updating from a conversation needs the version-store runtime, or the App on macOS; "
-                      "use `openprogram upgrade` or the App's updater."}
+            "reason": Both("Updating from a conversation needs the version-store runtime, or the App on macOS; "
+                           "use `openprogram upgrade` or the App's updater.",
+                           "在对话中更新需要由版本库管理的运行时，或 macOS 上的 App；请使用 `openprogram upgrade` 或 App 自己的更新。")}
 
 
 def _command_shell() -> dict:
@@ -162,9 +169,10 @@ def _row(feature: tuple[str, str, str, str | None, Probe]) -> dict[str, Any]:
     state: dict = {}
     try:
         state = probe()
-        available, reason = bool(state["available"]), str(state.get("reason") or "")
+        available, reason = bool(state["available"]), said(state.get("reason") or "")
     except Exception as exc:  # noqa: BLE001 - one failed probe must not hide the other rows
-        available, reason = False, f"This feature could not be checked ({type(exc).__name__}: {exc})."
+        available, reason = False, tr(f"This feature could not be checked ({type(exc).__name__}: {exc}).",
+                                      f"无法检查这项功能（{type(exc).__name__}: {exc}）。")
     row = {"id": identifier, "label": label, "label_zh": label_zh, "setting": setting,
            "available": available, "reason": "" if available else reason}
     if "shell" in state:

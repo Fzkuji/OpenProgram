@@ -65,7 +65,7 @@
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">加载什么</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">provider_sdks</code></th><td>正在用的模型的 SDK：默认对话模型和每个 Agent 固定的模型，按 API 对应到 <code translate="no">openai</code>、<code translate="no">anthropic</code>、<code translate="no">google.genai</code> 及其 resources 模块。没人用的 Provider 的 SDK 不加载</td></tr>
-<tr><th scope="row"><code translate="no">turn_modules</code></th><td>轮次运行时、computer use 的 Provider 注册表，以及轮次在函数内部才导入的模块（<code translate="no">prewarm._TURN_MODULES</code>）：接收消息、构建上下文、循环及其请求。留给第一条消息时要加载 154 个模块，其中 75 个在事件循环上；现在是 36 个和 1 个。清单漏了模块时，<code translate="no">first_send</code> 的计数工作量会显示出来</td></tr>
+<tr><th scope="row"><code translate="no">turn_modules</code></th><td>后台线程导入轮次运行时、computer use 的 Provider 注册表及 <code translate="no">prewarm._TURN_MODULES</code> 中的模块，包括生成 Agent 工具说明时用到的外部客户端。每次执行时仍会检查当前项目可用的 Agent。<code translate="no">first_send</code> 记录发送第一条消息时仍需加载的模块。</td></tr>
 <tr><th scope="row"><code translate="no">computer_use_frameworks</code></th><td>macOS 辅助功能和截屏框架，只在 computer use 报告可用时</td></tr>
 </tbody>
 </table>
@@ -73,7 +73,8 @@
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">选择</th></tr></thead>
 <tbody>
 <tr><th scope="row">随第一个回答</th><td>打开的页面或另一台设备需要的：收尾被中断的运行</td></tr>
-<tr><th scope="row">首个页面拿到列表或一个对话之后</th><td>mesh，只在<a href="idle-work.zh.html#mesh">用到它</a>的电脑上：约 130 个模块，在线程里加载。没有人打开页面时在三秒后。局域网和 WSL 监听、到其他机器的连接：页面之后两秒，没有页面时三秒。页面之后半秒，或者没有页面时 1.5 秒，启动 Job runner。页面自己的请求，包括文件夹的 Git 状态，两者都不需要（<code translate="no">first_page.BEFORE_SERVICES</code>）。函数列表也在这时发送，它要导入全部 Program</td></tr>
+<tr><th scope="row">首个页面拿到列表或一个对话之后</th><td>只有<a href="idle-work.zh.html#mesh">使用 mesh 的电脑</a>在后台线程加载约 130 个模块。半秒后启动 Job runner，两秒后开始监听局域网和 WSL 的连接，并连接其他电脑。没有人打开页面时，Job runner 在 1.5 秒后启动，网络服务在三秒后启动。页面的初始请求，包括读取文件夹的 Git 状态，都可以独立处理（<code translate="no">first_page.BEFORE_SERVICES</code>）。</td></tr>
+<tr><th scope="row">应用服务</th><td>首个页面收到会话列表或对话后，Worker 发送函数列表，应用服务在后台线程中加载各个 Program。若先收到应用请求，服务会提前启动。两者都没有时，服务在二十秒后启动。</td></tr>
 <tr><th scope="row">首个页面之后两秒</th><td>Worker 自己的循环，一个接一个：通知、项目发现、跟踪其他 Agent 的对话、搜索索引、内置 Agent 更新。没有人打开时为三秒。和第一个回答同时启动时，它们让回答晚 0.2 到 0.7 秒</td></tr>
 <tr><th scope="row">首个页面之后四秒</th><td>上面的预热、更新检查、harness 扫描；源码检出的文档页改过时，还有文档站点的构建。后两项在辅助主机里运行。没有人打开时为二十秒。这些时间在 <code translate="no">interfaces/server/server_runtime/first_page.py</code></td></tr>
 <tr><th scope="row">线程切换间隔</th><td>Worker 里为 0.5 ms。唯一的事件循环线程每次醒来都要在每个忙线程后面等大约一个间隔：八个忙线程时 Python 默认的 5 ms 下中位数 68 ms，0.5 ms 下 8 ms</td></tr>

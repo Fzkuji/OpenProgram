@@ -121,7 +121,10 @@ def _repair(state: dict[str, Any]) -> str:
     if state["on"]:
         title, problem = state["session_title"], ""
         if state["problem"]:
-            said = state["problem"]["error"].splitlines()[0]
+            from openprogram.state.worktree.problem_words import problem_text
+
+            kept = state["problem"]
+            said = problem_text(FolderGitError(kept["error"], code=kept.get("code"), host=kept.get("host"))).splitlines()[0]
             problem = tr(f"; the last check failed: {said}", f"；上次查询失败：{said}")
         return tr(f"Automatic repair: on{f' in {chr(34)}{title}{chr(34)}' if title else ''}, {tried}{problem}.",
                   f"自动修复：已开启{f'（对话“{title}”）' if title else ''}，{tried}{problem}。")

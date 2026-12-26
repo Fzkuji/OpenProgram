@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from openprogram.host._platform.changes import signal
+from openprogram.host._platform.language import Both
 
 
 SUPPORTED_CHANNELS = ("wechat", "telegram", "discord", "slack")
@@ -200,17 +201,17 @@ def create(
     channel: str, account_id: str = DEFAULT_ACCOUNT_ID, *, name: str = ""
 ) -> ChannelAccount:
     if channel not in SUPPORTED_CHANNELS:
-        raise ValueError(
-            f"Unknown channel {channel!r}. Supported: {SUPPORTED_CHANNELS}"
-        )
+        raise ValueError(Both(
+            f"Unknown channel {channel!r}. Supported: {SUPPORTED_CHANNELS}",
+            f"没有渠道 {channel!r}。支持：{SUPPORTED_CHANNELS}"))
     if not _VALID_ID.match(account_id):
-        raise ValueError(
+        raise ValueError(Both(
             f"Invalid account id {account_id!r} — must start with a "
-            f"letter, contain only [a-z0-9_-], ≤40 chars."
-        )
+            f"letter, contain only [a-z0-9_-], ≤40 chars.",
+            f"账号 ID {account_id!r} 无效：必须以字母开头，只能包含 [a-z0-9_-]，最多 40 个字符。"))
     with _lock:
         if get(channel, account_id) is not None:
-            raise ValueError(f"Account {channel}:{account_id} already exists.")
+            raise ValueError(Both(f"Account {channel}:{account_id} already exists.", f"账号 {channel}:{account_id} 已存在。"))
         now = time.time()
         acct = ChannelAccount(
             channel=channel,
@@ -483,15 +484,15 @@ def set_setting(channel: str, account_id: str, key: str, value: str) -> None:
     acct = _norm_account_id(account_id)
     allowed = ACCOUNT_SETTINGS.get(ch, {})
     if key not in allowed:
-        raise ValueError(
+        raise ValueError(Both(
             f"unknown setting {key!r} for {ch} — "
-            f"available: {sorted(allowed) or '(none)'}"
-        )
+            f"available: {sorted(allowed) or '(none)'}",
+            f"{ch} 没有设置 {key!r}，可用：{sorted(allowed) or '（无）'}"))
     if value not in allowed[key]:
-        raise ValueError(
+        raise ValueError(Both(
             f"invalid value {value!r} for {ch}.{key} — "
-            f"expected one of {allowed[key]}"
-        )
+            f"expected one of {allowed[key]}",
+            f"{ch}.{key} 的值 {value!r} 无效，可用：{allowed[key]}"))
     with _lock:
         raw_path = account_meta_path(ch, acct)
         raw_path.parent.mkdir(parents=True, exist_ok=True)

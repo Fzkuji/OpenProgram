@@ -268,6 +268,26 @@ def test_upgrade_prepare_json(version_store, monkeypatch, capsys) -> None:
     assert report["detail"] == "0.2.0 is ready."
 
 
+def test_an_update_is_told_in_the_language_of_the_command_and_kept_in_both(version_store, monkeypatch, capsys) -> None:
+    from openprogram.host._platform.language import speaking
+    from openprogram.interfaces.cli.commands.updates import upgrade
+
+    result = replay._finish(replay.ReplayResult(outcome="", message="", release=TARGET), replay.ACTIVATED)
+    assert result.message == f"Updated to {TARGET}: 0 of your commits replayed, 0 saved."
+
+    def stopped(**_):
+        raise ReleaseError("the signature is malformed", "签名的格式无效")
+
+    monkeypatch.setenv("OPENPROGRAM_DESKTOP_MANAGED_UPDATES", "1")
+    with speaking("zh"):
+        monkeypatch.setattr(official_update, "apply_update", lambda **_: (result, {}))
+        assert upgrade._cmd_upgrade(_arguments(json=False)) == 0
+        assert capsys.readouterr().out.strip() == result.message_zh
+        monkeypatch.setattr(official_update, "apply_update", stopped)
+        assert upgrade._cmd_upgrade(_arguments(json=False)) == 1
+        assert capsys.readouterr().out.strip() == "签名的格式无效"
+
+
 def test_upgrade_check_json_names_the_held_update(world, version_store, monkeypatch, capsys) -> None:
     from openprogram.interfaces.cli.commands.updates import upgrade
 

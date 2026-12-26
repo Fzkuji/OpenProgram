@@ -10,7 +10,7 @@ from openprogram.state.store.session.reading.parts import attach_of, fact_of
 
 _log = logging.getLogger(__name__)
 
-_NOTICE_KINDS = {"report", "reply", "idle", "stalled"}
+_NOTICE_KINDS = {"report", "reply", "idle", "stalled", "returned"}
 _PASTE_LIMIT = 20
 _PASTE_HEAD = 32
 _PASTE_LABEL = 80
@@ -63,9 +63,9 @@ def read_notice(raw: Any) -> list[dict] | None:
         status = item.get("status")
         if isinstance(status, str) and status:
             entry["status"] = status
-        reason = item.get("reason")
-        if isinstance(reason, str) and reason:
-            entry["reason"] = reason
+        for key in ("reason", "message", "message_zh"):
+            if isinstance(item.get(key), str) and item[key]:
+                entry[key] = item[key]
         items.append(entry)
     return items or None
 

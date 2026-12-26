@@ -308,7 +308,7 @@
 <tbody>
 <tr><th scope="row">Lifetime</th><td>One interpreter serves one execution attempt, so variables persist for the rest of the turn, whatever the targets of its calls; it is replaced when it fails or times out.</td></tr>
 <tr><th scope="row">Held by</th><td>Interpreters are held per conversation and execution, and element ids and window states per conversation and job (<code translate="no">tool.operator</code>, from the job the call runs in).</td></tr>
-<tr><th scope="row">Shared key</th><td>The conversation's own turns share one key, so a turn acts on the window the turn before it read. An agent the conversation starts runs as its own job, whose reads and code never replace what the main turn or another agent is acting on.</td></tr>
+<tr><th scope="row">Shared key</th><td>Ordinary turns share the conversation key, so a later turn can operate the window read by an earlier one. Each agent job has its own key. Each background execution in <a href="live-control.html">Live Control</a> also has its own key, so parallel tasks keep separate tab selections and window references.</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

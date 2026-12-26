@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 
+from openprogram.host._platform.language import read, tr
+from openprogram.interfaces.cli import terminal
 from openprogram.operations.diagnostics.checks import run_checks
 
 
@@ -16,7 +18,7 @@ def _cmd_doctor_credentials(as_json: bool = False) -> int:
     if as_json:
         print(json.dumps({"enabled": False, "findings": []}, indent=2))
     else:
-        print("Credential filesystem checks are disabled.")
+        print(tr("Credential filesystem checks are disabled.", "凭据文件系统检查已禁用。"))
     return 0
 
 
@@ -25,17 +27,18 @@ def _cmd_doctor(as_json: bool = False) -> int:
     if as_json:
         print(json.dumps(results, indent=2))
         return 0 if all(r["ok"] for r in results) else 1
-    width = max(len(r["label"]) for r in results) + 2
+    labels = [read(r, "label") for r in results]
+    width = max(map(terminal.cells, labels)) + 2
     fail_count = 0
-    for r in results:
-        mark = "INFO" if r.get("optional") and r.get("status") != "granted" else ("OK  " if r["ok"] else "FAIL")
-        label = r["label"].ljust(width)
-        print(f"  [{mark}] {label}{r['detail']}")
+    for r, label in zip(results, labels):
+        mark = (tr("INFO", "信息") if r.get("optional") and r.get("status") != "granted"
+                else tr("OK  ", "正常") if r["ok"] else tr("FAIL", "失败"))
+        print(f"  [{mark}] {terminal.fit(label, width)}{read(r, 'detail')}")
         if not r["ok"]:
             fail_count += 1
     print()
     if fail_count == 0:
-        print("All checks passed.")
+        print(tr("All checks passed.", "所有检查均通过。"))
         return 0
-    print(f"{fail_count} check(s) failed.")
+    print(tr(f"{fail_count} check(s) failed.", f"{fail_count} 项检查未通过。"))
     return 1

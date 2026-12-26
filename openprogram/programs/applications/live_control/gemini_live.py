@@ -12,6 +12,7 @@ from __future__ import annotations
 import array
 import asyncio
 import base64
+from collections import deque
 import contextlib
 import json
 import logging
@@ -232,6 +233,7 @@ class GeminiLiveBackend:
 
         self._call_names: dict[str, str] = {}
         self._in_flight_tools: set[str] = set()
+        self._received_calls: deque[str] = deque(maxlen=256)
         self._cancelled_tool_ids: set[str] = set()
         self._pending_go_away_notes: list[str] = []
 
@@ -507,12 +509,12 @@ class GeminiLiveBackend:
         )
 
     async def send_frame(self, frame: Frame, *, note: str = "") -> None:
-        del note  # Gemini Live streams JPEG frames continuously without extra text turns.
         if self._closed or self._idle_disconnected or self._session is None or not frame.jpeg:
             return
-        await self._session.send_realtime_input(
-            video={"data": frame.jpeg, "mime_type": "image/jpeg"}
-        )
+        # Label a separate window as realtime input, without starting a text turn.
+        if frame.meta.get("background_window") and note:
+            await self._session.send_realtime_input(text=note)
+        await self._session.send_realtime_input(video={"data": frame.jpeg, "mime_type": "image/jpeg"})
 
     async def send_text(self, text: str, *, respond: bool = False) -> None:
         if self._closed or not text:
@@ -609,9 +611,10 @@ class GeminiLiveBackend:
             for fc in _attr(tool_call, "function_calls", "functionCalls") or ():
                 call_id = str(_attr(fc, "id") or "")
                 name = str(_attr(fc, "name") or "")
-                if call_id and call_id in self._cancelled_tool_ids:
-                    continue
                 if call_id:
+                    if call_id in self._cancelled_tool_ids or call_id in self._received_calls:
+                        continue
+                    self._received_calls.append(call_id)
                     self._call_names[call_id] = name
                     self._in_flight_tools.add(call_id)
                 out.append(call_event(call_id, name, _attr(fc, "args"), item_id=call_id))

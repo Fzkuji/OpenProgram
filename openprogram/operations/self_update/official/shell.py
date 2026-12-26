@@ -372,7 +372,7 @@ def verify(staged: Path, app: RunningApp, meta: dict) -> None:
         _run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(staged)],
              "the assembled App's signature is invalid")
         if not app.team or mac_team(staged) != app.team:
-            raise ReleaseError("the assembled App is signed by a different developer")
+            raise ReleaseError("the assembled App is signed by a different developer", "组装的 App 由另一个开发者签名")
         if bundle_version(staged) != meta.get("version"):
             raise ReleaseError(f"the assembled App is {bundle_version(staged)}, not {meta.get('version')}")
         return
@@ -380,9 +380,10 @@ def verify(staged: Path, app: RunningApp, meta: dict) -> None:
     have, signer = authenticode(app.root / "OpenProgram.exe")
     if have == "Valid":
         if not signer or status != "Valid" or subject != signer:
-            raise ReleaseError("the assembled App is not signed by this App's publisher")
+            raise ReleaseError("the assembled App is not signed by this App's publisher", "组装的 App 不是由当前 App 的发布者签名")
     elif status != "NotSigned" and not (status == "Valid" and subject):
-        raise ReleaseError(f"the assembled App's signature is {status or 'unreadable'}")
+        raise ReleaseError(f"the assembled App's signature is {status or 'unreadable'}",
+                           f"组装的 App 的签名状态为 {status or '无法读取'}")
 
 
 __all__ = [

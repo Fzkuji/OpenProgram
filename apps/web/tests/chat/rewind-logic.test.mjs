@@ -182,6 +182,7 @@ test("refusals read by cause and a retired mark is silent", () => {
   assert.match(logic.refusalText("redo", "gone", text), /redone/);
   assert.match(logic.refusalText("undo", "unsent", text), /Send a message/);
   assert.match(logic.refusalText("redo", "unsent", text), /Send a message/);
+  assert.match(logic.applyErrorText(409, "stale_plan", text), /changed since/);
   assert.match(logic.applyErrorText(409, "Files changed since you asked to rewind. Rewind again.", text), /changed since/);
 });
 

@@ -29,6 +29,7 @@ from pathlib import Path
 
 import openprogram
 
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host._platform.process_ownership import run_with_deadline
 
 _TEST_TIMEOUT = 600
@@ -43,21 +44,24 @@ if sys.argv[4:5] and sys.argv[4]:
     sys.path.append(sys.argv[4])
 from openprogram.runtime.agent.scopes.site import add_program_root
 add_program_root(sys.argv[1])
-report = {"entries": [], "problems": []}
+report = {"entries": [], "problems": [], "problems_zh": []}
 try:
     import importlib, os
     from pathlib import Path
     from openprogram.programs._host.packages import examine_working_copy
     examine_working_copy(Path(sys.argv[1]) / sys.argv[3])
     module = importlib.import_module(sys.argv[3])
-    from openprogram.programs._host.packages import entry_problems
-    report["problems"] = entry_problems(module)
+    from openprogram.programs._host.packages import entry_findings
+    found = entry_findings(module)
+    report["problems"], report["problems_zh"] = [en for en, _ in found], [zh for _, zh in found]
     import inspect
     report["entries"] = [inspect.unwrap(entry).__name__ for entry in getattr(module, "PROGRAM_ENTRIES", []) or []
                          if callable(entry)]
 except BaseException as exc:
     import traceback
-    report["problems"].append("Import failed: " + "".join(traceback.format_exception_only(type(exc), exc)).strip())
+    why = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+    report["problems"].append("Import failed: " + why)
+    report["problems_zh"].append("导入失败：" + why)
     report["traceback"] = traceback.format_exc()[-4000:]
 print("\n@@CHECK@@" + json.dumps(report))
 '''
@@ -83,9 +87,18 @@ raise SystemExit(pytest.main(["-q", "--tb=short", "-p", "no:cacheprovider",
 
 
 class CheckFailed(Exception):
-    def __init__(self, message: str, report: dict):
+    """A Program that did not pass; ``report`` has its ``problems``, and the same in Chinese as ``problems_zh``."""
+
+    def __init__(self, message: str, report: dict, *, zh: str = ""):
         super().__init__(message)
         self.report = report
+        self.zh = zh
+
+
+def _failed(report: dict, *found: tuple[str, str]) -> CheckFailed:
+    """The refusal for what is wrong, each in English and in Chinese."""
+    report["problems"], report["problems_zh"] = [en for en, _ in found], [zh for _, zh in found]
+    return CheckFailed("; ".join(report["problems"]), report, zh="；".join(report["problems_zh"]))
 
 
 def _probe(directory: Path, packages: Path | None = None) -> dict:
@@ -99,7 +112,8 @@ def _probe(directory: Path, packages: Path | None = None) -> dict:
         )
     marker = completed.stdout.rfind("@@CHECK@@")
     if marker < 0:
-        return {"entries": [], "problems": ["Import process failed:\n" + (completed.stderr or completed.stdout)[-4000:]]}
+        why = (completed.stderr or completed.stdout)[-4000:]
+        return {"entries": [], "problems": ["Import process failed:\n" + why], "problems_zh": ["导入进程失败：\n" + why]}
     return json.loads(completed.stdout[marker + len("@@CHECK@@"):])
 
 
@@ -152,7 +166,8 @@ def _run_tests(directory: Path, packages: Path | None = None) -> dict:
                                           encoding="utf-8", errors="replace", timeout=_TEST_TIMEOUT)
         except subprocess.TimeoutExpired:
             return {"ran": True, "passed": False, "sandboxed": sandboxed,
-                    "output": f"Tests exceeded {_TEST_TIMEOUT} seconds."}
+                    "output": f"Tests exceeded {_TEST_TIMEOUT} seconds.",
+                    "output_zh": f"测试的时间超过 {_TEST_TIMEOUT} 秒。"}
     output = (completed.stdout + completed.stderr)[-8000:]
     return {"ran": True, "passed": completed.returncode == 0, "sandboxed": sandboxed, "output": output}
 
@@ -180,7 +195,7 @@ def _commit(directory: Path, message: str) -> tuple[str, bool]:
                                     "--allow-empty", "-m", message],
                                    encoding="utf-8", errors="replace", text=True, timeout=60)
         if result.returncode != 0:
-            raise RuntimeError("git commit failed: " + (result.stderr or result.stdout).strip())
+            raise RuntimeError(Both("git commit failed: " + (result.stderr or result.stdout).strip(), f"git commit 失败：{(result.stderr or result.stdout).strip()}"))
         committed = True
     head = _git(directory, "rev-parse", "HEAD").stdout.strip()
     return head, committed
@@ -208,40 +223,35 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
     application is validated. Raises :class:`CheckFailed` with the report on any problem.
     """
     from openprogram.state.program_directory import program_kinds
-    from openprogram.programs._host.packages import GIT_MISSING, git_available, name_problem, record_checked
+    from openprogram.programs._host.packages import GIT_MISSING, GIT_MISSING_ZH, git_available, name_problem, record_checked
 
     path = Path(directory).expanduser().resolve()
     kinds = program_kinds(path)
     report: dict = {"ok": False, "program": path.name, "path": str(path), "kinds": kinds}
     if not kinds:
-        report["problems"] = [f"{path} is neither a Python package (__init__.py) nor an application (application.json)."]
-        raise CheckFailed(report["problems"][0], report)
+        raise _failed(report, (f"{path} is neither a Python package (__init__.py) nor an application (application.json).",
+                               f"{path} 既不是 Python 包（__init__.py），也不是应用（application.json）。"))
     if "application" in kinds:
         try:
             report["application"] = _check_application(path)
         except (OSError, ValueError) as exc:
-            report["problems"] = [f"application.json: {exc}"]
-            raise CheckFailed(report["problems"][0], report) from None
+            raise _failed(report, (f"application.json: {exc}", f"application.json：{chinese_of(exc) or exc}")) from None
     if "package" not in kinds:
         report["ok"] = True
         return report
     problem = name_problem(path.name, path)
     if problem:
-        report["problems"] = [problem]
-        raise CheckFailed(problem, report)
+        raise _failed(report, problem)
     from openprogram.programs._host import dependencies
     try:
         requirements = dependencies.declared(path)
-        found = dependencies.problems(requirements)
-        if found:
-            raise dependencies.DependencyError("pyproject.toml: " + " ".join(found))
+        dependencies.require_installable(requirements, "pyproject.toml")
         by_owner = dependencies.program_declarations(exclude=path.name)
         if requirements:
             by_owner[path.name] = requirements
         packages = dependencies.build(by_owner)
     except dependencies.DependencyError as exc:
-        report["problems"] = [str(exc)]
-        raise CheckFailed(str(exc), report) from None
+        raise _failed(report, (str(exc), exc.zh or str(exc))) from None
     if requirements:
         report["python_packages"] = requirements
     probe = _probe(path, packages)
@@ -250,23 +260,21 @@ def check_program(directory: str | os.PathLike, *, message: str = "", commit: bo
     if report["problems"]:
         if probe.get("traceback"):
             report["traceback"] = probe["traceback"]
-        raise CheckFailed("; ".join(report["problems"]), report)
+        raise _failed(report, *zip(report["problems"], probe["problems_zh"]))
     if _test_files(path):
         report["tests"] = _run_tests(path, packages)
         if not report["tests"]["passed"]:
-            raise CheckFailed("Tests failed.", report)
+            raise CheckFailed("Tests failed.", report, zh="测试失败。")
     else:
         report["tests"] = {"ran": False, "passed": True, "output": "No tests in tests/."}
     if commit:
         if not git_available():
-            report["problems"] = [GIT_MISSING]
-            raise CheckFailed(GIT_MISSING, report)
+            raise _failed(report, (GIT_MISSING, GIT_MISSING_ZH))
         report["revision"], report["committed"] = _commit(path, message or "Update program")
         try:
             record_checked(path, report["revision"])
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            report["problems"] = [f"Cannot record the checked commit: {exc}"]
-            raise CheckFailed(report["problems"][0], report) from None
+            raise _failed(report, (f"Cannot record the checked commit: {exc}", f"无法记录通过检查的提交：{exc}")) from None
         dependencies.publish(packages)
     report["ok"] = True
     return report

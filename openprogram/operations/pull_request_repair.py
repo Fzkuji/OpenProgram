@@ -31,6 +31,7 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.worktree import folder_git, pull_requests
 from openprogram.state.worktree.folder_git import FolderGitError
 
@@ -186,7 +187,8 @@ def switch(path: object, number: object, *, on: bool, session_id: object) -> dic
     if pull["state"] != "OPEN":
         raise FolderGitError("the pull request is not open", code="pull_not_open")
     if pull["fork"]:
-        raise FolderGitError("the pull request comes from a fork; its checks cannot be repaired from here")
+        raise FolderGitError(tr("the pull request comes from a fork; its checks cannot be repaired from here",
+                                "这个拉取请求来自 fork，无法从这里修复它的检查"))
     run = get_pr_watchdog_service().create_run(
         repo_path=pull["root"], branch=pull["branch"], base_branch=pull["base"], pr_number=pull["number"],
         max_repair_attempts=MAX_ATTEMPTS,

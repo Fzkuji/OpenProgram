@@ -187,7 +187,7 @@ function AgentControlPage() {
   // The words inside a box are a text of their own, in its middle.
   const htmlAnnotations = annotations.flatMap((ann): OverlayAnnotation[] => (ann.kind === "box" && ann.text ? [{ ...ann, text: undefined }, {
     ...ann, id: `${ann.id}-text`, kind: "text", label: "", x: ann.x + ann.width / 2, y: ann.y + ann.height / 2,
-    fontSize: ann.fontSize ?? Math.max(14, Math.min(96, ann.height * 0.4, (ann.width * 0.85) / Math.max(1, ann.text.length))),
+    fontSize: ann.fontSize ?? Math.max(14, Math.min(96, ann.height * 0.4, (ann.width * 0.85) / Math.max(1, ann.text.length))), // glyph: fit on-screen canvas text to the annotation bounds
   }] : [ann])).map((ann) => {
     if (ann.kind === "text") {
       const content = ann.text || ann.label;

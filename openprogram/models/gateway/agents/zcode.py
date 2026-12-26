@@ -576,7 +576,7 @@ def _unwire(record: dict[str, Any]) -> None:
             try:
                 text.write(edit.edit("json", text.text, sets=sets or None, deletes=deletes or None, where=str(path)))
             except OSError as exc:
-                raise ConfigUnreadable(f"{path} cannot be written: {exc}") from exc
+                raise ConfigUnreadable(f"{path} cannot be written: {exc}", zh=f"无法写入 {path}：{exc}") from exc
 
 
 def agent() -> Agent:

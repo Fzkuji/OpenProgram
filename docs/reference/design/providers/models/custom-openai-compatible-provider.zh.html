@@ -1,6 +1,6 @@
-<title>自定义 OpenAI 兼容供应商</title>
-<meta name="description" content="自定义供应商的 Base URL 如何解析，以及哪些失败要分开报告。">
-<h1>自定义 OpenAI 兼容供应商</h1>
+<title>自定义 OpenAI 兼容服务商</title>
+<meta name="description" content="自定义服务商的 Base URL 如何解析，以及哪些失败要分开报告。">
+<h1>自定义 OpenAI 兼容服务商</h1>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">配置值</th><th scope="col">解析结果</th></tr></thead>
 <tbody>
@@ -10,7 +10,7 @@
 <tr><th scope="row"><code translate="no">https://host/compatible-mode/v1</code></th><td>不变</td></tr>
 </tbody>
 </table>
-<p class="note"><code translate="no">providers/settings/storage.py</code> 的 <code translate="no">_resolve_base_url</code>。存储值保持用户输入，旧行读取时解析，不用迁移。内置供应商规则不变。协议由供应商类型决定，与模型名无关。</p>
+<p class="note"><code translate="no">providers/settings/storage.py</code> 的 <code translate="no">_resolve_base_url</code>。存储值保持用户输入，旧行读取时解析，不用迁移。内置服务商规则不变。协议由服务商类型决定，与模型名无关。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">步骤</th><th scope="col">请求</th></tr></thead>
 <tbody>
@@ -20,4 +20,4 @@
 </tbody>
 </table>
 <p class="note">分开报告：认证拒绝、余额错误、限流、传输失败、非 JSON 成功页、格式错误的响应、空列表。错误文本不含 API key 或响应体。</p>
-<p class="note">如果地址应答为另一台电脑的 OpenProgram，就存成它网关的 Base URL 并带上 <code translate="no">kind</code>，成为<a href="../../integrations/model-gateway.zh.html#remote">远程 OpenProgram</a> 供应商：模型来自那个网关的列表，每个走它在那边的供应商所用的 API，不按上表。已配对电脑的设备凭据自动加为它的 key；填本机 OpenProgram 自己的地址会被拒绝。</p>
+<p class="note">如果地址应答为另一台电脑的 OpenProgram，就存成它网关的 Base URL 并带上 <code translate="no">kind</code>，成为<a href="../../integrations/model-gateway.zh.html#remote">远程 OpenProgram</a> 服务商：模型来自那个网关的列表，每个走它在那边的服务商所用的 API，不按上表。已配对电脑的设备凭据自动加为它的 key；填本机 OpenProgram 自己的地址会被拒绝。</p>

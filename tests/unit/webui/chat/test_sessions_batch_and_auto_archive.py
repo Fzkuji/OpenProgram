@@ -51,7 +51,7 @@ def _patch_server(monkeypatch, db: _FakeDB):
 
     monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
     monkeypatch.setattr(_s, "_broadcast", lambda _msg: None)
-    monkeypatch.setattr(_s, "_stop_session_work", lambda *_a, **_kw: None)
+    monkeypatch.setattr(_s, "_stop_session_work", lambda _sid: None)
     monkeypatch.setattr(_s, "_cleanup_session_resources", lambda *_a, **_kw: None)
     monkeypatch.setattr(_s, "_log", lambda *_a, **_kw: None)
     monkeypatch.setattr(batch, "_close_browser_tabs", lambda _sid: None)

@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+from openprogram.host._platform.language import said
+
 
 async def handle_get_settings(ws, cmd: dict):
     session_id = (cmd.get("session_id") or "").strip() or None
@@ -48,7 +50,7 @@ async def handle_set_setting(ws, cmd: dict):
     except ValueError as exc:
         await ws.send_text(json.dumps({
             "type": "setting_result",
-            "data": {"key": raw_key, "error": str(exc)},
+            "data": {"key": raw_key, "error": said(exc)},
         }, default=str))
         return
     res = await asyncio.to_thread(

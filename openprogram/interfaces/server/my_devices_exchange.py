@@ -44,6 +44,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from openprogram.host._platform.asyncio import run_in_background
+from openprogram.host._platform.language import Both
 from openprogram.host.my_devices import facts as sealed
 from openprogram.host.my_devices import join as doors
 from openprogram.host.my_devices import key as own
@@ -845,7 +846,7 @@ class Exchange:
     def edit(self, by: Link | None, cmd: dict) -> dict:
         """Carry out what the person decided, here (``by`` None) or on the device ``by``; returns the new view."""
         if apart():
-            raise EditError("no_list", "The development version keeps no list of your devices.")
+            raise EditError("no_list", Both("The development version keeps no list of your devices.", "开发版不保存你的设备列表。"))
         do = cmd.get("do")
         with self._turn():
             now = self._now()
@@ -856,26 +857,26 @@ class Exchange:
                              "no": self._edit_no, "connect_all": self._connect_all, "only": self._only,
                              **({} if by else {"start_again": self._start_again, "leave": self._leave})}.get(str(do))
             if carry_out is None:
-                raise EditError("not_allowed", "Do this at the computer itself.")
+                raise EditError("not_allowed", Both("Do this at the computer itself.", "请在那台电脑上操作。"))
             try:
                 carry_out(cmd, now, by)
             except store.ListFull:
-                raise EditError("list_full", "The list of your devices is full.") from None
+                raise EditError("list_full", Both("The list of your devices is full.", "你的设备列表已满。")) from None
         return self.view()
 
     @staticmethod
     def _named_key(cmd: dict, name: str = "key") -> str:
         if not own.is_key(cmd.get(name)):
-            raise EditError("unknown_device", "That device is not known here.")
+            raise EditError("unknown_device", Both("That device is not known here.", "这里没有这台设备的信息。"))
         return cmd[name]
 
     def _edit_add(self, cmd: dict, now: _Now, by: Link | None) -> None:
         key = self._named_key(cmd)
         card = now.cards.get(key)
         if card is None:
-            raise EditError("unknown_device", "That device is not known here.")
+            raise EditError("unknown_device", Both("That device is not known here.", "这里没有这台设备的信息。"))
         if self._foreign(key, now):
-            raise EditError("not_yours", "That device cannot be one of yours.")
+            raise EditError("not_yours", Both("That device cannot be one of yours.", "那台设备不能加入你的设备。"))
         self._set_mine(key, True, now)
         # One that is paired here is asked first whether it has others (``_settle``).
         if by is not None or not now.rows_of(key) and not now.machines_of(key):
@@ -939,7 +940,7 @@ class Exchange:
     def _connect_with(self, cmd: dict, now: _Now, by: Link) -> None:
         """The same on the other side: the device on ``by`` and those it names come in."""
         if by.key not in now.cards or self._foreign(by.key, now):
-            raise EditError("not_yours", "That device cannot be one of yours.")
+            raise EditError("not_yours", Both("That device cannot be one of yours.", "那台设备不能加入你的设备。"))
         store.write(rules.make_add(now.state, by.key, now.cards[by.key]["kind"], now.me))
         named = cmd.get("keys") if isinstance(cmd.get("keys"), list) else ()
         for key in named:

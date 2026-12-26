@@ -28,6 +28,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
+from openprogram.host._platform.language import said, tr
 from openprogram.host._platform.lean_imports import on_use
 from openprogram.interfaces.server.routes.self_updates import require_owner
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
@@ -51,7 +52,7 @@ def _not_owner(request: Request) -> JSONResponse | None:
     try:
         require_owner(request)
     except ProjectionAccessError:
-        return _refusal(403, "Only the owner can do this.", "forbidden")
+        return _refusal(403, tr("Only the owner can do this.", "只有所有者可以执行这个操作。"), "forbidden")
     return None
 
 
@@ -59,9 +60,9 @@ def _failure(exc: Exception) -> JSONResponse:
     from openprogram.operations.backup import RestoreBusyError
 
     if isinstance(exc, backup_requests.BackupError):
-        return _refusal(_STATUS.get(exc.code, 500), str(exc), exc.code)
+        return _refusal(_STATUS.get(exc.code, 500), said(exc), exc.code)
     if isinstance(exc, RestoreBusyError):
-        return _refusal(409, "Another backup or restore is running.", "busy")
+        return _failure(backup_requests.explain(exc))
     _log.warning("a backup request failed", exc_info=exc)
     return _refusal(500, f"{type(exc).__name__}: {exc}")
 

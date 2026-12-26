@@ -12,6 +12,7 @@ from openprogram.interfaces.server.user_errors import (
 from openprogram.interfaces.server.ws_errors import (
     OperationError,
     default_user_error_store,
+    in_reader_language,
     is_error_id,
     operation_recovered_frame,
     principal_id_for_websocket,
@@ -54,7 +55,7 @@ async def handle_list_user_errors(ws, command: dict) -> None:
         "type": "user_errors_list",
         "data": {
             "request_id": request_id,
-            "errors": [record.wire_data() for record in page.records],
+            "errors": [in_reader_language(record.wire_data()) for record in page.records],
             "next_cursor": page.next_cursor,
         },
     }))

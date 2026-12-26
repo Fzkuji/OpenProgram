@@ -30,7 +30,7 @@ enum OpenProgramHooksSetup {
                 return
             }
             let server = TelegramServer.shared
-            server.queue.async { server.catalogue.remark() }
+            server.queue.async { server.catalogue.languageChanged() }
         })
     }
 

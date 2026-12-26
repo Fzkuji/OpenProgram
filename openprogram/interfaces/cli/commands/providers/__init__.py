@@ -7,6 +7,7 @@ live in the core; these modules parse arguments, prompt and print.
 from __future__ import annotations
 import argparse
 import sys
+from openprogram.host._platform.language import tr
 from openprogram.models.auth.account.aliases import resolve as _resolve_alias
 
 
@@ -41,7 +42,7 @@ def dispatch(args: argparse.Namespace) -> int:
         if getattr(args, "adopt_all", False):
             return _cmd_adopt_all()
         if args.source_id is None:
-            print("Usage: openprogram providers adopt <source_id> | --all",
+            print(tr("Usage: ", "用法：") + "openprogram providers adopt <source_id> | --all",
                   file=sys.stderr)
             return 2
         return _cmd_adopt(args.source_id)
@@ -62,8 +63,8 @@ def dispatch(args: argparse.Namespace) -> int:
         from .local_server import cmd_local_server
         return cmd_local_server(_resolve_alias(args.provider), args.autostart, args.server_command)
     # No subcommand — print the help hint.
-    print("Usage: openprogram providers <verb>\n"
-          "Verbs: keys, login, logout, list, available, status, discover, adopt, "
+    print(tr("Usage: openprogram providers <verb>\nVerbs: ", "用法：openprogram providers <子命令>\n子命令：")
+          + "keys, login, logout, list, available, status, discover, adopt, "
           "doctor, setup, aliases, local-server",
           file=sys.stderr)
     return 2

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .headers import CLI_CHAT_PROXY_BASE_URL, grok_cli_headers
 
 
@@ -42,8 +44,9 @@ def fetch(provider_id: str, timeout: float) -> Any:
     token = _token(provider_id)
     if not token:
         return {"error": (
-            "not signed in to Grok Subscription — use Sign in with Grok "
-            "or Import from ~/.grok/auth.json, then Fetch again."
+            tr("not signed in to Grok Subscription — use Sign in with Grok "
+               "or Import from ~/.grok/auth.json, then Fetch again.",
+               "没有登录 Grok 订阅；请使用 Grok 登录，或从 ~/.grok/auth.json 导入，然后重新读取。")
         )}
 
     url = CLI_CHAT_PROXY_BASE_URL.rstrip("/") + "/models"
@@ -113,5 +116,5 @@ def fetch(provider_id: str, timeout: float) -> Any:
                         row[target] = raw[source]
             out.append(row)
     if not out:
-        return {"error": "Grok subscription returned an empty model list"}
+        return {"error": tr("Grok subscription returned an empty model list", "Grok 订阅返回的模型列表为空")}
     return out

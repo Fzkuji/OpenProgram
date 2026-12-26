@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -122,9 +124,9 @@ def _run_turn_with_history(
     except Exception as e:  # noqa: BLE001
         if response_format is not None:
             raise
-        reply_text = f"[error] {type(e).__name__}: {e}"
+        reply_text = f"[error] {type(e).__name__}: {e}"  # kept in the conversation
         if console is not None:
-            console.print(f"\n[red]{reply_text}[/]")
+            console.print(f"\n[red]{tr('[error]', '[错误]')} {type(e).__name__}: {e}[/]")
 
     # The reply is the runtime speaking under the same principal, which is
     # what ``runtime_authority`` expresses: inherited tier, runtime kind.
@@ -191,6 +193,8 @@ def _exec_streaming(
     import sys
 
     previous = getattr(rt, "on_stream", None)
+    # Taken here: inside the agent's run every text is in English, for the model.
+    thinking = tr("thinking: ", "思考：")
     # Track whether we've already started printing in a non-text mode
     # so we can switch back cleanly between thinking → text → tool_use.
     state = {"mode": None}
@@ -220,7 +224,7 @@ def _exec_streaming(
         elif t == "thinking":
             if state["mode"] != "thinking":
                 _switch_mode("thinking")
-                _flush("\x1b[2mthinking: ")  # dim ANSI
+                _flush(f"\x1b[2m{thinking}")  # dim ANSI
             _flush(ev.get("text") or "")
         elif t == "tool_use":
             _switch_mode("tool")

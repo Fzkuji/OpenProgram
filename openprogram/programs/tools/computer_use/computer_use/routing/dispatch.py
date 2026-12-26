@@ -40,13 +40,18 @@ class _Hold:
     """What a call's steps wait for. ``text`` is why the rest is not sent, "" while they go on."""
 
     def __init__(self, call: Call, check: Callable[[], None]) -> None:
+        from openprogram.runtime.agent.turns.request import get_turn_request
+
         self.conversation, self.check = call.conversation, check
+        # Parallel voice turns share a conversation but never a pause or cancellation.
+        # Capture the binding before the wait runs on its own thread.
+        self.wait = _holds.get(getattr(get_turn_request(), "user_msg_id", None))
         self.text = ""
         self.keys: ExitStack | None = None
         self.take: Callable[[], None] = lambda: None
 
     def __call__(self, action: str) -> bool:
-        wait = _holds.get(self.conversation)
+        wait = self.wait or _holds.get(self.conversation)
         if wait is None or action in vocabulary.READS:
             return True
         answer: list[str | None] = []

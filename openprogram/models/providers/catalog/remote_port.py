@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.models import part_ports
 
 KIND = "openprogram"
@@ -54,7 +55,7 @@ def fetch_models(provider_id: str, timeout: float = 15.0) -> Any:
     returns them (``models/listing/fetchers``)."""
     asks = _gateway.get("fetch_models")
     if asks is None:
-        return {"ok": False, "error": "no gateway to read another OpenProgram"}
+        return {"ok": False, "error": tr("no gateway to read another OpenProgram", "没有网关可以读取另一个 OpenProgram")}
     return asks(provider_id, timeout)
 
 

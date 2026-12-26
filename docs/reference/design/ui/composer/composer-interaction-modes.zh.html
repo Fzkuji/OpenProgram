@@ -25,6 +25,7 @@
 <thead class="sr"><tr><th scope="col">名称</th><th scope="col">负责</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">question.asked</code>、重连快照</th><td>规范目标</td></tr>
+<tr><th scope="row"><code translate="no">question.replied</code>、<code translate="no">question.rejected</code></th><td>移除卡片，<a href="../../runtime/operations/user-input-requests.zh.html#end-of-a-wait">不论请求如何结束</a></td></tr>
 <tr><th scope="row"><code translate="no">useWaitAnswer</code></th><td>执行命令和确认状态</td></tr>
 <tr><th scope="row"><code translate="no">QuestionMode</code></th><td>答案字段、导航、按请求隔离的内存草稿。<code translate="no">ask</code>、<code translate="no">confirm</code>、<code translate="no">ask_many</code>、<code translate="no">form</code>、<code translate="no">approval</code> 各一张带 key 的卡片。</td></tr>
 <tr><th scope="row"><code translate="no">SecureForm</code></th><td><code translate="no">secure_input</code> 的卡片。内容只在组件和一个请求里，不在草稿、store 或回执中：<a href="../../runtime/operations/user-input-requests.zh.html#protected-form">受保护的表单</a></td></tr>

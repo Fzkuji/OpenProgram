@@ -243,7 +243,8 @@ def set_pin(session_id: str, provider: str, credential_id: Optional[str]) -> boo
     if credential_id and get_store().find(provider, credential_id) is None:
         raise AuthConfigError(
             f"{provider} has no key {credential_id}; set this conversation back to Auto "
-            "(credential_id: null) or pick another key", provider_id=provider)
+            "(credential_id: null) or pick another key", provider_id=provider,
+            zh=f"{provider} 没有密钥 {credential_id}；请把这个对话的密钥改回自动（credential_id: null），或选择其他密钥")
     if not _write_session_map(session_id, PIN_KEY, provider, credential_id):
         return False
     if credential_id:
@@ -272,8 +273,8 @@ class NoUsableCredential(AuthPoolExhaustedError):
     """No credential of the provider can be used for this request now."""
 
     def __init__(self, message: str, *, provider_id: str, rows: list[dict],
-                 pinned_id: str = "", wait_ms: Optional[int] = None, wait_label: str = "") -> None:
-        super().__init__(message, provider_id=provider_id)
+                 pinned_id: str = "", wait_ms: Optional[int] = None, wait_label: str = "", zh: str = "") -> None:
+        super().__init__(message, provider_id=provider_id, zh=zh)
         self.rows = rows
         self.pinned_id = pinned_id
         self.wait_ms = wait_ms
@@ -300,6 +301,16 @@ _SAID = {
     "off": "turned off",
     "failed": "failed just now",
 }
+_SAID_ZH = {
+    "cooling": "达到速率限制",
+    "quota": "额度已用尽",
+    "invalid_key": "密钥被拒绝",
+    "needs_login": "需要重新登录",
+    "no_file": "找不到登录文件",
+    "model_blocked": "不能使用这个模型",
+    "off": "已停用",
+    "failed": "刚才失败",
+}
 
 
 def _said(state: str) -> str:
@@ -323,28 +334,35 @@ def _unavailable(provider: str, pool: CredentialPool, model: str, *, pinned_id: 
         soonest, cred = min(waits, key=lambda w: w[0])
         wait_ms, wait_label = soonest - now, cred.display_label()
     from .held_accounts import OWN_AGENT
+    pin = next((row for row in rows if row["id"] == pinned_id), None)
+    name = pin["label"] if pin else pinned_id
+    why, why_zh = (_said(pin["state"]), _SAID_ZH.get(pin["state"], pin["state"])) if pin else ("removed", "已移除")
     if pinned_id and agent == OWN_AGENT:
-        pin = next((row for row in rows if row["id"] == pinned_id), None)
         head = f"The {provider} key OpenProgram's own requests are set to use " \
-               f"({pin['label'] if pin else pinned_id}) cannot be used now " \
-               f"({_said(pin['state']) if pin else 'removed'}); they use no other of its keys (the gateway's " \
+               f"({name}) cannot be used now ({why}); they use no other of its keys (the gateway's " \
                "settings, Accounts by agent)."
+        head_zh = f"OpenProgram 自己的请求指定使用的 {provider} 密钥（{name}）现在不能使用（{why_zh}）；" \
+                  "它们不使用该服务商的其他密钥（见网关设置中的“各 Agent 的账号”）。"
     elif pinned_id and agent:
-        pin = next((r for r in rows if r["id"] == pinned_id), None)
-        head = f"The {provider} key {agent} is set to use ({pin['label'] if pin else pinned_id}) cannot be " \
-               f"used now ({_said(pin['state']) if pin else 'removed'}); {agent}'s requests use no other " \
+        head = f"The {provider} key {agent} is set to use ({name}) cannot be " \
+               f"used now ({why}); {agent}'s requests use no other " \
                "of its keys (its gateway settings, Accounts by agent)."
+        head_zh = f"{agent} 指定使用的 {provider} 密钥（{name}）现在不能使用（{why_zh}）；" \
+                  f"{agent} 的请求不使用该服务商的其他密钥（见它的网关设置中的“各 Agent 的账号”）。"
     elif pinned_id:
-        pin = next((r for r in rows if r["id"] == pinned_id), None)
-        head = f"The {provider} key this conversation is pinned to ({pin['label'] if pin else pinned_id}) " \
-               f"cannot be used now ({_said(pin['state']) if pin else 'removed'}). Set the key back to Auto, or pick another."
+        head = f"The {provider} key this conversation is pinned to ({name}) " \
+               f"cannot be used now ({why}). Set the key back to Auto, or pick another."
+        head_zh = f"这个对话固定使用的 {provider} 密钥（{name}）现在不能使用（{why_zh}）。请把密钥改回自动，或选择其他密钥。"
     else:
-        head = f"No {provider} key can be used now."
+        head, head_zh = f"No {provider} key can be used now.", f"现在没有可用的 {provider} 密钥。"
     states = "; ".join(f"{r['label']}: {_said(r['state'])}" + (f" until {time.strftime('%H:%M', time.localtime(r['back_at']))}"
                        if r["back_at"] else "") for r in rows)
+    states_zh = "；".join(f"{r['label']}：{_SAID_ZH.get(r['state'], r['state'])}"
+                         + (f"，{time.strftime('%H:%M', time.localtime(r['back_at']))} 恢复" if r["back_at"] else "") for r in rows)
     message = f"{head} {states}." if states else f"{head} Add a key in Settings → Model Services."
     return NoUsableCredential(message, provider_id=provider, rows=rows, pinned_id=pinned_id,
-                              wait_ms=wait_ms, wait_label=wait_label)
+                              wait_ms=wait_ms, wait_label=wait_label,
+                              zh=f"{head_zh}{states_zh}。" if states else f"{head_zh}请在“设置 → 模型服务”中添加密钥。")
 
 
 def choose(provider: str, model: str = "", *, session_id: str = "", record: bool = True,
@@ -363,7 +381,7 @@ def choose(provider: str, model: str = "", *, session_id: str = "", record: bool
     provider = canonical_provider(provider)
     pool = store.get(provider)
     if not pool.credentials:
-        raise AuthConfigError(f"no credentials for {provider}", provider_id=provider)
+        raise AuthConfigError(f"no credentials for {provider}", provider_id=provider, zh=f"{provider} 没有凭据")
     now = _now_ms()
 
     def takes(cred: Credential) -> bool:
@@ -458,15 +476,17 @@ def without_secrets(row: Credential, message: str) -> str:
 
 
 def mark(provider: str, credential_id: str, status: str, *, until_ms: int = 0,
-         code: str = "", message: str = "") -> Optional[Credential]:
+         code: str = "", message: str = "", message_zh: str = "") -> Optional[Credential]:
     """Set a credential's status (and how long it lasts) and announce it.
-    ``message`` is stored with every secret in it removed."""
+    ``message`` is stored with every secret in it removed, and beside it the
+    same in Chinese where there is one."""
     now = _now_ms()
 
     def _set(row: Credential) -> None:
         row.status = status
         row.cooldown_until_ms = until_ms if status in ("cooling", "quota") else 0
-        row.last_error = {"code": code or status, "message": without_secrets(row, message), "at": now}
+        row.last_error = {"code": code or status, "message": without_secrets(row, message),
+                          **({"message_zh": without_secrets(row, message_zh)} if message_zh else {}), "at": now}
         row.updated_at_ms = now
 
     cred = get_store().update(provider, credential_id, _set)
@@ -586,7 +606,8 @@ def lease(cred: Credential) -> Lease:
     conn = resolve_connection(cred)
     if conn is None:
         raise AuthConfigError(f"the {cred.provider_id} credential {cred.display_label()} has no usable "
-                              "secret", provider_id=cred.provider_id)
+                              "secret", provider_id=cred.provider_id,
+                              zh=f"{cred.provider_id} 的凭据 {cred.display_label()} 没有可用的密钥")
     meta = dict(cred.metadata or {}) if isinstance(cred.metadata, dict) else {}
     raw_alias = meta.get("model_alias")
     raw_bmode = meta.get("billing_mode")

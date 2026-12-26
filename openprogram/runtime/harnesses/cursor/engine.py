@@ -27,13 +27,13 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from typing import Any, Optional
 
-from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, turn_files
 from openprogram.runtime.harnesses.cursor import client
 from openprogram.runtime.harnesses.failure import agent_failed, not_installed
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -68,18 +68,10 @@ class CursorEngine:
         ).run()
 
 
-class CursorTurn:
+class CursorTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-                            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out)
         from openprogram.runtime.harnesses.permissions import has_deny_rules
         from openprogram.runtime.permissions.modes import global_default_permission
         self.permission_mode = str(getattr(req, "permission_mode", None) or global_default_permission())
@@ -88,17 +80,10 @@ class CursorTurn:
         self.cwd: Optional[str] = None
         self.before: list[str] = []
         self.taken = False  # cursor-agent took the message: its chat holds it
-        self.open_cards: dict[str, dict] = {}
         self.run_: Optional[client.Run] = None
         self.thread_key = handoff.thread_key(req, history)
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
 
     def _add_text(self, kind: str, text: str) -> None:
         """Text as it comes, in pieces of one passage."""
@@ -113,37 +98,6 @@ class CursorTurn:
                 block["round_start"] = True
             self.blocks.append(block)
         self._emit({"type": kind, "text": text})
-
-    def _start_card(self, call_id: str, tool: str, arguments: Any) -> None:
-        if not call_id or call_id in self.open_cards:
-            return
-        if not isinstance(arguments, dict):
-            arguments = {"input": arguments}
-        shown = json.dumps(arguments, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success",
-                  details: Optional[dict] = None) -> None:
-        block = self.open_cards.pop(call_id, None)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_RESULT_KEY, shorten
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        if details is not None:
-            event[STORED_DETAILS_KEY] = details
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
 
     # -- the chat ---------------------------------------------------------
 
@@ -267,8 +221,7 @@ class CursorTurn:
         finally:
             if self.run_ is not None:
                 self.run_.stop()
-            for call_id in list(self.open_cards):
-                self._end_card(call_id, "Stopped", True, "cancelled")
+            self._close_cards()
             if self.chat_id:
                 self._remember(db, seen=finished)
             if marked:
@@ -383,13 +336,12 @@ class CursorTurn:
         if call_id not in self.open_cards:
             self._start_card(call_id, tool, arguments)  # its start was not written
         result, is_error, refused = _result(kind, body.get("result"))
-        outcome, details = "error" if is_error else "success", None
         if refused and not self.force:
             from openprogram.runtime.permissions import refusal
             result = f"{REFUSED_NOTE}\n\n{result}".strip()
-            outcome, details = "not_started", refusal.details(refusal.outside_agent(tool, arguments, "AGENT_DENIED"))
+            self.refused[call_id] = refusal.outside_agent(tool, arguments, "AGENT_DENIED")
         _, _, shown = named_call(CURSOR, name, args, result)
-        self._end_card(call_id, shown or "", is_error, outcome, details)
+        self._end_card(call_id, shown or "", is_error, "error" if is_error else "success")
 
     def _remember(self, db, *, seen: bool) -> None:
         try:

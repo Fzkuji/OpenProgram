@@ -28,7 +28,7 @@
 
 <h2 id="deferred-loading">可用不等于常驻</h2>
 <table class="stack">
-<thead><tr><th scope="col">状态</th><th scope="col">供应商工具数组</th><th scope="col">目录中的名称</th><th scope="col">可调用</th></tr></thead>
+<thead><tr><th scope="col">状态</th><th scope="col">服务商工具数组</th><th scope="col">目录中的名称</th><th scope="col">可调用</th></tr></thead>
 <tbody>
 <tr><th scope="row">常驻</th><td>每轮完整 schema</td><td>无</td><td>是</td></tr>
 <tr><th scope="row">延迟，已加载</th><td>完整 schema</td><td>无</td><td>是</td></tr>
@@ -74,7 +74,7 @@
 <tr><th scope="row"><code translate="no">apply_default_deferral()</code></th><td>在 <code translate="no">programs/__init__.py</code> 导入时运行一次，给每个条目默认层级。幂等。之后注册的条目在注册时获得层级。</td></tr>
 <tr><th scope="row"><code translate="no">split_tools_for_dispatch(tools, loaded)</code></th><td>按层级和本次请求的已加载集合分成 <code translate="no">(provider_tools, catalog)</code></td></tr>
 <tr><th scope="row">已加载集合</th><td>不单独存放。每次请求从自己的消息里读出（<code translate="no">shared/tool_loads.py</code> 的 <code translate="no">loaded_tools(messages)</code>）：工具结果上的加载记录（<code translate="no">details.loads</code>），加上其中压缩摘要携带的名字（<code translate="no">carried_tool_names</code>）。嵌套运行读它自己的消息，分支读它自己的历史，编辑后重发的轮次读编辑点之前的历史。</td></tr>
-<tr><th scope="row">发现</th><td><code translate="no">tool_search</code> 在结果上写加载记录（<code translate="no">record_loads</code>），下一次供应商请求带上真实 schema。默认（<code translate="no">autoload=False</code>）下 guide 或打开的应用只说出工具名和加载方法、不加载任何工具；设为 <code translate="no">autoload=True</code> 的 <code translate="no">Guide</code> 会在送达时把范围内延迟工具记为已加载。只在工具结果里返回 schema 不够：有些供应商只接受请求数组里的工具。</td></tr>
+<tr><th scope="row">发现</th><td><code translate="no">tool_search</code> 在结果上写加载记录（<code translate="no">record_loads</code>），下一次服务商请求带上真实 schema。默认（<code translate="no">autoload=False</code>）下 guide 或打开的应用只说出工具名和加载方法、不加载任何工具；设为 <code translate="no">autoload=True</code> 的 <code translate="no">Guide</code> 会在送达时把范围内延迟工具记为已加载。只在工具结果里返回 schema 不够：有些服务商只接受请求数组里的工具。</td></tr>
 <tr><th scope="row">执行</th><td>使用本轮已解析、带权限包装的工具，不重新查注册表。没有发现时数组稳定；发现可能改变缓存前缀。</td></tr>
 <tr><th scope="row">检查点</th><td>续跑不需要已加载的名字：恢复的请求从它带着的消息里读出。journal 里旧的 <code translate="no">loaded_deferred_tools</code> 字段不再写入，也不再用来加载。工具结果文本绝不当作授权或加载状态。</td></tr>
 <tr><th scope="row">目录</th><td>对话自己的回合把它作为 <code translate="no">turn_context</code> 的 <code translate="no">deferred_catalog</code> 段放在用户消息旁：没有基线时发完整列表，之后只发新增和移除。自带系统提示的调用（Agent 方法、<code translate="no">runtime.exec</code>）仍把它写在那份提示里（<code translate="no">runtime/context/prompt_assembly/components.py</code> 的 <code translate="no">_build_deferred_catalog</code>）。没有延迟工具时为空。</td></tr>
@@ -89,7 +89,7 @@
 <tbody>
 <tr><th scope="row">展开是确定的</th><td>工具数组是提示缓存前缀的根（<code translate="no">models/providers/settings/cache_policy.py</code>；第一个断点在最后一个工具，Anthropic 和 Bedrock 显式模式）。顺序抖动会悄悄错过整个缓存。<code translate="no">agent_tools</code> 和 <code translate="no">_filter_agent_tools</code> 里不得有 <code translate="no">set()</code> 迭代或字典扰动。</td></tr>
 <tr><th scope="row">绝不把 Agent 的工具存到会话上</th><td>列表会冻结：之后加入 <code translate="no">DEFAULT_TOOLS</code> 的工具永远到不了。<code translate="no">list[str]</code> 只表示 <code translate="no">/skill</code> 允许清单。</td></tr>
-<tr><th scope="row">绝不过滤历史</th><td>历史 <code translate="no">tool_use</code> 和 <code translate="no">tool_result</code> 从消息渲染，与 <code translate="no">context.tools</code> 无关。破坏配对会导致供应商 400。</td></tr>
+<tr><th scope="row">绝不过滤历史</th><td>历史 <code translate="no">tool_use</code> 和 <code translate="no">tool_result</code> 从消息渲染，与 <code translate="no">context.tools</code> 无关。破坏配对会导致服务商 400。</td></tr>
 <tr><th scope="row">轮内数组只因发现而增长</th><td>其他方式会让本轮剩余部分丢失缓存前缀</td></tr>
 <tr><th scope="row">代码预取遵守读取权限</th><td>仅当会话绑定了项目或其工作树，并且启用了 <code translate="no">read</code> 工具，才可预取代码。受工具调用次数限制时跳过预取。只纳入沙箱和工具规则均允许免审批读取的文件。</td></tr>
 </tbody>
@@ -100,7 +100,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">问题</th><th scope="col">答案</th></tr></thead>
 <tbody>
-<tr><th scope="row">工具算 token 吗？</th><td>上下文面板给一次请求显示的 token 数不含数组（<code translate="no">runtime/context/past_requests.py</code>）；供应商会计费，请求的预算也计入它。</td></tr>
+<tr><th scope="row">工具算 token 吗？</th><td>上下文面板给一次请求显示的 token 数不含数组（<code translate="no">runtime/context/past_requests.py</code>）；服务商会计费，请求的预算也计入它。</td></tr>
 <tr><th scope="row">缓存？</th><td>任何增删或重排都会错过整个提示缓存。</td></tr>
 <tr><th scope="row">历史里有、当前数组没有的调用？</th><td>能正常回放，只是模型本轮不能再发起。</td></tr>
 <tr><th scope="row">Commit 回放？</th><td>不受影响：commit 不存工具数组。</td></tr>
@@ -138,7 +138,7 @@
 <thead class="sr"><tr><th scope="col">测试</th><th scope="col">锁定</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">tests/unit/programs/tools/test_tool_expansion_deterministic.py</code></th><td>同一意图逐元素相等</td></tr>
-<tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_config_tools_intent.py</code></th><td>无意图跟随 Agent；web_search 的加、去和 <code translate="no">disabled</code>；<code translate="no">/skill</code> 列表；冷供应商路径</td></tr>
+<tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_config_tools_intent.py</code></th><td>无意图跟随 Agent；web_search 的加、去和 <code translate="no">disabled</code>；<code translate="no">/skill</code> 列表；冷服务商路径</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/store/session/test_session_config.py</code></th><td>往返：True 读回 True，缺字段读回 None；开启 web_search 后没有 <code translate="no">tools_override</code></td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/context/system_prompt/test_tool_defer.py</code></th><td>延迟工具不在数组、在目录和提示词；<code translate="no">tool_search</code> 移动它们并返回完整 schema；执行用带权限包装的工具；检查点恢复；自身不延迟；幂等</td></tr>
 <tr><th scope="row"><code translate="no">tests/unit/context/statistics/test_budget.py</code></th><td>工具计价的两半</td></tr>
@@ -152,7 +152,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">主题</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">供应商内置 web_search</th><td>Codex 和 OpenAI Responses 用内置 <code translate="no">opts["web_search"]</code>；其他未确认，所以保留工具名路径。确认后在 <code translate="no">_overlay_web_search</code> 切换。</td></tr>
+<tr><th scope="row">服务商内置 web_search</th><td>Codex 和 OpenAI Responses 用内置 <code translate="no">opts["web_search"]</code>；其他未确认，所以保留工具名路径。确认后在 <code translate="no">_overlay_web_search</code> 切换。</td></tr>
 <tr><th scope="row">没有 mode 的 <code translate="no">allowed</code></th><td>过滤 <code translate="no">DEFAULT_TOOLS</code>；<code translate="no">selected</code> 和预设按名称覆盖全部工具</td></tr>
 <tr><th scope="row">数组的确切 token</th><td>服务端数字，这里无法静态测量</td></tr>
 <tr><th scope="row">新的意图维度</th><td>在 Agent 配置加范围，或在 dict 意图加键。绝不回到存储列表。</td></tr>

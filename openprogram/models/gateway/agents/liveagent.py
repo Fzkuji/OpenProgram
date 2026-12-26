@@ -62,6 +62,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, load
 from .base import Agent, App, Pick, Wiring, Write
@@ -82,6 +84,7 @@ DEMO_PROVIDER = {"name": "demo", "baseUrl": "", "api": "openai-completions", "ap
                  "models": [{"id": "model1", "contextWindow": 128000, "maxTokens": 8192},
                             {"id": "model2", "contextWindow": 128000, "maxTokens": 8192}]}
 RUNNING = "LiveAgent writes its settings back over what OpenProgram writes now: quit LiveAgent, then try again"
+RUNNING_ZH = "LiveAgent 会用自己的设置覆盖 OpenProgram 现在写入的内容：请退出 LiveAgent，然后重试"
 #: LiveAgent's processes: the app and the k-brain backend it starts, as ps
 #: lists them and, on Windows, by executable.
 PROCESSES = (r"^([^ ]*/)?(liveagent|k-brain)( |$)", r"LiveAgent\.app/Contents/MacOS/(liveagent|k-brain)( |$)")
@@ -124,11 +127,12 @@ def _read(path: Path) -> dict[str, Any]:
     """config.json as K-brain reads it, or why it is left alone (magpie ``liveAgentRead``)."""
     doc = read_doc(path, "jsonc")
     if "models" in doc:
-        raise AgentConfigError(f"{path} has a top-level models, which K-brain refuses, so it was left alone")
+        raise AgentConfigError(f"{path} has a top-level models, which K-brain refuses, so it was left alone",
+                               zh=f"{path} 在顶层有 models，K-brain 不接受这种格式，因此保持原样")
     if "providers" not in doc and any(key in doc for key in ("name", "api", "baseUrl", "apiKey")):
-        raise AgentConfigError(f"{path} is one provider written bare, so it was left alone")
+        raise AgentConfigError(f"{path} is one provider written bare, so it was left alone", zh=f"{path} 直接写成单个服务商，因此保持原样")
     if doc.get("providers") is not None and not isinstance(doc.get("providers"), dict):
-        raise AgentConfigError(f"{path}: providers is not an object, so it was left alone")
+        raise AgentConfigError(f"{path}: providers is not an object, so it was left alone", zh=f"{path}：providers 不是对象，因此保持原样")
     return doc
 
 
@@ -295,7 +299,7 @@ def _wire(at: Wiring) -> list[Write]:
     # while on (the gateway moved, a new key, the models picked for it),
     # which magpie's sync does; turning it on is refused (magpie's Set)
     if not at.syncing and not at.previous and is_running():
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
     path = config_path()
     doc = _read(path)
     providers = doc.get("providers") if isinstance(doc.get("providers"), dict) else {}
@@ -390,7 +394,7 @@ def _unwire(record: dict[str, Any]) -> None:
     A file left with no provider gets K-brain's demo one back. Refused while
     LiveAgent runs, which would write its settings back over it."""
     if is_running():
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
     text = ConfigText.read(config_path())
     if not text.exists:
         return
@@ -446,8 +450,9 @@ def _unwire(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if sys.platform == "win32" or any_running(*PROCESSES):
-        return ("LiveAgent keeps its settings in memory while it runs and writes them all back when one changes — "
-                "quit LiveAgent before changing this, then open it and pick an OpenProgram model in its model picker.")
+        return tr("LiveAgent keeps its settings in memory while it runs and writes them all back when one changes — "
+                  "quit LiveAgent before changing this, then open it and pick an OpenProgram model in its model picker.",
+                  "LiveAgent 运行时把设置保存在内存中，任何一项更改时都会全部写回；请在更改之前退出 LiveAgent，然后打开它，在模型菜单中选择 OpenProgram 的模型。")
     return ""
 
 
@@ -468,6 +473,7 @@ def _detect() -> bool:
 
 #: What turning it on does (magpie's provider option ``Note``).
 PROVIDER_NOTE = "every OpenProgram model in LiveAgent's model picker"
+PROVIDER_NOTE_ZH = "LiveAgent 的模型菜单中列出所有 OpenProgram 模型"
 
 
 def agent() -> Agent:
@@ -475,7 +481,7 @@ def agent() -> Agent:
         id="liveagent", name="LiveAgent", icon="liveagent", aliases=("live-agent", "k-brain", "kbrain"),
         kind="app", protocol="openai-chat", dir=folder, path=config_path,
         # a switch: the model is picked in LiveAgent's own picker
-        fields=[listed_field(), provider_field(PROVIDER_NOTE)],
+        fields=[listed_field(), provider_field(PROVIDER_NOTE, PROVIDER_NOTE_ZH)],
         named_key=True, before_copy=True, wire=_wire, unwire=_unwire, notice=_notice, detect=_detect,
         detect_only=True,
         # LiveAgent edits all of it in its own settings and writes it all

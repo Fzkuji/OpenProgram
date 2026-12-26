@@ -17,15 +17,19 @@
 <p>On Windows a border marks the display it works on for as long as Live Control is on, also while it is paused. The border and the hints do not take clicks, and they are left out of screenshots and recordings.</p>
 
 <h2 id="how-it-works">Who does the work</h2>
-<p>A voice model hears you, sees the screen and answers. Longer tasks go, in your own words, to the Agent of the conversation, which does the whole of it with <a href="computer-use.html">computer use</a>, files and commands.</p>
+<p>Say what you want to do. Live Control can act immediately or start independent tasks in the same conversation.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">The conversation</th><td>The one Live Control was started in, or a new one, made at your first words. It keeps what you and Live Control said, every step with its picture, and the result. Open it to read it all or to go on there</td></tr>
+<tr><th scope="row">The conversation</th><td>The conversation where you started Live Control keeps your instructions and results. If you started outside a conversation, the first instruction creates one.</td></tr>
 <tr><th scope="row">While it works</th><td>The bar shows the step it is at, and the voice tells you how it goes</td></tr>
-<tr><th scope="row">Whether it is done</th><td>The Agent looks at its own result and answers. The voice passes the answer on at once, and the conversation keeps it</td></tr>
-<tr><th scope="row">Direct actions</th><td>The live voice model can open apps, scroll, click identified controls and navigate the built-in browser. With transcription, the conversation’s Agent handles requests</td></tr>
-<tr><th scope="row">Parallel background actions on Mac</th><td>With live voice in background mode, try “Check Notes and Calendar together and tell me what is open in each. Keep both in the background.” Up to four steps can run in a batch, in parallel across apps and in sequence within one app. Live Control can read windows, press buttons and fill empty fields in running apps that expose Accessibility controls. An app may itself change focus. Saying “stop” cancels pending actions and leaves completed changes in place</td></tr>
+<tr><th scope="row">Whether it is done</th><td>Each task reports its own result. You can ask which tasks are running at any time.</td></tr>
+<tr><th scope="row">Direct actions</th><td>Right-click, double-click, drag, scroll, type or use shortcuts. Live Control checks a new view after input. It can also read files, search the project, run commands, use connected MCP tools and work in the built-in browser. Direct input pauses the task using that app. Other tasks continue.</td></tr>
+<tr><th scope="row">Ask while work continues</th><td>Try “How much disk space is left?” or, on Mac, “Is Steam running?” Checking the status leaves running tasks alone.</td></tr>
+<tr><th scope="row">Start independent tasks</th><td>Try “Review the experiment report and check the invoices in parallel. Report each result separately.” Extra tasks queue when all workers are busy. Steps that depend on each other stay together. When typing an explicit list, use “Parallel tasks: Review the report | Check the invoices”. Include any constraints in each task.</td></tr>
+<tr><th scope="row">Change just one task</th><td>Say “Pause invoices and keep the report running”, “Only check the report appendix”, “Resume invoices” or “Cancel invoices”. If two tasks have similar names, ask for the list and use an ID. Pausing takes effect before the next operation. An action already sent may finish.</td></tr>
+<tr><th scope="row">Stop all work</th><td>Say “Stop” to halt active tasks and keep talking. Work already done is not undone.</td></tr>
+<tr><th scope="row">Parallel background actions on Mac</th><td>In background mode, try “Check Notes and Calendar together. Tell me what is open in each without switching apps.” Separate apps can run in parallel. Within an app, input is sequential. Live Control can read accessible windows, press controls, fill empty fields and send mouse and keyboard input to watched windows. An app may itself change focus.</td></tr>
 </tbody>
 </table>
 
@@ -34,7 +38,7 @@
 <thead class="sr"><tr><th scope="col">Way</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">Without your pointer</th><td>It operates windows in the background: your pointer and the window you work in stay as they are. On Windows some programs, browsers among them, take only real input: such a window comes to the front for a moment, and focus goes back</td></tr>
-<tr><th scope="row">Opening a program</th><td>Name it, for example “open Notes”. It opens behind the window you work in. On Windows a program that starts may come to the front</td></tr>
+<tr><th scope="row">Opening a program</th><td>On Mac, say “open Notes” or “bring it to the front”. Realtime voice uses the conversation to identify the app. To keep your current window in front, say “open Notes in the background” in background mode. On Windows a newly opened program may come to the front.</td></tr>
 <tr><th scope="row">The built-in browser</th><td>It reads the page itself and clicks and types by the page's elements, not through the picture of the screen, so the page need not be on screen. Say "in the built-in browser, open …"</td></tr>
 <tr><th scope="row">With the real pointer and keyboard</th><td>Only when you have turned on <code translate="no">computer_use.whole_screen</code>, for what lies outside a single window, such as the desktop or a system dialog</td></tr>
 <tr><th scope="row">Only hints</th><td>Guide mode marks where to click and says what to do there, and operates nothing. It needs a live voice model. The desktop App draws the hints. Choose it under <strong>Settings → Voice → Live Control → On the screen</strong></td></tr>
@@ -46,7 +50,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">Operating a program</th><td>It does so without asking. To keep it out of a program, add a deny <a href="permissions.html">permission rule</a> under <strong>Settings → Permissions</strong>. The rules of the conversation apply too; a step that would show an approval card there is refused, and the Agent looks for another way</td></tr>
+<tr><th scope="row">Quit or restart a Mac app</th><td>Say “Restart Steam” or “Quit Calendar”. Live Control waits for the original process to exit and checks that the new process has started. If the app was already closed, it opens it. Force quitting can lose unsaved work. Request it explicitly if needed.</td></tr>
+<tr><th scope="row">Operating a program</th><td>The conversation’s <a href="permissions.html">permission rules</a> apply. Block an app in <strong>Settings → Permissions</strong>. Live Control explains when an action needs approval and cannot run by voice.</td></tr>
 <tr><th scope="row">Deleting, sending, buying, publishing</th><td>It does this at once when you asked for it. When you did not clearly ask for it, it ends with a question, and you say or type the answer</td></tr>
 <tr><th scope="row">Passwords</th><td>System password prompts and the system's password stores are never operated. In the pictures the voice model gets, password managers are black too. To keep the Agent out of your password manager, add a deny rule for it; <code translate="no">computer_use.refuse_password_fields</code> keeps it from typing into password fields</td></tr>
 <tr><th scope="row">A program that runs as administrator (Windows)</th><td>Windows drops the input of other programs, so nothing is sent, and Live Control says that this step is yours</td></tr>
@@ -61,7 +66,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
 <tbody>
-<tr><th scope="row">What the model sees</th><td>The voice model gets a picture of the display with the window you work in, taken again when it changes; these pictures stay in memory. The pictures of the Agent's steps are kept in the conversation, as in any other</td></tr>
+<tr><th scope="row">What the model sees</th><td>The model receives screen changes during work or speech. On Mac you can ask it to watch several covered windows. Specify a duration or stop by speaking again. Each window has its own view in memory. Some desktop actions save screenshots in the conversation.</td></tr>
 <tr><th scope="row">Which model</th><td>The bar names the model that does the work; click its name for another. With a live voice model it names that one too. <strong>Settings → Voice → Live Control</strong> sets what hears you</td></tr>
 <tr><th scope="row">No microphone</th><td>The bar says so, and typing works all the same</td></tr>
 <tr><th scope="row">The live voice connection fails</th><td>The bar says why, what you say is transcribed and sent as text instead, and typing works all the same. If it is lost later, it connects again by itself within about a minute; the work goes on meanwhile</td></tr>

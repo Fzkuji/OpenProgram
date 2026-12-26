@@ -54,6 +54,28 @@ def test_call_snapshot_and_next_call_refresh(permissions):
     assert tool._interaction_manifest("next", {"command":"make test"}) is not None
     assert request.permission_mode == "ask"
 
+@pytest.mark.parametrize("isolation", ["host", "os_sandbox", "container"])
+def test_code_approval_reports_the_execution_computers_isolation(permissions, monkeypatch, isolation):
+    from openprogram.runtime.execution.waits import shown_request
+
+    monkeypatch.setattr("openprogram.host.sandbox.code_isolation", lambda: isolation)
+    request = TurnRequest(session_id="one", user_text="test", agent_id="main", source="web",
+                          permission_mode="ask", **permissions[1])
+
+    async def execute(*args):
+        raise AssertionError("Asking must not execute the code")
+
+    tool = wrap_with_approval(AgentTool(name="ptc_execute", label="", description="",
+        parameters={"type": "object"}, execute=execute), request, lambda event: None)
+    manifest = tool._interaction_manifest("ask", {"code": "return 1"})
+    # A replay on a different computer still describes the computer that asked.
+    monkeypatch.setattr("openprogram.host.sandbox.code_isolation",
+                        lambda: "os_sandbox" if isolation == "host" else "host")
+    card = shown_request(manifest["kind"], manifest["request_metadata"])
+    assert ("without a sandbox" in card["reason"]) is (isolation == "host")
+    assert ("沙箱隔离" in card["reason_zh"]) is (isolation == "host")
+    assert "return 1" in card["detail"]
+
 @pytest.mark.parametrize("source,session,other_owner", [("agent_spawn", "one", False), ("web", "two", False), ("web", "one", True)])
 def test_no_cross_source_session_or_principal_override(permissions, source, session, other_owner):
     from openprogram.runtime.permissions import current_permission_request

@@ -11,6 +11,7 @@ from urllib.parse import quote
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host import runtime_facts
 from openprogram.interfaces.server.rbac import authorize_session_request
 
@@ -24,7 +25,7 @@ def _parts():
 
 
 def _refused(exc: Exception, status: int = 409) -> JSONResponse:
-    return JSONResponse({"error": str(exc), "error_zh": getattr(exc, "zh", str(exc))}, status_code=status)
+    return JSONResponse({"error": str(exc), "error_zh": chinese_of(exc) or str(exc)}, status_code=status)
 
 
 def _missing(what: str = "research") -> JSONResponse:

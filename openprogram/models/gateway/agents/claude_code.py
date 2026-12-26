@@ -104,9 +104,10 @@ from pathlib import Path
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
-from .base import Agent, Field, Wiring, Write, agent_dir, find_tool, taken
+from .base import Agent, Field, Wiring, Write, agent_dir, find_tool, taken, worded
 
 TIER_VARS = {
     "opus": "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -656,6 +657,12 @@ PERMISSION_MODES = (
     ("dontAsk", "Don't ask", "refuses what isn't allowed, never asks"),
     ("bypassPermissions", "Bypass permissions", "runs everything without asking"),
 )
+PERMISSION_MODES_ZH = {"default": ("默认", "每次编辑和运行命令之前都询问"),
+                       "acceptEdits": ("接受编辑", "编辑文件时不询问"),
+                       "plan": ("计划模式", "只阅读和制定计划，不作更改"),
+                       "auto": ("自动", "由分类器放行安全的操作"),
+                       "dontAsk": ("不询问", "拒绝未获允许的操作，从不询问"),
+                       "bypassPermissions": ("跳过权限检查", "运行所有操作，不询问")}
 #: Keys of the settings that are the user's once they set them: written, no drift.
 OWN_LOOSE = (f"env.{CAPS_ENV}", f"env.{CONTEXT_ENV}", f"env.{OUTPUT_ENV}", f"env.{REVIEW_ENV}",
              f"env.{SEARCH_ENV}", f"env.{EXPLORE_ENV}", PICKER, f"env.{COMPACT_ENV}", f"env.{PCT_ENV}",
@@ -1116,7 +1123,8 @@ def _wire_at(path: Callable[[], Path], *, reach: Optional[Callable[[str], str]] 
         if claude_name(own.auto_mode) in NO_CLASSIFIER:
             from .engine import AgentConfigError
             raise AgentConfigError(f"auto mode: Claude Code doesn't run its classifier on {own.auto_mode}, "
-                                   "and would take its own pick instead; pick another model")
+                                   "and would take its own pick instead; pick another model",
+                                   zh=f"自动模式：Claude Code 不能用 {own.auto_mode} 运行分类器，会改用它自己选择的模型；请选择其他模型")
         sets["model"] = main_word(own.main, own.tiers) if main_row else own.main
         # the main model is settings.json's alone: ANTHROPIC_MODEL would
         # outrank a pick in /model; a cloud switch on takes Claude Code past
@@ -1444,7 +1452,7 @@ class Choices:
             return []
         from . import claude_statusline as line
         has, ours = line.status_line(doc)
-        return [] if has and not ours else [("on", "On", line.NOTE)]
+        return [] if has and not ours else [("on", tr("On", "开启"), tr(line.NOTE, line.NOTE_ZH))]
 
     def fields(self) -> list[Field]:
         from .grok import COMPACT_PCTS
@@ -1454,7 +1462,7 @@ class Choices:
             Field("compact_pct", "Compact at", quiet=True, kept=True, options=fixed(*COMPACT_PCTS)),
             Field("auto_mode", "Auto mode", quiet=True),
             Field("advisor", "Advisor model", quiet=True),
-            Field("permission_mode", "Permission mode", quiet=True, kept=True, options=lambda: list(PERMISSION_MODES)),
+            Field("permission_mode", "Permission mode", quiet=True, kept=True, options=lambda: worded(PERMISSION_MODES, PERMISSION_MODES_ZH)),
             Field("statusline", "Status line", quiet=True, kept=True, options=self.status_options),
         ]
 
@@ -1462,7 +1470,8 @@ class Choices:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)claude( |$)"):
-        return "an open Claude Code session keeps the model it started with — restart it to use this."
+        return tr("an open Claude Code session keeps the model it started with — restart it to use this.",
+                  "已打开的 Claude Code 对话仍使用启动时的模型；请重启它。")
     return ""
 
 
@@ -1480,18 +1489,24 @@ LOGIN_CHOICES = [
      "never leaves it; every other model runs on OpenProgram's providers. Remote Control and ultrareview "
      "stay off: Claude Code has them only on Anthropic's own address"),
 ]
+LOGIN_CHOICES_ZH = {LOGIN_PLAN: ("与 Claude 套餐同时使用",
+                                 "Claude Code 保留它的 Claude 套餐登录（/login）：没有另选 OpenProgram 模型时，它自带的 Opus、Sonnet、"
+                                 "Haiku 和 Fable 通过你自己的 Claude Code 使用你的套餐，登录信息不会离开它；其他模型都使用 OpenProgram "
+                                 "的服务商。远程控制和 ultrareview 保持关闭：Claude Code 只在 Anthropic 自己的地址上提供它们")}
 
 
 #: Added to that choice where Claude Code's interactive mode can't be run.
 PRINT_ONLY = (". On this system each run on your plan is claude -p, which the plan counts at about twice Claude Code's "
               "interactive mode")
+PRINT_ONLY_ZH = "。在这个系统上，每次使用套餐都是 claude -p 运行，套餐对它的计量约为 Claude Code 交互模式的两倍"
 
 
 def _logins() -> list[tuple[str, str, str]]:
     from ..claude_plan import pseudo_terminal
     if pseudo_terminal():
-        return list(LOGIN_CHOICES)
-    return [(value, label, note + PRINT_ONLY if value == LOGIN_PLAN else note) for value, label, note in LOGIN_CHOICES]
+        return worded(LOGIN_CHOICES, LOGIN_CHOICES_ZH)
+    return [(value, label, note + tr(PRINT_ONLY, PRINT_ONLY_ZH) if value == LOGIN_PLAN else note)
+            for value, label, note in worded(LOGIN_CHOICES, LOGIN_CHOICES_ZH)]
 
 
 def plan_base(at: Wiring) -> str:
@@ -1512,11 +1527,14 @@ RUNS_CHOICES = [
      "Runs the Claude plan's models as claude -p. Unset, they run in Claude Code's interactive mode, as you "
      "run it, which the plan counts at about half a -p request"),
 ]
+RUNS_CHOICES_ZH = {"print": ("始终使用 claude -p",
+                          "用 claude -p 运行 Claude 套餐的模型。不设置时，它们像你平时使用那样在 Claude Code 的交互模式中运行，"
+                          "套餐对它的计量约为 claude -p 请求的一半")}
 
 
 def _warmups() -> list[tuple[str, str]]:
-    from ..claude_plan.warm import WARMUPS
-    return list(WARMUPS)
+    from ..claude_plan.warm import WARMUPS, WARMUPS_ZH
+    return worded(WARMUPS, WARMUPS_ZH)
 
 
 def _fields(choices: Optional[Choices] = None) -> list[Field]:
@@ -1528,7 +1546,7 @@ def _fields(choices: Optional[Choices] = None) -> list[Field]:
             Field("login", "Sign-in", quiet=True, options=_logins),
             # beside the Claude plan: how its runs go, and its windows started
             # as they reset (magpie ClaudePrintMode, ClaudeWarmup)
-            *([Field("runs", "Plan runs", quiet=True, kept=True, options=lambda: list(RUNS_CHOICES))]
+            *([Field("runs", "Plan runs", quiet=True, kept=True, options=lambda: worded(RUNS_CHOICES, RUNS_CHOICES_ZH))]
               if pseudo_terminal() else []),
             Field("warmup", "Plan warm-up", quiet=True, kept=True, options=_warmups)]
 

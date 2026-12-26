@@ -46,14 +46,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import chinese_of, said, tr
+
 from .. import edit, stash
-from ..edit import ConfigText, ConfigUnreadable, get_path
+from ..edit import ConfigText, ConfigUnreadable, Explained, get_path
 from .base import ROOT, Agent, AppGone, Wiring, Write
 
 _log = logging.getLogger(__name__)
 
 
-class AgentConfigError(Exception):
+class AgentConfigError(Explained):
     """An agent's config was left alone; the message says why."""
 
 
@@ -68,7 +70,7 @@ def _find(agent_id: str) -> Agent:
     from . import find
     agent = find(agent_id)
     if agent is None:
-        raise AgentConfigError(f"unknown agent {agent_id!r}")
+        raise AgentConfigError(f"unknown agent {agent_id!r}", zh=f"没有名为 {agent_id!r} 的 Agent")
     return agent
 
 
@@ -297,7 +299,7 @@ def _load(fmt: str, text: str, where: str) -> Any:
         try:
             data = json.loads(to_json(text) or "")
         except ValueError as exc:
-            raise ConfigUnreadable(f"{where} is not valid JSON: {exc}") from exc
+            raise ConfigUnreadable(f"{where} is not valid JSON: {exc}", zh=f"{where} 不是有效的 JSON：{exc}") from exc
         if isinstance(data, list):
             return data
     return edit.load(fmt, text, where)
@@ -311,12 +313,12 @@ def _get(doc: Any, key: str, where: str = "config") -> tuple[bool, Any]:
             return True, doc
         if doc == {}:
             return False, None
-        raise ConfigUnreadable(f"{where} is not a JSON list")
+        raise ConfigUnreadable(f"{where} is not a JSON list", zh=f"{where} 不是 JSON 列表")
     if isinstance(doc, list):
         return False, None
     present, current = get_path(doc, key)
     if present and not isinstance(current, list):
-        raise ConfigUnreadable(f"{where}: {key} is not a list")
+        raise ConfigUnreadable(f"{where}: {key} is not a list", zh=f"{where}：{key} 不是列表")
     return present, current
 
 
@@ -464,8 +466,10 @@ def sign_in_note(agent: Agent) -> str:
     ``""`` for an agent whose sign-in stays."""
     if not agent.sign_in:
         return ""
-    return (f"While it is connected, {agent.name} runs on OpenProgram instead of your {agent.sign_in} sign-in; "
-            f"\"openprogram gateway disconnect {agent.id}\" gives the sign-in back.")
+    return tr(f"While it is connected, {agent.name} runs on OpenProgram instead of your {agent.sign_in} sign-in; "
+              f"\"openprogram gateway disconnect {agent.id}\" gives the sign-in back.",
+              f"连接期间，{agent.name} 使用 OpenProgram，不使用你的 {agent.sign_in} 登录；"
+              f"运行 openprogram gateway disconnect {agent.id} 可以恢复该登录。")
 
 
 def _merged_wrote(plan: _Plan, previous: dict[str, Any]) -> dict[str, Any]:
@@ -590,7 +594,7 @@ def _apply(agent: Agent, plans: list[_Plan], *, stamp: bool = True) -> bool:
             stash.put(agent.id, before)
         except (OSError, stash.StashUnreadable):
             pass
-        raise AgentConfigError(f"{exc}; nothing was changed") from exc
+        raise AgentConfigError(f"{exc}; nothing was changed", zh=f"{chinese_of(exc) or exc}；未作更改") from exc
     if written and stamp:
         stash.update(agent.id, at=time.time())
     return bool(written)
@@ -614,9 +618,10 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
     linked = _linked(agent)
     picks = {key: strip_ref(value) for key, value in (values or {}).items() if strip_ref(value or "")}
     if agent.link is not None:
-        raise AgentConfigError(f"{agent.name} takes OpenProgram only through its own import link")
+        raise AgentConfigError(f"{agent.name} takes OpenProgram only through its own import link",
+                               zh=f"{agent.name} 只能通过它自己的导入链接使用 OpenProgram")
     if agent.field("model") is not None and not picks.get("model"):
-        raise AgentConfigError("pick a model first")
+        raise AgentConfigError("pick a model first", zh="请先选择模型")
     hook = agent.pick_own
     if hook is not None and picks.get("model") and hook(picks["model"]):
         # one of the agent's own models: it is off OpenProgram and set there
@@ -655,7 +660,7 @@ def connect(agent_id: str, values: dict[str, str], *, options: Optional[dict[str
         from . import marks
         marks.forget_disconnected(agent.id)  # its off-state advice goes with the change
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
     if not was and agent.on_route is not None:
         try:
             agent.on_route(agent.path().parent, True, stash.entry(agent.id) or {})
@@ -681,7 +686,9 @@ def _own_word(agent: Agent, picks: dict[str, str]) -> None:
     for f in agent.fields:
         if f.keychain and picks.get(f.key) and kept(agent.id).get(f.key) != picks[f.key]:
             raise AgentConfigError(f"{agent.name}: only you can turn on {f.label}, which lets OpenProgram use macOS' "
-                                   "keychain: do it in Settings → Third-Party Clients")
+                                   "keychain: do it in Settings → Third-Party Clients",
+                                   zh=(f"{agent.name}：只有你自己可以开启“{f.label}”，它允许 OpenProgram 使用 macOS 钥匙串："
+                                       "请在“设置 → 第三方客户端”中开启"))
 
 
 def set_kept(agent_id: str, picks: dict[str, str]) -> dict[str, Any]:
@@ -726,7 +733,7 @@ def sync(agent_id: str, *, options: Optional[dict[str, Any]] = None) -> bool:
             # models it has had once it restarts)
             stash.update(agent.id, **context.record)
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; it was left unchanged") from exc
+        raise AgentConfigError(f"{exc}; it was left unchanged", zh=f"{chinese_of(exc) or exc}；保持原样") from exc
     if changed and agent.after is not None:
         agent.after(True, stash.entry(agent.id) or {})
     return changed
@@ -983,9 +990,9 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
                 # on through agents of the user's own it runs (Orca): only
                 # their rows take it off (magpie FollowsError)
                 from .along import follows
-                refused = follows(agent)
+                refused, refused_zh = follows(agent)
                 if refused:
-                    raise AgentConfigError(refused)
+                    raise AgentConfigError(refused, zh=refused_zh)
             if not _wired(agent):
                 return status(agent.id)
             if agent.live is not None:
@@ -1045,7 +1052,8 @@ def disconnect(agent_id: str, *, mark: bool = True) -> dict[str, Any]:
             from . import marks
             marks.mark_disconnected(agent.id, time.time())
     except (ConfigUnreadable, stash.StashUnreadable) as exc:
-        raise AgentConfigError(f"{exc}; the original settings are kept to restore later") from exc
+        raise AgentConfigError(f"{exc}; the original settings are kept to restore later",
+                               zh=f"{chinese_of(exc) or exc}；原设置已保留，可以稍后恢复") from exc
     if agent.on_route is not None:
         agent.on_route(agent.path().parent, False, record)
     if agent.after is not None:
@@ -1115,13 +1123,13 @@ def disconnect_all() -> list[str]:
     try:
         ids = stash.agents()
     except stash.StashUnreadable as exc:
-        return [str(exc)]
+        return [said(exc)]
     ids += [agent.id for agent in all_agents() if agent.id not in ids and _wired(agent)]
     for agent_id in ids:
         try:
             disconnect(agent_id)
         except (AgentConfigError, OSError) as exc:
-            errors.append(f"{agent_id}: {exc}")
+            errors.append(f"{agent_id}{tr(': ', '：')}{said(exc)}")
     return errors
 
 
@@ -1136,7 +1144,7 @@ def drift(agent: Agent, record: dict[str, Any]) -> tuple[list[str], Optional[str
         try:
             doc = _load(formats.get(path, "json"), ConfigText.read(Path(path)).text, path)
         except ConfigUnreadable as exc:
-            return found, str(exc)
+            return found, said(exc)
         for key, written in wrote.items():
             if not key:
                 continue
@@ -1195,9 +1203,9 @@ def _with_linked(result: dict[str, Any], linked: Any) -> dict[str, Any]:
     """``result`` with what switched along with the change added to its
     notice (magpie ``withLinked``: "Orca runs Codex on Codex's own settings,
     so Orca is off OpenProgram too")."""
-    said = linked.said() if linked is not None else ""
-    if said:
-        result["notice"] = f"{result.get('notice') or ''} {said}".strip()
+    also = linked.said() if linked is not None else ""
+    if also:
+        result["notice"] = f"{result.get('notice') or ''} {also}".strip()
     return result
 
 
@@ -1252,7 +1260,8 @@ def _desktop_copy(agent: Agent, result: dict[str, Any], record: Optional[dict[st
             result["signIn"] = ""  # the user's own Desktop stays signed in
     elif record is None and agent.id.startswith("claude_code#") and claude_desktop.twin_code(agent.id):
         result["twinCode"] = True
-        result["through"] = f"On OpenProgram through {claude_desktop.LAUNCHER_NAME}"
+        result["through"] = tr(f"On OpenProgram through {claude_desktop.LAUNCHER_NAME}",
+                               f"通过 {claude_desktop.LAUNCHER_NAME} 使用 OpenProgram")
 
 
 def status(agent_id: str) -> dict[str, Any]:
@@ -1271,7 +1280,7 @@ def status(agent_id: str) -> dict[str, Any]:
     try:
         record = stash.entry(agent.id)
     except stash.StashUnreadable as exc:
-        record, unreadable = None, str(exc)
+        record, unreadable = None, said(exc)
     try:
         path = str(agent.path())
     except Exception:  # noqa: BLE001 - a path that cannot be worked out is shown empty
@@ -1331,7 +1340,7 @@ def status(agent_id: str) -> dict[str, Any]:
         try:
             gone = agent.live.check(wiring(agent, dict(record.get("values") or {})), _live_kept(record))
         except AgentConfigError as exc:
-            gone, result["config"]["error"] = [], str(exc)
+            gone, result["config"]["error"] = [], said(exc)
         result["config"]["drift"] += [item for item in gone if item not in result["config"]["drift"]]
     result["restart"] = app_behind(agent, changed_at(agent.id)) is not None
     return result
@@ -1366,8 +1375,8 @@ def import_link(agent_id: str) -> str:
     """The import link of an app that takes the gateway only through one."""
     agent = _find(agent_id)
     if agent.link is None:
-        raise AgentConfigError(f"{agent.name} has no import link")
+        raise AgentConfigError(f"{agent.name} has no import link", zh=f"{agent.name} 没有导入链接")
     link = agent.link(wiring(agent, {}))
     if not link:
-        raise AgentConfigError(f"{agent.name} takes only a loopback gateway address")
+        raise AgentConfigError(f"{agent.name} takes only a loopback gateway address", zh=f"{agent.name} 只接受回环地址的网关")
     return link

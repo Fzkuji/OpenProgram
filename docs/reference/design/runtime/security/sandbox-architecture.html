@@ -233,7 +233,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">Area</th><th scope="col">Open</th></tr></thead>
 <tbody>
-<tr><th scope="row">Windows</th><td>No native process sandbox: commands are isolated only through WSL2 and bubblewrap. Approved file writes are tested on Windows x64; arm64 is not verified</td></tr>
+<tr><th scope="row">Windows</th><td>WSL2 with bubblewrap isolates commands. When unavailable, Windows can run commands at a lower integrity level to limit writes. Reads and network access remain unrestricted in that mode. Approved file writes are tested on Windows x64; arm64 is not verified</td></tr>
 <tr><th scope="row">Question waits</th><td>End-to-end acceptance of the durable declaration</td></tr>
 <tr><th scope="row">Rule persistence</th><td>The permanent rule-save failure path is not exercised by filesystem failure injection</td></tr>
 <tr><th scope="row">Not implemented</th><td>Resource quotas, per-tool sandbox overrides, a complete background Auto-classifier interface, and non-macOS domain proxy allowlists</td></tr>

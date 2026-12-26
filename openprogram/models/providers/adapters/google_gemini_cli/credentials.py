@@ -23,6 +23,7 @@ def require_sign_in(manager: CredentialProvider) -> None:
             "gemini-subscription has no Google sign-in (Cloud Code Assist backend). "
             "Sign in with Google, or run `gemini` to populate ~/.gemini/oauth_creds.json, then retry.",
             provider_id=auth_adapter.PROVIDER_ID,
+            zh="gemini-subscription 没有 Google 登录（Cloud Code Assist 后端）。请使用 Google 登录，或运行 gemini 写入 ~/.gemini/oauth_creds.json，然后重试。",
         )
 
 
@@ -43,6 +44,7 @@ def _import_when_empty(manager: CredentialProvider) -> None:
                 f"{auth_adapter.gemini_cli_credentials_path()} not found or unusable. "
                 "Sign in with Google, or run `gemini` and choose \"Sign in with Google\".",
                 provider_id=auth_adapter.PROVIDER_ID,
+                zh=f"找不到 {auth_adapter.gemini_cli_credentials_path()}，或无法使用它。请使用 Google 登录，或运行 gemini 并选择“Sign in with Google”。",
             )
         manager.store.add_credential(imported)
 

@@ -96,6 +96,49 @@ describe('an approval', () => {
   });
 });
 
+describe('what the terminal shows as open', () => {
+  it('is what the Worker tells: an end takes the card away, whoever ended it, and a late frame does not bring it back', async () => {
+    const { view, emit, messages } = interactive();
+    try {
+      emit(asked());
+      emit(asked({ id: 'w2', prompt: 'Run bash?' }));
+      await view.settle();
+      expect(screen(view)).toContain('Run computer_use?');
+      emit({ type: 'question.replied', data: { id: 'w1', session_id: 'selected', execution_id: 'run-1' } });
+      await view.settle();
+      expect(screen(view)).toContain('Run bash?');
+      emit({ type: 'question.rejected', data: { id: 'w2', session_id: 'selected', execution_id: 'run-1', reason: 'cancelled' } });
+      emit(asked({ id: 'w2', prompt: 'Run bash?' }));
+      await view.settle();
+      expect(screen(view)).not.toMatch(/Run (?:bash|computer_use)\?/);
+      // The input takes messages again.
+      await view.type('go on');
+      await view.type(KEYS.enter);
+      expect(messages('chat')).toHaveLength(1);
+      expect(answers(messages)).toEqual([]);
+    } finally { view.unmount(); }
+  });
+
+  it('is after a reconnect the list of the Worker: one that ended is gone, one that opened is there', async () => {
+    let open = [asked().data];
+    workerRoutes({ 'GET /api/questions': () => ({ questions: open }) });
+    const { view, connection } = interactive();
+    try {
+      // Asked before this terminal opened the conversation.
+      await vi.waitFor(() => expect(screen(view)).toContain('Run computer_use?'));
+      connection('disconnected');
+      open = [asked({ id: 'w2', prompt: 'Run bash?' }).data];
+      connection('connected');
+      await vi.waitFor(() => expect(screen(view)).toContain('Run bash?'));
+      expect(screen(view)).not.toContain('Run computer_use?');
+      connection('disconnected');
+      open = [];
+      connection('connected');
+      await vi.waitFor(() => expect(screen(view)).not.toContain('Run bash?'));
+    } finally { view.unmount(); }
+  });
+});
+
 describe('several questions at once', () => {
   it('send the last choice with the first Enter, and typed text instead of the option under the cursor', async () => {
     const { view, emit, messages } = interactive();
@@ -163,7 +206,9 @@ describe('a protected form', () => {
       await view.type(KEYS.enter);
       await vi.waitFor(() => expect(screen(view)).toContain('nothing was filled in'));
       expect(screen(view)).not.toContain('Protected form');
-      emit(form(command));
+      // A form that closed never opens again: the next one is another request.
+      const next = form(command);
+      emit({ ...next, data: { ...next.data, id: 'w2' } });
       await view.settle();
       await view.type(KEYS.escape);
       await vi.waitFor(() => expect(messages('execution.wait.decline')).toHaveLength(1));

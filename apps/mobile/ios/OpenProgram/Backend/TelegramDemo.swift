@@ -380,7 +380,7 @@ extension TelegramWorld {
             return zh ? """
             # OpenProgram
 
-            在自己的电脑上运行智能体，用手机、浏览器或终端与它对话。
+            在自己的电脑上运行 Agent，用手机、浏览器或终端与它对话。
 
             ## 开始
 
@@ -393,7 +393,7 @@ extension TelegramWorld {
             | 目录 | 内容 |
             | --- | --- |
             | `openprogram/interfaces` | 网页与接口 |
-            | `openprogram/runtime` | 对话与智能体 |
+            | `openprogram/runtime` | 对话与 Agent |
             | `tests` | 测试 |
             """ : """
             # OpenProgram
@@ -423,7 +423,7 @@ extension TelegramWorld {
             [project]
             name = "openprogram"
             version = "1.0.0"
-            description = "\(zh ? "在自己的电脑上运行智能体" : "Run agents on your own computer")"
+            description = "\(zh ? "在自己的电脑上运行 Agent" : "Run agents on your own computer")"
             requires-python = ">=3.11"
             dependencies = ["websockets>=13"]
 
@@ -432,7 +432,7 @@ extension TelegramWorld {
             """
         case "__init__.py":
             return """
-            \"\"\"\(zh ? "在自己的电脑上运行智能体。" : "Run agents on your own computer.")\"\"\"
+            \"\"\"\(zh ? "在自己的电脑上运行 Agent。" : "Run agents on your own computer.")\"\"\"
 
             __version__ = "1.0.0"
             """

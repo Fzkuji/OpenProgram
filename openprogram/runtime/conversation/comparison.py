@@ -26,6 +26,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 MIN_COLUMNS = 2
@@ -47,10 +49,13 @@ FIRST_PROMPT_TOKENS = 3_000
 _WEB_READS = ("web_search", "web_fetch")
 
 
+DUPLICATE = Both("A model with the same thinking effort is named twice.", "同一个模型以相同的思考强度出现了两次。")
+
+
 class ComparisonError(ValueError):
     """Why a comparison cannot start; ``code`` is the refusal's ``compare_*`` code."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: Both) -> None:
         super().__init__(message)
         self.code = code
 
@@ -96,20 +101,23 @@ def _column(raw: Any) -> Column:
     ref = raw.get("model") if isinstance(raw, Mapping) else None
     provider, slash, model_id = ref.strip().partition("/") if isinstance(ref, str) else ("", "", "")
     if not slash or not provider or not model_id:
-        raise ComparisonError("compare_invalid", "Each model is named as provider/model.")
+        raise ComparisonError("compare_invalid", Both("Each model is named as provider/model.",
+                                                      "每个模型的格式是“服务商/模型”。"))
     from openprogram.models.auto_ref import is_auto_provider
     from openprogram.runtime.harness_link import is_harness_provider
 
     ref = f"{provider}/{model_id}"
     if is_auto_provider(provider):
-        raise ComparisonError("compare_auto", "Auto chooses a model by itself. Name the models to compare.")
+        raise ComparisonError("compare_auto", Both("Auto chooses a model by itself. Name the models to compare.",
+                                                   "Auto 会自行选择模型。请指定要比较的模型。"))
     if is_harness_provider(provider):
         raise ComparisonError(
             "compare_outside_agent",
-            f"{ref} runs in an outside agent, which works with its own tools. Choose models of a provider.")
+            Both(f"{ref} runs in an outside agent, which works with its own tools. Choose models of a provider.",
+                 f"{ref} 在第三方 Agent 中运行，使用它自己的工具。请选择服务商的模型。"))
     model = _model(ref)
     if model is None:
-        raise ComparisonError("compare_unknown_model", f"{ref} is not available.")
+        raise ComparisonError("compare_unknown_model", Both(f"{ref} is not available.", f"{ref} 不可用。"))
     # A column says its effort: a turn without one would take the conversation's.
     levels = list(getattr(model, "thinking_levels", None) or ())
     effort = raw.get("effort") or (getattr(model, "default_thinking_level", None) if levels else None)
@@ -117,19 +125,24 @@ def _column(raw: Any) -> Column:
         if effort not in levels:
             offered = ", ".join(levels) if levels else "none"
             raise ComparisonError(
-                "compare_effort", f"{ref} has no thinking effort {effort!r}. It offers: {offered}.")
+                "compare_effort", Both(f"{ref} has no thinking effort {effort!r}. It offers: {offered}.",
+                                       f"{ref} 没有思考强度 {effort!r}。可用：{offered if levels else '无'}。"))
     return Column(ref, effort)
+
+
+_NO_MODELS = Both("A comparison names its models.", "请指定要比较的模型。")
 
 
 def read_columns(raw: Any, *, least: int = MIN_COLUMNS, most: int = MAX_COLUMNS) -> tuple[Column, ...]:
     """The columns a client names, checked; :class:`ComparisonError` says what is wrong."""
     if not isinstance(raw, (list, tuple)):
-        raise ComparisonError("compare_invalid", "A comparison names its models.")
+        raise ComparisonError("compare_invalid", _NO_MODELS)
     if not least <= len(raw) <= most:
-        raise ComparisonError("compare_count", f"A comparison takes {MIN_COLUMNS} to {MAX_COLUMNS} models.")
+        raise ComparisonError("compare_count", Both(f"A comparison takes {MIN_COLUMNS} to {MAX_COLUMNS} models.",
+                                                    f"一次比较需要 {MIN_COLUMNS} 到 {MAX_COLUMNS} 个模型。"))
     columns = tuple(_column(item) for item in raw)
     if len(set(columns)) != len(columns):
-        raise ComparisonError("compare_duplicate", "A model with the same thinking effort is named twice.")
+        raise ComparisonError("compare_duplicate", DUPLICATE)
     return columns
 
 
@@ -139,15 +152,18 @@ def read_comparison(raw: Any, *, pictures: bool = False) -> Optional[Comparison]
     if raw is None:
         return None
     if not isinstance(raw, Mapping):
-        raise ComparisonError("compare_invalid", "A comparison names its models.")
+        raise ComparisonError("compare_invalid", _NO_MODELS)
     tools = raw.get("tools") or tools_setting()
     if tools not in TOOL_CHOICES:
-        raise ComparisonError("compare_invalid", f"Tools are one of: {', '.join(TOOL_CHOICES)}.")
+        raise ComparisonError("compare_invalid", Both(f"Tools are one of: {', '.join(TOOL_CHOICES)}.",
+                                                      f"工具可用的值：{', '.join(TOOL_CHOICES)}。"))
     columns = read_columns(raw.get("columns"))
     if pictures:
         blind = next((column for column in columns if not _reads_pictures(_model(column.model))), None)
         if blind is not None:
-            raise ComparisonError("compare_pictures", f"{blind.label} reads no pictures. Choose another model for this message.")
+            raise ComparisonError("compare_pictures", Both(
+                f"{blind.label} reads no pictures. Choose another model for this message.",
+                f"{blind.label} 不能读取图片。请为这条消息选择其他模型。"))
     return Comparison(columns, tools)
 
 
@@ -408,6 +424,8 @@ def _column_state(db: Any, session_id: str, session: dict, entry: dict, rows: di
                             "status": "gone" if msg_id else "stopped" if entry.get("stopped") else "not_started"}
     if entry.get("error"):
         said["error"] = entry["error"]
+        if entry.get("error_zh"):
+            said["error_zh"] = entry["error_zh"]
     if message is None:
         return said
     first_reply = f"{msg_id}_reply"
@@ -638,7 +656,8 @@ def column_request(db: Any, session_id: str, first: Mapping[str, Any], *, column
     branch_id = branch_identity(session_id, message_id)
     mark = {"id": first["id"]}
     if first.get("media") and not _reads_pictures(_model(column.model)):
-        raise ComparisonError("compare_pictures", f"{column.label} reads no pictures, and the message has some.")
+        raise ComparisonError("compare_pictures", Both(f"{column.label} reads no pictures, and the message has some.",
+                                                       f"{column.label} 不能读取图片，而这条消息中有图片。"))
     pictures = attachments_from_records(first.get("media"), db._session_dir(session_id)) or None  # noqa: SLF001
     request = build_turn_request(
         session_id, str(first.get("model_input") or first.get("content") or ""),

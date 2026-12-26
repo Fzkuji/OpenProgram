@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from . import opencode
@@ -68,7 +69,8 @@ def _has_prefs() -> bool:
     except ValueError:
         doc = None
     if not isinstance(doc, dict) or doc.get("version") != 1 or not isinstance(doc.get("fields"), dict):
-        raise unreadable(path, "isn't a preferences file OpenChamber can read; fix or remove it first")
+        raise unreadable(path, "isn't a preferences file OpenChamber can read; fix or remove it first",
+                         zh="不是 OpenChamber 可以读取的首选项文件；请先修正或删除它")
     return True
 
 
@@ -162,12 +164,14 @@ def _running_note() -> str:
     runs (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(r"OpenChamber\.app/", r"(^|/)openchamber( |$)"):
-        return "OpenChamber takes the new model for new sessions; sessions already open keep theirs."
+        return tr("OpenChamber takes the new model for new sessions; sessions already open keep theirs.",
+                  "OpenChamber 的新对话使用新模型；已打开的对话仍使用原来的模型。")
     return ""
 
 
 def _notice() -> str:
-    notes = [f"OpenChamber's project {name} has a default model of its own ({model}), which it uses there instead."
+    notes = [tr(f"OpenChamber's project {name} has a default model of its own ({model}), which it uses there instead.",
+                f"OpenChamber 的项目 {name} 有自己的默认模型（{model}），在该项目中使用它。")
              for name, model in sorted(_project_models().items()) if not str(model).startswith("openprogram/")]
     running = _running_note()
     if running:

@@ -978,3 +978,9 @@ def test_an_error_ends_with_the_next_instruction(desk, monkeypatch, signals, wor
         raise RuntimeError("disk full")
 
     asyncio.run(scenario())
+
+
+def test_background_move_dispatches_a_window_mouse_event(desk):
+    executor = _executor(desk)
+    assert _run(executor, "move 200 200").ok
+    assert desk.computer.calls == [("move_point", NOTEPAD, (200.0, 200.0))]

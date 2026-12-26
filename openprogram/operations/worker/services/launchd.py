@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from openprogram.state.paths import get_active_profile
+from openprogram.host._platform.language import tr
 from openprogram.host.worker import paths as worker_paths
 
 LABEL = "ai.openprogram.worker"
@@ -212,12 +213,12 @@ def _unload(*options: str, keep: str = "", only: str = "") -> int:
             continue
         loaded, rc, msg = _loaded_state(label)
         if loaded is None:
-            print(f"launchctl status failed (rc={rc}): {msg}")
+            print(tr(f"launchctl status failed (rc={rc}): {msg}", f"launchctl 查询状态失败（返回码 {rc}）：{msg}"))
             return rc or 1
         if loaded:
             rc, msg = _launchctl("unload", *options, str(plist_file))
             if rc != 0:
-                print(f"launchctl unload failed (rc={rc}): {msg}")
+                print(tr(f"launchctl unload failed (rc={rc}): {msg}", f"launchctl unload 失败（返回码 {rc}）：{msg}"))
                 return rc
     return 0
 
@@ -241,15 +242,16 @@ def install(environ: dict[str, str] | None = None) -> int:
 
     rc, msg = _launchctl("load", "-w", str(plist_file))
     if rc != 0:
-        print(f"launchctl load failed (rc={rc}): {msg}")
+        print(tr(f"launchctl load failed (rc={rc}): {msg}", f"launchctl load 失败（返回码 {rc}）：{msg}"))
         return rc
 
-    print(f"openprogram worker installed as launchd service ({_label()}).")
+    print(tr(f"openprogram worker installed as launchd service ({_label()}).",
+             f"openprogram Worker 已安装为 launchd 服务（{_label()}）。"))
     print(f"  plist: {plist_file}")
-    print(f"  logs:  {worker_paths.log_path()}")
+    print(tr(f"  logs:  {worker_paths.log_path()}", f"  日志：{worker_paths.log_path()}"))
     print()
-    print("It is now running and will start automatically at login.")
-    print("Check status:  openprogram worker status")
+    print(tr("It is now running and will start automatically at login.", "它正在运行，并会在登录时自动启动。"))
+    print(tr("Check status:  openprogram worker status", "查看状态：  openprogram worker status"))
     return 0
 
 
@@ -287,7 +289,7 @@ def stop_if_installed() -> int | None:
 
     if current_worker_pid() is not None:
         return stop_worker(prefer_service=False)
-    print(f"openprogram worker stopped via launchd ({_label()}).")
+    print(tr(f"openprogram worker stopped via launchd ({_label()}).", f"已通过 launchd 停止 openprogram Worker（{_label()}）。"))
     return 0
 
 
@@ -314,18 +316,19 @@ def start_successor(predecessor: int) -> int | None:
     plist_file = _jobs()[label]
     loaded, rc, listing = _loaded_state(label)
     if loaded is None or (loaded and _has_process(listing)):
-        print(f"launchd cannot run {label} beside the worker (rc={rc}): {listing}")
+        print(tr(f"launchd cannot run {label} beside the worker (rc={rc}): {listing}",
+                 f"launchd 无法在 Worker 旁边运行 {label}（返回码 {rc}）：{listing}"))
         return rc or 1
     if loaded:
         rc, msg = _launchctl("unload", str(plist_file))
         if rc != 0:
-            print(f"launchctl unload failed (rc={rc}): {msg}")
+            print(tr(f"launchctl unload failed (rc={rc}): {msg}", f"launchctl unload 失败（返回码 {rc}）：{msg}"))
             return rc
     plist_file.write_bytes(plistlib.dumps(_build_plist(label=label)))
     handover.request(predecessor, job=label)
     rc, msg = _launchctl("load", "-w", str(plist_file))
     if rc != 0:
-        print(f"launchctl load failed (rc={rc}): {msg}")
+        print(tr(f"launchctl load failed (rc={rc}): {msg}", f"launchctl load 失败（返回码 {rc}）：{msg}"))
     return rc
 
 
@@ -349,7 +352,8 @@ def stop_predecessor(successor_job: str) -> int:
 def uninstall() -> int:
     plist_file = _plist_path()
     if not plist_file.exists():
-        print(f"openprogram worker: no launchd service installed at {plist_file}.")
+        print(tr(f"openprogram worker: no launchd service installed at {plist_file}.",
+                 f"openprogram Worker：{plist_file} 没有安装 launchd 服务。"))
         return 0
     rc = _unload("-w")
     if rc != 0:
@@ -358,9 +362,9 @@ def uninstall() -> int:
         for path in _jobs().values():
             path.unlink(missing_ok=True)
     except OSError as e:
-        print(f"failed to remove {plist_file}: {e}")
+        print(tr(f"failed to remove {plist_file}: {e}", f"无法删除 {plist_file}：{e}"))
         return 1
-    print(f"openprogram worker uninstalled (removed {plist_file}).")
+    print(tr(f"openprogram worker uninstalled (removed {plist_file}).", f"openprogram Worker 服务已卸载（已删除 {plist_file}）。"))
     return 0
 
 
@@ -371,12 +375,12 @@ def is_installed() -> bool:
 def status() -> int:
     plist_file = _plist_path()
     print(f"launchd plist: {plist_file}")
-    print(f"  installed: {'yes' if plist_file.exists() else 'no'}")
+    print(tr(f"  installed: {'yes' if plist_file.exists() else 'no'}", f"  已安装：{'是' if plist_file.exists() else '否'}"))
     if not plist_file.exists():
         return 0
     rc, msg = next((found for label in _jobs() if (found := _launchctl("list", label))[0] == 0), (1, ""))
     if rc == 0:
-        print("  loaded:    yes")
+        print(tr("  loaded:    yes", "  已加载：是"))
         # launchctl list <label> prints a property-list-like dict; skim it
         # for PID / LastExitStatus.
         for line in msg.splitlines():
@@ -384,5 +388,5 @@ def status() -> int:
             if line.startswith('"PID"') or line.startswith('"LastExitStatus"'):
                 print(f"  {line}")
     else:
-        print("  loaded:    no")
+        print(tr("  loaded:    no", "  已加载：否"))
     return 0

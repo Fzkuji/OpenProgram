@@ -44,6 +44,8 @@ from typing import Any, Awaitable, Callable, Optional
 from fastapi import Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
+from openprogram.host._platform.language import said
+
 BASE = "/gateway/openai/v1/openprogram"
 #: How long a quota read that asks the vendors may take before the kept values are told (magpie: 12 s).
 QUOTA_WAIT = 12.0
@@ -251,7 +253,7 @@ def register(app) -> None:
             kept = await asyncio.to_thread(agent_accounts.set_agent_account, str(body.get("provider") or ""),
                                            str(body.get("agent") or ""), str(body.get("account") or ""))
         except agent_accounts.AgentAccountError as exc:
-            return _error(400, "invalid_request", str(exc))
+            return _error(400, "invalid_request", said(exc))
         return {"provider": body.get("provider"), "agents": kept}
 
     @app.get("/api/gateway/model-upstreams")
@@ -274,7 +276,7 @@ def register(app) -> None:
             kept = await asyncio.to_thread(openrouter_upstream.set_model_upstream, str(body.get("model") or ""),
                                            body.get("upstream"))
         except openrouter_upstream.UpstreamError as exc:
-            return _error(400, "invalid_request", str(exc))
+            return _error(400, "invalid_request", said(exc))
         return {"model": body.get("model"), "upstreams": kept}
 
     @app.get("/api/gateway/model-upstreams/endpoints")
@@ -283,7 +285,7 @@ def register(app) -> None:
         try:
             found = await asyncio.to_thread(openrouter_upstream.endpoints, model)
         except openrouter_upstream.UpstreamError as exc:
-            return _error(400, "invalid_request", str(exc))
+            return _error(400, "invalid_request", said(exc))
         return {"model": model, "upstream": openrouter_upstream.model_upstream(*model.split("/", 1))
                 if "/" in model else "", "endpoints": found}
 

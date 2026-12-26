@@ -65,6 +65,8 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable
 from . import model_rows
@@ -579,12 +581,14 @@ def claude_cloud(managed: Path, settings: Path) -> str:
         found = next(((path, value) for path in files for present, value in [_env_in(path, name)] if present), None)
         if found is not None:
             if switch_on(found[1]):
-                return (f"{found[0]} sets {name}, so Claude Code sends its requests to {cloud}, not to "
-                        "OpenProgram: take it out there to go through OpenProgram.")
+                return tr(f"{found[0]} sets {name}, so Claude Code sends its requests to {cloud}, not to "
+                          "OpenProgram: take it out there to go through OpenProgram.",
+                          f"{found[0]} 设置了 {name}，因此 Claude Code 把请求发往 {cloud}，不发往 OpenProgram：请在那里删除它，以使用 OpenProgram。")
             continue
         if switch_on(os.environ.get(name)):
-            return (f"{name} is set in your shell's environment, so Claude Code started there sends its requests "
-                    f"to {cloud}, not to OpenProgram: take it out of your shell's profile to go through OpenProgram.")
+            return tr(f"{name} is set in your shell's environment, so Claude Code started there sends its requests "
+                      f"to {cloud}, not to OpenProgram: take it out of your shell's profile to go through OpenProgram.",
+                      f"Shell 环境中设置了 {name}，因此从那里启动的 Claude Code 把请求发往 {cloud}，不发往 OpenProgram：请从 Shell 配置文件中删除它，以使用 OpenProgram。")
     return ""
 
 
@@ -643,13 +647,15 @@ def check() -> str:
     claude_on = edit.get_path(doc, INSTANCE)[0]
     codex_on = edit.get_path(doc, CODEX_INSTANCE)[0]
     if not claude_on and not codex_on:
-        return f"T3 Code's OpenProgram instances ({path.name}) are gone, so it no longer reaches OpenProgram"
+        return tr(f"T3 Code's OpenProgram instances ({path.name}) are gone, so it no longer reaches OpenProgram",
+                  f"T3 Code 中的 OpenProgram 实例（{path.name}）已不存在，因此不再连接到 OpenProgram")
     at = _gateway()
     if codex_on:
         want = at.base("openai-responses")
         if not reaches(codex_base_of(_launch_args(doc, CODEX_INSTANCE)), want, at.key):
-            return (f"T3 Code's OpenProgram · Codex launch arguments ({path.name}) no longer reach "
-                    f"OpenProgram's gateway at {want}")
+            return tr(f"T3 Code's OpenProgram · Codex launch arguments ({path.name}) no longer reach "
+                      f"OpenProgram's gateway at {want}",
+                      f"T3 Code 的 OpenProgram · Codex 启动参数（{path.name}）不再指向 OpenProgram 的网关 {want}")
     if not claude_on:
         return ""
     return _claude_off(doc, path, at.base("anthropic"), at.key) or _outside(doc, at.base("anthropic"), at.key)
@@ -657,26 +663,28 @@ def check() -> str:
 
 def _claude_off(doc: dict[str, Any], path: Path, gw: str, key: str) -> str:
     value = _env_of(doc, "ANTHROPIC_BASE_URL")
-    where = f"T3 Code's ANTHROPIC_BASE_URL ({path.name})"
+    where = tr(f"T3 Code's ANTHROPIC_BASE_URL ({path.name})", f"T3 Code 的 ANTHROPIC_BASE_URL（{path.name}）")
     if not value:
-        return f"{where} is gone, so it no longer reaches OpenProgram"
+        return tr(f"{where} is gone, so it no longer reaches OpenProgram", f"{where}已不存在，因此不再连接到 OpenProgram")
     if not reaches(value, gw, key):
-        return f"{where} is {value}, not OpenProgram's gateway at {gw}"
+        return tr(f"{where} is {value}, not OpenProgram's gateway at {gw}", f"{where}是 {value}，不是 OpenProgram 的网关 {gw}")
     there, _start, _end, inline = settings_of(_launch_args(doc, INSTANCE))
     env = (inline or {}).get("env")
     flag = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
     if isinstance(flag, str) and flag.strip():
         if reaches(flag, gw, key):
             return ""
-        return (f"The ANTHROPIC_BASE_URL in the launch arguments of OpenProgram's instance in T3 Code "
-                f"({path.name}) is {flag.strip()}, not OpenProgram's gateway at {gw}.")
+        return tr(f"The ANTHROPIC_BASE_URL in the launch arguments of OpenProgram's instance in T3 Code "
+                  f"({path.name}) is {flag.strip()}, not OpenProgram's gateway at {gw}.",
+                  f"T3 Code 中 OpenProgram 实例的启动参数里的 ANTHROPIC_BASE_URL（{path.name}）是 {flag.strip()}，不是 OpenProgram 的网关 {gw}。")
     if there and inline is None:
         return ""  # the user's own --settings file: _outside's
     managed, settings = claude_managed(), claude_settings(doc)
     found, url = base_url_in([managed, settings, claude_global(settings.parent)], gw, key)
     if url and found != managed:
-        return (f"{found} sets ANTHROPIC_BASE_URL to {url}, which Claude Code puts over OpenProgram's instance "
-                "in T3 Code: reconnect to have the instance's launch arguments name OpenProgram, which win over it.")
+        return tr(f"{found} sets ANTHROPIC_BASE_URL to {url}, which Claude Code puts over OpenProgram's instance "
+                  "in T3 Code: reconnect to have the instance's launch arguments name OpenProgram, which win over it.",
+                  f"{found} 把 ANTHROPIC_BASE_URL 设为 {url}，Claude Code 对它的使用优先于 T3 Code 中的 OpenProgram 实例：请重新连接，让实例的启动参数指定 OpenProgram，启动参数优先于它。")
     return ""
 
 
@@ -685,13 +693,15 @@ def _outside(doc: dict[str, Any], gw: str, key: str) -> str:
     found, url = base_url_in([managed, settings, claude_global(settings.parent)], gw, key)
     if url:
         if found == managed:
-            return (f"Claude Code's managed settings ({found}) set ANTHROPIC_BASE_URL to {url}, which wins over "
-                    "OpenProgram's: take it out there to go through OpenProgram.")
+            return tr(f"Claude Code's managed settings ({found}) set ANTHROPIC_BASE_URL to {url}, which wins over "
+                      "OpenProgram's: take it out there to go through OpenProgram.",
+                      f"Claude Code 的托管设置（{found}）把 ANTHROPIC_BASE_URL 设为 {url}，优先于 OpenProgram 的设置：请在那里删除它，以使用 OpenProgram。")
         there, _start, _end, inline = settings_of(_launch_args(doc, INSTANCE))
         if there and inline is None:
-            return (f"{found} sets ANTHROPIC_BASE_URL to {url}, which Claude Code puts over OpenProgram's "
-                    "instance in T3 Code, whose own --settings names a file OpenProgram leaves alone: take it "
-                    "out there to go through OpenProgram.")
+            return tr(f"{found} sets ANTHROPIC_BASE_URL to {url}, which Claude Code puts over OpenProgram's "
+                      "instance in T3 Code, whose own --settings names a file OpenProgram leaves alone: take it "
+                      "out there to go through OpenProgram.",
+                      f"{found} 把 ANTHROPIC_BASE_URL 设为 {url}，Claude Code 对它的使用优先于 T3 Code 中的 OpenProgram 实例；该实例的 --settings 指定了 OpenProgram 不更改的文件：请在那里删除它，以使用 OpenProgram。")
     return claude_cloud(managed, settings)
 
 

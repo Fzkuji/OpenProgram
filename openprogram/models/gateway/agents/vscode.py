@@ -38,6 +38,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .. import edit
@@ -269,18 +270,24 @@ class Chat:
     unsupported: bool = False
 
     def notice(self, name: str) -> str:
-        setup = (f"{name}'s Chat features must be enabled (chat.disableAIFeatures=false) and its product.json "
-                 f"must include defaultChatAgent and trustedExtensionAuthAccess for GitHub.copilot-chat. "
-                 f"Then run Developer: Reload Window in {name}.")
+        setup = tr(f"{name}'s Chat features must be enabled (chat.disableAIFeatures=false) and its product.json "
+                   f"must include defaultChatAgent and trustedExtensionAuthAccess for GitHub.copilot-chat. "
+                   f"Then run Developer: Reload Window in {name}.",
+                   f"{name} 的 Chat 功能必须启用（chat.disableAIFeatures=false），它的 product.json 必须包含 GitHub.copilot-chat 的 "
+                   f"defaultChatAgent 和 trustedExtensionAuthAccess。然后在 {name} 中运行 Developer: Reload Window。")
         if self.none:
-            return f"Install GitHub Copilot Chat in {name} to see OpenProgram's models in its Chat. {setup}"
+            return tr(f"Install GitHub Copilot Chat in {name} to see OpenProgram's models in its Chat. {setup}",
+                      f"请在 {name} 中安装 GitHub Copilot Chat，以在它的 Chat 中查看 OpenProgram 的模型。{setup}")
         if self.unsupported:
-            return (f"{name}'s GitHub Copilot Chat {self.version} has neither a Custom Endpoint nor an OpenAI "
-                    "Compatible provider, so it can't list OpenProgram's models.")
+            return tr(f"{name}'s GitHub Copilot Chat {self.version} has neither a Custom Endpoint nor an OpenAI "
+                      "Compatible provider, so it can't list OpenProgram's models.",
+                      f"{name} 的 GitHub Copilot Chat {self.version} 既没有 Custom Endpoint，也没有 OpenAI Compatible 服务商，因此不能列出 OpenProgram 的模型。")
         if self.vendor == OAI:
-            return (f"OpenProgram's models are in {name}'s Chat model picker under openprogram, from GitHub "
-                    f"Copilot Chat {self.version}'s OpenAI Compatible provider, which it offers only while it "
-                    f"is signed in to GitHub with a personal Copilot plan. {setup}")
+            return tr(f"OpenProgram's models are in {name}'s Chat model picker under openprogram, from GitHub "
+                      f"Copilot Chat {self.version}'s OpenAI Compatible provider, which it offers only while it "
+                      f"is signed in to GitHub with a personal Copilot plan. {setup}",
+                      f"OpenProgram 的模型在 {name} 的 Chat 模型菜单的 openprogram 下，由 GitHub Copilot Chat {self.version} 的 OpenAI Compatible "
+                      f"服务商提供，只在它使用个人 Copilot 套餐登录 GitHub 时可用。{setup}")
         return setup
 
 
@@ -486,8 +493,9 @@ def agent_of(kind: Kind) -> Agent:
             return found.notice(kind.name)
         _, vendor = ours(models)
         if found.vendor != vendor:
-            return (f"{kind.name}'s Copilot Chat {found.version} lists a group for {found.vendor} and "
-                    f"OpenProgram's is for {vendor}")
+            return tr(f"{kind.name}'s Copilot Chat {found.version} lists a group for {found.vendor} and "
+                      f"OpenProgram's is for {vendor}",
+                      f"{kind.name} 的 Copilot Chat {found.version} 列出 {found.vendor} 的分组，而 OpenProgram 的分组属于 {vendor}")
         return ""
 
     def detect() -> bool:
@@ -503,9 +511,10 @@ def agent_of(kind: Kind) -> Agent:
             return ""
         if kind.exts:
             return chat(kind, exts).notice(kind.name)
-        return (f"OpenProgram's models are in {kind.name}'s Chat model picker, under openprogram, in each of "
-                f"its profiles (VS Code 1.122 or later). If they don't show, run Developer: Reload Window "
-                f"in {kind.name}.")
+        return tr(f"OpenProgram's models are in {kind.name}'s Chat model picker, under openprogram, in each of "
+                  f"its profiles (VS Code 1.122 or later). If they don't show, run Developer: Reload Window "
+                  f"in {kind.name}.",
+                  f"OpenProgram 的模型在 {kind.name} 每个 profile 的 Chat 模型菜单的 openprogram 下（VS Code 1.122 或更高版本）。如果没有显示，请在 {kind.name} 中运行 Developer: Reload Window。")
 
     return Agent(
         id=kind.id, name=kind.name, icon="vscode", aliases=kind.aliases, kind="ide", protocol="openai-chat",

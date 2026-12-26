@@ -24,6 +24,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import (PROVIDER_ID, absent_before, choice, dotted, efforts, images, max_tokens, picked, prefixed,
                          read_doc, window, write_now, wrote_before)
@@ -147,7 +149,8 @@ def _unwire(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)atomcode( |$)"):
-        return "AtomCode reads its settings at start-up — restart open atomcode sessions to use this."
+        return tr("AtomCode reads its settings at start-up — restart open atomcode sessions to use this.",
+                  "AtomCode 在启动时读取设置；请重启已打开的 atomcode 对话。")
     return ""
 
 

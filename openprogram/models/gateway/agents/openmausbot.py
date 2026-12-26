@@ -65,6 +65,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .. import edit
@@ -134,6 +135,7 @@ WIN_EXE = "OpenMausBot.exe"
 
 #: A change refused while OpenMausBot runs.
 RUNNING = "OpenMausBot writes its engines back over what OpenProgram writes now: quit OpenMausBot, then try again"
+RUNNING_ZH = "OpenMausBot 会用自己的引擎设置覆盖 OpenProgram 现在写入的内容：请退出 OpenMausBot，然后重试"
 
 
 def data_dir() -> Path:
@@ -363,7 +365,7 @@ def _wire(at: Wiring) -> list[Write]:
     from .engine import AgentConfigError
     path = config_path()
     if not at.syncing and running():
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
     try:
         doc = edit.load("json", ConfigText.read(path).text, str(path))
     except ConfigUnreadable:
@@ -371,10 +373,12 @@ def _wire(at: Wiring) -> list[Write]:
     doc = doc if isinstance(doc, dict) else {}
     present, instances = edit.get_path(doc, "instances")
     if present and not isinstance(instances, dict):
-        raise AgentConfigError(f"{path}'s instances isn't a map of engines, so OpenProgram leaves it alone")
+        raise AgentConfigError(f"{path}'s instances isn't a map of engines, so OpenProgram leaves it alone",
+                               zh=f"{path} 中的 instances 不是引擎映射，因此 OpenProgram 不作更改")
     engine = merged(at, doc)
     if engine is None:
-        raise AgentConfigError("no OpenProgram model OpenMausBot can list: pick models for OpenMausBot first")
+        raise AgentConfigError("no OpenProgram model OpenMausBot can list: pick models for OpenMausBot first",
+                               zh="OpenProgram 没有 OpenMausBot 可以列出的模型：请先为 OpenMausBot 选择模型")
     # the default fleet beside the engine when the file saves none, written
     # whole: off takes it out again while it is still that fleet
     wrote = ((at.previous.get("files") or {}).get(str(path)) or {}).get("wrote") or {}
@@ -417,7 +421,7 @@ def _unwire(record: dict[str, Any]) -> None:
     over the file (magpie's provider field refuses Disconnect too)."""
     if running():
         from .engine import AgentConfigError
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
 
 
 def _notice() -> str:
@@ -425,9 +429,10 @@ def _notice() -> str:
     :func:`running` can miss it (magpie ``Running``)."""
     from .running import any_running
     if sys.platform == "win32" or any_running(*PROCESSES):
-        return ("OpenMausBot reads its engines when it starts and writes back the ones it holds when you change "
-                "one in it — quit OpenMausBot before changing this, then open it and pick OpenProgram as a "
-                "bot's engine.")
+        return tr("OpenMausBot reads its engines when it starts and writes back the ones it holds when you change "
+                  "one in it — quit OpenMausBot before changing this, then open it and pick OpenProgram as a "
+                  "bot's engine.",
+                  "OpenMausBot 在启动时读取引擎，并在你更改其中一个时写回它保留的引擎；请在更改之前退出 OpenMausBot，然后打开它，把 OpenProgram 选为 Bot 的引擎。")
     return ""
 
 

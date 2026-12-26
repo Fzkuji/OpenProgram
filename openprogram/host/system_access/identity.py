@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 _APP = Path('/Applications/OpenProgram.app')
@@ -251,9 +253,13 @@ def observe(row: dict) -> dict:
                 if (_valid_grant(old, capability=capability, legacy=capability == 'screen_recording') and
                         ((old.get('requirement') and old.get('requirement') != identity.get('requirement')) or
                          (not old.get('requirement') and old.get('hash') != identity.get('hash')))):
-                    return {**row, 'recovery': 'reauthorize_after_update',
-                            'detail': 'The signed OpenProgram executor changed after authorization was granted. Renew system authorization.',
-                            'instruction': 'Open system authorization to renew access for the updated OpenProgram application.'}
+                    from openprogram.host.system_access import say
+                    return say(
+                        {**row, 'recovery': 'reauthorize_after_update'},
+                        detail=Both('The signed OpenProgram executor changed after authorization was granted. Renew system authorization.',
+                                    '授权之后，已签名的 OpenProgram 程序发生了变化。请重新授权。'),
+                        instruction=Both('Open system authorization to renew access for the updated OpenProgram application.',
+                                         '请打开系统授权，为更新后的 OpenProgram 重新授权。'))
     except (OSError, ValueError):
         pass  # Missing/unwritable evidence cannot justify resetting a grant.
     return row
@@ -277,7 +283,7 @@ def _reset_capability(capability: str) -> None:
     result = subprocess.run(['/usr/bin/tccutil', 'reset', service, bundle_id],
                             capture_output=True, timeout=5)
     if result.returncode:
-        raise RuntimeError('Could not renew OpenProgram system authorization. Open System Settings to remove and add OpenProgram.')
+        raise RuntimeError(Both('Could not renew OpenProgram system authorization. Open System Settings to remove and add OpenProgram.', '无法更新 OpenProgram 的系统授权。请打开系统设置，移除 OpenProgram 后重新添加。'))
 
 
 def prepare_request(row: dict) -> None:
@@ -334,7 +340,7 @@ def prepare_request(row: dict) -> None:
                 marker.update(identity)
         # Persist before the OS call: failure or a crash must not cause a reset loop.
     except (OSError, ValueError) as exc:
-        raise RuntimeError('Could not save authorization recovery. Open System Settings to renew OpenProgram access.') from exc
+        raise RuntimeError(Both('Could not save authorization recovery. Open System Settings to renew OpenProgram access.', '无法保存授权恢复信息。请打开系统设置，重新授权 OpenProgram。')) from exc
     try:
         # Keep the legacy screen hook as the compatibility seam for existing
         # callers and tests; accessibility always uses its fixed target.
@@ -343,4 +349,4 @@ def prepare_request(row: dict) -> None:
         else:
             _reset_capability(capability)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError('Could not renew OpenProgram system authorization. Open System Settings to remove and add OpenProgram.') from exc
+        raise RuntimeError(Both('Could not renew OpenProgram system authorization. Open System Settings to remove and add OpenProgram.', '无法更新 OpenProgram 的系统授权。请打开系统设置，移除 OpenProgram 后重新添加。')) from exc

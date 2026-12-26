@@ -140,7 +140,6 @@
     ".execute": 2,
     ".read_text": 2,
     "import jsonschema.exceptions": 1,
-    "import openprogram.interfaces.server.websocket_actions.files.mutations": 1,
     "import openprogram.programs._host.ui.bindings": 2,
     "import openprogram.programs._host.ui.export": 1
   },
@@ -164,7 +163,6 @@
     "import openprogram.interfaces.server.websocket_actions.chat": 1,
     "import openprogram.interfaces.server.websocket_actions.chat.turn_repeat": 1,
     "import openprogram.interfaces.server.websocket_actions.chat.turn_request": 1,
-    "import openprogram.interfaces.server.websocket_actions.session": 1,
     "import openprogram.interfaces.server.websocket_actions.session.lifecycle": 1,
     "import openprogram.operations.utility_host.service": 2,
     "import openprogram.programs.applications.browser.tabs": 1,
@@ -471,7 +469,6 @@
     "import openprogram.interfaces.server.transcript": 1,
     "import openprogram.interfaces.server.websocket_actions.webtab": 1,
     "import openprogram.interfaces.server.ws_delivery": 1,
-    "import openprogram.interfaces.server.ws_errors": 4,
     "import openprogram.operations.self_update.verification.ui_checks": 1,
     "import openprogram.programs._host.framework.interface": 1,
     "import openprogram.runtime.execution.control.submission": 1
@@ -515,7 +512,6 @@
     "import openprogram.runtime.context.session_database": 1,
     "import openprogram.runtime.conversation.production_driver": 1,
     "import openprogram.runtime.conversation.run_control.idle": 1,
-    "import openprogram.runtime.conversation.run_control.priority": 1,
     "store default_db": 1
   },
   "openprogram/interfaces/server/websocket_actions/chat/turn_local_command.py": {
@@ -544,9 +540,8 @@
   },
   "openprogram/interfaces/server/websocket_actions/machines.py": {
     "import openprogram.host.backend.ssh_config": 1,
-    "import openprogram.host.machines": 5,
+    "import openprogram.host.machines": 3,
     "import openprogram.host.machines.check": 1,
-    "import openprogram.host.machines.peer": 1,
     "import openprogram.host.machines.status": 1,
     "import openprogram.operations.mesh.p2p_pairing": 1
   },
@@ -614,7 +609,6 @@
   "openprogram/interfaces/server/websocket_actions/session/load.py": {
     "import openprogram.interfaces.server.transcript": 2,
     "import openprogram.interfaces.server.transcript.turn_index": 2,
-    "import openprogram.interfaces.server.ws_errors": 4,
     "import openprogram.runtime.context.session_database": 3,
     "store default_db": 2
   },

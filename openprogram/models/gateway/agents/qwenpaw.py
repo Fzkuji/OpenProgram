@@ -53,6 +53,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote, unquote
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import ROOT, Agent, Field, Pick, Wiring, Write
@@ -222,12 +223,14 @@ def _wire_for(workspace: Path):
         text = edit.ConfigText.read(path)
         if not text.exists:
             raise AgentConfigError(f"QwenPaw has no {path} yet: start QwenPaw once (qwenpaw app) so it writes "
-                                   "its agents' settings, then connect it")
+                                   "its agents' settings, then connect it",
+                                   zh=f"QwenPaw 还没有 {path}：请先启动一次 QwenPaw（qwenpaw app），让它写入 Agent 的设置，然后连接")
         doc = edit.load("json", text.text, str(path))
         kind = str(doc.get("backend") or "").strip() or "qwenpaw"
         if kind != "qwenpaw":
             raise AgentConfigError(f"this QwenPaw agent runs on the {kind} backend, which doesn't use QwenPaw's "
-                                   "models; switch it to QwenPaw's own backend first")
+                                   "models; switch it to QwenPaw's own backend first",
+                                   zh=f"这个 QwenPaw Agent 使用 {kind} 后端，不使用 QwenPaw 的模型；请先切换到 QwenPaw 自己的后端")
         prov = provider_path()
         ptext = edit.ConfigText.read(prov)
         have = edit.load("json", ptext.text, str(prov)) if ptext.exists else {}
@@ -386,13 +389,14 @@ def set_effort(workspace: Path, value: str) -> None:
     text = edit.ConfigText.read(path)
     if not text.exists:
         raise AgentConfigError(f"QwenPaw has no {path} yet: start QwenPaw once (qwenpaw app) so it writes "
-                               "its agents' settings")
+                               "its agents' settings",
+                               zh=f"QwenPaw 还没有 {path}：请先启动一次 QwenPaw（qwenpaw app），让它写入 Agent 的设置")
     doc = edit.load("json", text.text, str(path))
     level = str(doc.get("thinking_level") or "")
     if value == level and value in ("budget", "off"):
         return
     if value and value not in LEVELS:
-        raise AgentConfigError(f"QwenPaw has no thinking level {value!r}")
+        raise AgentConfigError(f"QwenPaw has no thinking level {value!r}", zh=f"QwenPaw 没有思考强度 {value}")
     want = value or "inherit"
     if level == want and "thinking_budget" not in doc:
         return
@@ -424,37 +428,45 @@ def _check_for(workspace: Callable[[], Path]) -> Callable[[], str]:
             return ""
         kind = backend(path)
         if kind != "qwenpaw":
-            return (f"this QwenPaw agent's backend (agent.json) is {kind}, which doesn't use its model, "
-                    "so it no longer asks OpenProgram")
+            return tr(f"this QwenPaw agent's backend (agent.json) is {kind}, which doesn't use its model, "
+                      "so it no longer asks OpenProgram",
+                      f"这个 QwenPaw Agent 的后端（agent.json）是 {kind}，不使用它的模型，因此不再请求 OpenProgram")
         prov = provider_path()
         if not prov.exists():
-            return f"OpenProgram's provider is gone from QwenPaw's {prov} — connect it again"
+            return tr(f"OpenProgram's provider is gone from QwenPaw's {prov} — connect it again",
+                      f"QwenPaw 的 {prov} 中已没有 OpenProgram 服务商，请重新连接")
         data = read_json_or_none(prov)
         if not isinstance(data, dict):
             return ""
         if data.get("enabled") is False:
-            return f"OpenProgram's provider is switched off in QwenPaw ({prov.name}), so it no longer asks OpenProgram"
+            return tr(f"OpenProgram's provider is switched off in QwenPaw ({prov.name}), so it no longer asks OpenProgram",
+                      f"OpenProgram 服务商在 QwenPaw 中已停用（{prov.name}），因此不再请求 OpenProgram")
         from ..address import PROTOCOL_PATHS, worker_base_url
         from ..keys import token_for
         base = worker_base_url() + "/gateway" + PROTOCOL_PATHS["openai-chat"]
         url = str(data.get("base_url") or "")
         if not url:
-            return f"QwenPaw's base_url ({prov.name}) is gone, so it no longer reaches OpenProgram"
+            return tr(f"QwenPaw's base_url ({prov.name}) is gone, so it no longer reaches OpenProgram",
+                      f"QwenPaw 的 base_url（{prov.name}）已不存在，因此不再连接到 OpenProgram")
         if url.rstrip("/").replace("://localhost:", "://127.0.0.1:", 1) != base:
-            return f"QwenPaw's base_url ({prov.name}) is {url}, not OpenProgram's gateway at {base}"
+            return tr(f"QwenPaw's base_url ({prov.name}) is {url}, not OpenProgram's gateway at {base}",
+                      f"QwenPaw 的 base_url（{prov.name}）是 {url}，不是 OpenProgram 的网关 {base}")
         # an encrypted key can't be read back: only a plain one is checked
         key = str(data.get("api_key") or "")
         if not key:
-            return f"QwenPaw's api_key ({prov.name}) is gone, so it no longer reaches OpenProgram"
+            return tr(f"QwenPaw's api_key ({prov.name}) is gone, so it no longer reaches OpenProgram",
+                      f"QwenPaw 的 api_key（{prov.name}）已不存在，因此不再连接到 OpenProgram")
         if not key.startswith(ENCRYPTED) and key != token_for("qwenpaw"):
-            return f"QwenPaw's api_key ({prov.name}) was changed, so OpenProgram's gateway won't take its requests"
+            return tr(f"QwenPaw's api_key ({prov.name}) was changed, so OpenProgram's gateway won't take its requests",
+                      f"QwenPaw 的 api_key（{prov.name}）已被更改，因此 OpenProgram 的网关不会接受它的请求")
         return ""
     return check
 
 
 def _notice() -> str:
-    return ("QwenPaw reads its providers at start-up — restart QwenPaw once after connecting it, and after "
-            "OpenProgram's models change; a model picked for an agent after that is used from its next message.")
+    return tr("QwenPaw reads its providers at start-up — restart QwenPaw once after connecting it, and after "
+              "OpenProgram's models change; a model picked for an agent after that is used from its next message.",
+              "QwenPaw 在启动时读取服务商；连接后以及 OpenProgram 的模型变化后，请重启一次 QwenPaw；此后为 Agent 选择的模型从它的下一条消息起使用。")
 
 
 def _fields(workspace: Callable[[], Path]) -> list[Field]:

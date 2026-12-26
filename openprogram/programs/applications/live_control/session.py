@@ -1,7 +1,7 @@
 """Live Control session lifecycle, overlays, and SSE events.
 
 A session listens, shows and answers. What the user asks for, by voice or
-typed, one Agent turn in their conversation does (``jobs.py``); the session
+typed, can use direct tools and independent turns in their conversation. The session
 tells the voice and the bar how that goes. It never waits for a click.
 """
 from __future__ import annotations
@@ -20,19 +20,15 @@ from openprogram.host._platform import language
 
 _log = logging.getLogger(__name__)
 
-from . import codex_voice, history, host, jobs, recall
+from . import codex_voice, direct_tools, history, host, jobs, recall, task_control
 from .decider import Decider, is_for_me as is_for_me_question, resolve_decider
-from .elements import ElementTracker
-from .executor import InputMode
 from .frames import Frame, FrameRing
-from .killswitch import KillSwitch, PhysicalInputMonitor, SYNTHETIC_EVENT_TAGS
-from .macos_capture import ScreenStream
-from .pages import Pages
 from .programs import ProgramRules
-from .talk import Talk
 from .voice_commands import match_voice_command
 
 if TYPE_CHECKING:
+    from .elements import ElementTracker
+    from .executor import InputMode
     from .realtime import RealtimeBackend, RealtimeLiveSession
 
 TOPIC = "live_control"
@@ -109,6 +105,13 @@ class LiveControlSession:
                 code="invalid_transport",
                 status_code=400,
             )
+        # Registering the service on Worker startup needs no capture or input backend.
+        from .elements import ElementTracker
+        from .killswitch import KillSwitch, PhysicalInputMonitor, SYNTHETIC_EVENT_TAGS
+        from .macos_capture import ScreenStream
+        from .pages import Pages
+        from .talk import Talk
+
         self.id = "lc_" + uuid.uuid4().hex[:16]
         self.created_at = time.time()
         self.state: SessionState = "idle"
@@ -148,9 +151,14 @@ class LiveControlSession:
         # The newest work. The call of the voice model that each job answers, by the id of the job.
         self.job: jobs.Job | None = None
         self._calls: dict[str, str] = {}
-        # Requests on their way to a job, and how often the user has said to stop: one made before that is dropped.
+        # Order requests before they wait for admission. A delayed transcript refers to speech onset,
+        # even if an older request has since started running or a newer one is already waiting.
         self._giving = 0
-        self._halts = 0
+        self._sequence = itertools.count(1)
+        self._stop_before = 0
+        self._speech_order: dict[str, int] = {}
+        self._job_order: dict[str, int] = {}
+        self._late_stopped: frozenset[str] = frozenset()
         # Set while no work goes on.
         self._work_over = asyncio.Event()
         # The work that ran when the pause began: what the pause stops of it goes on when it ends.
@@ -196,6 +204,8 @@ class LiveControlSession:
         self.executor.pages = Pages(conversation, window_id)
         self.executor.on_notice = self._on_notice
         self.executor.watched = self._watched.wait
+        self.executor.app_available = lambda names: jobs.manager().available(self.id, names)
+        self.executor.take_over = self._take_over
         self.capture = (
             ScreenStream(
                 self.ring,
@@ -501,7 +511,7 @@ class LiveControlSession:
     def _on_killswitch(self, reason: str) -> None:
         self.executor.release_all()
         if reason != REPLACED:
-            self._halts += 1
+            self._stop_before = next(self._sequence)
             jobs.manager().session_ended(self.id)
         emit_stopped = False
         with self._lock:
@@ -567,14 +577,22 @@ class LiveControlSession:
                     self._error = None
                 if self.state not in ("paused", "stopped"):
                     self.state = "working"
-            shown = self.ring.newest() if data.get("verb") not in ("annotate", "overlay", "window_steps") else None
-            self.talk.step(str(data.get("command") or ""), ok=ok, result=error, jpeg=shown.jpeg if shown is not None else None)
+            skip_picture = data.get("verb") in ("show", "open", "app_action", "annotate", "overlay", "window_steps", "computer_status", "page_read", "type", "page_type")
+            shown = None if skip_picture else self.ring.newest()
+            self.talk.step(str(data.get("command") or ""), ok=ok, result=error or str(data.get("result") or ""),
+                           jpeg=shown.jpeg if shown is not None else None)
             if self.capture is not None:
                 self.capture.mark_active()
         elif kind == "realtime.barge_in":
             if "item_id" in data:  # the user speaks, and nothing is done on the screen before their words are known
-                self.talk.speech_begins(str(data["item_id"] or ""))
-                if (job := self._running_job()) is not None:
+                item = str(data["item_id"] or "")
+                self.talk.speech_begins(item)
+                active = self._tasks()
+                if item:
+                    self._speech_order.setdefault(item, next(self._sequence))
+                    if len(self._speech_order) > 64:
+                        del self._speech_order[next(iter(self._speech_order))]
+                for job in active:
                     job.hold()
         elif kind == "realtime.transcript":
             role = str(data.get("role") or "")
@@ -587,12 +605,17 @@ class LiveControlSession:
                         self.state = "listening"
         elif kind == "realtime.dealt_with":
             # What the user said was not for the work.
-            if (job := self._running_job()) is not None:
+            for job in self._tasks():
                 job.release(steered=False)
         elif kind == "realtime.late_stop":
-            # Said before what is being said now, which stays: no other request is dropped with the work.
-            if (job := self._running_job()) is not None:
-                job.stop()
+            cutoff = self._speech_order.pop(str(data.get("item_id") or ""), 0)
+            if cutoff > self._stop_before:
+                self._stop_before = cutoff
+                # Jobs adopted from an earlier session also predate this stop.
+                earlier = [job for job in self._tasks() if self._job_order.get(job.id, 0) < cutoff]
+                self._late_stopped = frozenset(job.id for job in earlier)
+                for job in earlier:
+                    job.stop()
         elif kind == "realtime.answered":
             self.talk.settle()
         elif kind == "realtime.silent":
@@ -653,11 +676,11 @@ class LiveControlSession:
         next, needs no button. ``spoken``: the voice session heard it and has stopped its own answer."""
         if self.state in ("stopped", "paused"):
             return
-        self._halts += 1
+        self._stop_before = next(self._sequence)
         if self._realtime is not None and not spoken:
             self._realtime.halt()
         self.executor.release_all()
-        if (job := self._running_job()) is not None:
+        for job in self._tasks():
             job.stop()
         with self._lock:
             self._overlay_active = False
@@ -738,6 +761,9 @@ class LiveControlSession:
             elements=self.elements,
             look=self.look if self.capture is not None else None,
             on_request=self._on_request,
+            on_tasks=self._manage_tasks,
+            on_use_tool=self._use_tool,
+            app_available=self.executor.app_available,
             job_running=self._at_work,
             background=lambda: recall.startup_context(self.conversation),
             on_recall=lambda query: recall.recall(self.conversation, query),
@@ -779,23 +805,39 @@ class LiveControlSession:
 
     def job_said(self, job: jobs.Job, text: str) -> None:
         if (voice := self._voice()) is not None:
-            voice.progress(text)
+            voice.progress(self._identify(job, text))
 
     def job_ended(self, job: jobs.Job) -> None:
         loop = self._loop
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._job_over, job)
 
+    @staticmethod
+    def _identify(job: jobs.Job, text: str) -> str:
+        return f"[{job.label} #{job.id}] {text}" if job.independent else text
+
     def _job_over(self, job: jobs.Job) -> None:
+        self._job_order.pop(job.id, None)
         call_id = self._calls.pop(job.id, "")
-        self._tell_result(call_id, job.status, job.result)
+        result = self._identify(job, job.result)
+        if job.direct:
+            self.talk.step(job.direct[0], ok=job.status == "done", result=job.status)
+        self._tell_result(call_id, "tool" if job.direct and job.status == "done" else job.status, result)
         if self._voice() is None and job.status != "stopped":
-            self.talk.line("assistant", job.result)
+            if not job.direct:
+                self.talk.line("assistant", result)
             self.talk.settle()
             if self.transport == "realtime":  # its voice is being connected, or has failed
-                self._untold.append(codex_voice.result_note(job.status, job.result))
-        self._work_over.set()
+                status = "tool" if job.direct and job.status == "done" else job.status
+                self._untold.append(codex_voice.result_note(status, result))
+        remaining = self._tasks()
+        if not remaining:
+            self._work_over.set()
+        elif self.job is job:
+            self.job = remaining[-1]
         self._signal("job.ended", job=job.to_dict())
+        if remaining:
+            self._signal("job.changed", job=remaining[-1].to_dict())
 
     async def work_ended(self) -> str:
         """Wait for the end of the work, or of the session, and say how it ended."""
@@ -813,7 +855,7 @@ class LiveControlSession:
 
     def _show_untold(self) -> None:
         """Without a voice the talk shows the result that waited to be told."""
-        result = self.job.result.strip() if self.job is not None else ""
+        result = self.job.result.strip() if self.job is not None and not self.job.direct else ""
         if result and any(result[:80] in note for note in self._untold) \
                 and result[:80] not in (entry["text"][:80] for entry in self.talk.entries()):
             self.talk.line("assistant", result)
@@ -823,12 +865,20 @@ class LiveControlSession:
         """The live voice, while it hears and speaks."""
         return self._realtime if self._realtime is not None and not self._realtime._failed else None
 
+    def _tasks(self) -> list[jobs.Job]:
+        return jobs.manager().active(self.id)
+
+    def _take_over(self, names: frozenset[str]) -> list[str]:
+        paused = jobs.manager().take_over(self.id, names)
+        for job in paused:
+            self.job_changed(job)
+        return [job.id for job in paused]
+
     def _running_job(self) -> jobs.Job | None:
         return jobs.manager().running(self.id)
 
     def _at_work(self) -> bool:
-        job = self._running_job()
-        return self._giving > 0 or job is not None and not job._stopping
+        return self._giving > 0 or any(not job._stopping for job in self._tasks())
 
     def _later(self, work: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(work)
@@ -860,33 +910,128 @@ class LiveControlSession:
             self._signal("conversation.changed", conversation=conversation)
         return conversation
 
+    async def _use_tool(self, args: dict, call_id: str, stopped) -> dict | None:
+        """Admit one direct tool. Its worker reports back independently of later speech."""
+        query = args.get("query")
+        if query is not None and (not isinstance(query, str) or set(args) != {"query"} or len(query) > 200):
+            return {"ok": False, "error": "expected only a search query"}
+        direct = direct_tools.arguments(args) if query is None else None
+        words = self._realtime.request_words() if self._realtime else ""
+        order = next(self._sequence)
+
+        def interrupted() -> bool:
+            return (order < self._stop_before or self.mode == "dry-run" or self.state in ("stopped", "paused")
+                    or bool(self.target_app) or self.killswitch.tripped or stopped())
+
+        await self._watched.wait()
+        if interrupted():
+            return {"ok": False, "error": "interrupted or limited to a single application"}
+        async with self._order:
+            conversation = await self._in_conversation(words or (direct[0] if direct else query))
+            if interrupted():
+                return {"ok": False, "error": "interrupted"}
+            if direct:
+                active = self._tasks()
+                if any(job.direct == direct and not job._stopping for job in active):
+                    return {"ok": False, "error": "identical call already running. List current tasks."}
+                job = jobs.manager().submit(text=words or direct[0], note="", live=self, conversation=conversation,
+                                            label=direct[0], direct=direct)
+                self.job = job
+                self._job_order[job.id] = order
+                self._calls[job.id] = call_id
+                self._work_over.clear()
+                return None
+        result = await asyncio.to_thread(direct_tools.discover, conversation, query)
+        return {"ok": False, "error": "interrupted"} if interrupted() else result
+
+    async def _manage_tasks(self, args: dict[str, Any], stopped) -> dict[str, Any]:
+        """Serialize admission only. The work and completion of each turn are independent."""
+        action = args.get("action")
+        order = next(self._sequence)
+
+        def interrupted() -> bool:
+            return (order < self._stop_before or self.killswitch.tripped or self.mode == "dry-run"
+                    or self.state in ("stopped", "paused") or stopped())
+
+        started: list[jobs.Job] = []
+        try:
+            if interrupted():
+                raise ValueError("interrupted")
+            if action == "list":
+                return {"ok": True, "tasks": [job.describe() for job in self._tasks()]}
+            if action != "start":
+                job = task_control.control(self._tasks(), args)
+                self._signal("job.changed", job=job.to_dict())
+                return {"ok": True, "task": job.describe()}
+            if self.target_app:
+                raise ValueError("parallel work unavailable when limited to one application")
+            await self._watched.wait()
+            if interrupted():
+                raise ValueError("interrupted")
+            async with self._order:
+                instructions = task_control.batch(args.get("tasks"), self._tasks())
+                names = [await asyncio.to_thread(jobs._app_names, task.app) if task.app else frozenset()
+                         for task in instructions]
+                if any(a & b for i, a in enumerate(names) for b in names[:i]):
+                    raise ValueError("two tasks refer to the same app")
+                if interrupted():
+                    raise ValueError("interrupted")
+                conversation = await self._in_conversation(instructions[0].prompt)
+                if interrupted():
+                    raise ValueError("interrupted")
+                started = jobs.manager().start_tasks(self, conversation, instructions, names)
+                self.job = started[-1]
+                self._work_over.clear()
+                for job in started:
+                    self._job_order[job.id] = order
+                    self._signal("job.changed", job=job.to_dict())
+                self.talk.take_request()
+                return {"ok": True, "tasks": [job.describe() for job in started]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:300], "started": [job.describe() for job in started],
+                    "tasks": [job.describe() for job in self._tasks()]}
+
     def _on_request(self, prompt: str, call_id: str) -> tuple[str, str]:
         """What the voice model passes on, in the user's own words where they are written down."""
+        active = [job for job in self._tasks() if not job._stopping]
+        if len(active) > 1 or any(job.direct for job in active):
+            return "refused", "Choose a task with manage_tasks update, or use start for a new task."
         words = self._realtime.request_words() or prompt
         note = codex_voice.delegation(prompt, self._realtime.take_transcript())
         self.talk.take_request()
         steers = self._at_work()
-        self._later(self._give(words, note, "" if steers else call_id))
+        self._later(self._give(words, note, "" if steers else call_id, order=next(self._sequence),
+                               addressed=active[0] if active else None))
         return ("steered" if steers else "started"), ""
 
-    async def _give(self, words: str, note: str, call_id: str = "") -> str:
+    async def _give(self, words: str, note: str, call_id: str = "", *, order: int | None = None,
+                    addressed: jobs.Job | None = None) -> str:
         """Give the words to the work that goes on, or start it: "steered", "started", or "stopped" when the user has
         said to stop meanwhile, or "failed"."""
-        halts = self._halts
+        if order is None:
+            order = next(self._sequence)
         self._giving += 1
         try:
             async with self._order:
                 conversation = await self._in_conversation(words)
                 if self.transport != "realtime" and self.capture is not None and self._running_job() is None:
                     await asyncio.to_thread(self.look)
-                if self._halts != halts:
+                if order < self._stop_before:
                     self._tell_result(call_id, "stopped", "")
                     return "stopped"
-                job = self._running_job()
+                active = [job for job in self._tasks() if not job._stopping]
+                if not active and addressed is not None and addressed.id in self._late_stopped:
+                    addressed = None  # the request follows a delayed stop and starts as new work
+                if (len(active) > 1 or (addressed is not None and (not active or active[0] is not addressed))
+                        or any(job.direct for job in active)):
+                    self._tell_result(call_id, "failed", "Choose a task to update.")
+                    return "ambiguous"
+                job = active[0] if active else None
                 if job is not None and job.steer(words):
                     job.release(steered=True)
                     return "steered"
                 self.job = jobs.manager().submit(text=words, note=note, live=self, conversation=conversation)
+                self._job_order[self.job.id] = order
                 self._calls[self.job.id] = call_id
                 self._work_over.clear()
                 return "started"
@@ -968,13 +1113,30 @@ class LiveControlSession:
         if self.mode == "dry-run":
             voice.notify_when_idle(cleaned)
             return {"accepted": True, "action": "answered"}
+        active = self._tasks()
+        control = task_control.explicit(cleaned, active)
+        if not control:
+            control = task_control.parallel(cleaned)
+        if control:
+            result = await self._manage_tasks(control, lambda: False)
+            rows = result.get("tasks", [result.get("task")])
+            message = result.get("error") or ", ".join(
+                f"{row['label']} ({row['id']}) {row['status']}" for row in rows if row) or language.tr(
+                    "No active tasks.", "没有正在进行的任务。")
+            self.talk.line("assistant", message)
+            self.talk.settle()
+            if voice is not None:
+                voice.tell(codex_voice.backend_text(message))
+            return {"accepted": result["ok"], "action": control["action"], **result}
+        if len(active) > 1 or any(job.direct for job in active):
+            return {"accepted": False, "reason": "ambiguous_task", "tasks": [job.describe() for job in active]}
         self.talk.take_request()
         if voice is not None:
             voice.tell(codex_voice.backend_text(f"The user typed this, and it is being worked on: {cleaned}"))
-        action = await self._give(cleaned, "")
+        action = await self._give(cleaned, "", addressed=active[0] if active else None)
         if action == "failed":
             raise LiveControlError(self._error or "The request could not be started.", code="not_started", status_code=500)
-        return {"accepted": True, "action": action}
+        return {"accepted": action in ("started", "steered"), "action": action}
 
     def feed_realtime_audio(self, pcm: bytes) -> None:
         if self._realtime is not None and not self.killswitch.tripped and self.state != "stopped":
@@ -991,8 +1153,10 @@ class LiveControlSession:
         if mode in ("dry-run", "background"):
             from .service import remember_mode
             remember_mode(mode)
-        if mode == "dry-run" and (job := self._running_job()) is not None:
-            job.stop()  # Guide mode operates nothing
+        if mode == "dry-run":
+            self._stop_before = next(self._sequence)
+            for job in self._tasks():
+                job.stop()  # Guide mode operates nothing
         self._signal("mode.changed", mode=mode, drive_consent=self.drive_consent)
         self._broadcast_overlay()
 
@@ -1024,7 +1188,7 @@ class LiveControlSession:
         with self._lock:
             self.state = "paused"
             self._paused_by = reason
-        self._halts += 1
+        self._stop_before = next(self._sequence)
         self.executor.release_all()
         if self._realtime is not None:
             self._realtime.pause()
@@ -1104,7 +1268,7 @@ class LiveControlSession:
             self._realtime.resume(tell=tell and not self._at_work())
         if cut_off and self._voice() is None and self._loop is not None:
             with language.speaking(language.of_text(job.text)):
-                self._later(self._give(language.tr("Go on.", "继续。"), _GO_ON))
+                self._later(self._give(language.tr("Go on.", "继续。"), _GO_ON, order=next(self._sequence)))
         self._broadcast_overlay()
 
     async def stop(self, reason: str = "stopped") -> None:
@@ -1247,6 +1411,7 @@ class LiveControlSession:
                 "talk": self.talk.entries(),
                 "conversation": self.conversation,
                 "job": self.job.to_dict() if self.job is not None else None,
+                "tasks": [task.describe() for task in self._tasks()],
                 "error": self._error,
                 "reconnectable": self.voice_failed,
                 "annotations": anns,

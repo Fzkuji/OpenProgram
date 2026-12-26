@@ -103,6 +103,8 @@ MAY_READ_EACH = {
         "copies the messages of recent conversations to paired computers; keeps none in memory",
     "openprogram.operations.self_update.delivery.owner_notice:tell":
         "writes one line into the owner's latest conversation and stops there",
+    "openprogram.programs.applications.live_control.recall:_requests_elsewhere":
+        "on a recall request, quote the newest request and its answer from at most five other branches",
     "openprogram.programs._authoring.reports.evidence_gate:EvidenceGate._prime_reads":
         "checks which listed branches exist before a weekly report reads them",
     "openprogram.programs._authoring.reports.sources:conversation_candidates":

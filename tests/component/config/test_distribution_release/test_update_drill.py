@@ -105,6 +105,8 @@ chmod 755 "$target/bin/uv"
 """
 
 
+# The six builds using this fixture check for 4.2 GiB of free space before
+# writing. Even an empty test RAM disk holds at most 4 GiB.
 @pytest.fixture
 def installed(drill, repo, log, tmp_path, monkeypatch):  # noqa: F811
     """A computer with one installed version of the checkout ``repo``."""
@@ -129,6 +131,7 @@ def new_dependencies(repo) -> str:  # noqa: F811
     return commit_change(repo, "uv.lock", "lock two\n")
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_a_commit_with_new_dependencies_gets_its_own_base_and_pages(drill, installed, repo, log, tmp_path):  # noqa: F811
     """No installation has that base before the release, and the build takes only the uv the commit pins."""
@@ -153,6 +156,7 @@ def test_a_commit_with_new_dependencies_gets_its_own_base_and_pages(drill, insta
     assert not [line for line in log.read_text().splitlines() if line.startswith("base ")]
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_a_build_that_failed_is_done_again(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
     head = new_dependencies(repo)
@@ -164,6 +168,7 @@ def test_a_build_that_failed_is_done_again(drill, installed, repo, log, tmp_path
     assert paths.base_python(base).exists() and (frontend / "index.html").is_file()
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_a_failed_build_leaves_no_temporary_folder(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
     new_dependencies(repo)
@@ -174,6 +179,7 @@ def test_a_failed_build_leaves_no_temporary_folder(drill, installed, repo, log, 
     assert not (tmp_path / "root").exists()
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_the_old_version_has_its_own_base_only(drill, installed, repo, log, tmp_path, monkeypatch):  # noqa: F811
     """The checkout's base is what every installation has to fetch: it is not there before the update."""
@@ -201,6 +207,7 @@ def test_the_old_version_has_its_own_base_only(drill, installed, repo, log, tmp_
         assert "uv 0 " in subprocess.run([bases / old_base.name / "bin/uv", "--version"], capture_output=True, text=True).stdout
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_the_base_of_a_release_that_is_not_installed_is_built(drill, installed, repo, log, tmp_path):  # noqa: F811
     old = new_dependencies(repo)
@@ -214,6 +221,7 @@ def test_the_base_of_a_release_that_is_not_installed_is_built(drill, installed, 
     assert len([line for line in lines if line.startswith("stage ")]) == 1, "its pages are not needed"
 
 
+@pytest.mark.much_disk
 @pytest.mark.skipif(sys.platform == "win32", reason="the drill runs on macOS and Linux")
 def test_what_a_commit_leaves_unchanged_is_taken_from_the_installation(drill, installed, repo, log, tmp_path):  # noqa: F811
     head = commit_change(repo, "openprogram/module.py", "number = 2\n")

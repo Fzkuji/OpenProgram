@@ -162,7 +162,7 @@
 <tbody>
 <tr><th scope="row">运行</th><td>已在本地 Docker 上对一个任务跑了七次试验。gpt-5-mini 的五次都是 0 分：经它的求值器运行的程序都停在解释器的括号检查上（回放过的那次，每一版括号都不配对）。gpt-5.6-sol 两次都写出了正确的求值器：一次在评分前被外部停掉，它的文件离线跑 63 个程序全部通过；另一次通过 61 个，在模拟环境下太慢，超出验证器的 60 秒限制（离线 66 秒；前一份 14 秒）。输入缓存命中率 74% 到 97%</td></tr>
 <tr><th scope="row">五个任务的样本</th><td>本地 Docker 上每个任务一次，gpt-5.6-sol：fix-git 通过；bun-sourcemap-leak 0 分，是模型的问题（36 个测试过 25 个）；sqlite-with-gcov 0 分，因为验证器下载不到 uv，算作基础设施；两个回合因流停滞 300 秒而结束。把上限放到 1800 秒重跑，请求之间的间隔没有超过 39 秒。用安装包装好要 8 到 10 秒，之前每次试验 3 到 16 分钟。每次跑完的试验 $0.16 到 $1.03，agent 用时 2 到 9 分钟</td></tr>
-<tr><th scope="row">流停滞</th><td>流停滞的请求整个重发，最多 5 次，每次都算一次模型请求；重发用完仍因停滞结束的回合，原样报出服务商自己的说法。已用脚本化的提供商经 <code translate="no">--print</code> 检查，还没在真实试验里遇到</td></tr>
+<tr><th scope="row">流停滞</th><td>流停滞的请求整个重发，最多 5 次，每次都算一次模型请求；重发用完仍因停滞结束的回合，原样报出服务商自己的说法。已用脚本化的服务商经 <code translate="no">--print</code> 检查，还没在真实试验里遇到</td></tr>
 <tr><th scope="row">无界面冒烟</th><td>在主机上用新的主目录跑试验的运行命令，模型 <code translate="no">openai-codex/gpt-5.6-luna</code>：三个小任务都完成，各 3 到 9 次请求，从第二次请求起输入缓存命中 92% 到 98%，只有一条新的 20,000 字符 shell 输出之后的那次是 40%。续跑的 Harbor 一侧是按 Harbor 0.25.0 源码写的替身检查的，没有跑真实任务</td></tr>
 <tr><th scope="row">离线验证器</th><td><code translate="no">allow_internet=false</code> 的验证器（batched-eval-parity）在本地 Docker 上跑不了：<code translate="no">no-network</code> 被拒绝，出口控制边车需要 <code translate="no">docker buildx</code></td></tr>
 <tr><th scope="row">任务镜像</th><td>镜像里没有 <code translate="no">ps</code> 也能运行 shell 命令，已在 <code translate="no">python:3.12-slim</code> 和一次试验里验证</td></tr>
@@ -178,7 +178,7 @@
 <tr><th scope="row">重建的转录</th><td>用脚本化的服务商，从状态重建的转录和运行自己写出的逐条相同，只有 <code translate="no">run</code> 头不同；shell 这一步用替身 CLI 在 bash 下检查过；还没在试验里跑。记录本身还不带时间：工具结果的时间仍由下一次请求推断</td></tr>
 <tr><th scope="row">启动器重试</th><td>轮次、任务目录旁的归档、两边的首次尝试通过率，都对着 <code translate="no">harbor job resume</code> 的替身检查过，没跑真实任务</td></tr>
 <tr><th scope="row">关闭网页工具</th><td><code translate="no">--no-web</code> 经 <code translate="no">--print</code> 用脚本化的服务商测过。Harbor 是否接受这个适配器的 <code translate="no">native_web_tools</code> 和 <code translate="no">disable_web_search</code>，读的是 Harbor 0.25.0 的源码，还没做 dry run</td></tr>
-<tr><th scope="row">超时的试验</th><td>在 <code translate="no">python:3.12-slim</code> 里用脚本化的提供商检查过：请求中、工具运行中和两轮之间收到 SIGTERM，Ctrl-C，第二次 SIGTERM，以及不理会停止的回合。都没有 core 文件，也没有回合之外的请求；两个文件都写出，以 130 退出（那时 SIGTERM 还不是 143，未重测）。还没在真实试验或 Runta 里跑过</td></tr>
+<tr><th scope="row">超时的试验</th><td>在 <code translate="no">python:3.12-slim</code> 里用脚本化的服务商检查过：请求中、工具运行中和两轮之间收到 SIGTERM，Ctrl-C，第二次 SIGTERM，以及不理会停止的回合。都没有 core 文件，也没有回合之外的请求；两个文件都写出，以 130 退出（那时 SIGTERM 还不是 143，未重测）。还没在真实试验或 Runta 里跑过</td></tr>
 <tr><th scope="row">安装包</th><td><code translate="no">stable</code> 的安装包 4 分钟建好（209 MB，glibc 2.31），在不联网的 terminal-bench 镜像里 6 秒装好，在那里连不上服务商的运行报为网络失败</td></tr>
 <tr><th scope="row">主机上的停止</th><td>无界面冒烟里，shell 命令运行中收到 SIGTERM，1.1 秒停下：以 130 退出（SIGTERM 现在是 143），两个文件都写出，命令和标记都没了</td></tr>
 <tr><th scope="row">第二个信号</th><td>在 macOS 上，工具命令运行时第一个 SIGTERM 之后 0 到 0.4 秒再来一个：0.6 秒内以 130 退出（现在是 143），命令也没了。不理会停止的回合在 30 秒后结束命令，收到第二个信号则在取消后 2 秒结束</td></tr>

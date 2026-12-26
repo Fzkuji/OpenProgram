@@ -28,6 +28,16 @@ def operator(session: str) -> str:
         job = _current_job_id.get()
     except Exception:
         job = None
+    if not job:
+        from openprogram.runtime.agent.turns.request import get_turn_request
+        from openprogram.runtime.permissions.identity import LIVE_CONTROL
+
+        req = get_turn_request()
+        if getattr(req, "automation", None) == LIVE_CONTROL and getattr(req, "background", False):
+            # These turns share the selected conversation but own different sets of
+            # window refs and browser tabs. run_ended releases this key per execution.
+            from openprogram.runtime.execution.run_control import get_current_execution_id
+            job = get_current_execution_id()
     return f"{session}\n{job}" if job else session
 
 

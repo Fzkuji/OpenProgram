@@ -230,16 +230,17 @@ def effort_refused(text: str, sent: str) -> tuple[list[str], bool]:
     return takes, True
 
 
-def effort_error(label: str, effort: str, model: str, takes: list[str], vendor: str = "") -> str:
+def effort_error(label: str, effort: str, model: str, takes: list[str], vendor: str = "") -> tuple[str, str]:
     """What the caller is told when the credentials left turned the level away
-    and none that takes it could answer (magpie ``effortError``)."""
-    message = f"{label} doesn't take reasoning effort {effort!r} on {model}"
-    if takes:
-        message += " (it takes " + ", ".join(takes) + ")"
-    message += ", and no other account that does could answer; pick a lower effort or another account"
-    if vendor:
-        message += ": " + vendor
-    return message
+    and none that takes it could answer (magpie ``effortError``), in English and in Chinese."""
+    return (f"{label} doesn't take reasoning effort {effort!r} on {model}"
+            + (f" (it takes {', '.join(takes)})" if takes else "")
+            + ", and no other account that does could answer; pick a lower effort or another account"
+            + (f": {vendor}" if vendor else ""),
+            f"{label} 在 {model} 上不支持思考强度 {effort!r}"
+            + (f"（支持 {'、'.join(takes)}）" if takes else "")
+            + "，并且支持它的其他账号都无法回答；请选择较低的思考强度或其他账号"
+            + (f"：{vendor}" if vendor else ""))
 
 
 __all__ = ["EFFORT_RANK", "EFFORT_REMEMBER", "effort_error", "effort_refused", "forget_effort_refusals", "held",

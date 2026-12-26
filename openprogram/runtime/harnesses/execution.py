@@ -154,8 +154,7 @@ class ExternalTurn:
         self._check_folder(req, engine.label, there)
         # The tools given act on a project folder of this computer.
         tools_given = host_tools.turn(
-            req, harness, on_event=kwargs.get("on_event"), cancel_event=cancel_event,
-            execution_context=execution_context) if there is None else nullcontext()
+            req, harness, cancel_event=cancel_event, execution_context=execution_context) if there is None else nullcontext()
         # What the agent changes on another machine is not recorded: a rewind says so.
         files = turn_files.recorded(req, self.provider, stopped) if there is None else nullcontext()
         try:

@@ -13,8 +13,9 @@ import json
 
 from openprogram.models.providers.types import Usage
 from tests.component.providers.scripted_provider import ScriptedText, ScriptedToolCall
+from tests.support.context_counts import follow_context
 from tests.support.conversations import bytes_written
-from tests.support.transcript.live_server import SESSION_ID, live_chat
+from tests.support.transcript.live_server import SESSION_ID, live_chat, wait_until
 
 TOOLS = 81
 REQUESTS = 6
@@ -57,6 +58,14 @@ def _run_turn(chat, turn: int) -> None:
     chat.model.add(ScriptedText("the final answer"))
     chat.send(f"question {turn}")
     chat.wait_finished()
+    from openprogram.interfaces.server.server_runtime import context_count
+
+    # The transcript publisher can be idle before the count of the finished
+    # reply is saved. Include that write in the turn under measurement.
+    head = chat.sessions.get_session(SESSION_ID)["head_id"]
+    wait_until(lambda: not context_count.pending(SESSION_ID)
+               and (chat.server._sessions[SESSION_ID].get("_last_context_stats") or {}).get("head_id") == head,
+               what="the finished reply's context count")
 
 
 def test_a_turn_writes_little_beyond_its_reply(tmp_path, monkeypatch, record_property):
@@ -64,7 +73,7 @@ def test_a_turn_writes_little_beyond_its_reply(tmp_path, monkeypatch, record_pro
     from openprogram.interfaces.server.server_runtime import context_stats
 
     # Undone before live_chat's own stubs are: undone later, it would put a stub back for good.
-    with live_chat(tmp_path) as chat, monkeypatch.context() as inside:
+    with live_chat(tmp_path) as chat, follow_context(), monkeypatch.context() as inside:
         # The real refresh and breakdown, which live_chat stubs for its recordings.
         inside.setattr(server, "refresh_context_stats", context_stats.refresh_context_stats)
         _catalog(chat)

@@ -240,6 +240,29 @@ def test_a_failed_install_leaves_the_marker_so_it_starts_over(tmp_path):
     assert not (root / "current").exists()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Mac thin shell")
+def test_mac_thin_shell_build_includes_shift_check_and_atomic_exchange(tmp_path):
+    node = shutil.which("node")
+    if not node or not shutil.which("clang"):
+        pytest.skip("Requires the Mac desktop build tools")
+    folder = tmp_path / "seed"
+    folder.mkdir()
+    config_path = tmp_path / "shell.json"
+    subprocess.run([sys.executable, RELEASE / "thin-shell-config.py", config_path, folder], check=True, timeout=20)
+    assert json.loads(config_path.read_text())["extraResources"][0]["from"] == str(folder)
+    script = "const held = require(process.argv[1]); if (typeof held() !== 'boolean') process.exit(1);"
+    subprocess.run([node, "-e", script, folder / "shift-held.node"], check=True, timeout=5)
+    swap = folder / "swap-app"
+    current, staged = tmp_path / "Current App.app", tmp_path / "新版.app"
+    current.mkdir()
+    staged.mkdir()
+    before = (current.stat().st_ino, staged.stat().st_ino)
+    subprocess.run([swap, staged, current], check=True, timeout=5)
+    assert (current.stat().st_ino, staged.stat().st_ino) == before[::-1]
+    assert subprocess.run([swap, tmp_path / "missing", current], timeout=5).returncode != 0
+    assert current.stat().st_ino == before[1]
+
+
 def test_the_thin_build_ships_the_shell_and_the_seed_only():
     build = shell_config.config("build/seed")
     assert build["files"] == ["shell/**"]

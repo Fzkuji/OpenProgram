@@ -170,6 +170,7 @@ async def _send_operation_error(
     told on the wire and nothing is kept."""
     from starlette.websockets import WebSocketDisconnect
     from openprogram.interfaces.server.ws_errors import (
+        in_reader_language,
         operation_error_frame,
         persist_operation_error_frame,
     )
@@ -184,6 +185,8 @@ async def _send_operation_error(
         message=message,
     )
     metadata = frame["data"]
+    with speaking(client_language.of_socket(ws)):
+        answer = state.json.dumps({**frame, "data": in_reader_language(metadata)})
     import logging
     logger = logging.getLogger("openprogram.interfaces.server")
     if exc is None:
@@ -214,7 +217,7 @@ async def _send_operation_error(
         if is_disk_full(store_exc):
             # Closing the connection would take away the one place that can still say it.
             logger.warning("[ws] user error not kept, the disk is full correlation_id=%s", metadata["correlation_id"])
-            await ws.send_text(state.json.dumps(frame))
+            await ws.send_text(answer)
             return
         logger.critical(
             "[ws] user error persistence failed correlation_id=%s "
@@ -231,7 +234,7 @@ async def _send_operation_error(
             _log.debug(
                 "websocket close after persistence failure failed", exc_info=True)
         raise WebSocketDisconnect(1011) from store_exc
-    await ws.send_text(state.json.dumps(frame))
+    await ws.send_text(answer)
 
 
 def _socket_closed_by_server(ws) -> bool:

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.cli.repl import handlers
 from openprogram.runtime.commands import registry as _reg
 from openprogram.runtime.commands.dispatch import invoke
@@ -231,6 +232,30 @@ def test_help_lists_every_source(clean_registry):
     text = console.export_text()
     assert "/model" in text
     assert "/myreview" in text and "(user)" in text
+
+
+def test_help_says_in_chinese_what_each_command_does(clean_registry):
+    with speaking("zh"):
+        console = _console()
+        handlers._handle_slash("/help", console, None)
+    lines = {line.split()[0]: line for line in console.export_text().splitlines() if line.strip().startswith("/")}
+    assert not [name for name, *_ in handlers._BUILTIN_SPECS if not any("\u4e00" <= ch <= "\u9fff" for ch in lines[f"/{name}"])]
+
+
+def test_the_word_before_the_thinking_is_the_readers_inside_a_run_in_english(capsys):
+    from openprogram.interfaces.cli.repl import turn
+
+    class Runtime:
+        on_stream = None
+
+        def exec(self, **_kw):
+            with speaking("en"):  # as in an agent's run
+                self.on_stream({"type": "thinking", "text": "hm"})
+
+    for language, word in (("en", "thinking: hm"), ("zh", "思考：hm")):
+        with speaking(language):
+            turn._exec_streaming(Runtime(), [], None)
+        assert word in capsys.readouterr().out
 
 
 def test_bare_slash_shows_help(clean_registry):

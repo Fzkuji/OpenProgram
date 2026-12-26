@@ -806,14 +806,14 @@ class _Voice:
         asyncio.run(held())
 
 
-def test_background_agent_is_answered_only_when_the_work_has_ended(monkeypatch):
+def test_run_task_is_answered_only_when_the_work_has_ended(monkeypatch):
     voice = _Voice(monkeypatch)
 
     async def scenario():
         # The words are written down after the call, and are what is handed over.
         await voice.says({"type": "input_audio_buffer.speech_started", "item_id": "u1"},
                          {"type": "input_audio_buffer.speech_stopped", "item_id": "u1"})
-        await voice.calls("job", "background_agent", prompt="open a mail")
+        await voice.calls("job", "run_task", prompt="open a mail")
         assert voice.asked == []
         await voice.says({"type": "conversation.item.input_audio_transcription.completed", "item_id": "u1",
                           "transcript": "Write a mail to Ann."})
@@ -834,11 +834,11 @@ def test_a_second_request_steers_and_is_answered_at_once(monkeypatch):
     voice = _Voice(monkeypatch, answers=[("started", ""), ("steered", "")])
 
     async def scenario():
-        await voice.calls("job", "background_agent", prompt="write a mail")
-        await voice.calls("more", "background_agent", prompt="to Ann")
+        await voice.calls("job", "run_task", prompt="write a mail")
+        await voice.calls("more", "run_task", prompt="to Ann")
         assert [call for _, call in voice.asked] == ["job", "more"]
         assert voice.outputs() == {
-            "more": {"status": "steered", "note": "This was sent to steer the previous background agent task."}}
+            "more": {"status": "steered", "note": "Your current task has the update. No new outcome yet. Answer any independent question with a direct tool."}}
         assert voice.creates() == 1
 
     voice.run(scenario)
@@ -848,9 +848,9 @@ def test_another_tool_is_answered_while_the_work_goes_on(monkeypatch):
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.calls("job", "run_task", prompt="write a mail")
         await voice.calls("step", "quick_step", line='open "Mail"')
-        assert "background agent is working" in voice.outputs()["step"]["error"]
+        assert "task in progress" in voice.outputs()["step"]["error"]
         assert voice.creates() == 1
         await voice.answered()
         await voice.calls("hush", "remain_silent")
@@ -864,7 +864,7 @@ def test_progress_is_told_and_does_not_make_the_model_speak(monkeypatch):
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.calls("job", "run_task", prompt="write a mail")
         await asyncio.to_thread(voice.rt.progress, "Opening Mail")
         await _flush_loop()
         assert voice.texts() == ["[BACKEND] Opening Mail"] and voice.creates() == 0
@@ -876,7 +876,7 @@ def test_a_result_for_a_call_of_a_lost_connection_is_told_in_a_message(monkeypat
     voice = _Voice(monkeypatch)
 
     async def scenario():
-        await voice.calls("job", "background_agent", prompt="write a mail")
+        await voice.calls("job", "run_task", prompt="write a mail")
         await voice.says("__CLOSE__")
         while voice.rt._conn_gen == 0:
             await asyncio.sleep(0)
@@ -899,17 +899,42 @@ def _words(item: str, text: str) -> dict[str, Any]:
 
 
 def test_a_late_stop_ends_the_work_and_not_the_newer_request(monkeypatch):
-    told: list[str] = []
+    told = []
     commands: list[str] = []
-    voice = _Voice(monkeypatch, on_event=lambda kind, _data: told.append(kind),
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: told.append((kind, data.get("item_id"))),
                    on_voice_command=lambda action, _text: commands.append(action))
 
     async def scenario():
         await voice.says(*_speech("u1"), *_speech("u2"), _words("u1", "Stop."))
-        assert told.count("realtime.late_stop") == 1 and commands == []
+        assert [item for kind, item in told if kind == "realtime.late_stop"] == ["u1"] and commands == []
         await voice.says(_words("u2", "Open notes."))
-        await voice.calls("job", "background_agent", prompt="open notes")
+        await voice.calls("job", "run_task", prompt="open notes")
         assert voice.asked == [("Open notes.", "job")]
+
+    voice.run(scenario)
+
+
+def test_a_late_stop_leaves_a_newer_observation_in_flight(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    voice = _Voice(monkeypatch)
+    reading, finish = asyncio.Event(), asyncio.Event()
+
+    async def read(cmd, frame):
+        reading.set()
+        await finish.wait()
+        return ExecResult(ok=True, via="page", observed={"page": "Current tab"})
+
+    voice.rt.executor.execute = read
+
+    async def scenario():
+        await voice.says(*_speech("u1"), *_speech("u2"), _words("u2", "Read this page."))
+        await voice.calls("page", "quick_step", line="page read")
+        await reading.wait()
+        await voice.says(_words("u1", "Stop."))
+        finish.set()
+        await _flush_loop(40)
+        assert voice.outputs()["page"]["page"] == "Current tab" and voice.creates() == 1
 
     voice.run(scenario)
 
@@ -926,7 +951,7 @@ def test_words_that_were_dealt_with_are_not_in_the_next_request(monkeypatch):
         await voice.answered()
         assert told.count("realtime.dealt_with") == 2
         await voice.says(*_speech("u3"), _words("u3", "Open notes."))
-        await voice.calls("job", "background_agent", prompt="open notes")
+        await voice.calls("job", "run_task", prompt="open notes")
         assert voice.asked == [("Open notes.", "job")]
         await voice.answered()
         assert told.count("realtime.dealt_with") == 2  # it was for the work
@@ -1098,3 +1123,152 @@ def test_the_wait_the_service_names_is_kept():
     assert _retry_delay(LiveEvent("error", text="Please try again in 1.5s."), 0) == pytest.approx(1.6)
     assert _retry_delay(LiveEvent("error", text="Please try again in 250ms."), 0) == pytest.approx(0.35)
     assert [_retry_delay(LiveEvent("error", text="busy"), n) for n in range(3)] == [1.0, 2.0, 4.0]
+
+
+def test_an_independent_observation_returns_before_a_running_task(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def read(steps, stopped):
+        assert not stopped()
+        assert steps == [{"app": "Steam", "op": "read"}]
+        return {"ok": True, "results": [{"app": "Steam", "window": 3}]}
+
+    monkeypatch.setattr(voice.rt._windows, "run", read)
+
+    async def scenario():
+        await voice.calls("job", "run_task", prompt="Review the file")
+        await voice.calls("check", "window_steps", steps=[{"app": "Steam", "op": "read"}])
+        assert voice.outputs()["check"]["ok"], voice.outputs()
+        assert voice.outputs()["check"]["results"][0]["window"] == 3
+        assert voice.creates() == 1
+        await voice.answered()
+        await voice.calls("mixed", "window_steps", steps=[{"app": "Steam", "op": "read"},
+                                                            {"app": "Notes", "op": "press", "ref": "x"}])
+        assert not voice.outputs()["mixed"]["ok"]
+        assert voice.asked == [("Review the file", "job")]
+        assert "job" not in voice.outputs()
+        await voice.answered()
+        voice.rt._speech_gap_s = 0
+        voice.rt.finish_call("job", "done", "No changes needed.")
+        await _flush_loop(40)
+        assert voice.outputs()["job"]["result"] == "No changes needed."
+        assert voice.creates() == 3
+
+    voice.run(scenario)
+
+
+def test_later_speech_cannot_be_attached_to_an_earlier_pending_turn(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        await voice.says(*_speech("u1"))
+        await voice.calls("old", "run_task", prompt="first task")
+        assert voice.rt._awaiting_transcript
+        await voice.says(*_speech("u2"), _words("u2", "只检查日历。"))
+        assert "interrupted" in voice.outputs()["old"]["error"] and not voice.asked
+        await voice.says(_words("u1", "整理文稿。"))
+        await voice.calls("new", "run_task", prompt="check calendar")
+        assert voice.asked == [("只检查日历。", "new")]
+
+    voice.run(scenario)
+
+
+def test_stop_during_the_picture_before_scroll_prevents_dispatch(monkeypatch):
+    voice = _Voice(monkeypatch)
+    taking, release = asyncio.Event(), asyncio.Event()
+
+    async def picture():
+        taking.set()
+        await release.wait()
+
+    async def forbidden(*_):
+        raise AssertionError("sent a scroll after stop")
+
+    voice.rt._picture = picture
+    voice.rt.executor.execute = forbidden
+
+    async def scenario():
+        await voice.calls("scroll", "quick_step", line="scroll 3 5 0 100")
+        await taking.wait()
+        await voice.says(*_speech("u1"), _words("u1", "停。"))
+        release.set()
+        await _flush_loop(40)
+        assert "interrupted" in voice.outputs()["scroll"]["error"]
+
+    voice.run(scenario)
+
+
+def test_complete_call_can_run_before_response_done_but_only_once(monkeypatch):
+    seen = []
+
+    async def manage(args, stopped):
+        assert not stopped()
+        seen.append(args)
+        return {"ok": True, "tasks": []}
+
+    voice = _Voice(monkeypatch, on_tasks=manage)
+
+    async def scenario():
+        item = {"type": "response.output_item.done", "item": {
+            "type": "function_call", "call_id": "call1", "name": "manage_tasks", "arguments": '{"action":"list"}'}}
+        await voice.says({"type": "response.created"},
+                         {"type": "response.function_call_arguments.delta", "call_id": "call1", "delta": '{"action":'})
+        assert not seen
+        await voice.says(item)
+        assert seen == [{"action": "list"}]
+        await voice.says(item, {"type": "response.done", "response": {"status": "completed"}})
+        assert seen == [{"action": "list"}]
+        assert voice.creates() == 1
+        await voice.calls("another", "manage_tasks", action="list")
+        assert voice.creates() == 2 and voice.outputs()["another"]["ok"]
+
+    voice.run(scenario)
+
+
+def test_parallel_windows_replace_their_own_picture_and_clear_on_desktop(monkeypatch):
+    from dataclasses import replace
+
+    _patch_openai_gateway(monkeypatch)
+    up = _FakeUpstream(auto_updated=True)
+
+    async def dial(*_args):
+        return up
+
+    async def scenario():
+        backend = GatewayRealtimeBackend("openai/gpt-realtime-2.1", dialer=dial)
+        await backend.connect("sys", TOOLS)
+        up.sent.clear()
+        for i, window in enumerate((71, 42, 71), 1):
+            await backend.send_frame(replace(_dummy_frame(i), meta={"background_window": window,
+                                                                     "watched_windows": (71, 42)}))
+        ids = [m["item"]["id"] for m in up.sent if m["type"] == "conversation.item.create"]
+        assert [m["item_id"] for m in up.sent if m["type"] == "conversation.item.delete"] == ids[:1]
+        await backend.send_frame(_dummy_frame(4))
+        assert sorted(m["item_id"] for m in up.sent if m["type"] == "conversation.item.delete") == sorted(ids)
+        await backend.close()
+
+    asyncio.run(scenario())
+
+
+def test_scroll_binds_the_first_picture_delivered_while_capture_waits(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    voice = _Voice(monkeypatch)
+    points = []
+
+    async def picture():
+        frame = voice.rt.ring.push(jpeg=b"x", width=300, height=200, origin=(-500, 40), scale=2)
+        voice.rt._last_screen = frame
+        return frame
+
+    async def execute(cmd, frame):
+        points.append(voice.rt.executor._map_point(cmd.args["x"], cmd.args["y"], frame))
+        return ExecResult(ok=False, via="test", error="no native input")
+
+    voice.rt._picture, voice.rt.executor.execute = picture, execute
+
+    async def scenario():
+        await voice.rt._handle_tool("quick_step", {"line": "scroll 40 60 0 100"})
+        assert points == [(-480, 70)]
+
+    asyncio.run(scenario())

@@ -150,7 +150,7 @@ def test_everything_of_a_deleted_conversation_goes_whoever_deleted_it(world, mon
     from openprogram.runtime.agent_registry import session_aliases
 
     monkeypatch.setattr(listing, "after_deletion", deletion.after_deletion)
-    monkeypatch.setattr(server, "_stop_session_work", lambda sid, **_: [])
+    monkeypatch.setattr(server, "_stop_session_work", lambda sid: [])
     closed, gone = [], {}
     runtime = type("Runtime", (), {"close": lambda self: closed.append("chat")})()
     monkeypatch.setattr(server, "_sessions", {"chat": {"runtime": runtime}, "kept": {}})

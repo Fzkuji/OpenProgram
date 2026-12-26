@@ -44,13 +44,13 @@
 <tr><th scope="row"><code translate="no">not_granted</code></th><td>The check completed and the operating system says absent</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>Check failed, timed out or could not prove identity. Not a denial</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>Dependency or native API is missing</td></tr>
-<tr><th scope="row"><code translate="no">unsupported</code></th><td>No implementation on this platform or backend</td></tr>
+<tr><th scope="row"><code translate="no">unsupported</code></th><td>The platform or backend does not support this capability. A permission that belongs to another operating system has no setup instructions.</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Endpoint</th><th scope="col">Does</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>Report (schema 2): platform, host, executing identity, <code translate="no">process_restart_required</code>, timestamp, rows with id, category, status, <code translate="no">restart_required</code>, detail, instruction, request mode, settings availability, operations, recovery metadata</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>Report (schema 2): platform, host, executing identity, <code translate="no">process_restart_required</code>, timestamp, rows with id, category, status, <code translate="no">restart_required</code>, detail, instruction, request mode, settings availability, operations, recovery metadata. The Chinese text for each detail and instruction travels in <code translate="no">detail_zh</code> and <code translate="no">instruction_zh</code>. When a translation is empty, the client uses the original text.</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/system/access/waits</code></th><td>Open waits, with the same ids and schema</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>Owner and loopback only. Requests every registered native capability in dependency order (or opens Windows Privacy Settings), returning one consolidated report</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>Owner and loopback only. Body <code translate="no">{"capabilities": [id, ...]}</code>. Ordered via <code translate="no">ordered_setup_capabilities</code> (dialogs first, <code translate="no">accessibility</code> next, <code translate="no">screen_recording</code> last): a dialog capability gets macOS's dialog, a list capability its pane and the drag guide. Returns <code translate="no">{"ok": true, "started": [ids]}</code>; off macOS <code translate="no">started</code> is empty; an unknown id is a 400</td></tr>

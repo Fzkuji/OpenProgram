@@ -684,3 +684,22 @@ def test_stale_control_returns_fresh_state_without_replaying_steps(prior, desk, 
     assert result.json_data["status"] == "observation_required"
     assert result.json_data["action_dispatched"] is prior
     assert calls == (["type_text", "click"] if prior else ["click"])
+
+
+def test_each_live_turn_waits_only_for_its_own_permission_to_continue():
+    from types import SimpleNamespace
+
+    from openprogram.programs.tools.computer_use.computer_use.routing import dispatch
+    from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
+
+    dispatch.set_hold("lc_waiting", lambda: "Cancelled")
+    try:
+        for key in ("lc_running", "lc_waiting"):
+            token = set_turn_request(SimpleNamespace(user_msg_id=key))
+            try:
+                result = dispatch.held_back(Call("same-conversation", key), "click")
+                assert (result is None) == (key == "lc_running")
+            finally:
+                reset_turn_request(token)
+    finally:
+        dispatch.set_hold("lc_waiting", None)

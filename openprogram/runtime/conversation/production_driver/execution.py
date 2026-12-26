@@ -27,6 +27,9 @@ class ExecutionOperations:
         Job's execution id), which lets a client keep the Job's output with
         its Sub-agent card instead of in the conversation's own transcript,
         and keep the Job's ``chat_ack`` from marking the conversation busy.
+
+        A ``context_usage`` report is for the interface, not a frame of the
+        turn: it goes no further than :meth:`_tell_context`.
         """
         sink = self.event_sink
         if sink is None:
@@ -36,6 +39,10 @@ class ExecutionOperations:
 
         def emit(frame):
             data = frame.get("data") if isinstance(frame, shared.Mapping) else None
+            if isinstance(data, shared.Mapping) and data.get("type") == "context_usage":
+                self._tell_context(attempt, data.get("usage"), msg_id=str(data.get("msg_id") or ""),
+                                   model=data.get("model"), context_window=data.get("context_window"))
+                return
             if isinstance(data, shared.Mapping) and frame.get("type") in {"chat_ack", "chat_response"}:
                 stamp = {"job_id": job_id} if job_id else {}
                 if session_id and not data.get("session_id"):
@@ -48,6 +55,23 @@ class ExecutionOperations:
 
         return emit
 
+    def _tell_context(self, attempt: AttemptRecord, usage: shared.Any, **report: shared.Any) -> None:
+        """Hand the interface the size of a turn's requests, with the branch the
+        turn writes on. A turn beside the conversation has none and tells nothing."""
+        from openprogram.runtime import interface_link
+        from openprogram.runtime.execution.branch_holder import branch_of
+
+        if not isinstance(usage, shared.Mapping) or interface_link.current() is None:
+            return
+        try:
+            execution = self.executions.get_execution(attempt.execution_id)
+            branch_id = branch_of(self.executions, execution) if execution is not None else None
+            if branch_id is not None:
+                interface_link.context_used(execution.session_id, branch_id, dict(usage), **report)
+        except Exception:
+            # The count is derived; the turn goes on without it.
+            shared._log.warning("context usage of %s not reported", attempt.execution_id, exc_info=True)
+
     async def _run_attempt(
         self,
         attempt: AttemptRecord,
@@ -58,6 +82,7 @@ class ExecutionOperations:
         steer_inputs: tuple[shared.Mapping[str, shared.Any], ...] = (),
     ) -> shared.Any:
         from openprogram.runtime.conversation.turn_runtime.completion import expect_close
+        from openprogram.runtime.execution.run_control.tokens import turn_ended
 
         close = expect_close()
 
@@ -66,6 +91,8 @@ class ExecutionOperations:
         async def finish(result: shared.Any, **reason: shared.Any) -> None:
             await shared.asyncio.to_thread(
                 self._finish_attempt, attempt, result, cancel_event, close=close, **reason)
+            # The turn's token was retired while its row still said that it runs.
+            turn_ended(request.session_id)
 
         async def owner_lost() -> None:
             await shared.asyncio.to_thread(self._recover_owner_loss, attempt, cancel_event, close=close)
@@ -111,6 +138,10 @@ class ExecutionOperations:
             # recovery decide the terminal state under the exact owner fence.
             await owner_lost()
             return None
+        usage = getattr(result, "usage", None)
+        if isinstance(usage, shared.Mapping) and usage.get("context_tokens"):
+            await shared.asyncio.to_thread(self._tell_context, attempt, usage, ended=True,
+                                           msg_id=str(getattr(request, "user_msg_id", None) or ""))
         await finish(result)
         # A settings update may race wait publication. Recheck only after
         # _run_turn has released the old runtime and cancellation token.

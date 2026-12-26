@@ -610,7 +610,7 @@ def worker(monkeypatch):
 
 def _turn(req):
     from openprogram.runtime.harnesses import host_tools
-    with host_tools.turn(req, "opencode", on_event=lambda _e: None, cancel_event=None, execution_context=None) as access:
+    with host_tools.turn(req, "opencode", cancel_event=None, execution_context=None) as access:
         return _run(req), access
 
 

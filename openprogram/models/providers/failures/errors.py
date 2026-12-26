@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host.cancellation import Cancelled, check_cancelled
 from openprogram.host.errors import OpenProgramError
 from openprogram.models.providers.failures.limit_reset import (
@@ -482,10 +483,15 @@ _SAID_STATUS = re.compile(
 
 def _is_own(exc: BaseException) -> bool:
     """An error of the program itself, or a refusal it words itself (``zh``): its
-    words name a key, a file or a setting and say nothing about the provider."""
+    words name a key, a file or a setting and say nothing about the provider.
+    A credential's error and one that only has its Chinese in its text (``Both``)
+    are read: they say that a sign-in, a helper or a connection failed."""
+    from openprogram.models.auth.types import AuthError
+
     return (isinstance(exc, (LookupError, TypeError, AttributeError, ImportError, AssertionError, ArithmeticError))
             or isinstance(exc, OSError) and (exc.errno == errno.ENOSPC or bool(exc.errno and exc.filename))
-            or type(exc).__name__ == "MemoryPolicyError" or bool(getattr(exc, "zh", "")))
+            or type(exc).__name__ == "MemoryPolicyError"
+            or bool(getattr(exc, "zh", "")) and not isinstance(exc, AuthError))
 
 
 def _text_of(chain: list[BaseException]) -> str:
@@ -671,16 +677,23 @@ def failure_cause(exc: BaseException, *, now: Optional[float] = None) -> Optiona
     The first error in the chain that says it already is not read from words:
     by the ``failure`` it carries, or as a refusal of OpenProgram itself by its
     sentence in both languages (``zh``), kept as ``message`` and ``message_zh``.
+    A credential's error names a limit or a refusal in its words, so those are
+    read first and its sentence stands where they name none.
     """
+    from openprogram.models.auth.types import AuthError
+
     chain = _chain(exc)
+    said: dict = {}
     for error in chain:
-        known, zh = getattr(error, "failure", None), getattr(error, "zh", None)
+        known, zh = getattr(error, "failure", None), chinese_of(error) or None
         if isinstance(known, dict) or zh and isinstance(zh, str):
             said = {"message": getattr(error, "message", None) or str(error), "message_zh": zh} if zh else {}
-            return {**said, **(known or {})}
+            if isinstance(known, dict) or not isinstance(error, AuthError):
+                return {**said, **(known or {})}
+            break
     cause = read_failure(exc).cause
     if cause is None:
-        return None
+        return said or None
     now = time.time() if now is None else now
     text = _text_of(chain)
     provider = next((getattr(e, "provider", None) for e in chain if getattr(e, "provider", None)), None)

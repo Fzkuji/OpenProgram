@@ -147,7 +147,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">做法</th></tr></thead>
 <tbody>
-<tr><th scope="row">哪些缓存</th><td>提供商在 <code translate="no">provider.json</code> 的 <code translate="no">cache</code> 下声明了 <code translate="no">lifetime_seconds</code>（Anthropic、Amazon Bedrock），模型目录里有缓存价格，且缓存时长为五分钟。一小时缓存不刷新</td></tr>
+<tr><th scope="row">哪些缓存</th><td>服务商在 <code translate="no">provider.json</code> 的 <code translate="no">cache</code> 下声明了 <code translate="no">lifetime_seconds</code>（Anthropic、Amazon Bedrock），模型目录里有缓存价格，且缓存时长为五分钟。一小时缓存不刷新</td></tr>
 <tr><th scope="row">哪些对话</th><td>有人输入消息的对话。子代理、定时运行、check-in 和 <code translate="no">openprogram --print</code> 运行不刷新</td></tr>
 <tr><th scope="row">至少 $0.05</th><td>用户回来时省下的金额，即一次缓存写入减去一次读取和全部刷新的费用，必须达到 <code translate="no">MIN_SAVED_USD</code></td></tr>
 <tr><th scope="row">刷新次数</th><td><code translate="no">tuning.refreshes_for</code> 用用户最近 30 天的停顿重放，取省得最多的次数，从零次到六次（30 分钟）。停顿记录少于 20 次时，最多花费缓存过期代价的四分之一</td></tr>
@@ -174,14 +174,14 @@ read from the cache by the next call             | new</code></pre>
 <thead><tr><th scope="col">命中的条件</th><th scope="col">怎样满足</th></tr></thead>
 <tbody>
 <tr><th scope="row">从开头起字节相同</th><td>文档字符串和设在 <code translate="no">Context</code> 上的内容放在提示之前。程序角色的请求不加入日期、标识或召回的记忆</td></tr>
-<tr><th scope="row">缓存 key 相同</th><td><code translate="no">prefix_cache_key</code>：提供商、模型、instructions 和工具名，不用 Runtime 自己的标识</td></tr>
+<tr><th scope="row">缓存 key 相同</th><td><code translate="no">prefix_cache_key</code>：服务商、模型、instructions 和工具名，不用 Runtime 自己的标识</td></tr>
 <tr><th scope="row">共享部分的末尾有断点</th><td>Anthropic 和 Bedrock 的线上格式只存储有标记的前缀。<code translate="no">cache_boundary</code> 标记具名内容的末尾；只在提示上标记时，内容只能连同那个提示一起存储</td></tr>
-<tr><th scope="row">共享部分足够长</th><td>不足约 1,024 token 时提供商不存储。这一条由程序满足：写进提示、排在变化文字之后的内容永远不会被共享</td></tr>
+<tr><th scope="row">共享部分足够长</th><td>不足约 1,024 token 时服务商不存储。这一条由程序满足：写进提示、排在变化文字之后的内容永远不会被共享</td></tr>
 </tbody>
 </table>
 <p>因此程序能达到的命中率是共享部分除以整个输入，从缓存有效期内的第二次调用算起。在开发版账本上测得，凡是重复之前某个 1,024 token 以上请求的请求，都从缓存读取：</p>
 <table class="stack">
-<thead><tr><th scope="col">提供商</th><th scope="col">重复请求的命中</th><th scope="col">单个请求读取的 token</th><th scope="col">全部调用的命中率及其限制</th></tr></thead>
+<thead><tr><th scope="col">服务商</th><th scope="col">重复请求的命中</th><th scope="col">单个请求读取的 token</th><th scope="col">全部调用的命中率及其限制</th></tr></thead>
 <tbody>
 <tr><th scope="row">openai-codex</th><td>6 次中 6 次</td><td>26,703 中的 26,700</td><td>14%。566 次调用，468 种不同的请求，414 次不足 1,024 token。估算：假如每次调用的共享部分都与 instructions 相同的最短调用一样长，也只有 32%（有效期一小时则为 37%）</td></tr>
 <tr><th scope="row">deepseek</th><td>41 次中 41 次</td><td>1,369 至 1,861 中的 1,152 至 1,664</td><td>79%，上限 88%</td></tr>

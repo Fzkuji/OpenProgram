@@ -119,12 +119,17 @@ class GhCliSource:
                 executable=False,
                 kind="external_cli",
                 target=host,
+                description_zh=(
+                    f"运行 `gh auth logout --hostname {host}`，从 {hosts_file} 中删除对应的条目。"
+                    "如果跳过这一步，OpenProgram 下次扫描导入时会再次找到这个令牌，并询问是否重新导入。"
+                ),
             ),
             RemovalStep(
                 description=f"Delete OpenProgram's copy of the {host} token.",
                 executable=True,
                 kind="file",
                 target=cred.id,
+                description_zh=f"删除 OpenProgram 保存的 {host} 令牌副本。",
             ),
         ]
 

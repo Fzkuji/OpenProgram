@@ -856,10 +856,12 @@ class AuthStore:
                     raise AuthCorruptCredentialError(
                         f"{path} backup envelope decryption failed: {dec_err}",
                         provider_id=provider_id,
+                        zh=f"无法解密 {path} 的备份：{dec_err}",
                     ) from dec_err
             if not isinstance(d, dict):
                 raise AuthCorruptCredentialError(
                     f"{path} is not valid JSON: {e}", provider_id=provider_id,
+                    zh=f"{path} 不是有效的 JSON：{e}",
                 ) from e
         if is_envelope(d):
             try:
@@ -868,6 +870,7 @@ class AuthStore:
                 raise AuthCorruptCredentialError(
                     f"{path} envelope decryption failed: {dec_err}",
                     provider_id=provider_id,
+                    zh=f"无法解密 {path}：{dec_err}",
                 ) from dec_err
         return CredentialPool.from_dict(d)
 

@@ -53,6 +53,9 @@ def reasons(request: Mapping[str, Any]) -> tuple[str, str]:
     """Why it is asked, and what a yes covers; empty when the call says it all."""
     tool, outside = _tool(request)
     said: list[tuple[str, str]] = []
+    if request.get("code_isolation") == "host":
+        said.append(("This code runs without a sandbox. It has all the permissions of the account running OpenProgram.",
+                     "这段代码没有沙箱隔离，拥有运行 OpenProgram 的账户的全部权限。"))
     if view := request.get("view_of"):
         said.append((f"The {view} view in this conversation asks to run it.", f"此对话中 {view} 的视图请求执行它。"))
     # The words of the agent are shown as it wrote them.

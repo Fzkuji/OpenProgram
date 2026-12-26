@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.host._platform.filesystem import text_digest
-from openprogram.host._platform.language import said, tr
+from openprogram.host._platform.language import Both, chinese_of, said, tr
 from openprogram.interfaces.cli.print_mode import print_stop
 
 _log = logging.getLogger(__name__)
@@ -137,7 +137,8 @@ def parse_model(value: str) -> tuple[str, str]:
     """Split ``provider/id``; raises ``ValueError`` for any other shape."""
     provider, sep, model_id = (value or "").strip().partition("/")
     if not sep or not provider.strip() or not model_id.strip():
-        raise ValueError("--model takes PROVIDER/MODEL_ID, e.g. anthropic/claude-sonnet-4-6")
+        raise ValueError(Both("--model takes PROVIDER/MODEL_ID, e.g. anthropic/claude-sonnet-4-6",
+                              "--model 的格式是 PROVIDER/MODEL_ID，例如 anthropic/claude-sonnet-4-6"))
     return provider.strip(), model_id.strip()
 
 
@@ -154,10 +155,11 @@ class ModelUnavailableError(PrintTurnError):
     def __init__(self, model: str, listing_error: str | None = None):
         provider, _, model_id = model.partition("/")
         if listing_error:
-            message = (f"could not read {provider}'s model list ({listing_error}), "
-                       f"so the model {model_id!r} could not be enabled")
+            message = Both(f"could not read {provider}'s model list ({listing_error}), "
+                           f"so the model {model_id!r} could not be enabled",
+                           f"无法读取 {provider} 的模型列表（{listing_error}），因此无法启用模型 {model_id!r}")
         else:
-            message = f"{provider} does not list the model {model_id!r}"
+            message = Both(f"{provider} does not list the model {model_id!r}", f"{provider} 的列表中没有模型 {model_id!r}")
         super().__init__(message)
         self.model = model
         self.listing_error = listing_error
@@ -332,7 +334,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                          **({"private": True} if run.private else {}))
     except Exception as exc:
         raise PrintTurnError(
-            f"the conversation could not be set up in {cwd}: {type(exc).__name__}: {exc}"
+            Both(f"the conversation could not be set up in {cwd}: {type(exc).__name__}: {exc}",
+                 f"无法在 {cwd} 中创建对话：{type(exc).__name__}: {chinese_of(exc) or exc}")
         ) from exc
 
     authority = non_interactive_owner()
@@ -351,7 +354,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     )
     run.permission_mode = getattr(request, "permission_mode", None)
     if run.reply_deadline.expired():
-        run.timed_out("Timed out before submitting the local turn.")
+        run.timed_out(Both("Timed out before submitting the local turn.", "已超时，本机的这一轮没有提交。"))
         return run
     ending = print_stop.EndingWait()
 
@@ -388,7 +391,7 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         claim.release()
         if not isinstance(exc, Exception):
             raise
-        raise PrintTurnError(f"the run was not admitted: {exc}") from exc
+        raise PrintTurnError(Both(f"the run was not admitted: {exc}", f"没有接受这次运行：{chinese_of(exc) or exc}")) from exc
     run.execution_id = admission.execution_id
     if on_admitted is not None:
         on_admitted(run)
@@ -399,8 +402,9 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
             closed = _cancelled(admission.execution_id, unless_taken=True)
         claim.release()
         run.timed_out(
-            f"Timed out before activating execution {run.execution_id}."
-            + ("" if closed else " Check its status before sending again."),
+            Both(f"Timed out before activating execution {run.execution_id}."
+                 + ("" if closed else " Check its status before sending again."),
+                 f"已超时，执行 {run.execution_id} 没有启动。" + ("" if closed else "再次发送之前，请先检查它的状态。")),
             unconfirmed=not closed,
         )
         return run
@@ -436,8 +440,10 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                 with print_stop.signals_noted() as noted:
                     _stop_run(admission, finished, outcome, run, noted=noted)
             run.timed_out(
-                f"Timed out waiting for execution {run.execution_id}. "
-                + (_LEFT_RUNNING if run.left_running else "The local run has ended."))
+                Both(f"Timed out waiting for execution {run.execution_id}. "
+                     + (_LEFT_RUNNING if run.left_running else "The local run has ended."),
+                     f"等待执行 {run.execution_id} 超时。"
+                     + (_LEFT_RUNNING.zh if run.left_running else "本机的运行已结束。")))
             return run
     except KeyboardInterrupt:
         run.ended = ENDED_CANCELLED
@@ -455,20 +461,21 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         raise
     if "error" in outcome:
         exc = outcome["error"]
-        raise PrintTurnError(f"the run failed: {type(exc).__name__}: {exc}") from exc
+        raise PrintTurnError(Both(f"the run failed: {type(exc).__name__}: {exc}",
+                                  f"运行失败：{type(exc).__name__}: {chinese_of(exc) or exc}")) from exc
     activated = outcome.get("value")
     if activated is None:
-        raise PrintTurnError("the run did not start")
+        raise PrintTurnError(Both("the run did not start", "运行没有开始"))
     _active, result = activated
     if result is None:
-        raise PrintTurnError("the run ended without a result")
+        raise PrintTurnError(Both("the run ended without a result", "运行已结束，但没有结果"))
     run.result = result
     if getattr(result, "failed", False):
         from openprogram.state.messages.failure_text import headline
         # A failed turn's result carries no tool calls, whatever ran before
         # the failure, so the count is unknown rather than zero.
         run.ended = ENDED_FAILED
-        run.error = result.error or result.error_reason or "the turn failed"
+        run.error = result.error or result.error_reason or Both("the turn failed", "这一轮失败了")
         run.error_reason = getattr(result, "error_reason", None)
         run.error_retryable = getattr(result, "error_retryable", None)
         run.error_kind = getattr(result, "error_kind", None)
@@ -496,8 +503,9 @@ from openprogram.interfaces.cli.print_mode.print_stop import (  # noqa: E402,F40
     stopping,
 )
 
-_LEFT_RUNNING = ("the run had not stopped when the command left; the usage "
-                 "summary may miss its last requests")
+_LEFT_RUNNING = Both("the run had not stopped when the command left; the usage "
+                     "summary may miss its last requests",
+                     "命令退出时运行还没有停止；用量统计可能缺少它最后的请求")
 
 
 def _cancelled(execution_id: str, *, unless_taken: bool = False) -> bool:
@@ -824,7 +832,7 @@ def transcript_records(run: PrintRun, *, store: Any = None) -> list[dict[str, An
 #: status that is not terminal is a process that was killed mid-turn.
 _ENDED_BY_STATUS = {"completed": ENDED_COMPLETED, "failed": ENDED_FAILED,
                     "cancelled": ENDED_CANCELLED, "interrupted": ENDED_CANCELLED}
-_KILLED = "the run stopped before it ended (its process was killed)"
+_KILLED = Both("the run stopped before it ended (its process was killed)", "运行在结束之前停止了（它的进程被终止）")
 
 
 def run_from_state(session_id: str | None = None) -> PrintRun:
@@ -844,14 +852,15 @@ def run_from_state(session_id: str | None = None) -> PrintRun:
         rows = default_db().list_sessions(limit=3, include_archived=True)
         if len(rows) != 1:
             raise PrintTurnError(
-                f"the state holds {len(rows) if len(rows) < 3 else 'several'} "
-                "conversations; name one with --session")
+                Both(f"the state holds {len(rows) if len(rows) < 3 else 'several'} "
+                     "conversations; name one with --session",
+                     f"状态目录中有{f' {len(rows)} 个' if len(rows) < 3 else '多个'}对话，请用 --session 指定一个"))
         session_id = str(rows[0].get("id") or rows[0].get("session_id") or "")
     store = default_store().fresh_view()
     roots = [record for record in store.list_for_session(session_id)
              if not record.parent_execution_id]
     if not roots:
-        raise PrintTurnError(f"conversation {session_id} has no run")
+        raise PrintTurnError(Both(f"conversation {session_id} has no run", f"对话 {session_id} 没有运行记录"))
     execution = roots[0]  # newest first
     run = PrintRun(session_id=session_id, execution_id=execution.execution_id,
                    started_at=execution.created_at or time.time())
@@ -860,7 +869,7 @@ def run_from_state(session_id: str | None = None) -> PrintRun:
     if str(status) not in _ENDED_BY_STATUS:
         run.error = _KILLED
     elif run.ended == ENDED_FAILED:
-        run.error = execution.reason_code or "the turn failed"
+        run.error = execution.reason_code or Both("the turn failed", "这一轮失败了")
     try:
         request = (store.get_agent_turn_input(execution.execution_id) or {}).get("request") or {}
     except Exception:  # noqa: BLE001 - the transcript still has the stored turn
@@ -900,7 +909,7 @@ def state_directory(path: str | os.PathLike | None):
         return
     folder = Path(path).expanduser().resolve()
     if not folder.is_dir():
-        raise PrintTurnError(f"no state directory at {folder}")
+        raise PrintTurnError(Both(f"no state directory at {folder}", f"{folder} 不是状态目录"))
     if folder == get_state_dir().resolve():
         yield
         return
@@ -911,8 +920,9 @@ def state_directory(path: str | os.PathLike | None):
         try:
             link_directory(folder, Path(home) / ".openprogram")
         except OSError as exc:
-            raise PrintTurnError(f"cannot link the state directory {folder}: {exc}. "
-                                 "Copy it to a drive of this computer and name the copy") from exc
+            raise PrintTurnError(Both(f"cannot link the state directory {folder}: {exc}. "
+                                      "Copy it to a drive of this computer and name the copy",
+                                      f"无法链接状态目录 {folder}：{exc}。请把它复制到这台电脑的磁盘上，并指定复制后的目录")) from exc
         os.environ["HOME"] = os.environ["USERPROFILE"] = home
         os.environ.pop("OPENPROGRAM_PROFILE", None)
         try:

@@ -39,6 +39,7 @@ def _authorize_work_route(
     return None
 
 from openprogram.host._platform import changes
+from openprogram.host._platform.language import said
 
 changes.publish("work", "inbox")
 
@@ -160,7 +161,7 @@ def register(app) -> None:
         try:
             result = always_on.wake(session_id, reason="manual")
         except always_on.WakeRefused as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=409)
+            return JSONResponse(content={"error": said(exc)}, status_code=409)
         return JSONResponse(content=result)
 
     @app.post("/api/sessions/{session_id}/always-on/preferences")
@@ -176,9 +177,9 @@ def register(app) -> None:
         try:
             row = always_on.add_preference(session_id, text)
         except always_on.WakeRefused as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=409)
+            return JSONResponse(content={"error": said(exc)}, status_code=409)
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=400)
+            return JSONResponse(content={"error": said(exc)}, status_code=400)
         return JSONResponse(content=row)
 
     @app.delete("/api/sessions/{session_id}/always-on/preferences/{preference_id}")
@@ -191,7 +192,7 @@ def register(app) -> None:
         try:
             removed = always_on.remove_preference(session_id, preference_id)
         except always_on.WakeRefused as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=409)
+            return JSONResponse(content={"error": said(exc)}, status_code=409)
         if not removed:
             return JSONResponse(content={"error": "preference not found"}, status_code=404)
         return JSONResponse(content={"ok": True})
@@ -211,7 +212,7 @@ def register(app) -> None:
         except KeyError:
             return JSONResponse(content={"error": "item not found"}, status_code=404)
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=404)
+            return JSONResponse(content={"error": said(exc)}, status_code=404)
         return JSONResponse(content=item)
 
     @app.delete("/api/sessions/{session_id}/open-work/{item_id}")
@@ -226,5 +227,5 @@ def register(app) -> None:
         except KeyError:
             return JSONResponse(content={"error": "item not found"}, status_code=404)
         except ValueError as exc:
-            return JSONResponse(content={"error": str(exc)}, status_code=404)
+            return JSONResponse(content={"error": said(exc)}, status_code=404)
         return JSONResponse(content={"ok": True})

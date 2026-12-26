@@ -376,7 +376,7 @@ def test_chat_event_chain_forwards_every_envelope(monkeypatch, evt_type):
 
     forwarded: list[str] = []
     server = types.SimpleNamespace(_broadcast=forwarded.append)
-    sink = _agent_event_sink(server, "s1", "m1", {})
+    sink = _agent_event_sink(server, "s1", "m1")
     envelope = {"type": "chat_response", "data": {"type": evt_type}}
     sink(envelope)
     assert [json.loads(frame) for frame in forwarded] == [envelope]

@@ -92,6 +92,29 @@ def test_partial_broadcast_sessions_list_triggers_reask_without_truncating(clean
     assert links.owner_of("r-echo") is None
 
 
+def test_complete_lists_keep_the_senders_order_and_notify_only_changed_conversations(clean_remote_state, monkeypatch):
+    notifications = []
+    monkeypatch.setattr(links.changes, "signal", lambda topic, *ids: notifications.append((topic, ids)))
+    first = [{"id": f"ordered-{i}", "title": str(i)} for i in range(12)]
+    links._store("studio", "sessions", first)
+    assert [row["id"] for row in links.remote_session_rows(set())] == [row["id"] for row in first]
+    notifications.clear()
+    links._store("studio", "sessions", list(reversed(first)))
+    assert [row["id"] for row in links.remote_session_rows(set())] == [row["id"] for row in reversed(first)]
+    assert not notifications
+
+    latest = [{"id": "ordered-new"}, {**first[3], "title": "Renamed"}, *first[4:], first[1], first[2]]
+    links._store("studio", "sessions", latest)
+    shown = links.remote_session_rows(set())
+    assert [row["id"] for row in shown] == [row["id"] for row in latest]
+    assert shown[1]["title"] == "Renamed"
+    assert links.owner_of("ordered-0") is None
+    assert links.owner_of("ordered-new") == "studio"
+    assert len(notifications) == 1
+    topic, changed = notifications[0]
+    assert topic == links.ROWS_TOPIC and set(changed) == {"ordered-new", "ordered-3", "ordered-0"}
+
+
 @pytest.mark.parametrize("capabilities, told", [(["remote_machine", "my_devices"], 1), (["remote_machine"], 0)])
 def test_this_computer_says_which_one_it_is_only_to_a_worker_that_asks(
         clean_remote_state, monkeypatch, capabilities, told):
@@ -407,3 +430,42 @@ async def test_upstream_does_not_relay_peer_catalog_or_colliding_transcripts(cle
     remote = json.dumps({"type": "session_loaded", "data": {"id": "remote-only"}})
     await upstream._relay(remote)
     page.send_text.assert_awaited_once_with(remote)
+
+
+def test_merge_machine_entries_keeps_both_lists_until_the_next_snapshot(clean_remote_state, monkeypatch):
+    monkeypatch.setattr(links, "_seen_owner", {})
+    monkeypatch.setattr(links, "_ambiguous_ids", set())
+    monkeypatch.setattr(links, "_earlier_ids", {})
+    monkeypatch.setattr(machines, "merge_machines",
+                        lambda *a, **kw: SimpleNamespace(id="studio", also=["alias"]))
+    notified = []
+    monkeypatch.setattr(links.changes, "signal", lambda topic, *ids: notified.extend(ids))
+    links._store("studio", "projects", [
+        {"id": "home", "is_default": True, "session_ids": ["here", "shared"]},
+        {"id": "p", "session_ids": []},
+    ])
+    links._store("alias", "projects", [
+        {"id": "home", "is_default": True, "session_ids": []},
+        {"id": "p", "session_ids": ["legacy"]},
+        {"id": "other-project", "session_ids": ["other", "shared"]},
+    ])
+    links._store("studio", "sessions", [{"id": "here"}, {"id": "shared", "title": "current"}])
+    links._store("alias", "sessions", [
+        {"id": "other", "project_id": "other-project"}, {"id": "legacy"}, {"id": "shared", "title": "earlier"},
+    ])
+    assert links.ambiguous("shared")
+    notified.clear()
+    links.merge("studio", "alias")
+    rows = {row["id"]: row for row in links.remote_session_rows(set())}
+    assert {sid: row["project_id"] for sid, row in rows.items()} == {
+        "here": "@studio/home", "shared": "@studio/home", "other": "@studio/other-project", "legacy": "@studio/p",
+    }
+    assert {p["id"]: set(p["session_ids"]) for p in links.remote_projects(set())} == {
+        "@studio/home": {"here", "shared"}, "@studio/other-project": {"other"}, "@studio/p": {"legacy"},
+    }
+    assert rows["shared"]["title"] == "current"
+    assert links.owner_of("other") == "studio" and not links.ambiguous("shared")
+    assert set(notified) == {"other", "shared", "legacy"}
+    links._store("alias", "sessions", [{"id": "stale"}])
+    links._store("studio", "sessions", [{"id": "here"}])
+    assert [row["id"] for row in links.remote_session_rows(set())] == ["here"]

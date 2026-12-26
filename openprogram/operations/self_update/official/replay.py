@@ -29,6 +29,7 @@ import functools
 from pathlib import Path
 import shutil
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.operations.self_update.versions import build as builder
 from openprogram.operations.self_update.versions import store
 from openprogram.operations.self_update.versions.build import (
@@ -91,7 +92,7 @@ class SavedCommit:
 
 @dataclass
 class ReplayResult:
-    """What the conversation is told."""
+    """What the conversation is told: ``message``, and in Chinese ``message_zh``."""
 
     outcome: str
     message: str
@@ -103,6 +104,7 @@ class ReplayResult:
     attempts: int = 0
     # What the switch restarts (``versions.impact``), once that is known.
     impact: dict | None = None
+    message_zh: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -129,7 +131,7 @@ def own_commits(layout: Layout, release_commit: str) -> list[OwnCommit]:
     if not contains(layout, release_commit, LOCAL_REF) and git(layout.repo, "merge-base", release_commit, LOCAL_REF).returncode != 0:
         bridge = _seed_bridge_base(layout, release_commit)
         if bridge is None:
-            raise ReleaseError("this installation has no history in common with the official line")
+            raise ReleaseError("this installation has no history in common with the official line", "这一份与官方版本线没有共同的历史")
         base = bridge
     output = git_output(
         layout.repo, "log", "--reverse", "--topo-order", "--no-merges", "--format=%H%x00%s",
@@ -154,7 +156,8 @@ def _save(layout: Layout, release: Release, commit: OwnCommit, reason: str) -> S
     patch = directory / f"{commit.sha}.patch"
     result = git(layout.repo, "format-patch", "-1", "--binary", "--stdout", commit.sha, raw=True)
     if result.returncode != 0:
-        raise ReleaseError(f"could not save {commit.sha[:12]}: {result.stderr.decode('utf-8', 'replace').strip()}")
+        why = result.stderr.decode("utf-8", "replace").strip()
+        raise ReleaseError(f"could not save {commit.sha[:12]}: {why}", f"无法保存 {commit.sha[:12]}：{why}")
     patch.write_bytes(result.stdout)
     return SavedCommit(commit.sha, commit.subject, reason, str(patch))
 
@@ -203,21 +206,30 @@ def _ready_official(
     return built.version
 
 
-def _message(result: ReplayResult, detail: str = "") -> str:
+def went_back(name: str, detail: str, detail_zh: str = "") -> tuple[str, str]:
+    """That an update was taken back, in English and Chinese."""
+    return (f"{name} was returned to the previous version: {detail}", f"{name} 已退回到之前的版本：{detail_zh or detail}")
+
+
+def not_applied(name: str, detail: str, detail_zh: str = "") -> tuple[str, str]:
+    return (f"{name} was not applied, and the installation is unchanged: {detail}",
+            f"没有应用 {name}，安装没有改变：{detail_zh or detail}")
+
+
+def _message(result: ReplayResult, detail: str, detail_zh: str) -> tuple[str, str]:
     name = result.release or "the release"
-    counts = f"{len(result.replayed)} of your commits replayed, {len(result.saved)} saved"
     if result.outcome == ACTIVATED:
-        return f"Updated to {name}: {counts}."
-    if result.outcome == ROLLED_BACK:
-        return f"{name} was returned to the previous version: {detail}"
-    return f"{name} was not applied, and the installation is unchanged: {detail}"
+        replayed, saved = len(result.replayed), len(result.saved)
+        return (f"Updated to {name}: {replayed} of your commits replayed, {saved} saved.",
+                f"已更新到 {name}：重新应用了你的 {replayed} 个提交，另存了 {saved} 个。")
+    return (went_back if result.outcome == ROLLED_BACK else not_applied)(name, detail, detail_zh)
 
 
-def _finish(result: ReplayResult, outcome: str, detail: str = "") -> ReplayResult:
+def _finish(result: ReplayResult, outcome: str, detail: str = "", detail_zh: str = "") -> ReplayResult:
     result.outcome = outcome
     if outcome == ABORTED:
         result.replayed = []  # Nothing went live, so nothing was carried over.
-    result.message = _message(result, detail)
+    result.message, result.message_zh = _message(result, detail, detail_zh)
     return result
 
 
@@ -228,27 +240,29 @@ def replay_update(
     result = ReplayResult(outcome=ABORTED, message="", release=update.channel.name)
     try:
         if update.state == assemble.UP_TO_DATE:
-            result.outcome, result.message = UP_TO_DATE, update.detail
+            result.outcome, result.message, result.message_zh = UP_TO_DATE, update.detail, update.detail_zh
             return result
         if update.state == assemble.WAITING_FOR_SHELL:
             result.outcome = WAITING_FOR_SHELL
             result.message = f"{update.detail}; it applies once the shell update is installed."
+            result.message_zh = f"{update.detail_zh}；安装 App 外壳的更新之后才会应用。"
             return result
         if update.state != assemble.AVAILABLE:
             result.outcome, result.message = update.state, f"{update.detail}. Nothing was changed."
+            result.message_zh = f"{update.detail_zh}。没有任何更改。"
             return result
         builder.check_space(layout, new_base=update.runtime is not None and not layout.base(update.base).is_dir())
         assemble.assemble_base(layout, update)
         commit = assemble.import_source(layout, update)
         if _is_up_to_date(layout, commit):
             result.outcome = UP_TO_DATE
-            result.message = f"This installation already contains {update.channel.name}."
+            result.message, result.message_zh = assemble.contained(update.channel.name)
             return result
         ready = functools.partial(_ready_official, update=update)
         return _apply(layout, Release(update.channel.name, commit), lifecycle, result,
                       update_id=update_id, parent=parent, ready=ready)
     except (ReleaseError, BuildError, store.SealError, OSError) as exc:
-        return _finish(result, ABORTED, str(exc))
+        return _finish(result, ABORTED, str(exc), chinese_of(exc))
 
 
 def _apply(

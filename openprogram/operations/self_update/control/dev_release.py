@@ -52,6 +52,14 @@ HEALTHY_SECONDS = 300.0
 TAKE_OVER_SECONDS = 60.0
 NOT_READY = 3
 NOT_RUNNING = "it was not running"
+#: Why the Worker was restarted, in Chinese; the result of a deploy keeps both.
+_REASONS_ZH = {
+    NOT_RUNNING: "它没有在运行",
+    "its login service was not installed": "没有安装它的登录服务",
+    "what it runs cannot be compared": "无法比较它运行的内容",
+    "the App it runs under was replaced": "启动它的 App 已被替换",
+    "it did not take over the new files by itself": "它没有自行接管新文件",
+}
 _NATIVE = (".so", ".dylib")
 
 
@@ -441,7 +449,7 @@ class Apply:
             "phases": [{"name": name, "seconds": round(seconds, 1)} for name, seconds in self.phases],
             "seconds": round(sum(seconds for _name, seconds in self.phases), 1), "finished_at": time.time(),
         }
-        result["summary"] = summary(result)
+        result["summary"], result["summary_zh"] = summary(result), summary_zh(result)
         write_json_atomic(self.releases.root.parent / RESULT, result)
         marker = self.releases.root / "source-revision"
         staged = marker.with_name(f".{marker.name}.tmp")
@@ -462,6 +470,21 @@ def summary(result: dict) -> str:
     if "app" in result["restarted"]:
         return f"{did}; restarted the App" + (" (its shell changed)" if result["app_replaced"] else " (an earlier deploy closed it)")
     return f"{did}; replaced the App, which was closed" if result["app_replaced"] else did
+
+
+def summary_zh(result: dict) -> str:
+    """:func:`summary` in Chinese."""
+    changed, reason = "、".join(result["changed"]), result["reason"]
+    why = _REASONS_ZH.get(reason) or "发生变化的部分：" + "、".join(part for part in result["changed"] if part != "app")
+    if "worker" not in result["restarted"]:
+        did = f"没有重启；已提供新文件：{changed}" if changed else "没有重启；它运行的内容没有变化"
+    elif reason == NOT_RUNNING:
+        did = f"已启动 Worker 一次（{why}）"
+    else:
+        did = f"已重启 Worker 一次（{why}）"
+    if "app" in result["restarted"]:
+        return f"{did}；已重启 App" + ("（它的外壳有变化）" if result["app_replaced"] else "（之前的部署关闭了它）")
+    return f"{did}；已替换 App，它当时没有打开" if result["app_replaced"] else did
 
 
 def replace_worker(port: int) -> int:

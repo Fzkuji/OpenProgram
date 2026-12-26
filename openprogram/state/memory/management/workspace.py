@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.processes import process_alive
 
 from ..markdown import TopicFormatError, read_checked_tree, read_topic_tree
@@ -308,9 +309,10 @@ class MemoryWorkspace(
             if current != base:
                 raise TransactionError(
                     "OUTSIDE_FILE_READ_ONLY",
-                    f"topics/{relative} was written outside OpenProgram and "
-                    "is read-only: leave it as it is and put new facts in "
-                    "another Topic file",
+                    Both(f"topics/{relative} was written outside OpenProgram and "
+                         "is read-only: leave it as it is and put new facts in "
+                         "another Topic file",
+                         f"topics/{relative} 是在 OpenProgram 之外写入的，只能读取：请保持不变，并把新的内容写到其他主题文件"),
                     path=f"topics/{relative}",
                 )
 
@@ -416,7 +418,7 @@ class MemoryWorkspace(
         def conflict(reason: str) -> TransactionError:
             return TransactionError(
                 "CONCURRENT_UPDATE",
-                f"workspace changed while the writer was running: {reason}",
+                Both(f"workspace changed while the writer was running: {reason}", f"写入期间记忆的目录有变化：{reason}"),
                 details={"paths": conflicts[:20]},
             )
 

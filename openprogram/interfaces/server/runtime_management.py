@@ -504,6 +504,12 @@ def _init_providers():
         _default_runtime = rt
 
     _probe_rest_async(skip=provider_name)
+    # A page may have read its model before the Worker's first probe set
+    # the execution model. Let it reread its own branch after the probe.
+    if provider_name:
+        from openprogram.host.worker.lock import this_process_is_the_worker
+        if this_process_is_the_worker():
+            _broadcast(json.dumps({"type": "agent_settings_changed", "data": {}}))
 
 
 def _get_session_runtime(session_id: str, msg_id: str = None):

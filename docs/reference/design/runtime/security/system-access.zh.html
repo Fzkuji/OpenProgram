@@ -44,13 +44,13 @@
 <tr><th scope="row"><code translate="no">not_granted</code></th><td>检查完成，操作系统表示未授权</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>检查失败、超时或无法证明身份。不算拒绝</td></tr>
 <tr><th scope="row"><code translate="no">unavailable</code></th><td>缺少依赖或原生 API</td></tr>
-<tr><th scope="row"><code translate="no">unsupported</code></th><td>该平台或后端没有实现</td></tr>
+<tr><th scope="row"><code translate="no">unsupported</code></th><td>该平台或后端不支持这项能力。其他操作系统特有的权限不显示设置步骤。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">接口</th><th scope="col">作用</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>报告（schema 2）：平台、主机、执行身份、<code translate="no">process_restart_required</code>、时间戳，每行含 id、类别、状态、<code translate="no">restart_required</code>、详情、说明、请求方式、设置可用性、操作、恢复元数据</td></tr>
+<tr><th scope="row"><code translate="no">GET /api/system/access</code></th><td>报告（schema 2）：平台、主机、执行身份、<code translate="no">process_restart_required</code>、时间戳，每行含 id、类别、状态、<code translate="no">restart_required</code>、详情、说明、请求方式、设置可用性、操作、恢复元数据。<code translate="no">detail_zh</code> 和 <code translate="no">instruction_zh</code> 分别提供中文详情和说明。译文为空时，客户端显示原文。</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/system/access/waits</code></th><td>未结束的等待，id 和 schema 相同</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/system/access/setup</code></th><td>仅限所有者和回环地址。按依赖顺序请求所有已注册的原生能力（或打开 Windows 隐私设置），返回一份合并报告</td></tr>
 <tr><th scope="row"><code translate="no">POST /api/system/access/guide</code></th><td>仅限所有者和回环地址。请求体 <code translate="no">{"capabilities": [id, ...]}</code>。经 <code translate="no">ordered_setup_capabilities</code> 排序（先对话框，后 <code translate="no">accessibility</code>，最后 <code translate="no">screen_recording</code>）：对话框类能力弹 macOS 对话框，列表类能力打开对应面板并显示拖拽引导。返回 <code translate="no">{"ok": true, "started": [ids]}</code>；非 macOS 时 <code translate="no">started</code> 为空；未知 id 返回 400</td></tr>

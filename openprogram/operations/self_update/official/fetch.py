@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import importlib.metadata
 from pathlib import Path
 
+from openprogram.host._platform.language import chinese_of, read
 from openprogram.host._platform.runtime_layout import Layout, current_runtime, preparing_for_restart
 
 from . import assemble, replay
@@ -35,6 +36,7 @@ from .repository import ReleaseError
 
 SHELL_READY = "prepared"  # As ``control.official_update.PREPARED``: ready for Restart to update.
 PROXY_HINT = "Check your connection (behind a proxy, set HTTPS_PROXY) and run `openprogram upgrade` again."
+PROXY_HINT_ZH = "请检查网络连接（使用代理时请设置 HTTPS_PROXY），然后重新运行 `openprogram upgrade`。"
 _OUTCOMES = {
     assemble.UP_TO_DATE: replay.UP_TO_DATE,
     assemble.WAITING_FOR_SHELL: replay.WAITING_FOR_SHELL,
@@ -96,7 +98,7 @@ def _runtime_layout(layout: Layout | None) -> Layout:
         return layout
     runtime = current_runtime()
     if runtime is None:
-        raise ReleaseError("this installation does not run from the version store")
+        raise ReleaseError("this installation does not run from the version store", "这一份不是从版本库运行的")
     return runtime.layout
 
 
@@ -118,13 +120,15 @@ def discover(
     published = channels.read(transport, trusted_keys=trusted_keys)
     if published is None:
         return Discovery(transport, done=replay.ReplayResult(
-            outcome=replay.UP_TO_DATE, message="No update is published right now; the next check looks again."))
+            outcome=replay.UP_TO_DATE, message="No update is published right now; the next check looks again.",
+            message_zh="目前没有发布更新；下次检查时会再次查找。"))
     channels.note_seen(layout, published)
     update = assemble.plan(layout, published, transport, platform=platform)
     if update.state != assemble.AVAILABLE:
-        message = update.detail if update.state == assemble.UP_TO_DATE else f"{update.detail}. Nothing was changed."
+        message, zh = ((update.detail, update.detail_zh) if update.state == assemble.UP_TO_DATE
+                       else (f"{update.detail}. Nothing was changed.", f"{update.detail_zh}。没有任何更改。"))
         return Discovery(transport, published, update, replay.ReplayResult(
-            outcome=_OUTCOMES[update.state], release=published.name, message=message))
+            outcome=_OUTCOMES[update.state], release=published.name, message=message, message_zh=zh))
     return Discovery(transport, published, update)
 
 
@@ -132,7 +136,8 @@ def check(
     *, layout: Layout | None = None, transport: Transport | None = None, platform: str | None = None,
     trusted_keys: Iterable[str] | None = None,
 ) -> dict:
-    """What ``openprogram upgrade --check`` reports. Downloads only the pointer and layer manifests."""
+    """What ``openprogram upgrade --check`` reports, its ``detail`` in the language of whoever asked.
+    Downloads only the pointer and layer manifests."""
     status = {
         "current_version": installed_version(), "latest_version": None, "update_available": False,
         "can_apply": False, "detail": "", "download_bytes": 0, "release_notes": "", "channel": "",
@@ -140,7 +145,7 @@ def check(
     }
     found = discover(layout=layout, transport=transport, platform=platform, trusted_keys=trusted_keys)
     if found.published is None:
-        status["detail"] = found.done.message if found.done else ""
+        status["detail"] = read(vars(found.done), "message") if found.done else ""
         return status
     published = found.published
     status.update({
@@ -152,7 +157,7 @@ def check(
     state = found.plan.state if found.plan else assemble.UP_TO_DATE
     status["update_available"] = state != assemble.UP_TO_DATE
     status["can_apply"] = state == assemble.AVAILABLE
-    status["detail"] = found.done.message if found.done and state != assemble.UP_TO_DATE else ""
+    status["detail"] = read(vars(found.done), "message") if found.done and state != assemble.UP_TO_DATE else ""
     if found.plan is not None and state == assemble.AVAILABLE:
         status["download_bytes"] = found.plan.download_bytes
     return status
@@ -183,9 +188,11 @@ def update(
     try:
         assemble.download(layout, plan, found.transport, say=say, on_progress=on_progress)
     except ReleaseError as exc:
-        raise ReleaseError(f"The download stopped: {exc}. {PROXY_HINT} It resumes from where it stopped.") from exc
+        raise ReleaseError(f"The download stopped: {exc}. {PROXY_HINT} It resumes from where it stopped.",
+                           f"下载已停止：{exc.zh}。{PROXY_HINT_ZH}下载会从停止的位置继续。") from exc
     except OSError as exc:
-        raise ReleaseError(f"The download could not be saved: {exc}. Nothing was changed.") from exc
+        raise ReleaseError(f"The download could not be saved: {exc}. Nothing was changed.",
+                           f"无法保存下载的内容：{exc}。没有任何更改。") from exc
     if on_progress is not None and plan.shell is not None:
         on_progress("staging_app", 0, 0)
     try:
@@ -195,7 +202,8 @@ def update(
             app_dir = str(plan.shell_app.root.parent) if plan.shell_app is not None else "the application folder"
             raise ReleaseError(
                 f"Cannot write to {app_dir} to update the App shell ({exc}). "
-                "Install this release with the installer, or move OpenProgram to a user-writable folder."
+                "Install this release with the installer, or move OpenProgram to a user-writable folder.",
+                f"没有写入 {app_dir} 的权限，无法更新 App 外壳（{exc}）。请用安装程序安装这个版本，或把 OpenProgram 移到你可以写入的文件夹。",
             ) from exc
         # Code layer is compatible with the running shell: still apply the runtime update without swapping the App.
         plan.shell = None
@@ -203,13 +211,13 @@ def update(
         plan.shell_manifest = ""
         plan.shell_trees = set()
         plan.shell_local.clear()
-    except OSError as exc:
-        raise ReleaseError(f"The new App could not be assembled: {exc}. Nothing was changed.") from exc
-    except ReleaseError as exc:
-        raise ReleaseError(f"The new App could not be assembled: {exc}. Nothing was changed.") from exc
+    except (OSError, ReleaseError) as exc:
+        raise ReleaseError(f"The new App could not be assembled: {exc}. Nothing was changed.",
+                           f"无法组装新 App：{chinese_of(exc) or exc}。没有任何更改。") from exc
     if plan.shell_only or (plan.needs_swap and not hold):
         return replay.ReplayResult(outcome=SHELL_READY, release=plan.channel.name,
-                                   message=f"The new App of {plan.channel.name} is ready; restart to update.")
+                                   message=f"The new App of {plan.channel.name} is ready; restart to update.",
+                                   message_zh=f"{plan.channel.name} 的新 App 已准备就绪，重启即可更新。")
     if on_progress is not None:
         on_progress("building", 0, 0)
     if apply is None:

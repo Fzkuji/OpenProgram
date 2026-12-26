@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import plistlib
 from pathlib import Path
 import signal
 import subprocess
@@ -137,6 +138,9 @@ def test_a_nearly_full_disk_is_named_and_not_handed_out(
 
 
 def test_the_disk_lies_outside_the_home_folder_and_a_gate_that_a_test_runs_makes_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Check each switch independently even when the outer gate uses the
+    # ordinary temporary folder.
+    monkeypatch.delenv(memory_disk.SWITCH, raising=False)
     assert memory_disk.disk_of_this_machine() is None
     monkeypatch.delenv("PYTEST_CURRENT_TEST")
     if sys.platform in ("darwin", "linux"):
@@ -243,6 +247,27 @@ def test_a_nearly_full_disk_loses_the_folders_of_tests_that_ended_long_ago_first
 
 
 # ------------------------------------------------------------ the real disk
+
+
+def test_finding_a_ram_volume_avoids_other_mount_points(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    disk = memory_disk.ApfsVolume(tmp_path / "disk", "example")
+    locations = [str(tmp_path / "other"), str(disk.folder), ""]
+    images = [{"image-path": "ram://1024", "system-entities": [
+        {"dev-entry": f"/dev/disk{n}"},
+        {"dev-entry": f"/dev/disk{n}s1", **({"mount-point": where} if where else {})},
+    ]} for n, where in enumerate(locations)]
+
+    def output(*command, **_):
+        if command[0].endswith("hdiutil"):
+            return plistlib.dumps({"images": images})
+        assert command[-1] != "/dev/disk0s1", "an unrelated mount may not answer"
+        n = int(command[-1][-3])
+        return plistlib.dumps({"APFSPhysicalStores": [{"APFSPhysicalStore": f"disk{n}"}],
+                               "MountPoint": locations[n], "VolumeName": disk.name})
+
+    monkeypatch.setattr(memory_disk, "_output", output)
+    assert [volume["image"] for _, volume in disk._images()] == ["/dev/disk1", "/dev/disk2"]
+    assert disk.present()
 
 
 @pytest.fixture

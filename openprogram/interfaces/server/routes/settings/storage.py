@@ -19,6 +19,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.lean_imports import on_use
 from openprogram.interfaces.server.routes.self_updates import require_owner
 from openprogram.operations.self_update.control.projection import ProjectionAccessError
@@ -41,7 +42,7 @@ def _not_owner(request: Request) -> JSONResponse | None:
     try:
         require_owner(request)
     except ProjectionAccessError:
-        return _refusal(403, "Only the owner can do this.", "forbidden")
+        return _refusal(403, tr("Only the owner can do this.", "只有所有者可以执行这个操作。"), "forbidden")
     return None
 
 
@@ -102,7 +103,7 @@ def register(app) -> None:
         try:
             return JSONResponse(recordings.delete(recording_id, live=_is_recorded_now), headers=_HEADERS)
         except KeyError:
-            return _refusal(404, "This recording is no longer on this computer.", "not_found")
+            return _refusal(404, tr("This recording is no longer on this computer.", "这段录制已不在这台电脑上。"), "not_found")
         except recordings.InProgress as error:
             return _refusal(409, str(error), "recording")
 

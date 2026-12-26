@@ -393,6 +393,36 @@ class CancellationOperations:
         return shared._store_load(session_id, job_id) or cur_job
 
 
+    def give_back(self, job_id: str, reason_code: str, *, detail: str = "") -> shared.Optional[shared.Job]:
+        """End the Job of a message that could not be handed over as failed.
+
+        Its sender learns the reason as it learns any end of a Job.
+        ``reason_code`` is one of ``agent_result.NOT_DELIVERED``. A Job that was
+        handed over after all is left alone; None: there is no such Job.
+        """
+        from openprogram.runtime.execution import ExecutionStatus
+        from openprogram.runtime.jobs.agent_result import agent_name, not_delivered
+
+        execution = self._execution_store.get_execution(job_id)
+        job = shared._store_load(execution.session_id, job_id) if execution is not None else None
+        if job is None or shared.is_terminal(job.status) or self._execution_store.job_released(job_id):
+            return job
+        said = not_delivered(agent_name(job), reason_code)
+        attempt, leased = self._execution_control.attempts.lease(
+            job_id, expected_version=execution.status_version, owner_id=f"job-given-back-{self._instance_id}", starts=False)
+        ended = self._execution_control.finish_attempt(
+            attempt_id=attempt.attempt_id, generation=attempt.generation,
+            expected_execution_version=leased.status_version, target=ExecutionStatus.FAILED,
+            outcome="failed", reason_code=reason_code, failure_text=said)
+        self._project_canonical_terminal(ended.execution, terminal_fields=shared._terminal_fields(
+            shared.JobStatus.ERRORED, reason_code, error=f"{said[0]} {detail}".strip()))
+        job = shared._store_load(job.parent_session_id, job_id) or job
+        self._broadcast_job_status(job)
+        self._wake_done(job_id)
+        self._update_attach_card(job, error_text=job.error)
+        return job
+
+
     def _canonical_cancel_reason(self, job_id: str) -> str | None:
         command = self._execution_store.get_command(f"execution-cancel:{job_id}")
         if command is not None and command.kind.value == "execution.cancel":

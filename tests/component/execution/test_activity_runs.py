@@ -45,11 +45,13 @@ def execution(execution_id, status, *, created, terminal=None, version=8, reason
     )
 
 
-def attempt(execution_id, generation, *, leased, activated=None, ended=None, outcome=None, failure_text=None):
+def attempt(
+    execution_id, generation, *, leased, activated=None, ended=None, outcome=None, failure_text=None, failure_text_zh=None,
+):
     return SimpleNamespace(
         attempt_id=f"{execution_id}-{generation}", execution_id=execution_id, generation=generation,
         status=SimpleNamespace(value="ended" if ended else "active"), leased_at=leased, activated_at=activated,
-        ended_at=ended, outcome=outcome, failure_text=failure_text,
+        ended_at=ended, outcome=outcome, failure_text=failure_text, failure_text_zh=failure_text_zh,
     )
 
 
@@ -172,7 +174,8 @@ def monitor_reads():
             attempt("exec_retried", 1, leased=T0 + 4 * HOUR + 2, activated=T0 + 4 * HOUR + 3,
                     ended=T0 + 4 * HOUR + 90, outcome="restart_recoverable"),
             attempt("exec_retried", 2, leased=T0 + 4 * HOUR + 91, activated=T0 + 4 * HOUR + 92,
-                    ended=T0 + 4 * HOUR + 104, outcome="failed", failure_text="RuntimeError: provider dropped the stream"),
+                    ended=T0 + 4 * HOUR + 104, outcome="failed", failure_text="RuntimeError: provider dropped the stream",
+                    failure_text_zh="RuntimeError: 服务商中断了响应流"),
         ],
         "exec_paused": [attempt("exec_paused", 1, leased=T0 + 5 * HOUR + 1, ended=T0 + 5 * HOUR + 30,
                                 outcome="restart_recoverable")],
@@ -271,7 +274,7 @@ def test_paused_run_has_no_end_and_keeps_its_attempt():
     assert paused["revision"] == "3:-:0:paused"
     [event] = events_of("a_paused", {"attempt"})
     assert (event["number"], event["outcome"], event["ended_at"]) == (1, "restart_recoverable", T0 + 5 * HOUR + 30)
-    assert event["failure_text"] is None
+    assert event["failure_text"] is None and event["failure_text_zh"] is None
 
 
 def test_retried_attempts_are_ordered_and_only_the_last_has_the_reason():
@@ -287,6 +290,7 @@ def test_retried_attempts_are_ordered_and_only_the_last_has_the_reason():
     assert second["at"] == T0 + 4 * HOUR + 104
     assert (second["number"], second["reason_code"], second["checkpoint_id"]) == (2, "agent_runner_error", "ckpt_head")
     assert second["failure_text"] == "RuntimeError: provider dropped the stream"
+    assert second["failure_text_zh"] == "RuntimeError: 服务商中断了响应流"
 
 
 def test_empty_reply_keeps_the_asked_row_and_has_no_replied_row():

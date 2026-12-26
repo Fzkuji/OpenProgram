@@ -70,6 +70,9 @@ RECORD_SIZE = 0xF8
 # Element ids tried when looking for windows on other Spaces; an app's ids
 # start at zero and its windows are among the first few hundred.
 REMOTE_ELEMENT_LIMIT = 4000
+# A hidden helper window need not have an Accessibility element at all.
+REMOTE_SEARCH_SECONDS = 0.4
+REMOTE_REPLY_SECONDS = 0.05
 
 
 class ProcessSerialNumber(Structure):
@@ -182,10 +185,16 @@ class SkyLight:
             return {}
         import objc
         from CoreFoundation import CFDataCreate
-        from ApplicationServices import AXUIElementCopyAttributeValue
+        from ApplicationServices import AXUIElementCopyAttributeValue, AXUIElementSetMessagingTimeout
+        from ..cross_platform.base import check_cancelled
+
         cf_release = getattr(self, "_cf_release", None)
         found: dict[int, object] = {}
+        deadline = time.monotonic() + REMOTE_SEARCH_SECONDS
         for element_id in range(limit):
+            check_cancelled()
+            if time.monotonic() >= deadline:
+                break
             token = struct.pack("<iiIQ", int(pid), 0, 0x636F636F, element_id)
             data = CFDataCreate(None, token, len(token))
             pointer = self._ax_from_token(c_void_p(objc.pyobjc_id(data)))
@@ -198,11 +207,15 @@ class SkyLight:
                 # objc.objc_object adds its own retain (+2); drop the Create retain.
                 if cf_release is not None:
                     cf_release(c_void_p(pointer))
+            # An AX timeout on the application root does not cover new remote elements.
+            if AXUIElementSetMessagingTimeout(element, REMOTE_REPLY_SECONDS) != 0:
+                break
             error, role = AXUIElementCopyAttributeValue(element, "AXRole", None)
             if error or role != "AXWindow":
                 continue
             wid = self.window_id(element)
             if wid in wanted:
+                AXUIElementSetMessagingTimeout(element, 0.0)  # restore the default for subsequent use
                 found[wid] = element
                 if len(found) == len(wanted):
                     break

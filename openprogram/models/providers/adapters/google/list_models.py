@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 
 def fetch(provider_id: str, timeout: float) -> Any:
     import httpx
@@ -23,7 +25,7 @@ def fetch(provider_id: str, timeout: float) -> Any:
 
     api_key = resolve_api_key_with_auth_store(provider_id)
     if not api_key:
-        return {"error": "No GOOGLE_GENERATIVE_AI_API_KEY set"}
+        return {"error": tr("No GOOGLE_GENERATIVE_AI_API_KEY set", "没有设置 GOOGLE_GENERATIVE_AI_API_KEY")}
     try:
         from openprogram.host.security.safe_http import safe_client
 

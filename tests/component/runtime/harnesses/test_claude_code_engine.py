@@ -446,7 +446,7 @@ def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, m
                  "input": {"action": "status"}}},
         message(3, "tools/call", name="project_preview", arguments={"action": "status"})]])
     req = _request(mode="ask")
-    with host_tools.turn(req, "claude-code", on_event=lambda _f: None, cancel_event=None, execution_context=None):
+    with host_tools.turn(req, "claude-code", cancel_event=None, execution_context=None):
         _run(req)
     answers = [m["response"]["response"] for m in claude.inputs() if m.get("type") == "control_response"]
     opened, tools, allowed, called = answers

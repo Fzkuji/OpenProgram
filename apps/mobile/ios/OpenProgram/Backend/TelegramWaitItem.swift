@@ -51,7 +51,7 @@ final class TelegramWaitItem {
     var tool: String?
     /// What the tool is given, as the lines its message shows.
     let asked: [TelegramApproval.Field]
-    private let toolTitle: String
+    private let approvalTitle: String
     var riskLevel: String?
     var reason: String?
     var writeRoot: String?
@@ -89,16 +89,15 @@ final class TelegramWaitItem {
         self.waitGeneration = (dict["wait_generation"] as? Int) ?? 0
         self.expectedVersion = (dict["expected_version"] as? Int) ?? 0
         self.allowedScopes = (dict["allowed_scopes"] as? [String]) ?? ["once"]
-        // A computer words an approval in both languages.
-        let zh = Self.isChinese
-        self.prompt = (zh ? dict["prompt_zh"] as? String : nil) ?? (dict["prompt"] as? String) ?? ""
+        self.prompt = AppLanguage.read(dict, "prompt") ?? ""
         self.detail = (dict["detail"] as? String) ?? ""
         self.tool = dict["tool"] as? String
-        let approval = TelegramApproval(tool: self.tool, args: dict["args"])
-        self.toolTitle = approval.title
+        // A computer words an approval in both languages; one up to 1.16.1 gives its cards an English line alone.
+        let approval = TelegramApproval(tool: self.tool, args: dict["args"], question: dict["prompt_zh"] is String ? self.prompt : "")
+        self.approvalTitle = approval.title
         self.asked = approval.fields
         self.riskLevel = dict["risk_level"] as? String
-        self.reason = (zh ? dict["reason_zh"] as? String : nil) ?? dict["reason"] as? String
+        self.reason = AppLanguage.read(dict, "reason")
         self.writeRoot = dict["write_root"] as? String
         self.askedBy = dict["asked_by"] as? String
         self.steps = Self.steps(of: dict, kind: (dict["kind"] as? String) ?? "question")
@@ -310,38 +309,10 @@ final class TelegramWaitItem {
         guard let code else {
             return zh ? "“\(summary)”未得到电脑确认，请重试。" : "“\(summary)” was not confirmed by the computer. Try again."
         }
-        let reason: String
-        switch code {
-        case "wait_generation", "wait_expired", "wait_not_found", "stale_live_owner":
-            reason = zh ? "请求已关闭" : "the request is already closed"
-        case "not_found":
-            // Also the answer for a task that runs on another computer, whose
-            // request can still be open there.
-            reason = zh ? "这台电脑上没有该任务，或这台手机无权访问" : "this computer does not have the task, or this phone may not access it"
-        case "stale_version":
-            reason = zh ? "任务状态已变化" : "the task has changed since"
-        case "invalid_wait_answer":
-            reason = zh ? "电脑不接受这个答案" : "the computer does not take this answer"
-        case "secure_input_incomplete":
-            reason = zh ? "请填写每一项" : "every field needs a value"
-        case "secure_input_too_long":
-            reason = zh ? "有一项超过了允许的长度" : "one entry is longer than its field takes"
-        case "secure_input_not_text":
-            reason = zh ? "每一项只能是一行文字" : "an entry is one line of text"
-        case "secure_input_busy":
-            reason = zh ? "Agent 正在操作这个页面，请稍后再试" : "the agent is using this page right now, try again in a moment"
-        case "secure_input_moved_on":
-            reason = zh ? "提问之后页面或命令已经变化，没有填入任何内容" : "the page or the command has changed since the question, so nothing was filled in"
-        case "secure_input_failed":
-            reason = zh ? "页面或命令没有接受输入" : "the page or the command did not take it"
-        case "secure_input_unavailable":
-            reason = zh ? "发出请求的运行已经结束" : "the run that asked has ended"
-        case "unauthorized", "forbidden":
-            reason = zh ? "这台手机没有权限" : "this phone is not authorized"
-        default:
-            reason = zh ? "电脑拒绝了该命令（\(code)）" : "the computer rejected the command (\(code))"
+        if let refusal = Wire.waitRefusals[code] {
+            return zh ? "“\(summary)”未被接受。\(refusal.messageZh)" : "“\(summary)” was not accepted. \(refusal.message)"
         }
-        return zh ? "“\(summary)”未被接受：\(reason)。" : "“\(summary)” was not accepted: \(reason)."
+        return zh ? "“\(summary)”未被接受：电脑拒绝了该命令（\(code)）。" : "“\(summary)” was not accepted: the computer rejected the command (\(code))."
     }
 
     /// Said when a button is pressed whose request or reply the phone does not hold any more.
@@ -358,7 +329,7 @@ final class TelegramWaitItem {
         case "once":
             return zh ? "允许一次" : "Allow Once"
         case "session":
-            return zh ? "本对话允许" : "Allow for Chat"
+            return zh ? "允许此对话" : "Allow for Chat"
         case "always":
             return zh ? "始终允许" : "Always Allow"
         default:
@@ -490,7 +461,7 @@ final class TelegramWaitItem {
     /// What is allowed is shown as it is: read as Markdown, a command could
     /// hide a part of itself.
     private func describeApproval(in content: inout Content, zh: Bool) {
-        content.parts.append(.title(self.toolTitle))
+        content.parts.append(.title(self.approvalTitle))
         if let askedBy = self.askedBy, !askedBy.isEmpty {
             content.parts.append(.text(zh ? "来自：\(askedBy)" : "From: \(askedBy)"))
         }
@@ -540,8 +511,11 @@ final class TelegramWaitItem {
     /// The lines of what is asked for, without a reason that is said already.
     private var unsaid: [TelegramApproval.Field] {
         let said = self.approvalWords
-        // The computer's reason goes on after the agent's words: which websites ask, what a longer yes covers.
-        return self.asked.filter { field in !(field.isReason && said.contains(where: { $0.contains(field.value) })) }
+        return self.asked.filter { field in
+            // The computer's reason can hold that of the call among others.
+            let words = field.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !field.isReason || !said.contains(where: { $0.contains(words) })
+        }
     }
 
     private func offerApproval(in content: inout Content, zh: Bool) {

@@ -35,6 +35,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 from . import userenv
 from .base import Agent, Field, Live, Wiring
 from .model_rows import listed, listed_field
@@ -246,10 +248,13 @@ def _wiring() -> Wiring:
 
 def _notice() -> str:
     at = _wiring()
-    return (f"{NAME} reads OpenProgram's gateway from {VARS[0]} and {VARS[1]}, now set for your user: quit it "
-            "(the app, not only its window) and open it again, as it keeps the model list it was first given "
-            "until it quits. A base URL or API key set in its Open configuration or a model's settings comes "
-            f"first, so leave both empty (or set the base URL to {at.base('openai-chat')} and the key to {at.key}).")
+    return tr(f"{NAME} reads OpenProgram's gateway from {VARS[0]} and {VARS[1]}, now set for your user: quit it "
+              "(the app, not only its window) and open it again, as it keeps the model list it was first given "
+              "until it quits. A base URL or API key set in its Open configuration or a model's settings comes "
+              f"first, so leave both empty (or set the base URL to {at.base('openai-chat')} and the key to {at.key}).",
+              f"{NAME} 从 {VARS[0]} 和 {VARS[1]} 读取 OpenProgram 的网关，现在已为你的用户设置：请退出整个应用（不只是关闭窗口）后重新打开，"
+              "因为它在退出之前一直使用最初得到的模型列表。在它的 Open configuration 或模型设置中填写的 base URL 或 API key 优先，"
+              f"请把两者留空（或把 base URL 设为 {at.base('openai-chat')}，把 key 设为 {at.key}）。")
 
 
 def launch(at: Wiring) -> str:

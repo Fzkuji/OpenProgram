@@ -43,6 +43,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both
 from openprogram.interfaces.cli.print_mode.print_stop import EndingWait, ReplyDeadline
 from openprogram.interfaces.send_refusal import SendAnswer, send_answer
 from openprogram.runtime.execution.model import ExecutionStatus, TERMINAL_EXECUTION_STATUSES
@@ -213,9 +214,9 @@ def _open(endpoint, *, open_timeout: float = _CONNECT_TIMEOUT_S):
             max_size=None,
         )
     except (OSError, ConnectionClosed, TimeoutError) as exc:
-        raise WorkerTurnError(f"cannot connect to the worker: {exc}") from exc
+        raise WorkerTurnError(Both(f"cannot connect to the worker: {exc}", f"无法连接 Worker：{exc}")) from exc
     except Exception as exc:  # noqa: BLE001 - handshake failures of every kind
-        raise WorkerTurnError(f"cannot connect to the worker: {exc}") from exc
+        raise WorkerTurnError(Both(f"cannot connect to the worker: {exc}", f"无法连接 Worker：{exc}")) from exc
 
 
 def _close(ws, deadline: ReplyDeadline) -> None:
@@ -230,7 +231,7 @@ def _open_for_reply(endpoint, deadline: ReplyDeadline):
     if deadline.until is None:
         return _open(endpoint)
     error = WorkerTurnError(
-        "Timed out connecting to the Worker before sending the request.",
+        Both("Timed out connecting to the Worker before sending the request.", "连接 Worker 超时，请求没有发送。"),
         kind="wait_timeout", reason="timeout", retryable=False,
     )
     timeout = deadline.limit(_CONNECT_TIMEOUT_S)
@@ -367,22 +368,25 @@ class _Relay:
 
     def _check_reply_deadline(self) -> None:
         if self.reply_deadline.expired():
-            detail = "Timed out waiting for the Worker. This command did not request cancellation"
+            detail = Both("Timed out waiting for the Worker. This command did not request cancellation",
+                          "等待 Worker 超时，这个命令没有请求取消")
             if self.execution_id:
                 raise self.unconfirmed(detail, reason="timeout")
             raise self.unknown(detail, reason="timeout")
 
-    def unknown(self, detail: str, *, reason: str = "transport") -> WorkerTurnError:
+    def unknown(self, detail: Both, *, reason: str = "transport") -> WorkerTurnError:
         return WorkerTurnError(
-            f"{detail}. The turn may have started. Check session {self.session_id} "
-            f"(request {self.request_id}) before sending again.",
+            Both(f"{detail}. The turn may have started. Check session {self.session_id} "
+                 f"(request {self.request_id}) before sending again.",
+                 f"{detail.zh}。这一轮可能已经开始。再次发送之前，请先检查对话 {self.session_id}（请求 {self.request_id}）。"),
             code="admission_unknown", kind="admission_unknown", reason=reason, retryable=False,
         )
 
-    def unconfirmed(self, detail: str, *, reason: str = "transport") -> WorkerTurnError:
+    def unconfirmed(self, detail: Both, *, reason: str = "transport") -> WorkerTurnError:
         return WorkerTurnError(
-            f"{detail}. Check execution {self.execution_id} in session {self.session_id} "
-            "before sending again.",
+            Both(f"{detail}. Check execution {self.execution_id} in session {self.session_id} "
+                 "before sending again.",
+                 f"{detail.zh}。再次发送之前，请先检查对话 {self.session_id} 中的执行 {self.execution_id}。"),
             code="execution_unconfirmed", kind="execution_unconfirmed", reason=reason, retryable=False,
         )
 
@@ -507,7 +511,7 @@ class _Relay:
         if code == "request_admitted":
             if not self.execution_id and not self._take_ack(data, receipt=True):
                 if not stopping:
-                    raise self.unknown("The Worker returned an incomplete admission receipt")
+                    raise self.unknown(Both("The Worker returned an incomplete admission receipt", "Worker 返回的接受回执不完整"))
                 return True
             # The receipt's msg_id identifies the error envelope. Its
             # original_msg_id and execution must match the bound turn,
@@ -634,14 +638,14 @@ class _Relay:
         def unconfirmed() -> WorkerTurnStopped:
             waited = clock.waited()
             if not self.execution_id:
-                detail = "the worker did not confirm whether it had taken the turn"
+                detail = Both("the worker did not confirm whether it had taken the turn", "Worker 没有确认是否接受了这一轮")
             elif ws is None:
-                detail = "no worker was reachable to stop the turn"
+                detail = Both("no worker was reachable to stop the turn", "无法连接 Worker 来停止这一轮")
             elif clock.sent_at is None:
-                detail = "the worker did not say where the turn stands"
+                detail = Both("the worker did not say where the turn stands", "Worker 没有返回这一轮的状态")
             else:
-                detail = (f"the worker had not ended the turn {waited:.0f} s "
-                          "after the stop")
+                detail = Both(f"the worker had not ended the turn {waited:.0f} s "
+                              "after the stop", f"请求停止 {waited:.0f} 秒后，Worker 仍未结束这一轮")
             return WorkerTurnStopped(False, self.status or "", detail)
 
         try:
@@ -661,7 +665,7 @@ class _Relay:
                     if not self.execution_id:
                         return WorkerTurnStopped(
                             False, self.status or "",
-                            f"the connection to the worker closed ({exc})")
+                            Both(f"the connection to the worker closed ({exc})", f"与 Worker 的连接已关闭（{exc}）"))
                     # A restart: the execution goes on, or resumes, on the
                     # worker that comes back, so the cancel goes there.
                     ws = None
@@ -676,7 +680,8 @@ class _Relay:
                         to_send = True
                         continue
                     return WorkerTurnStopped(
-                        False, self.status or "", "the worker refused the stop (stale_version)")
+                        False, self.status or "",
+                        Both("the worker refused the stop (stale_version)", "Worker 拒绝了停止请求（stale_version）"))
                 return unconfirmed()
         finally:
             for extra in opened:
@@ -741,7 +746,7 @@ class _Relay:
                 if answer is not None:
                     if answer.refused:
                         return WorkerTurnStopped(True, "refused")
-                    return WorkerTurnStopped(False, "", "the Worker did not confirm admission")
+                    return WorkerTurnStopped(False, "", Both("the Worker did not confirm admission", "Worker 没有确认接受"))
                 if kind == "chat_response" and self._answers_this_send(data):
                     if data.get("type") == "error":
                         return WorkerTurnStopped(True, "refused")
@@ -757,7 +762,8 @@ class _Relay:
             elif kind == "execution.replay":
                 if frame.get("error"):
                     return WorkerTurnStopped(
-                        False, "", f"the worker no longer knows the turn ({frame['error']})")
+                        False, "", Both(f"the worker no longer knows the turn ({frame['error']})",
+                                        f"Worker 已没有这一轮的记录（{frame['error']}）"))
                 if not self._observe(frame.get("snapshot") or data.get("snapshot")):
                     continue
                 send_if_due()
@@ -777,7 +783,8 @@ class _Relay:
                     if code == "stale_version":
                         return "stale"
                     return WorkerTurnStopped(
-                        False, self.status or "", f"the worker refused the stop ({code})")
+                        False, self.status or "",
+                        Both(f"the worker refused the stop ({code})", f"Worker 拒绝了停止请求（{code}）"))
             elif kind == "chat_response":
                 if data.get("session_id") != self.session_id or self._other_turn(data):
                     continue
@@ -840,11 +847,13 @@ class _Relay:
         now = time.monotonic()
         if self.pending is not None:
             if now >= self.pending.deadline:
-                raise self.unknown("The Worker did not acknowledge this request within 20 seconds")
+                raise self.unknown(Both("The Worker did not acknowledge this request within 20 seconds",
+                                        "Worker 没有在 20 秒内确认这次请求"))
             return self.pending.poll(ws, now)
         if self.read_deadline is not None:
             if now >= self.read_deadline:
-                raise self.unconfirmed("The Worker did not return the requested state or reply")
+                raise self.unconfirmed(Both("The Worker did not return the requested state or reply",
+                                            "Worker 没有返回所请求的状态或回复"))
             return min(_SIGNAL_POLL_S, self.read_deadline - now)
         if self.next_snapshot is not None:
             if now >= self.next_snapshot:
@@ -901,11 +910,11 @@ class _Relay:
             if kind in ("error", "action_error", "operation_error"):
                 answer = self._gateway_answer(frame)
                 if answer is not None and answer.refused:
-                    raise WorkerTurnError(answer.message, code=answer.code, kind=answer.code,
+                    raise WorkerTurnError(Both(answer.message, answer.message_zh), code=answer.code, kind=answer.code,
                                           retryable=answer.retryable,
                                           headline=(answer.message, answer.message_zh))
                 if answer is not None:
-                    raise self.unknown("The Worker failed while handling this request")
+                    raise self.unknown(Both("The Worker failed while handling this request", "Worker 处理这次请求时失败"))
                 continue
             if kind == "execution.replay":
                 if self.awaiting_reply or not self._for_execution(frame, data):
@@ -931,8 +940,9 @@ class _Relay:
                     continue
                 if data.get("code") == "request_conflict":
                     raise WorkerTurnError(
-                        f"Request {self.request_id} is already in use for different input. "
-                        f"Check session {self.session_id} before sending again.",
+                        Both(f"Request {self.request_id} is already in use for different input. "
+                             f"Check session {self.session_id} before sending again.",
+                             f"请求 {self.request_id} 已用于其他输入。再次发送之前，请先检查对话 {self.session_id}。"),
                         code="request_conflict", kind="request_conflict", retryable=False,
                     )
             elif what == "local_command":
@@ -1013,7 +1023,8 @@ class _Relay:
         """
         error = frame.get("error")
         if error:
-            raise self.unconfirmed(f"The Worker no longer knows this execution ({error})")
+            raise self.unconfirmed(Both(f"The Worker no longer knows this execution ({error})",
+                                        f"Worker 已没有这次执行的记录（{error}）"))
         data = frame.get("data") if isinstance(frame.get("data"), dict) else {}
         snapshot = frame.get("snapshot") or data.get("snapshot")
         if not self._observe(snapshot):
@@ -1038,11 +1049,13 @@ class _Relay:
                 return
         if status == "reconciliation_required":
             raise WorkerTurnError(
-                "the turn stopped: an operation's outcome is unknown and needs "
-                "checking in the Web UI", code=reason or status,
+                Both("the turn stopped: an operation's outcome is unknown and needs "
+                     "checking in the Web UI", "这一轮已停止：一个操作的结果未知，需要在网页界面中检查"), code=reason or status,
             )
-        detail = f" ({reason})" if reason else ""
-        raise WorkerTurnError(f"the turn {status} on the worker{detail}", code=reason or status)
+        detail, detail_zh = (f" ({reason})", f"（{reason}）") if reason else ("", "")
+        ended = {"failed": "失败", "interrupted": "中断"}.get(str(status), f"以 {status} 状态结束")
+        raise WorkerTurnError(Both(f"the turn {status} on the worker{detail}", f"这一轮在 Worker 上{ended}{detail_zh}"),
+                              code=reason or status)
 
     def _follows_restart(self, ws) -> bool:
         """Whether an interrupted turn goes on as the turn a Worker restart
@@ -1068,8 +1081,8 @@ class _Relay:
             self._continuation_deadline = now + _REATTACH_WINDOW_S
         if now >= self._continuation_deadline:
             raise WorkerTurnError(
-                "the worker restarted and has not continued the turn; "
-                "the Web UI shows it", code="restart_pending",
+                Both("the worker restarted and has not continued the turn; "
+                     "the Web UI shows it", "Worker 已重启，但没有继续这一轮；可以在网页界面查看"), code="restart_pending",
             )
         time.sleep(_REATTACH_INTERVAL_S)
         self.query_state(ws)
@@ -1108,7 +1121,7 @@ class _Relay:
                     from_session=True,
                     restarted=self.restarted,
                 )
-        raise self.unconfirmed("The execution finished but its reply could not be recovered")
+        raise self.unconfirmed(Both("The execution finished but its reply could not be recovered", "执行已结束，但无法取回它的回复"))
 
 
 def _restart_continuation(execution_id: str) -> tuple[str, str | None]:
@@ -1186,7 +1199,7 @@ def _reattach(relay: _Relay, resolve: Callable[[], Any], closed: Exception):
             continue
         return ws
     relay._check_reply_deadline()
-    raise relay.unconfirmed("The Worker connection could not be restored") from closed
+    raise relay.unconfirmed(Both("The Worker connection could not be restored", "无法恢复与 Worker 的连接")) from closed
 
 
 def run_turn_via_worker(
@@ -1315,7 +1328,7 @@ def run_turn_via_worker(
         except KeyboardInterrupt:
             raise relay.stop(ws, find) from None
         except (ConnectionClosed, OSError) as exc:
-            raise relay.unknown("The connection failed while sending the request") from exc
+            raise relay.unknown(Both("The connection failed while sending the request", "发送请求时连接失败")) from exc
         while True:
             try:
                 turn = relay.follow(ws, find)
@@ -1327,7 +1340,7 @@ def run_turn_via_worker(
                 ws = None
                 relay._check_reply_deadline()
                 if not relay.execution_id:
-                    raise relay.unknown("The connection closed before acknowledgement") from exc
+                    raise relay.unknown(Both("The connection closed before acknowledgement", "连接在收到确认之前关闭了")) from exc
                 try:
                     ws = _reattach(relay, find, exc)
                     if private:
@@ -1373,10 +1386,11 @@ def compact_via_worker(endpoint, session_id: str, *,
                 continue
             answer = send_answer(frame, action="compact", session_id=session_id, request_id=request_id)
             if answer is not None and answer.refused:
-                raise WorkerTurnError(f"The compaction was not started ({answer.code}).", code=answer.code,
+                raise WorkerTurnError(Both(f"The compaction was not started ({answer.code}).",
+                                           f"没有开始压缩（{answer.code}）。"), code=answer.code,
                                       kind=answer.code, retryable=answer.retryable)
             if answer is not None:
-                raise WorkerTurnError("The Worker failed while handling the compaction.",
+                raise WorkerTurnError(Both("The Worker failed while handling the compaction.", "Worker 处理压缩时失败。"),
                                       code=answer.code or None, kind="admission_unknown", retryable=False)
             if frame.get("type") != "chat_response":
                 continue
@@ -1393,7 +1407,8 @@ def compact_via_worker(endpoint, session_id: str, *,
                     str(data.get("error") or data.get("content") or "compact failed"),
                     code=data.get("code"), kind=data.get("kind"))
         raise WorkerTurnError(
-            "Timed out waiting for compaction. The Worker may still be running it.",
+            Both("Timed out waiting for compaction. The Worker may still be running it.",
+                 "等待压缩超时。Worker 可能仍在进行压缩。"),
             kind="admission_unknown", reason="timeout", retryable=False,
         )
     finally:

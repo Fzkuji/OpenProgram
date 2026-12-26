@@ -18,7 +18,9 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+from openprogram.host._platform.language import tr
 
 
 @dataclass(frozen=True)
@@ -572,6 +574,11 @@ def _tool_dirs() -> list[Path]:
     return [home / ".local" / "bin", home / ".npm-global" / "bin", home / ".bun" / "bin",
             home / ".volta" / "bin", home / "Library" / "pnpm", home / ".cargo" / "bin",
             Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+
+
+def worded(choices: Iterable[tuple[str, ...]], chinese: Mapping[str, tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """``(value, label, note)`` choices in the reader's language; ``chinese`` has the label and the note by value."""
+    return [(value, *map(tr, said, chinese.get(value, said))) for value, *said in choices]
 
 
 def picked(agent_id: str) -> dict[str, str]:

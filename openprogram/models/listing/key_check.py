@@ -81,6 +81,12 @@ class KeyCheck(TypedDict):
     auto_enabled: bool
 
 
+class _LocalKeyCheck(KeyCheck, total=False):
+    """The CLI and Worker keep both texts until the reader's language is known."""
+
+    detail_zh: str
+
+
 def result_of(probe: Any) -> CheckResult:
     """The one-line result of a ``CredentialResult``."""
     from . import credentials as c
@@ -117,7 +123,7 @@ def provider_set_up(provider_id: str) -> bool:
         return True
 
 
-def check_of(provider_id: str, probe: Any) -> KeyCheck:
+def check_of(provider_id: str, probe: Any) -> _LocalKeyCheck:
     """The check before :func:`connect` adds models and balance."""
     from openprogram.models.providers.catalog.consoles import console_url
     result = result_of(probe)
@@ -126,6 +132,7 @@ def check_of(provider_id: str, probe: Any) -> KeyCheck:
         "result": result,
         "http_status": getattr(probe, "http_status", None),
         "detail": getattr(probe, "detail", None),
+        **({"detail_zh": zh} if (zh := getattr(probe, "detail_zh", None)) else {}),
         "fix_page": page,  # type: ignore[typeddict-item]
         "fix_url": console_url(provider_id, page) if page else None,
         "balance": None,

@@ -640,7 +640,7 @@ describe("OVLY-12: /menu-overlay/live-control task line, responsive width, label
             decider_model: "m",
             talk: [],
             conversation: "s_1",
-            job: { id: "j_1", status: "missing", doing: "", missing: "the page is not saved", conversation: "s_1" },
+            job: { id: "j_1", status: "failed", doing: "", text: "the page is not saved", conversation: "s_1" },
           },
         };
       }

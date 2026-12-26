@@ -1382,12 +1382,10 @@ def run_agent_method_in_subprocess(
         if attempt_id is not None:
             from openprogram.runtime.execution import default_store
             from openprogram.runtime.execution.waits import DurableWaitStore
-            from openprogram.runtime.agent.questions import retract_question
-            for qid in DurableWaitStore(default_store()).cancel_live_waits(
+            DurableWaitStore(default_store()).cancel_live_waits(
                 execution_id=eid, attempt_id=attempt_id, generation=generation,
                 producer_id=f"process:{p.pid}",
-            ):
-                retract_question(qid)
+            )
         page_cleanup_failures = []
         # Only this lock identifies a Page command already in flight. The
         # drain thread also delivers ordinary events, so its liveness must not

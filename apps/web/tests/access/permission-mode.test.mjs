@@ -101,6 +101,20 @@ test("the menu lists the four modes with Auto first and marked default", async (
   });
 });
 
+test("the default badge follows the Worker for a new conversation", async () => {
+  const { writeSessionUiSnapshot } = await import("../../lib/session-store/session-ui-snapshot.ts");
+  writeSessionUiSnapshot("session-one", { permission_mode: "ask" });
+  await mounted(async ({ h, hook, root, Probe }) => {
+    assert.equal(hook().mode, "bypass");
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["bypass"]);
+    assert.match(hook().options.find(o => o.value === "bypass").description, /rules.*sandbox/i);
+    h.sid = "different-session";
+    await act(async () => root.render(createElement(Probe)));
+    assert.equal(hook().mode, "auto");
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["auto"]);
+  }, { error: "session_not_found", default_mode: "bypass" });
+});
+
 test("Accept edits appears as the last row only while it is the current mode", async () => {
   await mounted(async ({ hook, root, Probe }) => {
     // The harness store does not notify subscribers, so render the confirmed mode explicitly.

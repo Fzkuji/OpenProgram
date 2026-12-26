@@ -1114,6 +1114,7 @@ def _application_entry(app: _Application) -> dict:
         entry.update({
             "load_state": state["state"], "load_error": state["error"],
             "load_note": state["note"],
+            "load_error_zh": state.get("error_zh") or state["error"], "load_note_zh": state.get("note_zh") or state["note"],
         })
     return entry
 

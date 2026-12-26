@@ -26,6 +26,8 @@ import re
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from openprogram.host._platform.language import tr
+
 _MAX_IMAGE_BYTES = 4 * 1024 * 1024
 _IMAGE = re.compile(r"^\d{4}\.jpg$")
 #: A stream with nothing to say still sends a comment this often, so a
@@ -48,14 +50,14 @@ def _local_owner(request: Request) -> JSONResponse | None:
     try:
         require_local_owner_request(request, message="Record on the execution computer.")
     except ProjectionAccessError:
-        return JSONResponse({"error": "Recording is only available to the local owner on this computer."},
+        return JSONResponse({"error": tr("Recording is only available to the local owner on this computer.", "只有这台电脑上的所有者可以录制。")},
                             status_code=403)
     return None
 
 
 def register(app):
     def missing(_id: str) -> JSONResponse:
-        return JSONResponse({"error": "Unknown recording."}, status_code=404)
+        return JSONResponse({"error": tr("Unknown recording.", "没有这段录制。")}, status_code=404)
 
     @app.post("/api/recordings")
     async def api_recording_start(request: Request):

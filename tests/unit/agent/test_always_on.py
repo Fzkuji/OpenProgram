@@ -1701,8 +1701,19 @@ def test_the_inbox_asks_for_every_conversation_once_and_together(agent, world, m
     for sid in ("c1", "c1", "c2"):
         store.add_report(sid, title="Merge?", body="", kind="approval", deliveries=[{"session_id": "phone"}])
     store.add_report("news", title="Merged", body="", kind="done")
+    # After a restart the first inbox read restores notifications for
+    # decisions, including answers in a channel copy, but not ordinary news.
+    monkeypatch.setattr(pending, "_decision_sessions", set())
     assert len(pending.items()) == 4
     assert asked == [["c1", "c2", "phone"]]
+    from openprogram.host._platform import changes
+    listener = changes.listen("inbox")
+    try:
+        for sid in ("c1", "phone", "news"):
+            pending.person_wrote(sid, {"role": "user"})
+        assert listener.wait(0) == {"inbox:c1", "inbox:phone"}
+    finally:
+        listener.close()
 
 
 def test_a_decision_is_listed_until_an_answer_is_known(agent, world, monkeypatch):

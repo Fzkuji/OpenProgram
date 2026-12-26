@@ -42,6 +42,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both, said
+
 _log = logging.getLogger(__name__)
 
 Progress = Callable[[float], None]
@@ -151,7 +153,7 @@ def _browser_install(progress: Progress) -> None:
 def _browser_remove() -> None:
     from openprogram.host.resources import background_browser
     if not background_browser.removable():
-        raise NotRemovable("This Chromium was not downloaded by OpenProgram.")
+        raise NotRemovable(Both("This Chromium was not downloaded by OpenProgram.", "这个 Chromium 不是由 OpenProgram 下载的。"))
     background_browser.remove()
 
 
@@ -213,7 +215,7 @@ def _embedding_install(progress: Progress) -> None:
         progress(start)
     embedding_model.install_default_model(progress, start=start)
     if not embedding_model.semantic_available():
-        raise RuntimeError("The embedding model could not be verified after the download.")
+        raise RuntimeError(Both("The embedding model could not be verified after the download.", "下载后无法验证嵌入模型。"))
 
 
 def _embedding_remove() -> None:
@@ -590,7 +592,7 @@ def _row(feature: Feature, wait: bool = False) -> dict[str, Any] | None:
         # An earlier version's files, downloaded again when the server starts.
         "outdated": outdated,
         "cancellable": feature.cancellable and not elsewhere,
-        "error": str(job.get("error") or "") if state == FAILED else "",
+        "error": said(job.get("error") or "") if state == FAILED else "",
         "size": str(found.get("size") or ""), "size_zh": str(found.get("size_zh") or ""),
         "used": _used(feature, wait) if state == INSTALLED else None,
         "detail": str(found.get("detail") or ""), "detail_zh": str(found.get("detail_zh") or ""),
@@ -695,7 +697,7 @@ def _run(feature: Feature) -> None:
         _log.warning("feature %s could not be installed", feature.id, exc_info=True)
         with _lock:
             # ``exception`` for :func:`install_and_wait`, whose page may tell one failure from another.
-            _jobs[feature.id] = {"state": FAILED, "progress": None, "error": str(exc) or type(exc).__name__,
+            _jobs[feature.id] = {"state": FAILED, "progress": None, "error": Both.of(exc) or type(exc).__name__,
                                  "exception": exc}
     else:
         with _lock:
@@ -785,14 +787,14 @@ def install_and_wait(identifier: str) -> None:
         failure = job.get("exception")
         if isinstance(failure, Exception):
             raise failure
-        raise RuntimeError(job.get("error") or "The download failed.")
+        raise RuntimeError(job.get("error") or Both("The download failed.", "下载失败。"))
 
 
 def cancel(identifier: str) -> None:
     """Stop a download at its next progress report; what it fetched so far is deleted."""
     feature = _feature(identifier)
     if not feature.cancellable:
-        raise NotRemovable(f"{feature.label} cannot be stopped once it has started.")
+        raise NotRemovable(Both(f"{feature.label} cannot be stopped once it has started.", f"{feature.label} 开始后不能停止。"))
     with _lock:
         job = _jobs.get(identifier)
         if job is None or job.get("state") != INSTALLING:
@@ -805,11 +807,11 @@ def uninstall(identifier: str) -> None:
     feature = _feature(identifier)
     with _lock:
         if (_jobs.get(identifier) or {}).get("state") == INSTALLING:
-            raise NotRemovable(f"{feature.label} is still downloading.")
+            raise NotRemovable(Both(f"{feature.label} is still downloading.", f"{feature.label} 仍在下载。"))
     try:
         feature.remove()
     except OSError as exc:
-        raise NotRemovable(f"{feature.label} could not be removed: {exc.strerror or exc}") from exc
+        raise NotRemovable(Both(f"{feature.label} could not be removed: {exc.strerror or exc}", f"无法移除 {feature.label}：{exc.strerror or exc}")) from exc
     with _lock:
         _jobs.pop(identifier, None)
         _load_sizes().pop(identifier, None)

@@ -23,6 +23,10 @@ class Program:
     names: tuple[str, ...] = ()
 
     @property
+    def aliases(self) -> frozenset[str]:
+        return frozenset(s.strip().casefold() for s in (self.name, self.query, *self.names) if s)
+
+    @property
     def call(self) -> dict[str, str]:
         """A ``computer_use`` call on this program, which permission rules are matched against."""
         return {"type": "window", "app": self.query, "action": "click"}

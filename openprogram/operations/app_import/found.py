@@ -78,19 +78,20 @@ class Found:
 
 
 class NotImported(ValueError):
-    """Why an item was not copied. ``code`` and ``values`` let a client say it in its own language."""
+    """Why an item was not copied, with ``zh`` in Chinese. ``code`` and ``values`` let a client word it itself."""
 
-    def __init__(self, code: str, text: str, **values: str) -> None:
+    def __init__(self, code: str, text: str, zh: str, **values: str) -> None:
         super().__init__(text)
         self.code = code
+        self.zh = zh
         self.values = values
 
 
 class PartlyImported(NotImported):
     """Something of the item was copied before the rest failed; ``undo`` takes that back."""
 
-    def __init__(self, undo: dict[str, Any], code: str, text: str, **values: str) -> None:
-        super().__init__(code, text, **values)
+    def __init__(self, undo: dict[str, Any], code: str, text: str, zh: str, **values: str) -> None:
+        super().__init__(code, text, zh, **values)
         self.undo = undo
 
 

@@ -41,6 +41,7 @@ TABLES: dict[str, Table] = {
             'outcome': None,
             'fenced': 0,
             'failure_text': None,
+            'failure_text_zh': None,
         },
         key=('attempt_id',),
         required=('execution_id', 'generation', 'status', 'owner_id', 'leased_at', 'updated_at'),

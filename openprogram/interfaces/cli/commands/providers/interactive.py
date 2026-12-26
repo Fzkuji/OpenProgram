@@ -26,6 +26,8 @@ from __future__ import annotations
 import sys
 from typing import Any, Optional
 
+from openprogram.host._platform.language import tr
+
 try:  # optional dependency — see module docstring
     import questionary
     from questionary import Choice
@@ -88,16 +90,16 @@ def run_interactive_setup() -> int:
         choices: list[Any]
         if has_any:
             choices = [
-                Choice("Continue — use these credentials",    value="done"),
-                Choice("Scan & import discoverable",           value="scan"),
-                Choice("Add a provider login",                 value="login"),
-                Choice("Diagnose current credentials",         value="doctor"),
+                Choice(tr("Continue — use these credentials", "继续：使用这些凭据"), value="done"),
+                Choice(tr("Scan & import discoverable", "扫描并导入找到的登录"), value="scan"),
+                Choice(tr("Add a provider login", "添加服务商登录"), value="login"),
+                Choice(tr("Diagnose current credentials", "诊断当前凭据"), value="doctor"),
             ]
         else:
             choices = [
-                Choice("Scan & import discoverable",           value="scan"),
-                Choice("Add a provider login",                 value="login"),
-                Choice("Skip (set up providers later)",        value="done"),
+                Choice(tr("Scan & import discoverable", "扫描并导入找到的登录"), value="scan"),
+                Choice(tr("Add a provider login", "添加服务商登录"), value="login"),
+                Choice(tr("Skip (set up providers later)", "跳过（以后再设置服务商）"), value="done"),
             ]
         # unsafe_ask lets KeyboardInterrupt propagate. When called from
         # `openprogram setup`'s providers section, the outer
@@ -107,7 +109,7 @@ def run_interactive_setup() -> int:
         # prints the "Setup interrupted" message. Either way we never
         # swallow Ctrl-C and silently bounce back to a menu.
         pick = questionary.select(
-            "Providers — what now?",
+            tr("Providers — what now?", "服务商：接下来做什么？"),
             choices=choices,
             qmark="›",
         ).unsafe_ask()
@@ -133,21 +135,22 @@ def _show_provider_status() -> bool:
         names = ", ".join(c.display_label() for c in p.credentials)
         imported_rows.append(f"  ✓ {p.provider_id}  ({names})")
 
-    available_rows = [f"  · {cred.provider_id}  (via {src.source_id})"
+    available_rows = [tr(f"  · {cred.provider_id}  (via {src.source_id})", f"  · {cred.provider_id}（来自 {src.source_id}）")
                       for src, cred, held in _discoverable() if not held]
 
     if imported_rows:
-        _say("\nAdded:")
+        _say(tr("\nAdded:", "\n已添加："))
         for row in imported_rows:
             _say(row)
     if available_rows:
-        _say("\nAvailable to import:")
+        _say(tr("\nAvailable to import:", "\n可以导入："))
         for row in available_rows:
             _say(row)
     if not imported_rows and not available_rows:
-        _say("\nNo providers added yet, nothing auto-detected.\n"
-             "You can add one via `Scan` (re-tries detection) or "
-             "`Add a provider login`.")
+        _say(tr("\nNo providers added yet, nothing auto-detected.\n"
+                "You can add one via `Scan` (re-tries detection) or "
+                "`Add a provider login`.",
+                "\n还没有添加服务商，也没有自动检测到。\n可以选择“扫描并导入找到的登录”重新检测，或选择“添加服务商登录”。"))
     _say("")
     return bool(imported_rows)
 
@@ -183,7 +186,7 @@ def pick_login_method_interactive(
         return None  # signal to caller: fall through to numeric prompt
 
     return questionary.select(
-        f"How do you want to log into {provider}?",
+        tr(f"How do you want to log into {provider}?", f"用什么方式登录 {provider}？"),
         choices=[Choice(label, value=mid) for mid, label in choices],
         qmark="›",
     ).unsafe_ask()
@@ -200,25 +203,25 @@ def _action_scan_and_import() -> None:
     store = get_store()
     candidates = _discoverable()
     if not candidates:
-        _say("  Nothing discoverable.")
+        _say(tr("  Nothing discoverable.", "  没有找到可以导入的登录。"))
         return
 
     choices = []
     for i, (src, cred, already) in enumerate(candidates):
         label = (f"{src.source_id:24s} → {cred.provider_id}  "
                  f"{_payload_summary(cred)}"
-                 + ("  (already imported)" if already else ""))
+                 + (tr("  (already imported)", "（已导入）") if already else ""))
         choices.append(Choice(
             label, value=i, checked=not already, disabled=None,
         ))
 
     picks = questionary.checkbox(
-        "Select credentials to import (space to toggle):",
+        tr("Select credentials to import (space to toggle):", "选择要导入的凭据（按空格键勾选）："),
         choices=choices,
         qmark="›",
     ).unsafe_ask()
     if not picks:
-        _say("  No selection.")
+        _say(tr("  No selection.", "  没有选择。"))
         return
 
     from .formatting import _payload_summary as _preview
@@ -230,7 +233,7 @@ def _action_scan_and_import() -> None:
         kept = store.add_credential(cred)
         adopted += 1
         _say(f"  + {kept.provider_id}: {_preview(kept)}")
-    _say(f"  Imported {adopted}.")
+    _say(tr(f"  Imported {adopted}.", f"  已导入 {adopted} 个。"))
     # First-run convenience: subscription providers have no list-models API, so
     # adopting their credentials should also enable their default model set
     # into config (no-op if the provider already has spec rows).
@@ -239,28 +242,17 @@ def _action_scan_and_import() -> None:
         for pid in ("openai-codex",):
             written = seed_default_models_if_logged_in(pid)
             if written:
-                _say(f"  enabled default {pid} models: {', '.join(written)}")
+                _say(tr(f"  enabled default {pid} models: {', '.join(written)}", f"  已启用 {pid} 的默认模型：{'、'.join(written)}"))
 
 
 def _action_pick_provider_and_login() -> None:
-    from .keys import _cmd_add
-    from openprogram.models.auth.login.login_method_registry import login_methods
+    from .formatting import _popular
+    from .keys import _cmd_add, _login_methods
     from openprogram.models.auth.store import get_store
 
     # Popular canonical providers, plus anything we already have a pool
     # for (so the user can re-login / add a second credential).
-    popular = [
-        ("openai-codex",      "OpenAI via Codex CLI (ChatGPT account)"),
-        ("anthropic",         "Anthropic (Claude)"),
-        ("gemini-subscription", "Google Gemini via CLI"),
-        ("github-copilot",    "GitHub Copilot"),
-        ("openai",            "OpenAI (raw API key)"),
-        ("openrouter",        "OpenRouter"),
-        ("google",            "Google Gemini (direct)"),
-        ("groq",              "Groq"),
-        ("xai",               "xAI (Grok)"),
-        ("mistral",           "Mistral"),
-    ]
+    popular = _popular()
     store = get_store()
     existing = {p.provider_id for p in store.list_pools()}
     popular_ids = {pid for pid, _ in popular}
@@ -271,15 +263,15 @@ def _action_pick_provider_and_login() -> None:
     # Surface any already-configured provider that isn't in the popular
     # list (e.g. a community provider added earlier) so it's re-selectable.
     for prov_id in sorted(existing - popular_ids):
-        choices.append(Choice(f"✓ {prov_id:22s} — (configured)", value=prov_id))
+        choices.append(Choice(f"✓ {prov_id:22s} — {tr('(configured)', '（已配置）')}", value=prov_id))
     # Escape hatch: configure ANY provider by id — the popular list is a
     # shortcut, not the full set. Matches the web UI, which lists every
     # provider (incl. community ones like minimax-cn / deepseek / kimi).
-    choices.append(Choice("  Other — enter a provider id…", value="__other__"))
-    choices.append(Choice("← Back", value="__back__"))
+    choices.append(Choice(tr("  Other — enter a provider id…", "  其他：输入服务商 ID…"), value="__other__"))
+    choices.append(Choice(tr("← Back", "← 返回"), value="__back__"))
 
     provider = questionary.select(
-        "Pick a provider to add a key or sign in to",
+        tr("Pick a provider to add a key or sign in to", "选择要添加密钥或登录的服务商"),
         choices=choices,
         qmark="›",
     ).unsafe_ask()
@@ -290,8 +282,8 @@ def _action_pick_provider_and_login() -> None:
         return
     if provider == "__other__":
         typed = questionary.text(
-            "Provider id (see the web UI's LLM Providers list, "
-            "e.g. minimax-cn, deepseek):",
+            tr("Provider id (see the web UI's LLM Providers list, "
+               "e.g. minimax-cn, deepseek):", "服务商 ID（见 Web 界面的服务商列表，例如 minimax-cn、deepseek）："),
             qmark="›",
         ).unsafe_ask()
         if not typed or not typed.strip():
@@ -299,9 +291,9 @@ def _action_pick_provider_and_login() -> None:
         from openprogram.models.auth.account.aliases import resolve as _canonical
         provider = _canonical(typed.strip())
 
-    methods = login_methods(provider)
+    methods = _login_methods(provider)
     if not methods:
-        _say(f"  No login method implemented for {provider!r}.")
+        _say(tr(f"  No login method implemented for {provider!r}.", f"  {provider!r} 没有可用的登录方式。"))
         return
     method = pick_login_method_interactive(provider, methods)
     if method is None:
@@ -326,10 +318,10 @@ def _action_run_doctor() -> None:
 def _banner() -> None:
     print()
     print("═" * 60)
-    print("  OpenProgram — provider setup")
+    print(tr("  OpenProgram — provider setup", "  OpenProgram：设置服务商"))
     print("═" * 60)
-    print("  Arrow keys to navigate, Space to toggle, Enter to confirm,")
-    print("  Ctrl-C to cancel / go back.")
+    print(tr("  Arrow keys to navigate, Space to toggle, Enter to confirm,\n  Ctrl-C to cancel / go back.",
+             "  方向键移动，空格键勾选，Enter 确认，\n  Ctrl-C 取消或返回。"))
     print()
 
 

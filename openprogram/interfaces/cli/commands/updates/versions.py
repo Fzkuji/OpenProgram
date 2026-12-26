@@ -13,6 +13,7 @@ import sys
 
 def _cmd_versions(args) -> int:
     from openprogram.host._platform import runtime_layout as layout
+    from openprogram.host._platform.language import tr
     from openprogram.state.paths import get_state_dir
 
     running = layout.current_runtime()
@@ -20,8 +21,9 @@ def _cmd_versions(args) -> int:
     tool = root / "bootstrap" / "versions.py"
     if not (root / "current").is_file() or not tool.is_file():
         print(
-            "This install does not keep separate versions: it runs from a source "
-            "checkout or from the runtime inside the App. Nothing to list or switch.",
+            tr("This install does not keep separate versions: it runs from a source "
+               "checkout or from the runtime inside the App. Nothing to list or switch.",
+               "此安装不单独保存各个版本：它从源码检出或 App 内的运行时运行。没有可以列出或切换的版本。"),
             file=sys.stderr,
         )
         return 1

@@ -1036,6 +1036,13 @@ def test_windows_on_other_spaces_are_found_once_per_set_of_window_ids(monkeypatc
                  "kCGWindowBounds": {"Width": 300, "Height": 200}})
     assert computer._other_space_windows("root", []) == ["window 11"]
     assert sky.searches == [{11}, {11, 99}]
+    assert computer._other_space_windows("root", []) == ["window 11"]
+    assert len(sky.searches) == 2
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import app_windows
+    later = time.monotonic() + 11
+    monkeypatch.setattr(app_windows, "time", SimpleNamespace(monotonic=lambda: later))
+    monkeypatch.setattr(sky, "remote_windows", lambda pid, wanted: {wid: f"window {wid}" for wid in wanted})
+    assert computer._other_space_windows("root", []) == ["window 11", "window 99"]
 
 
 def test_list_windows_and_show_window_report_other_space_vs_showing(monkeypatch):

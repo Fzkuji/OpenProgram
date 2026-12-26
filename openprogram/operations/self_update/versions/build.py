@@ -75,6 +75,10 @@ class BuildError(RuntimeError):
 class NotEnoughSpace(BuildError):
     """This machine is short of disk, which says nothing about the commit."""
 
+    def __init__(self, message: str, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
+
 
 @dataclass(frozen=True)
 class BuildRequest:
@@ -247,7 +251,9 @@ def check_space(layout: Layout, *, new_base: bool, tried_here: bool = True) -> N
     if available < required:
         raise NotEnoughSpace(
             f"not enough disk space: the update needs {required / GIB:.1f} GB and "
-            f"{available / GIB:.1f} GB is free, {paths.disk_shortfall(required, available)} short"
+            f"{available / GIB:.1f} GB is free, {paths.disk_shortfall(required, available)} short",
+            f"磁盘空间不足：更新需要 {required / GIB:.1f} GB，可用 {available / GIB:.1f} GB，"
+            f"还差 {paths.disk_shortfall(required, available)}",
         )
 
 

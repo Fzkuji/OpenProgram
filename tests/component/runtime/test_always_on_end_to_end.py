@@ -304,6 +304,7 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
     from tests.support.claims import give_back, have
     from tests.component.providers.scripted_provider import ScriptedProvider, ScriptedText
 
+    entered = threading.Event()
     gate = threading.Event()
 
     class Held:
@@ -311,6 +312,7 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
             return self.stream_simple(model, context, options)
 
         async def stream_simple(self, model, context, options=None):
+            entered.set()
             await asyncio.to_thread(gate.wait, 20)
             scripted = ScriptedProvider()
             scripted.add_response(ScriptedText("Nothing new."))
@@ -323,7 +325,10 @@ def test_the_owner_can_type_while_a_check_in_runs(world):
     _said(sid, "Watch the release")
     try:
         assert always_on.wake(sid, reason="manual")["outcome"] == "check_in"
-        wait_until(lambda: is_turn_running(sid), timeout=20)
+        # A registered turn can still be writing its initial state. Probe the
+        # branch while the provider is actually waiting for a response.
+        assert entered.wait(20)
+        assert is_turn_running(sid)
         assert store.load_state(sid)["check_in"]
         # The check-in holds no branch: a typed message would be admitted.
         assert not _s._is_run_active(sid)

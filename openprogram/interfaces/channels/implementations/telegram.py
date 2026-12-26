@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any
 
+from openprogram.host._platform.language import Both
 from openprogram.interfaces.channels.base import Channel
 
 _log = logging.getLogger(__name__)
@@ -43,11 +44,9 @@ class TelegramChannel(Channel):
         creds = _accounts.load_credentials("telegram", account_id)
         token = creds.get("bot_token")
         if not token:
-            raise RuntimeError(
-                f"Telegram account {account_id!r} has no bot_token. "
-                f"Run `openprogram channels accounts login telegram "
-                f"--id {account_id}`."
-            )
+            login = f"openprogram channels accounts login telegram --id {account_id}"
+            raise RuntimeError(Both(f"Telegram account {account_id!r} has no bot_token. Run `{login}`.",
+                                    f"Telegram 账号 {account_id!r} 没有 bot_token。请运行 `{login}`。"))
         self.account_id = account_id
         self.token = token
         self.base = f"{TELEGRAM_API}/bot{token}"

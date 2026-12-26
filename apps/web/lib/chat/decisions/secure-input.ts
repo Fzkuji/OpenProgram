@@ -6,7 +6,7 @@
 import { useSessionStore } from "@/lib/session-store";
 import type { PendingDecision } from "@/lib/session-store/types";
 import type { CommandResult } from "@/lib/execution/execution-debugger";
-import type { WaitAnswerCommand } from "@/lib/net/ws/wire.generated";
+import { WAIT_REFUSALS, type WaitAnswerCommand } from "@/lib/net/ws/wire.generated";
 import { useDecisionSubmissions } from "./decision-submissions";
 
 type Text = (en: string, zh: string) => string;
@@ -16,33 +16,9 @@ export type SecureInputResult = { state: "filled" } | { state: "open" | "over"; 
 
 /** Why the values were not taken. An unknown code closes nothing: the Worker says when a form is over. */
 export function refusalText(code: string, text: Text): { over: boolean; message: string } {
-  switch (code) {
-    case "secure_input_incomplete":
-      return { over: false, message: text("Fill in every field.", "请填写每一项。") };
-    case "secure_input_too_long":
-      return { over: false, message: text("One of the entries is longer than its field takes.", "有一项超过了对应输入框允许的长度。") };
-    case "secure_input_not_text":
-      return { over: false, message: text("An entry is one line of text.", "每一项只能是一行文字。") };
-    case "secure_input_busy":
-      return { over: false, message: text("The agent is using this page right now. Try again in a moment.", "Agent 正在操作这个页面，请稍后再试。") };
-    case "secure_input_moved_on":
-      return { over: true, message: text(
-        "The page or the command has changed since the question, so nothing was filled in. The agent can ask again.",
-        "提问之后页面或命令已经变化，因此没有填入任何内容。Agent 可以重新请求。") };
-    case "secure_input_failed":
-      return { over: true, message: text(
-        "The page or the command did not take it. The agent can ask again.", "页面或命令没有接受输入。Agent 可以重新请求。") };
-    case "secure_input_unavailable":
-      return { over: true, message: text(
-        "The run that asked has ended. Nothing was filled in.", "发出请求的运行已经结束，没有填入任何内容。") };
-    case "wait_not_open": case "wait_generation": case "wait_expired": case "wait_not_found": case "not_found":
-    case "stale_live_owner": case "terminal":
-      return { over: true, message: text("This form is already closed.", "这个表单已经关闭。") };
-    case "request_too_large":
-      return { over: false, message: text("The entries are too long.", "输入的内容太长。") };
-    default:
-      return { over: false, message: text(`Not accepted (${code}). Try again.`, `未被接受（${code}），请重试。`) };
-  }
+  if (!Object.hasOwn(WAIT_REFUSALS, code)) return { over: false, message: text(`Not accepted (${code}). Try again.`, `未被接受（${code}），请重试。`) };
+  const { over, message, message_zh } = WAIT_REFUSALS[code as keyof typeof WAIT_REFUSALS];
+  return { over, message: text(message, message_zh) };
 }
 
 export async function sendSecureInput(

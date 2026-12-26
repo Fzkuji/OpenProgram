@@ -244,6 +244,11 @@ def wrap_with_approval(
         # The rating of a call is loaded with the first card, not with the Worker.
         from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
         runs = tool_profiles.call_names(name, args)[-1]
+        # The computer showing the card may have a different sandbox.
+        isolation = {}
+        if runs == "ptc_execute":
+            from openprogram.host.sandbox import code_isolation
+            isolation = {"code_isolation": code_isolation()}
         return {
             # What the card says of it: ``approvals/card_text.py``.
             "kind": "approval",
@@ -251,6 +256,7 @@ def wrap_with_approval(
             "request_metadata": {
                 "tool": name, "args": args, "tool_call_id": str(call_id),
                 **({"runs": runs} if runs != name else {}),
+                **isolation,
                 **({"shown_args": shown} if shown is not args else {}),
                 **_asker_metadata(req),
                 "risk_level": card_level(name, args),

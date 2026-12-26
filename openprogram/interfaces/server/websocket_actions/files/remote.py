@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from typing import Optional
 
 from openprogram.host import file_changes
+from openprogram.host._platform.language import Both
 from openprogram.host.machines.remote import ABSENT, ChangedThere, Incoming, Outgoing, TooLarge
 from openprogram.state.files.text_encoding import HEAD_BYTES, UnwritableText, as_the_file, holds_text, shown_text
 
@@ -64,7 +65,7 @@ def target(project_id: object) -> Optional[Remote]:
     try:
         fs = RemoteFS(resolve_for_project(project))
     except MachineError as exc:
-        fs = RefusedFS(str(exc))
+        fs = RefusedFS(Both.of(exc))
     return Remote(project, fs)
 
 

@@ -6,7 +6,7 @@
 <table class="stack">
 <thead><tr><th scope="col"></th><th scope="col">约束</th><th scope="col">所有者</th><th scope="col">默认</th></tr></thead>
 <tbody>
-<tr><th scope="row">调用级</th><td>一次 HTTP 请求或 SSE 流，及其中的间隔</td><td>提供商传输层</td><td>始终开启</td></tr>
+<tr><th scope="row">调用级</th><td>一次 HTTP 请求或 SSE 流，及其中的间隔</td><td>服务商传输层</td><td>始终开启</td></tr>
 <tr><th scope="row">exec 级</th><td>一次 <code translate="no">exec</code>，含重试等待</td><td><code translate="no">runtime.exec(timeout_s=)</code> 或 <code translate="no">OPENPROGRAM_EXEC_TIMEOUT_S</code></td><td>无限（0）</td></tr>
 <tr><th scope="row">任务级</th><td>一轮 Agent 或一个评测样本</td><td>调用方，只有它知道预算</td><td>由调用方定</td></tr>
 </tbody>
@@ -25,8 +25,8 @@
 <tr><th scope="row"><code translate="no">retry_stream</code>（Codex）、重试循环（completions）</th><td>每次尝试和等待前读期限</td><td>5 次，基数 2 秒，上限 30 秒</td></tr>
 <tr><th scope="row">共享 httpx 客户端</th><td>连接、写、连接池 30 秒；失效连接 20 至 60 秒；强制 IPv4；代理</td><td>无</td></tr>
 <tr><th scope="row"><code translate="no">_parse_sse_stream</code>、Codex WebSocket</th><td><code translate="no">wait = min(idle, stall, total, deadline)</code></td><td>无</td></tr>
-<tr><th scope="row"><code translate="no">streaming/stream._delivered</code></th><td>所有提供商的流都经过这里。消耗本次调用的传输额度；在 Goal 或作业预留之下只发一次</td><td><a href="#resend">重发</a>传输失败的请求：5 次，基数 2 秒，上限 30 秒</td></tr>
-<tr><th scope="row"><code translate="no">streaming/stream._metered</code></th><td>给没有自带空闲上限的提供商加<a href="#idle-bound">空闲上限</a></td><td>无</td></tr>
+<tr><th scope="row"><code translate="no">streaming/stream._delivered</code></th><td>所有服务商的流都经过这里。消耗本次调用的传输额度；在 Goal 或作业预留之下只发一次</td><td><a href="#resend">重发</a>传输失败的请求：5 次，基数 2 秒，上限 30 秒</td></tr>
+<tr><th scope="row"><code translate="no">streaming/stream._metered</code></th><td>给没有自带空闲上限的服务商加<a href="#idle-bound">空闲上限</a></td><td>无</td></tr>
 </tbody>
 </table>
 
@@ -58,12 +58,12 @@
 <thead><tr><th scope="col">传输</th><th scope="col">在哪里限制</th><th scope="col">谁来重试</th></tr></thead>
 <tbody>
 <tr><th scope="row">Codex 订阅，WebSocket 和 HTTP</th><td><code translate="no">read_budget.ReadBudget</code>，每一帧或每一行数据</td><td><code translate="no">retry_stream</code></td></tr>
-<tr><th scope="row">Chat Completions（DeepSeek、xAI、OpenAI 兼容）</th><td>提供商自己的请求和分块循环</td><td>它自己的重试循环</td></tr>
+<tr><th scope="row">Chat Completions（DeepSeek、xAI、OpenAI 兼容）</th><td>服务商自己的请求和分块循环</td><td>它自己的重试循环</td></tr>
 <tr><th scope="row">Gemini 订阅</th><td>每次尝试的请求和数据行；它自己在两次尝试之间的等待不算静默</td><td><code translate="no">stream._delivered</code></td></tr>
-<tr><th scope="row">OpenAI 与 Azure Responses、Anthropic、Google、Bedrock、插件提供商</th><td><code translate="no">stream._metered</code>，每个事件</td><td><code translate="no">stream._delivered</code></td></tr>
+<tr><th scope="row">OpenAI 与 Azure Responses、Anthropic、Google、Bedrock、插件服务商</th><td><code translate="no">stream._metered</code>，每个事件</td><td><code translate="no">stream._delivered</code></td></tr>
 </tbody>
 </table>
-<p>自带上限的提供商设置 <code translate="no">bounds_own_stream_idle</code>。</p>
+<p>自带上限的服务商设置 <code translate="no">bounds_own_stream_idle</code>。</p>
 <p>boto3 是阻塞的，所以 Bedrock 在自己的线程上读取：</p>
 <ul>
 <li>请求和每次事件流读取都在那里进行；每个事件交给事件循环，卡住时不会让其他会话停顿。</li>
@@ -78,23 +78,23 @@
 <tbody>
 <tr><th scope="row">还没有任何内容就失败</th><td>先发一个 <code translate="no">retry</code> 事件，再重发。Codex 和 Chat Completions 先在自己的循环里重发；它们用尽次数的失败带着标记到达，不再重发</td></tr>
 <tr><th scope="row">可撤回的部分回复</th><td>重发前，<code translate="no">retry</code> 事件的 <code translate="no">restart</code> 通知使用方丢弃尚未提交的文字、推理和宿主工具调用草稿。宿主在最终事件之后才执行工具。Codex 可保留部分文字并以 <code translate="no">stop_reason="length"</code> 结束。</td></tr>
-<tr><th scope="row">服务端工具与结构化结果</th><td>提供商报告工具已开始、已结束，或已交付结构化结果时，停止自动重发、模型切换和草稿升级。后续的 <code translate="no">restart</code> 不能撤销服务端操作。遇到中断，调用方应先核对执行结果。提供商未报告的操作无法据此判断。</td></tr>
+<tr><th scope="row">服务端工具与结构化结果</th><td>服务商报告工具已开始、已结束，或已交付结构化结果时，停止自动重发、模型切换和草稿升级。后续的 <code translate="no">restart</code> 不能撤销服务端操作。遇到中断，调用方应先核对执行结果。服务商未报告的操作无法据此判断。</td></tr>
 <tr><th scope="row">连接在最终事件之前正常关闭</th><td>和其他传输失败一样处理（<code translate="no">StreamTruncated</code>），不当作完整的回答：每个适配器都要求收到其协议结束回复的标志。Anthropic：<code translate="no">message_stop</code> 或停止原因；Responses：终止事件；Gemini：结束原因或拦截原因；Bedrock：<code translate="no">messageStop</code>。Chat Completions 没有结束原因时以 <code translate="no">stop_reason="length"</code> 结束</td></tr>
-<tr><th scope="row">提供商在已打开的流里报告失败</th><td>Anthropic 的 <code translate="no">error</code> 事件、Responses 的 <code translate="no">error</code> 和 <code translate="no">response.failed</code> 事件随 200 响应到达。适配器给它们补上提供商拒绝请求时使用的状态码（<code translate="no">ReportedStreamError</code>），之后按该状态码处理。只有草稿仍可撤回时，服务器错误或过载才允许重发。最多重试两次，凭据层已经重试的次数也计入上限。Codex 在自己的循环里重试内容之前的这类失败</td></tr>
+<tr><th scope="row">服务商在已打开的流里报告失败</th><td>Anthropic 的 <code translate="no">error</code> 事件、Responses 的 <code translate="no">error</code> 和 <code translate="no">response.failed</code> 事件随 200 响应到达。适配器给它们补上服务商拒绝请求时使用的状态码（<code translate="no">ReportedStreamError</code>），之后按该状态码处理。只有草稿仍可撤回时，服务器错误或过载才允许重发。最多重试两次，凭据层已经重试的次数也计入上限。Codex 在自己的循环里重试内容之前的这类失败</td></tr>
 <tr><th scope="row">正发往频道的回复</th><td>已发出的段落收不回来。失败那次还没发的文字丢弃；重发的回复开头与已发内容逐字相同时跳过这段。重发的回复措辞不同时，在已发内容之后整段发出</td></tr>
 <tr><th scope="row">不重发</th><td>限流、认证失败或请求有误，以及还没有任何内容时的服务器错误或过载（由凭据层和故障切换处理）；Goal 或作业预留之下的请求；停止之后的任何请求</td></tr>
 <tr><th scope="row">额度用尽</th><td>失败被标记为 <code translate="no">transport_exhausted</code>，<code translate="no">AgentSession</code> 和 exec 都不再重试</td></tr>
-<tr><th scope="row">用量</th><td>已到达提供商、没有最终消息就结束的那次尝试会记入用量：有上报的 token 就记 token，没有就记为一次费用未知的请求。到达的依据是已流出内容、已上报 token，或静默满空闲上限；适配器的 <code translate="no">start</code> 事件不算。被拒绝的请求和在任何内容之前就断开的连接不记</td></tr>
+<tr><th scope="row">用量</th><td>已到达服务商、没有最终消息就结束的那次尝试会记入用量：有上报的 token 就记 token，没有就记为一次费用未知的请求。到达的依据是已流出内容、已上报 token，或静默满空闲上限；适配器的 <code translate="no">start</code> 事件不算。被拒绝的请求和在任何内容之前就断开的连接不记</td></tr>
 </tbody>
 </table>
 <h3 id="attempt-boundaries">请求的执行边界</h3>
 <ul>
-<li>构造提供商请求之前检查取消信号、期限和作业预留。开始读取时再原子确认预留。启动失败的请求释放未使用的预留。</li>
-<li>静默等待期间仍响应停止和调用方期限。退避和切换提供商前再次检查。已确认提交输出的适配器不再重试该请求。</li>
+<li>构造服务商请求之前检查取消信号、期限和作业预留。开始读取时再原子确认预留。启动失败的请求释放未使用的预留。</li>
+<li>静默等待期间仍响应停止和调用方期限。退避和切换服务商前再次检查。已确认提交输出的适配器不再重试该请求。</li>
 <li>记录第一个最终事件。中断前的部分用量既可来自类型化消息，也可来自序列化消息。用量未知与实际零用量分别处理。</li>
-<li>如果生产任务退出时没有最终事件，迭代器和 <code translate="no">result()</code> 会立即收到同一个错误。保留提供商抛出的原始异常，正常退出却没有返回结果时报告协议错误。</li>
+<li>如果生产任务退出时没有最终事件，迭代器和 <code translate="no">result()</code> 会立即收到同一个错误。保留服务商抛出的原始异常，正常退出却没有返回结果时报告协议错误。</li>
 </ul>
-<p>无论尝试了几次，调用方只看到这个请求的一个 <code translate="no">start</code>。脱敏和故障切换两个包装层各自持有生产任务，所以停止能传到它们之下的提供商请求。</p>
+<p>无论尝试了几次，调用方只看到这个请求的一个 <code translate="no">start</code>。脱敏和故障切换两个包装层各自持有生产任务，所以停止能传到它们之下的服务商请求。</p>
 <table class="stack">
 <thead><tr><th scope="col">为什么是 300 秒</th><th scope="col"></th></tr></thead>
 <tbody>
@@ -129,7 +129,7 @@
 </details>
 
 <h2 id="classification">分类</h2>
-<p><code translate="no">failures/errors.py</code> 的 <code translate="no">read_failure</code> 是唯一比对供应商文字的代码。它给每次失败一个条目，条目包含原因、同一请求能否重发，以及具体是哪种限制或拒绝。<code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>、<code translate="no">failover_category</code>、<code translate="no">is_overflow_error</code>、凭据选择（<code translate="no">credential_failover.classify</code>）、流重试、agent 重试和 exec 都读取这个条目。</p>
+<p><code translate="no">failures/errors.py</code> 的 <code translate="no">read_failure</code> 是唯一比对服务商文字的代码。它给每次失败一个条目，条目包含原因、同一请求能否重发，以及具体是哪种限制或拒绝。<code translate="no">classify_error</code>、<code translate="no">taxonomy_fields</code>、<code translate="no">failure_cause</code>、<code translate="no">failover_category</code>、<code translate="no">is_overflow_error</code>、凭据选择（<code translate="no">credential_failover.classify</code>）、流重试、agent 重试和 exec 都读取这个条目。</p>
 <p>新的说法是这里的一条规则：<a href="error-taxonomy-propagation.zh.html#new-failure">新的失败写在哪里</a>。</p>
 <p class="note">另有两处读取文字，但都不判定失败的回复是什么：续期登录时判断令牌是否已失效（<code translate="no">models/auth/credential_provider.py</code>），以及网关把一种公开格式转换为另一种。</p>
 <table class="stack">
@@ -141,9 +141,9 @@
 <tr><th scope="row"><code translate="no">address</code></th><td>403 且响应体是网页而不是 API 的 JSON：模型服务前面的网络层拒绝了调用方的地址。报错只保留网页里的文字，不带标记</td><td><code translate="no">NETWORK_BLOCK</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">too_long</code></th><td>请求超出模型的长度，以及 413</td><td><code translate="no">CONTEXT_LENGTH</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">content</code></th><td>被内容政策拒绝</td><td><code translate="no">CONTENT_POLICY</code></td><td>否</td></tr>
-<tr><th scope="row"><code translate="no">request</code>、<code translate="no">unknown_model</code></th><td>其他 4xx；供应商没有的模型</td><td><code translate="no">INVALID_REQUEST</code></td><td>否</td></tr>
+<tr><th scope="row"><code translate="no">request</code>、<code translate="no">unknown_model</code></th><td>其他 4xx；服务商没有的模型</td><td><code translate="no">INVALID_REQUEST</code></td><td>否</td></tr>
 <tr><th scope="row"><code translate="no">rate</code></th><td>429、写明频率限制的 400 或 403，以及两分钟内重置的套餐限制</td><td><code translate="no">RATE_LIMIT</code></td><td>是</td></tr>
-<tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明供应商过载或暂时不可用的 400 或 403</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
+<tr><th scope="row"><code translate="no">overloaded</code>、<code translate="no">server</code></th><td>5xx，以及写明服务商过载或暂时不可用的 400 或 403</td><td><code translate="no">PROVIDER_INTERNAL</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">unreachable</code>、<code translate="no">connection</code></th><td>传输异常（<code translate="no">ConnectError</code>、<code translate="no">ReadTimeout</code> 等）、由它们引起的任何异常，或它们的文字，以及 408。SDK 的 <code translate="no">APIConnectionError</code> 以引起它的那个错误为准</td><td><code translate="no">TRANSPORT</code></td><td>是</td></tr>
 <tr><th scope="row"><code translate="no">unknown</code></th><td>无匹配，以及程序自身的所有错误</td><td><code translate="no">UNKNOWN</code></td><td>否</td></tr>
 </tbody>
@@ -182,6 +182,6 @@
 <p><code translate="no">socket.gaierror</code> 造成的 <code translate="no">DNS_ERROR</code> 以 <code translate="no">httpx.ConnectError</code> 抛出，提交前可走有界传输恢复。每次尝试仍解析、校验并固定地址。空或格式错误的答案、被拒的 origin 仍是策略失败。不加 DNS 回退、私有地址例外或无界重试。</p>
 
 <h2 id="nested-codex-auth">嵌套 Codex 认证</h2>
-<p>Codex Runtime 默认用提供商的活跃账号，与直接对话一致；显式 profile 固定自己的账号。刷新以 <code translate="no">CredentialProvider</code> 为准。同步和异步调用经 <code translate="no">AgentSession</code> 保留最终原因、裁定和 Retry-After。OAuth token 被拒或任何显式不可重试的失败，只发一次提供商请求。</p>
+<p>Codex Runtime 默认用服务商的活跃账号，与直接对话一致；显式 profile 固定自己的账号。刷新以 <code translate="no">CredentialProvider</code> 为准。同步和异步调用经 <code translate="no">AgentSession</code> 保留最终原因、裁定和 Retry-After。OAuth token 被拒或任何显式不可重试的失败，只发一次服务商请求。</p>
 
 <p class="next"><a href="llm-fault-tolerance.zh.html">容错策略与对比</a></p>

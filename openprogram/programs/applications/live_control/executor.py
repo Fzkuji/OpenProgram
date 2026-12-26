@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import ExitStack, nullcontext
+from copy import copy
 from dataclasses import dataclass, field
 import logging
 import os
@@ -12,6 +13,7 @@ import time
 from typing import Any, Awaitable, Callable, Literal
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import (
+    ComputerUseError,
     NotDispatched,
     own_windows_operable,
 )
@@ -149,6 +151,12 @@ def _select_target_window_row(
     return candidates[0]
 
 
+def _ordinary_windows(rows: list[dict[str, Any]], pid: int) -> list[dict[str, Any]]:
+    """For status and foreground verification, ignore menu strips and small floating hints."""
+    return [row for row in rows if _select_target_window_row([row], pid, None) is not None
+            and float(row["kCGWindowBounds"]["Width"]) >= 80 and float(row["kCGWindowBounds"]["Height"]) >= 60]
+
+
 def _row_at(rows: list[dict[str, Any]], pid: int, point: tuple[float, float], among: tuple[int, ...] = (),
             ) -> dict[str, Any] | None:
     """What of ``pid`` lies at ``point``, at any layer: a window, a menu, the Dock; only one of ``among`` if given."""
@@ -200,6 +208,10 @@ class LiveExecutor:
         self._held_lock_guard = threading.Lock()
         self._held_stack: ExitStack | None = None
         self._epoch: int = 0
+        self.app_available: Callable[[frozenset[str]], bool] | None = None
+        self.take_over: Callable[[frozenset[str]], list[str]] | None = None
+        self._paused_tasks: set[str] = set()
+        self._paused_guard = threading.Lock()
         # The hold limit: when the first of ``held`` went down, when the last step ended, how many steps are being
         # sent, the pending check, and what the limit let go of, until the model has been told.
         self._held_since = 0.0
@@ -229,6 +241,8 @@ class LiveExecutor:
         if elements is not None:
             elements.follow(self)
         self._last_pid: int | None = None
+        # Capture can follow a replacement window. Direct keys only follow an explicit selection.
+        self._key_window: tuple[int, int] | None = None
         self._last_window_id: int | None = None
         self._last_cursor: tuple[float, float] | None = None
         # The app the user worked in at the last step, and whether a new instruction has come since.
@@ -317,6 +331,45 @@ class LiveExecutor:
             if told:
                 self._notice("")
 
+    def bind_direct_keys(self, cmd: Command) -> bool:
+        """Bind this parsed voice command before asynchronous permission and app lock waits."""
+        if not self.programs:
+            return False
+        if self.mode == "drive":
+            return True
+        if self.mode != "background":
+            return False
+        with self._target_guard:
+            if self._key_window is None:
+                return bool(self.target_app)
+            if self._new_task or not self._target or self._target[:2] != self._key_window:
+                return False
+            cmd.args["_key_window"] = self._key_window
+            return True
+
+    def bind_visible_keys(self, cmd: Command, frame: Frame) -> bool:
+        """Bind the first shortcut of a request to the visible foreground window before waiting for input."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend
+
+        if not self.programs or self.mode != "background" or frame.window or self.target_app:
+            return False
+        if not self.follows_windows:  # Windows resolves its active window and checks it again at dispatch.
+            return True
+        screen = backend()
+        with self._target_guard:
+            if self._key_window is not None and not self._new_task:
+                return False  # the previous selected window closed
+            found, front = self._window_in_use(screen), screen.front()
+            if not found or not front or front.pid != found[0].pid:
+                return False
+            owner, wid = found
+            if not wid or self._is_protected(owner.bundle, owner.pid, owner.name):
+                return False
+            self._note_app(screen, owner.pid, wid)
+            cmd.args["_key_window"] = owner.pid, wid
+            cmd.args["_front_key"] = True
+            return True
+
     def _app_before(self, screen: Any) -> int | None:
         """The app of the last step, which keys go on to; None once it has ended or the user has gone to another."""
         with self._target_guard:
@@ -346,6 +399,7 @@ class LiveExecutor:
         """A step goes to ``pid``: to its window ``window_id``, or to no window of its own."""
         with self._target_guard:
             self._last_pid, self._new_task = pid, False
+            self._key_window = (pid, window_id) if window_id and self.follows_windows else None
             found = self._window_in_use(screen) if hasattr(screen, "_owner") else None
             self._used_pid = found[0].pid if found is not None else None
             if window_id and self.follows_windows:
@@ -372,22 +426,21 @@ class LiveExecutor:
                 self._new_task = False
 
     @staticmethod
-    def _windows_of(pid: int) -> list[int]:
-        """The ordinary windows of ``pid`` on screen, front to back, without its small hints."""
+    def _windows_of(pid: int, *, all_spaces: bool = False) -> list[int]:
+        """The ordinary windows of ``pid`` in stacking order, without its small hints."""
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
 
         _, _, cg, _ = _frameworks()
-        rows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or []
-        return [int(row.get("kCGWindowNumber", 0) or 0) for row in rows
-                if _select_target_window_row([row], pid, None) is not None
-                and float(row["kCGWindowBounds"]["Width"]) >= 80 and float(row["kCGWindowBounds"]["Height"]) >= 60]
+        option = cg.kCGWindowListOptionAll if all_spaces else cg.kCGWindowListOptionOnScreenOnly
+        rows = cg.CGWindowListCopyWindowInfo(option, cg.kCGNullWindowID) or []
+        return [int(row.get("kCGWindowNumber", 0) or 0) for row in _ordinary_windows(rows, pid)]
 
     @classmethod
     def _known_windows(cls, pid: int) -> frozenset[int]:
         """The windows ``pid`` has now, on every Space: none of them was opened by the steps that follow."""
-        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
-
-        return frozenset(cls._windows_of(pid)) | mac_backend().window_ids(pid)
+        # The window server already has the IDs. Resolving offscreen Accessibility
+        # elements here could hold both the application lock and the capture guard.
+        return frozenset(cls._windows_of(pid, all_spaces=True))
 
     @property
     def follows_windows(self) -> bool:
@@ -485,7 +538,23 @@ class LiveExecutor:
                 return owner, int(row.get("kCGWindowNumber", 0) or 0)
         return None
 
-    async def _program_refused(self, cmd: Command, frame: Frame | None,
+    def _occupied(self, program: Program) -> bool:
+        return self.app_available is not None and not self.app_available(program.aliases)
+
+    def claim_input(self, program: Program) -> None:
+        """Only a resolved, allowed input target can displace a task. Observations never call this."""
+        if self.take_over is not None:  # Even a previously paused task can have a pending action.
+            paused = self.take_over(program.aliases)
+            with self._paused_guard:
+                self._paused_tasks.update(paused)
+
+    def take_paused_tasks(self) -> list[str]:
+        with self._paused_guard:
+            taken = sorted(self._paused_tasks)
+            self._paused_tasks.clear()
+            return taken
+
+    async def _program_refused(self, cmd: Command, frame: Frame | None, epoch: int,
                                cursor: tuple[float, float] | None) -> ExecResult | None:
         """The refusal of a step in a program that a rule of the user does not allow."""
         if self.programs is None or cmd.verb not in MUTATING or cmd.verb == "release":
@@ -495,14 +564,13 @@ class LiveExecutor:
             # What is dragged can be let go in another program.
             places.append(self._map_point(cmd.args["x2"], cmd.args["y2"], frame))
         for place in places:
-            refused = await self._place_refused(cmd, frame, place)
+            refused = await self._place_refused(cmd, frame, place, epoch)
             if refused is not None:
                 return refused
         return None
 
     async def _place_refused(self, cmd: Command, frame: Frame | None,
-                             cursor: tuple[float, float] | None) -> ExecResult | None:
-        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
+                             cursor: tuple[float, float] | None, epoch: int) -> ExecResult | None:
 
         try:
             program = await asyncio.to_thread(self._program_for, cmd, frame, cursor)
@@ -511,6 +579,11 @@ class LiveExecutor:
         if program is None or self.programs is None:
             return None
         if await asyncio.to_thread(self.programs.allowed, program):
+            if self._epoch != epoch or self._should_stop():
+                return ExecResult(ok=False, via="none", error="interrupted before dispatch")
+            self.claim_input(program)
+            if self._occupied(program):
+                return ExecResult(ok=False, via="busy", cursor=cursor, error="application in use by another task")
             return None
         self._notice("not_allowed", program.name)
         return ExecResult(ok=False, via="permission", cursor=cursor, error=(
@@ -733,6 +806,11 @@ class LiveExecutor:
             self.on_annotation(ann)
         return ann
 
+    def interrupt_pending(self) -> None:
+        """Invalidate unsent input. A step already being dispatched keeps its locks."""
+        with self._held_lock_guard:
+            self._epoch += 1
+
     def release_all(self) -> None:
         """Abort active HID loops, release all depressed inputs, and drop held locks without blocking."""
         self.let_go = ""
@@ -804,6 +882,7 @@ class LiveExecutor:
             self._check_holds()
 
     async def _execute(self, cmd: Command, frame: Frame | None) -> ExecResult:
+        pending = self._epoch
         verb = cmd.verb
         if verb == "wait":
             await asyncio.sleep(cmd.args["ms"] / 1000.0)
@@ -886,7 +965,7 @@ class LiveExecutor:
         if self.mode == "drive" and verb == "hold" and cmd.args["key"] == "mouse" and cursor is None:
             # The button goes down where the pointer is, so that place is the one to check.
             cursor = await asyncio.to_thread(self._pointer)
-        refused = await self._program_refused(cmd, frame, cursor)
+        refused = await self._program_refused(cmd, frame, pending, cursor)
         if refused is not None:
             return refused
         if self.let_go:
@@ -895,7 +974,12 @@ class LiveExecutor:
         try:
             run = self._exec_open if verb == "open" else (
                 self._exec_drive if self.mode == "drive" else self._exec_background)
-            return await asyncio.to_thread(run, cmd, frame, cursor)
+            def dispatch():
+                if self._should_stop() or self._epoch != pending:
+                    return ExecResult(ok=False, via="none", error="interrupted before dispatch")
+                return run(cmd, frame, cursor, pending)
+
+            return await asyncio.to_thread(dispatch)
         finally:
             self._sending -= 1
 
@@ -905,11 +989,23 @@ class LiveExecutor:
             return ExecResult(ok=True, via="dry-run")
         if self.pages is None:
             return ExecResult(ok=False, via="page", error="the built-in browser is not available here")
+        pending, original = self._epoch, self.pages
         if self.watched is not None:
             await self.watched()
-        if self._should_stop():
+        # Pages holds only scalar cursor state. Never publish the tab or pagination of a discarded result.
+        pages = copy(original)
+
+        def interrupted():
+            return (self._should_stop() or self._epoch != pending or original is not self.pages
+                    or pages.conversation != original.conversation)
+
+        def dispatch():
+            return None if interrupted() else pages.run(cmd)
+
+        done = await asyncio.to_thread(dispatch)
+        if done is None or interrupted():
             return ExecResult(ok=False, via="page", error="stopped")
-        done = await asyncio.to_thread(self.pages.run, cmd)
+        self.pages = pages
         # An error can carry the page as it is now; its first line says what went wrong.
         return ExecResult(ok=done.ok, via="page", error=None if done.ok else done.text.split("\n", 1)[0][:500],
                           observed={"page": done.text})
@@ -968,40 +1064,60 @@ class LiveExecutor:
         self._notice("protected", app)
         return "protected_target_window"
 
-    def _exec_open(self, cmd: Command, _frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
-        """Open an app, or its window; it comes to the front only in ``drive``. The keys that follow go to it."""
-        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
+    def _exec_open(self, cmd: Command, _frame: Frame | None, cursor: tuple[float, float] | None,
+                   epoch: int | None = None) -> ExecResult:
+        """Open an app. Only drive mode or an explicit request to see this app may change focus."""
+        from openprogram.host._platform import front
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
-        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks, _screen_locked
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
         from openprogram.runtime.permissions.refusal import Refused
 
-        mode, epoch, name = self.mode, self._epoch, str(cmd.args["app"])
+        mode, name = self.mode, str(cmd.args["app"])
+        show = bool(cmd.args.get("foreground"))
+        foreground = show or mode == "drive"
+        expected = cmd.args.get("expected_pid")
+        if epoch is None:
+            epoch = self._epoch
         via, screen = "hid" if mode == "drive" else "ax+pid", screen_backend()
         machine = locks.machine_key("local")
         with self._held_lock_guard:
             already_held = self._held_stack is not None
 
-        def window_of(pid: int) -> int:
-            """The window for the steps that follow, on this Space first; 0 while there is none."""
+        def locate_window(pid: int) -> tuple[int, bool]:
+            """The target ID (zero for none) and whether an ordinary window is on this desktop."""
             _, _, cg, _ = _frameworks()
             rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
+            ordinary = _ordinary_windows(rows, pid)
+            if show:
+                for row in ordinary:
+                    bounds = row["kCGWindowBounds"]
+                    rect = ((bounds["X"], bounds["Y"]), (bounds["Width"], bounds["Height"]))
+                    error, _, count = cg.CGGetDisplaysWithRect(rect, 1, None, None)
+                    if not error and count:
+                        return int(row.get("kCGWindowNumber", 0) or 0), True
+                return 0, False
             row = _select_target_window_row(rows, pid, None) or next(iter(comp.windows_elsewhere(pid)), None)
-            return int(row.get("kCGWindowNumber", 0) or 0) if row is not None else 0
+            return (int(row.get("kCGWindowNumber", 0) or 0) if row is not None else 0), bool(ordinary)
+
+        def active(pid: int) -> bool:
+            owner = screen.front()
+            return owner is not None and owner.pid == pid
 
         def ready(pid: int) -> bool:
-            if mode == "drive":
-                front = screen.front()
-                return front is not None and front.pid == pid
-            return window_of(pid) > 0
+            if foreground:
+                return active(pid) and (not show or locate_window(pid)[0] > 0)
+            return locate_window(pid)[0] > 0
 
         def go_on() -> None:
             if self._should_stop() or self._epoch != epoch or self.mode != mode:
                 raise _Stopped()
+            if show and _screen_locked():
+                raise NotDispatched("cannot show an app on a locked screen")
 
         def bring(*app: str) -> None:
             go_on()
-            subprocess.run(["/usr/bin/open", *([] if mode == "drive" else ["-g"]), *app],
+            subprocess.run(["/usr/bin/open", *([] if foreground else ["-g"]), *app],
                            check=False, capture_output=True, timeout=20)
 
         def wait(reached: Callable[[], Any], seconds: float) -> bool:
@@ -1015,34 +1131,66 @@ class LiveExecutor:
 
         try:
             comp = mac_backend()
-            wanted = locks.Locks(exclusive=(machine,)) if mode == "drive" else locks.Locks(
+            if show and (self.target_app or self.programs is None or already_held):
+                raise NotDispatched("foreground app control unavailable")
+            wanted = locks.Locks(exclusive=(machine,)) if foreground else locks.Locks(
                 shared=(machine,), exclusive=(locks.application_key("local", comp.app_key(name) or name.lower()),))
             with nullcontext() if already_held else self._hold(wanted, epoch=epoch, mode=mode):
                 info = comp.app_info(name)
                 if info["refused"] or self._is_protected(info["bundle_id"], None, info["name"]):
                     return ExecResult(ok=False, via=via, error=self._protected(info["name"]), cursor=cursor)
                 self._check_named(name, info)
+                go_on()
                 # What the app driver starts is kept out of the front for a while, so for the front it is started here.
-                starts = mode == "drive" and info["installed"] and not info["running"]
+                if show and (not info["installed"] or expected and not info["running"]):
+                    raise NotDispatched("application unavailable or changed")
+                starts = foreground and info["installed"] and not info["running"]
                 if starts:
                     bring("-b", info["bundle_id"])
                     if not wait(lambda: comp.app_key(info["bundle_id"]), START_SECONDS):
                         return ExecResult(ok=False, via=via, error=f"open_failed: {info['name']} did not start",
                                           cursor=cursor)
-                app = comp.resolve_app(info["bundle_id"] if starts else name, launch=not starts)
+                app = comp.resolve_app(info["bundle_id"] if starts else name, launch=not starts and not show)
                 pid, bundle = int(app.processIdentifier()), str(app.bundleIdentifier() or "")
                 label = str(app.localizedName() or "") or name
-                if not starts and (mode == "drive" or not ready(pid)):
+                if show:
+                    if (expected and expected != pid) or bundle != info["bundle_id"]:
+                        raise NotDispatched("application process changed")
+                    if self._is_protected(bundle, pid, label):
+                        raise NotDispatched(self._protected(label))
+                    program = Program(pid, label, f"pid:{pid}", (bundle,))
+                    if self._occupied(program) or not self.programs.allowed(program):
+                        raise NotDispatched("application unavailable or refused")
+                    go_on()
+                    if not starts and not ready(pid):
+                        # Activate the existing window by PID. Reopen a hidden or minimized app by bundle.
+                        desktop = front.desktop()
+                        if locate_window(pid)[0] and desktop is not None:
+                            go_on()
+                            desktop.activate(pid)
+                        elif bundle:
+                            bring("-b", bundle)
+                elif not starts and (mode == "drive" or not ready(pid)):
                     # A running app without a window opens one when it is opened again.
                     bring(*(["-b", bundle] if bundle else ["-a", label]))
                 if not wait(lambda: ready(pid), START_SECONDS if starts else OPEN_SECONDS):
+                    if show:
+                        return ExecResult(ok=False, via=via, error=f"could not verify a visible foreground window for {label}")
                     error = (f"open_failed: {label} did not come to the front" if mode == "drive"
                              else f"no_target_window: {label} is open but shows no window here")
                     return ExecResult(ok=False, via=via, error=error, cursor=cursor, needs_drive=mode != "drive")
                 go_on()
-                self._note_app(screen, pid, window_of(pid) if mode != "drive" else 0)
+                window, here = locate_window(pid) if show or mode != "drive" else (0, None)
+                observed = {"pid": pid, "app": label, "active": active(pid)}
+                if here is not None:
+                    observed["current_desktop_window"] = here
+                if show:
+                    if not window or not observed["active"]:
+                        raise NotDispatched("foreground window changed")
+                    observed["visible"] = True
+                self._note_app(screen, pid, window if mode != "drive" else 0)
                 self._last_cursor = None
-                return ExecResult(ok=True, via=via, cursor=cursor, observed={"pid": pid})
+                return ExecResult(ok=True, via=via, cursor=cursor, observed=observed)
         except locks.Busy:
             return ExecResult(ok=False, via=via, error=_SCREEN_BUSY_ERROR, cursor=cursor)
         except _Stopped:
@@ -1052,13 +1200,15 @@ class LiveExecutor:
 
     def _check_named(self, name: str, info: dict[str, Any]) -> None:
         """Nothing is started that was not asked about, whatever kept the question from being put."""
-        if self.programs is not None and not self.programs.allowed(
-                Program(0, info["name"], name, (info["bundle_id"],))):
+        program = Program(0, info["name"], name, (info["bundle_id"],))
+        if self._occupied(program):
+            raise NotDispatched("another live task owns this app")
+        if self.programs is not None and not self.programs.allowed(program):
             raise NotDispatched(f"refused: a permission rule of the user does not allow operating {info['name']}")
 
-    def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
+    def _exec_drive(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None,
+                    start_epoch: int) -> ExecResult:
         from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
-        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
 
         verb = cmd.verb
@@ -1067,7 +1217,6 @@ class LiveExecutor:
             return ExecResult(ok=True, via="hid", cursor=cursor)
 
         with self._held_lock_guard:
-            start_epoch = self._epoch
             already_held = self._held_stack is not None
         wanted = locks.Locks(exclusive=(locks.machine_key("local"),))
 
@@ -1137,6 +1286,8 @@ class LiveExecutor:
                         return ExecResult(ok=False, via="hid", error=err, cursor=cursor)
 
                 driver = self._drive_screen(probe)
+                if verb != "release" and (self._should_stop() or self._epoch != start_epoch or self.mode != "drive"):
+                    raise _Stopped()
                 if verb == "move":
                     assert cursor is not None
                     driver.move(cursor)
@@ -1188,14 +1339,13 @@ class LiveExecutor:
         except (ComputerUseError, keymap.KeyNameError) as exc:
             return ExecResult(ok=False, via="hid", error=str(exc), cursor=cursor)
 
-    def _exec_background(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None) -> ExecResult:
+    def _exec_background(self, cmd: Command, frame: Frame | None, cursor: tuple[float, float] | None,
+                         start_epoch: int) -> ExecResult:
         from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
-        from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import ComputerUseError
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
 
-        start_epoch = self._epoch
         try:
             screen = screen_backend()
             verb = cmd.verb
@@ -1257,6 +1407,9 @@ class LiveExecutor:
                 return ExecResult(ok=False, via="ax+pid", error=unclear, cursor=cursor)
             if pid is None:
                 pid = self._app_before(screen)
+            bound = cmd.args.get("_key_window")
+            if bound and pid != bound[0]:
+                return ExecResult(ok=False, via="ax+pid", error="target_changed")
             if pid is None and (found := self._window_in_use(screen)) is not None:
                 owner, keys_window = found
                 pid, target_bundle, target_name = owner.pid, owner.bundle, owner.name
@@ -1285,6 +1438,8 @@ class LiveExecutor:
             with self._hold(wanted, epoch=start_epoch, mode="background"):
                 if self._should_stop() or self._epoch != start_epoch or self.mode != "background":
                     raise _Stopped()
+                if self._occupied(Program(pid, target_name, f"pid:{pid}", (target_bundle,))):
+                    return ExecResult(ok=False, via="ax+pid", error="another live task owns this app")
                 resolved_ref: ResolvedTarget | None = None
                 shown = self._shown_window(frame) if shown is not None else None
                 if shown is not None and shown.pid != pid:
@@ -1349,8 +1504,15 @@ class LiveExecutor:
                         wid, win_row = resolved_ref.window_id, None
                 if win_row is not None:
                     wid = int(win_row.get("kCGWindowNumber", 0) or 0)
+                if bound and bound != (pid, wid):
+                    return ExecResult(ok=False, via="ax+pid", error="target_changed")
                 held_flags = self._held_modifier_flags()
                 layer = int(win_row.get("kCGWindowLayer", 0) or 0) if win_row is not None else 0
+                def before_send() -> None:
+                    if self._should_stop() or self._epoch != start_epoch or self.mode != "background":
+                        raise _Stopped()
+
+                before_send()
                 self._note_step(screen, comp, pid, wid if win_row is None or 0 <= layer < _DOCK_LAYER else 0)
 
                 blocker_fn = getattr(comp, "background_blocker", None)
@@ -1384,6 +1546,13 @@ class LiveExecutor:
                             cursor=cursor,
                             needs_drive=True,
                         )
+                    if cmd.args.get("_front_key"):
+                        front, found = screen.front(), self._window_in_use(screen)
+                        if not front or front.pid != pid or not found or (found[0].pid, found[1]) != bound:
+                            return ExecResult(ok=False, via="ax+pid", error="target_changed")
+                    if bound and (self._key_window != bound or self.window_now(WindowTarget(pid, wid)) is None):
+                        return ExecResult(ok=False, via="ax+pid", error="target_changed")
+                    before_send()
                     if verb == "type":
                         comp.type_into(pid, str(cmd.args["text"]), window_id=wid)
                     else:
@@ -1397,6 +1566,7 @@ class LiveExecutor:
                         element is not None or wid <= 0 or not 0 <= layer < _DOCK_LAYER):
                     # A menu, the menu bar, the Dock, an icon: no window takes a click for it, but it can be pressed.
                     menu = button == "right"
+                    before_send()
                     pressed = (comp.press(element, menu=menu) if element is not None
                                else comp.press_at(pid, cursor, menu=menu))
                     return ExecResult(
@@ -1420,8 +1590,11 @@ class LiveExecutor:
                         cursor=cursor,
                         needs_drive=True,
                     )
+                before_send()
                 self._last_window_id = wid
                 if verb == "move":
+                    assert cursor is not None
+                    comp.move_point(pid, wid, cursor)
                     return ExecResult(ok=True, via="ax+pid", cursor=cursor, observed={"pid": pid, "window_id": wid})
                 if verb == "click":
                     assert cursor is not None

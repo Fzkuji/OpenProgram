@@ -18,6 +18,7 @@ from typing import Any, Optional, Union
 VALID_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 # Permission modes and rule sets belong to the permission package
 # (``openprogram.runtime.permissions.modes``); session settings store them.
+from openprogram.host._platform.language import Both
 from openprogram.runtime.permissions.modes import (
     PermissionRules,
     as_permission_rules as _as_permission_rules,
@@ -506,7 +507,7 @@ def load_agent_session_binding(session_id: str) -> dict[str, Any]:
         return {}
     profile = row.get("agent_profile_snapshot")
     if not isinstance(profile, dict) or profile.get("id") != row.get("agent_id"):
-        raise ValueError("The saved Agent trial configuration is unavailable")
+        raise ValueError(Both("The saved Agent trial configuration is unavailable", "保存的 Agent 试用配置不可用"))
     return {
         "profile_snapshot": deepcopy(profile),
         "memory_policy_override": {

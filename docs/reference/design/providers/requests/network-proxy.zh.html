@@ -9,7 +9,7 @@
 <tbody>
 <tr><th scope="row">任意公网 URL</th><td><code translate="no">tool.web_fetch</code>、<code translate="no">tool.image_result.download</code>、频道附件和资源</td><td>普通代理</td></tr>
 <tr><th scope="row">固定且审计过的 HTTPS 服务</th><td>搜索 API（含 DuckDuckGo）、图片 API、更新器、技能目录、office 资源、频道 API、TTS</td><td>普通代理</td></tr>
-<tr><th scope="row">提供商</th><td><code translate="no">provider.*</code>、<code translate="no">webui.model_listing.*</code></td><td>仅当确切 origin 在提供商 API 或 OAuth 清单里时走普通代理</td></tr>
+<tr><th scope="row">服务商</th><td><code translate="no">provider.*</code>、<code translate="no">webui.model_listing.*</code></td><td>仅当确切 origin 在服务商 API 或 OAuth 清单里时走普通代理</td></tr>
 <tr><th scope="row">自定义 origin、回环回调</th><td>所有者例外放行的私有服务</td><td>直连，校验对端</td></tr>
 </tbody>
 </table>
@@ -90,7 +90,7 @@
 <ul>
 <li>一个环境解析器，跟随 undici 的 <code translate="no">EnvHttpProxyAgent</code>：小写优先；HTTPS 先 <code translate="no">https_proxy</code> 再 <code translate="no">http_proxy</code>；<code translate="no">ALL_PROXY</code> 兜底。自己实现完整的 <code translate="no">NO_PROXY</code> 匹配（含 IPv4 CIDR），把关每次决定。</li>
 <li>一个覆盖入口：<code translate="no">--proxy-url</code>、<code translate="no">proxy.proxyUrl</code>、<code translate="no">OPENCLAW_PROXY_URL</code>，可选 <code translate="no">--proxy-ca-file</code>，基于 undici <code translate="no">ProxyAgent</code>，带托管代理生命周期。</li>
-<li>提供商辅助函数都走这里；SSRF 防护共用 <code translate="no">matchesNoProxy</code>。</li>
+<li>服务商辅助函数都走这里；SSRF 防护共用 <code translate="no">matchesNoProxy</code>。</li>
 </ul>
 <p>OpenProgram 借鉴标准变量只有一种解释，并增加独立的策略代理边界。OpenClaw 的代理生命周期校验这里不需要。</p>
 </details>

@@ -27,6 +27,7 @@ import socket
 from dataclasses import dataclass
 from typing import Optional
 
+from openprogram.host._platform.language import tr
 from openprogram.host.security import backend_endpoint
 from openprogram.host.worker.lock import WorkerLock
 
@@ -224,7 +225,8 @@ def with_port_owner_note(key: str, result: dict) -> dict:
     except (TypeError, ValueError, OSError):
         return result
     if owner is not None and not owner.is_ours:
-        result["note"] = f"port {result['value']} is currently held by {owner.detail}"
+        result["note"] = tr(f"port {result['value']} is currently held by {owner.detail}",
+                            f"端口 {result['value']} 目前被 {owner.detail} 占用")
     return result
 
 
@@ -251,7 +253,7 @@ def describe_port_owner(port: int) -> Optional[PortOwner]:
         elif "node" in low and kind == "other":
             kind = "node"
         short = (cmd[:140] + "…") if len(cmd) > 140 else cmd
-        parts.append(f"PID {pid}: {short or '(command line unavailable)'}")
+        parts.append(f"PID {pid}: {short or tr('(command line unavailable)', '（无法读取命令行）')}")
     return PortOwner(pids=pids, kind=kind, detail="; ".join(parts))
 
 
@@ -261,4 +263,4 @@ def port_owner_hint(port: int) -> str:
     owner = describe_port_owner(port)
     if owner is None:
         return ""
-    return f"  Held by — {owner.detail}"
+    return tr(f"  Held by — {owner.detail}", f"  占用者：{owner.detail}")

@@ -29,6 +29,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Wiring, Write
 
 #: The pydantic-ai provider the gateway's models go through.
@@ -63,7 +65,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)paimon( |$)"):
-        return "Paimon reads its model at start-up — restart open paimon sessions to use this."
+        return tr("Paimon reads its model at start-up — restart open paimon sessions to use this.",
+                  "Paimon 在启动时读取模型；请重启已打开的 paimon 对话。")
     return ""
 
 

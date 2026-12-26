@@ -99,7 +99,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .base import Agent, App, Field, Wiring, Write, find_tool, tool_env
+from openprogram.host._platform.language import tr
+
+from .base import Agent, App, Field, Wiring, Write, find_tool, tool_env, worded
 
 PROVIDER_ID = "openprogram"
 PROVIDER_TABLE = f"model_providers.{PROVIDER_ID}"
@@ -111,6 +113,7 @@ PROFILE_FILE = f"{PROVIDER_ID}.config.toml"
 #: number at that share; ``""`` leaves it off.
 ASYNC_CHOICES = [("on", "On, at Codex's own 65%"), ("50", "On, at 50%"), ("75", "On, at 75%"),
                  ("85", "On, at 85%")]
+ASYNC_CHOICES_ZH = {"on": ("开启，使用 Codex 自己的 65%",), "50": ("开启，50%",), "75": ("开启，75%",), "85": ("开启，85%",)}
 
 #: The ``login`` field's choices (magpie's sign-in field). ``""`` (magpie's
 #: ChatGPT) has OpenProgram's models join Codex's own beside its ChatGPT
@@ -129,6 +132,18 @@ LOGIN_CHOICES = [
      "OpenProgram's gateway too: ChatGPT accounts added in OpenProgram only serve OpenProgram's models. The "
      "app has none of its ChatGPT chats, projects or Chrome control"),
 ]
+LOGIN_CHOICES_ZH = {
+         "chatgpt": ("始终使用 ChatGPT",
+                     "与默认方式相同，OpenProgram 的模型与 Codex 自带的模型一起列出，Codex 使用 ChatGPT 登录；在 Codex 应用的账号"
+                     "暂停使用期间也保持如此：OpenProgram 从不成为 Codex 的服务商。这时 Codex 应用可能无法发送消息，"
+                     "直到账号恢复额度；Codex CLI 继续通过 OpenProgram 使用"),
+         "api": ("OpenProgram API",
+                 "OpenProgram 是 Codex 的服务商，只使用 OpenProgram 的模型；Codex 应用在账号有额度时保留 ChatGPT 账号"
+                 "（它的对话、项目和 Chrome 控制）"),
+         "gateway": ("OpenProgram 网关",
+                     "OpenProgram 是 Codex 的服务商，只使用 OpenProgram 的模型，Codex 应用也通过 OpenProgram 的网关登录："
+                     "在 OpenProgram 中添加的 ChatGPT 账号只用于 OpenProgram 的模型。应用中没有 ChatGPT 的对话、项目和 Chrome 控制"),
+     }
 BESIDE_LOGINS = ("", "chatgpt")
 #: The row's own choices of Codex's ChatGPT accounts, kept through a rewire.
 KEPT_POLICIES = ("turn", "routing", "keep", "caps", "credits", "weights", "access_only")
@@ -207,7 +222,8 @@ def _wire(at: Wiring) -> list[Write]:
     was = at.previous.get("values") or {} if at.previous else None
     if was is not None and was.get("model") and was.get("scope", "") != scope:
         from .engine import AgentConfigError
-        raise AgentConfigError("turn Codex off in OpenProgram first, then change what it applies to")
+        raise AgentConfigError("turn Codex off in OpenProgram first, then change what it applies to",
+                               zh="请先在 OpenProgram 中停用 Codex，然后更改它的适用范围")
     if scope == "profile":
         return _wire_profile(at)
     from . import codex_cli
@@ -876,13 +892,15 @@ def _account_options() -> list[tuple[str, ...]]:
         if not login.active and codex_policy.access_only(login.key):
             continue  # Codex would renew it (magpie errCodexAccessOnlySwitch)
         if login.active:
-            note = "Codex is signed in to it now"
+            note = tr("Codex is signed in to it now", "Codex 现在登录的账号")
         elif login.home:
-            note = f"signed in to Codex in {login.home}: run Codex there to use it, or put it in turn"
+            note = tr(f"signed in to Codex in {login.home}: run Codex there to use it, or put it in turn",
+                      f"已在 {login.home} 中登录 Codex：在那里运行 Codex 即可使用，或把它加入轮换")
         elif login.lapsed:
             note = login.lapsed
         else:
-            note = "remembered by OpenProgram; picking it signs Codex and the Codex app in to it"
+            note = tr("remembered by OpenProgram; picking it signs Codex and the Codex app in to it",
+                      "由 OpenProgram 保存；选择它会让 Codex 和 Codex 应用登录这个账号")
         out.append((login.key, login.label, note))
     return out
 
@@ -893,8 +911,9 @@ def _turn_options() -> list[tuple[str, ...]]:
     if len(found) < 2:
         return []
     return [(login.key, login.label,
-             f"in another Codex folder ({login.home}): its turns only" if login.home else
-             "its turns, and Codex signed in to it when the account it is on is spent")
+             tr(f"in another Codex folder ({login.home}): its turns only",
+                f"在另一个 Codex 文件夹中（{login.home}）：只用于它的请求") if login.home else
+             tr("its turns, and Codex signed in to it when the account it is on is spent", "用于它的请求；当前账号用尽时，Codex 也会登录这个账号"))
             for login in found if not login.active]
 
 
@@ -907,7 +926,7 @@ def _routing_options() -> list[tuple[str, ...]]:
     """How Codex's turns spread over its accounts, when it has two or more
     (magpie's provider Routing); Default is Quota first."""
     from ..codex import policy as codex_policy
-    return list(codex_policy.ROUTINGS) if _names() else []
+    return worded(codex_policy.ROUTINGS, codex_policy.ROUTINGS_ZH) if _names() else []
 
 
 def _keep_options() -> list[tuple[str, ...]]:
@@ -918,17 +937,20 @@ def _keep_options() -> list[tuple[str, ...]]:
     found = _names()
     if not found:
         return []
-    out = [("on", "The account it is on",
-            "Codex stays signed in to the account it is on, whatever it has left, and back on it at once when "
-            "OpenProgram moved it off; its turns still spread as Routing says"),
-           ("only", "Only switch Codex's sign-in",
-            "OpenProgram only moves Codex's sign-in to the next account with room and back; Codex's turns go to "
-            "OpenAI on the account it is on alone, never on to the others in turn")]
+    out = [("on", tr("The account it is on", "当前登录的账号"),
+            tr("Codex stays signed in to the account it is on, whatever it has left, and back on it at once when "
+               "OpenProgram moved it off; its turns still spread as Routing says",
+               "无论剩余多少额度，Codex 都保持登录当前账号；OpenProgram 切换走之后会立即切换回来；请求仍按“Routing”的设置分配")),
+           ("only", tr("Only switch Codex's sign-in", "只切换 Codex 的登录"),
+            tr("OpenProgram only moves Codex's sign-in to the next account with room and back; Codex's turns go to "
+               "OpenAI on the account it is on alone, never on to the others in turn",
+               "OpenProgram 只把 Codex 的登录切换到下一个有额度的账号并切换回来；Codex 的请求只使用它登录的账号发往 OpenAI，不会转给其他轮换账号"))]
     for login in found:
         if not login.lapsed and login.switchable and not codex_policy.access_only(login.key):
             out.append((login.key, login.label,
-                        "Codex stays signed in to this account wherever it stands in turn; its turns still spread "
-                        "as Routing says"))
+                        tr("Codex stays signed in to this account wherever it stands in turn; its turns still spread "
+                           "as Routing says",
+                           "无论这个账号在轮换中的位置如何，Codex 都保持登录它；请求仍按“Routing”的设置分配")))
     return out
 
 
@@ -940,8 +962,9 @@ def _cap_options() -> list[tuple[str, ...]]:
     for login in _names():
         for n in codex_policy.CAP_SHARES:
             out.append((f"{login.key}={n}", f"{login.label}: {n}%",
-                        f"stops at {n}% of each usage window: from then on OpenProgram sends it nothing and signs "
-                        f"Codex in to it no more until the window renews" if n == codex_policy.CAP_SHARES[0] else ""))
+                        tr(f"stops at {n}% of each usage window: from then on OpenProgram sends it nothing and signs "
+                           f"Codex in to it no more until the window renews",
+                           f"每个用量窗口用到 {n}% 时停止：此后 OpenProgram 不再向它发送请求，也不让 Codex 登录它，直到窗口重置") if n == codex_policy.CAP_SHARES[0] else ""))
     return out
 
 
@@ -951,29 +974,37 @@ def _credits_options() -> list[tuple[str, ...]]:
     from ..codex import policy as codex_policy
     out = []
     for login in _names():
-        out += [(f"{login.key}={codex_policy.CREDITS_FIRST}", f"{login.label}: before moving to another account",
-                 "past its windows, it keeps its place and Codex's sign-in while it holds credits"),
-                (f"{login.key}={codex_policy.CREDITS_LAST}", f"{login.label}: only after every other account",
-                 "past its windows, it goes after every other account, so its credits are spent last"),
-                (f"{login.key}={codex_policy.CREDITS_OFF}", f"{login.label}: never",
-                 "held when a window is used up, till it renews, rather than spending its credits")]
+        out += [(f"{login.key}={codex_policy.CREDITS_FIRST}", tr(f"{login.label}: before moving to another account",
+                                                                 f"{login.label}：在切换到其他账号之前"),
+                 tr("past its windows, it keeps its place and Codex's sign-in while it holds credits",
+                    "用量窗口用完后，只要还有额度点数，它就保持自己的位置和 Codex 的登录")),
+                (f"{login.key}={codex_policy.CREDITS_LAST}", tr(f"{login.label}: only after every other account",
+                                                                f"{login.label}：在所有其他账号之后"),
+                 tr("past its windows, it goes after every other account, so its credits are spent last",
+                    "用量窗口用完后，它排在所有其他账号之后，因此最后使用它的额度点数")),
+                (f"{login.key}={codex_policy.CREDITS_OFF}", tr(f"{login.label}: never", f"{login.label}：从不"),
+                 tr("held when a window is used up, till it renews, rather than spending its credits",
+                    "用量窗口用完后暂停使用，直到重置，不使用它的额度点数"))]
     return out
 
 
 def _weight_options() -> list[tuple[str, ...]]:
     """An account's weight under By weight; Default is 1."""
     from ..codex import policy as codex_policy
-    return [(f"{login.key}={n}", f"{login.label}: {n}", "takes that many turns for every one an account weighing 1 "
-             "takes" if n == codex_policy.WEIGHTS[0] else "") for login in _names() for n in codex_policy.WEIGHTS]
+    note = tr("takes that many turns for every one an account weighing 1 takes", "权重为 1 的账号每处理一次请求，它处理这么多次")
+    return [(f"{login.key}={n}", f"{login.label}: {n}", note if n == codex_policy.WEIGHTS[0] else "")
+            for login in _names() for n in codex_policy.WEIGHTS]
 
 
 def _access_only_options() -> list[tuple[str, ...]]:
     """The saved accounts that can be kept access token only: not the one
     Codex is on, nor one in another Codex folder (magpie SetLoginAccessOnly)."""
     return [(login.key, login.label,
-             "OpenProgram's turns use its access token as it was given and never renew it, so the sign-in it came "
-             "from stays signed in; once the token runs out the account lapses till it is signed in to again. "
-             "Codex itself is never signed in to it")
+             tr("OpenProgram's turns use its access token as it was given and never renew it, so the sign-in it came "
+                "from stays signed in; once the token runs out the account lapses till it is signed in to again. "
+                "Codex itself is never signed in to it",
+                "OpenProgram 的请求按原样使用它的访问令牌，从不续期，因此令牌来源处的登录保持有效；令牌过期后，这个账号失效，"
+                "需要重新登录。Codex 本身从不登录这个账号"))
             for login in _names() if not login.active and login.switchable]
 
 
@@ -1032,7 +1063,9 @@ def _apply_access_only() -> None:
         raise AgentConfigError(
             f"Codex is signed in to {who.email or who.key}, and renews its sign-in itself as it runs: switch Codex "
             "to another account first" if who.active else
-            f"{who.email or who.key} is signed in to Codex in {who.home}, which renews its sign-in itself as it runs")
+            f"{who.email or who.key} is signed in to Codex in {who.home}, which renews its sign-in itself as it runs",
+            zh=f"Codex 登录的是 {who.email or who.key}，并在运行时自行续期：请先把 Codex 切换到其他账号" if who.active else
+            f"{who.email or who.key} 在 {who.home} 中登录了 Codex，后者会在运行时自行续期")
 
 
 def _check() -> str:
@@ -1048,7 +1081,8 @@ def _notice_off() -> str:
     if said:
         return said
     if any_running(r"(^|/)codex( |$)"):
-        return "Restart open codex sessions for them to go back to Codex's own provider."
+        return tr("Restart open codex sessions for them to go back to Codex's own provider.",
+                  "请重启已打开的 codex 对话，让它们恢复使用 Codex 自己的服务商。")
     return ""
 
 
@@ -1057,33 +1091,43 @@ def _notice() -> str:
     from .running import any_running
     record = _record()
     if _profile_only(record):
-        return f"Start Codex with codex -p {PROVIDER_ID}; plain codex keeps its own provider."
+        return tr(f"Start Codex with codex -p {PROVIDER_ID}; plain codex keeps its own provider.",
+                  f"请用 codex -p {PROVIDER_ID} 启动 Codex；直接运行 codex 仍使用它自己的服务商。")
     from ..codex import accounts as codex_accounts, projects as codex_projects
     from ..codex.store import kept_elsewhere, setting
     notes = [problem()] if problem() else []
     login = (record.get("values") or {}).get("login", "")
     if record.get("beside"):
-        notes.append("OpenProgram's models are in Codex's list beside its ChatGPT models, which go to OpenAI "
-                     "on Codex's ChatGPT accounts.")
+        notes.append(tr("OpenProgram's models are in Codex's list beside its ChatGPT models, which go to OpenAI "
+                        "on Codex's ChatGPT accounts.",
+                        "OpenProgram 的模型与 Codex 的 ChatGPT 模型一起列在 Codex 中；后者使用 Codex 的 ChatGPT 账号直接请求 OpenAI。"))
     elif record.get("out"):
-        notes.append("The Codex app's ChatGPT account is out of its allowance with no credits left: OpenProgram "
-                     "is Codex's provider till the account has room again.")
+        notes.append(tr("The Codex app's ChatGPT account is out of its allowance with no credits left: OpenProgram "
+                        "is Codex's provider till the account has room again.",
+                        "Codex 应用的 ChatGPT 账号额度已用尽，也没有剩余的额度点数：在账号恢复额度之前，OpenProgram 是 Codex 的服务商。"))
     elif login in BESIDE_LOGINS and kept_elsewhere(home()):
-        notes.append(f"Codex keeps its sign-in in {setting(home()).where()}, which OpenProgram doesn't read, so "
-                     "OpenProgram is its provider. If Codex is signed in to ChatGPT, pick Always ChatGPT as its "
-                     "Sign-in; to switch among its accounts too, set cli_auth_credentials_store = \"file\" in "
-                     "its config.toml and run codex login.")
+        notes.append(tr(f"Codex keeps its sign-in in {setting(home()).where()}, which OpenProgram doesn't read, so "
+                        "OpenProgram is its provider. If Codex is signed in to ChatGPT, pick Always ChatGPT as its "
+                        "Sign-in; to switch among its accounts too, set cli_auth_credentials_store = \"file\" in "
+                        "its config.toml and run codex login.",
+                        f"Codex 把登录信息保存在 {setting(home()).where()}，OpenProgram 不读取它，因此由 OpenProgram 作为 Codex 的服务商。"
+                        "如果 Codex 已登录 ChatGPT，请把它的“Sign-in”设为“始终使用 ChatGPT”；如果还要在它的账号之间切换，请在它的 config.toml 中设置 "
+                        "cli_auth_credentials_store = \"file\"，然后运行 codex login。"))
     elif login in BESIDE_LOGINS:
-        notes.append("Codex isn't signed in to ChatGPT where OpenProgram reads it, or is on a provider of its "
-                     "own, so OpenProgram is its provider.")
+        notes.append(tr("Codex isn't signed in to ChatGPT where OpenProgram reads it, or is on a provider of its "
+                        "own, so OpenProgram is its provider.",
+                        "在 OpenProgram 读取的位置，Codex 没有登录 ChatGPT，或使用自己的服务商，因此由 OpenProgram 作为它的服务商。"))
     if codex_accounts.app_back(home()):
-        notes.append("The Codex app still shows the ChatGPT account it had before the switch; restart it from "
-                     "this row.")
+        notes.append(tr("The Codex app still shows the ChatGPT account it had before the switch; restart it from "
+                        "this row.",
+                        "Codex 应用仍显示切换之前的 ChatGPT 账号；请在这一行重启它。"))
     if codex_projects.short():
-        notes.append("The Codex app changed account and shows fewer projects than its accounts have; "
-                     "quit it and open it again to see them all.")
+        notes.append(tr("The Codex app changed account and shows fewer projects than its accounts have; "
+                        "quit it and open it again to see them all.",
+                        "Codex 应用更换了账号，显示的项目少于这些账号拥有的项目；请退出后重新打开以查看全部项目。"))
     if any_running(r"(^|/)codex( |$)"):
-        notes.append("Codex builds its model list at start-up — restart open codex sessions to see this.")
+        notes.append(tr("Codex builds its model list at start-up — restart open codex sessions to see this.",
+                        "Codex 在启动时生成模型列表；请重启已打开的 codex 对话以查看更新。"))
     try:
         from ..address import openai_base_url
         from ..launch import proxy_for
@@ -1093,19 +1137,21 @@ def _notice() -> str:
     if proxy:
         # Codex would send its requests to the loopback gateway through it
         # (magpie codex_proxy.go); one OpenProgram starts goes direct (launch.py)
-        notes.append(f"{variable} is set, and Codex sends its requests to OpenProgram through that proxy; "
-                     "add 127.0.0.1 to NO_PROXY where Codex runs so they reach it directly.")
+        notes.append(tr(f"{variable} is set, and Codex sends its requests to OpenProgram through that proxy; "
+                        "add 127.0.0.1 to NO_PROXY where Codex runs so they reach it directly.",
+                        f"已设置 {variable}，Codex 会通过该代理向 OpenProgram 发送请求；请在运行 Codex 的环境中把 127.0.0.1 加入 NO_PROXY，让请求直接到达。"))
     held = compact_held()
     if held:
         keys = ", ".join(dict.fromkeys(hold.key for hold in held))
-        notes.append(f"Codex's config.toml sets {keys}, which comes before each model's own window; "
-                     "take it out for Codex to compact where the model's window says.")
+        notes.append(tr(f"Codex's config.toml sets {keys}, which comes before each model's own window; "
+                        "take it out for Codex to compact where the model's window says.",
+                        f"Codex 的 config.toml 设置了 {keys}，它优先于每个模型自己的上下文窗口；删除后，Codex 才会按模型的窗口压缩上下文。"))
     return " ".join(notes)
 
 
 def _start_notice() -> str:
     from . import codex_cli
-    return codex_cli.start_notice("the Codex app's settings too", "For the terminal's own settings") \
+    return codex_cli.start_notice(tr("the Codex app's settings too", "Codex 应用的设置"), tr("For the terminal's own settings", "要使用终端自己的设置")) \
         if codex_cli.installed() else ""
 
 
@@ -1139,7 +1185,7 @@ ROW_APP = dataclasses.replace(CODEX_APP, instance=_server_behind, reopen=_restar
 
 
 def _relaunch_options() -> list[tuple[str, str]]:
-    return [("on", "On: quit and reopen it when it shows its error page")]
+    return [("on", tr("On: quit and reopen it when it shows its error page", "开启：它显示错误页面时，退出并重新打开它"))]
 
 
 def agent() -> Agent:
@@ -1152,7 +1198,7 @@ def agent() -> Agent:
                 Field("subagent", "Subagents", quiet=True, follows="model"),
                 Field("memories", "Memories", quiet=True),
                 # magpie's sign-in field: beside ChatGPT by default, or OpenProgram the provider
-                Field("login", "Sign-in", quiet=True, options=lambda: list(LOGIN_CHOICES)),
+                Field("login", "Sign-in", quiet=True, options=lambda: worded(LOGIN_CHOICES, LOGIN_CHOICES_ZH)),
                 # the ChatGPT accounts remembered for Codex, signed in to connected or not
                 Field("account", "ChatGPT Account", quiet=True, options=_account_options, kept=True),
                 # those in turn, in order (magpie On, Order): the next a spent account moves on to
@@ -1167,7 +1213,7 @@ def agent() -> Agent:
                 Field("access_only", "Access Token Only", quiet=True, options=_access_only_options, kept=True,
                       multi=True),
                 # magpie's Settings → Background compaction and its share
-                Field("async", "Background Compaction", quiet=True, options=lambda: list(ASYNC_CHOICES)),
+                Field("async", "Background Compaction", quiet=True, options=lambda: worded(ASYNC_CHOICES, ASYNC_CHOICES_ZH)),
                 # magpie's Settings → Restart the Codex app (codexRestartsApp):
                 # off, the row says to quit and reopen the app on its error page
                 Field("relaunch", "Restart the Codex App", quiet=True, options=_relaunch_options, kept=True)],

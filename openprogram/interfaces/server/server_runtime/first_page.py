@@ -44,12 +44,17 @@ SETTLE_SECONDS = 2.0
 #: The same for warm-up: the Worker's own loops have made their first pass by then.
 WARM_SETTLE_SECONDS = 4.0
 
+SERVED_TOPIC = "first_page_served"
 _served = threading.Event()
 
 
 def mark() -> None:
     """A page's first-screen action has been answered."""
-    _served.set()
+    if not _served.is_set():
+        from openprogram.host._platform import changes
+
+        _served.set()
+        changes.signal(SERVED_TOPIC)
 
 
 def served() -> bool:

@@ -34,6 +34,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Members, Wiring, Write
 
 SOURCES = "provider_sources"
@@ -122,11 +124,14 @@ def _wire(at: Wiring) -> list[Write]:
     if not text.exists:
         raise AgentConfigError(f"AstrBot has no {path} yet: start AstrBot once so it writes its settings "
                                "(or start OpenProgram with ASTRBOT_ROOT set to the folder AstrBot runs in), "
-                               "then connect it")
+                               "then connect it",
+                               zh=(f"AstrBot 还没有 {path}：请先启动一次 AstrBot，让它写入设置"
+                                   "（或在启动 OpenProgram 时把 ASTRBOT_ROOT 设为 AstrBot 的运行文件夹），然后连接"))
     doc = edit.load("json", text.text, str(path))
     if SOURCES not in doc:
         raise AgentConfigError(f"this AstrBot keeps no provider_sources in {path}: update AstrBot to 4.10 or "
-                               "later, start it once, then connect it")
+                               "later, start it once, then connect it",
+                               zh=f"这个 AstrBot 的 {path} 中没有 provider_sources：请把 AstrBot 更新到 4.10 或更高版本，启动一次，然后连接")
     sources = doc.get(SOURCES) if isinstance(doc.get(SOURCES), list) else []
     models = doc.get(MODELS) if isinstance(doc.get(MODELS), list) else []
     source = _kept(sources, [source_entry(at.base("openai-chat"), at.key)], SOURCE_OWNED)
@@ -145,8 +150,9 @@ def _wire(at: Wiring) -> list[Write]:
 
 
 def _notice() -> str:
-    return ("AstrBot reads cmd_config.json at start-up and writes it back whole when its WebUI saves "
-            "settings — restart AstrBot to use this, before saving anything in its WebUI.")
+    return tr("AstrBot reads cmd_config.json at start-up and writes it back whole when its WebUI saves "
+              "settings — restart AstrBot to use this, before saving anything in its WebUI.",
+              "AstrBot 在启动时读取 cmd_config.json，并在其 WebUI 保存设置时整体写回；请先重启 AstrBot，再在它的 WebUI 中保存内容。")
 
 
 def agent() -> Agent:

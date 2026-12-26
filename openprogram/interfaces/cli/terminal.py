@@ -139,7 +139,7 @@ def read_secret(prompt: str) -> str:
     line = _piped_line(sys.stdin) if sys.stdin is not None else ""
     print(file=sys.stderr)
     if not line:
-        raise EOFError("standard input ended before the secret")
+        raise EOFError(tr("standard input ended before the secret", "标准输入在给出密钥之前就结束了"))
     return line.rstrip("\r\n")
 
 

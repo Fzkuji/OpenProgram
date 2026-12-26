@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.conversation.run_control.idle import subscribe_idle
 from openprogram.runtime.execution.admission_input.agent_input_budget import (
     AGENT_IMAGE_BYTES_MAX,
@@ -62,7 +63,7 @@ from openprogram.runtime.execution.admission_input.agent_input_budget import (
 
 
 
-from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy
+from openprogram.runtime.execution.attempts import AttemptConflict, BranchBusy, Failure
 from openprogram.runtime.execution.driver import ActivationInput
 
 STOPPED_BEFORE_START = "Stopped before it started"
@@ -257,7 +258,7 @@ def normalize_agent_turn_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
     try:
         budget_value = budget_payload(value)
     except AgentInputBudgetError as exc:
-        raise AgentDriverError(exc.code, str(exc)) from exc
+        raise AgentDriverError(exc.code, Both.of(exc)) from exc
     encoded = _json_payload(budget_value)
     if len(encoded.encode("utf-8")) > MAX_AGENT_TURN_INPUT_BYTES:
         raise AgentDriverError("input_too_large", "Agent admission input exceeds the size limit")
@@ -608,7 +609,8 @@ class CanonicalAgentEntry:
                     target=ExecutionStatus.FAILED,
                     outcome="failed",
                     reason_code="activation_failed",
-                    failure_text=f"The turn could not start: {type(cause).__name__}: {cause}",
+                    failure_text=(f"The turn could not start: {type(cause).__name__}: {cause}",
+                                  f"这一轮未能开始：{type(cause).__name__}: {cause}"),
                 )
                 return
             except Exception:
@@ -849,7 +851,7 @@ class CanonicalAgentAdapter:
         admission: CanonicalAgentAdmission,
         *,
         reason_code: str = "activation_failed",
-        failure_text: str | None = None,
+        failure_text: Failure | None = None,
     ) -> bool:
         return bool(self.driver.fail_admission(
             admission, reason_code=reason_code, failure_text=failure_text,

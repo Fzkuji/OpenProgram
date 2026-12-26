@@ -37,6 +37,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from . import wsl
 from .base import Agent, Wiring, Write
 
@@ -98,10 +100,10 @@ def agent_in(distro: wsl.Distro, live: bool = True) -> Agent:
 
     def wire(at: Wiring) -> list[Write]:
         if not live:
-            raise AgentConfigError(f"WSL {distro.name} isn't running; start it to change its {NAME}")
-        why = distro.unreached(".claude", "settings.json") or distro.unreached(".claude.json")
-        if why:
-            raise AgentConfigError(why)
+            raise AgentConfigError(f"WSL {distro.name} isn't running; start it to change its {NAME}",
+                                   zh=f"WSL {distro.name} 没有运行；请先启动它，再更改其中的 {NAME}")
+        distro.require_reach(".claude", "settings.json")
+        distro.require_reach(".claude.json")
         at.record["distro"] = asdict(distro)
         return inner(at)
 
@@ -118,9 +120,12 @@ def agent_in(distro: wsl.Distro, live: bool = True) -> Agent:
             from ..address import worker_base_url
             return wsl.not_mirrored(distro, NAME, distro.base(worker_base_url()))
         if distro.no_relay():
-            return (f"WSL {distro.name} is in {distro.net} networking with localhostForwarding=false in "
-                    f"%UserProfile%\\.wslconfig, so 127.0.0.1 there isn't relayed to Windows, where OpenProgram "
-                    "listens. Remove localhostForwarding=false under [wsl2] and run wsl --shutdown.")
+            return tr(f"WSL {distro.name} is in {distro.net} networking with localhostForwarding=false in "
+                      f"%UserProfile%\\.wslconfig, so 127.0.0.1 there isn't relayed to Windows, where OpenProgram "
+                      "listens. Remove localhostForwarding=false under [wsl2] and run wsl --shutdown.",
+                      f"WSL {distro.name} 使用 {distro.net} 网络，并在 %UserProfile%\\.wslconfig 中设置了 localhostForwarding=false，"
+                      "因此其中的 127.0.0.1 不会转发到 OpenProgram 所在的 Windows。"
+                      "请删除 [wsl2] 下的 localhostForwarding=false，然后运行 wsl --shutdown。")
         return ""
 
     def check() -> str:

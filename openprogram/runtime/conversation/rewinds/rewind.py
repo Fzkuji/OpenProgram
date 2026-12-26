@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.language import Both
 from openprogram.state.store.session.reading.parts import fact_of
 from openprogram.state.store.session.rewind_recovery import recover_session_rewinds
 from openprogram.state.store.snapshot.checkpoint.garbage_collection import (
@@ -46,9 +47,9 @@ CODE_AND_CONVERSATION = "code_and_conversation"
 CONVERSATION = "conversation"
 CODE = "code"
 MODES = (CODE_AND_CONVERSATION, CONVERSATION, CODE)
-JOB_RUNNING_MESSAGE = "A background task started in this conversation is still running."
-NO_CODE_RESTORE_MESSAGE = "Code can no longer be restored to this message."
-ARCHIVED_MESSAGE = "An archived conversation can't be rewound."
+JOB_RUNNING_MESSAGE = Both("A background task started in this conversation is still running.", "这个对话启动的后台任务仍在运行。")
+NO_CODE_RESTORE_MESSAGE = Both("Code can no longer be restored to this message.", "已无法把代码恢复到这条消息时的状态。")
+ARCHIVED_MESSAGE = Both("An archived conversation can't be rewound.", "已归档的对话不能回退。")
 _WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit", "translate_document"}
 
 
@@ -215,7 +216,7 @@ def _build_plan(
     restore_observed: Iterable[str] = (),
 ) -> dict[str, Any]:
     if mode not in MODES:
-        return _err(session_id, target_msg_id, f"unsupported rewind mode {mode!r}")
+        return _err(session_id, target_msg_id, Both(f"unsupported rewind mode {mode!r}", f"不支持回退方式 {mode!r}"))
     try:
         from openprogram.state.store.session.session_store import (
             _node_conv_predecessor,
@@ -236,7 +237,7 @@ def _build_plan(
     if target is None:
         return _err(session_id, target_msg_id, f"node {target_msg_id!r} not found")
     if target.role != "user" or (target.metadata or {}).get("display") == "root":
-        return _err(session_id, target_msg_id, "target must be a non-root user turn")
+        return _err(session_id, target_msg_id, Both("target must be a non-root user turn", "只能回退到你发送的一条消息"))
     chain = _active_chain(index, target_msg_id)
     target_position = next(
         (position for position, node in enumerate(chain) if node.id == target_msg_id),
@@ -245,7 +246,7 @@ def _build_plan(
     if target_position is None:
         return _err(
             session_id, target_msg_id,
-            f"node {target_msg_id!r} is not on the active branch",
+            Both(f"node {target_msg_id!r} is not on the active branch", f"消息 {target_msg_id!r} 不在当前分支上"),
         )
     suffix = chain[:target_position + 1]
     turn_ids = [node.id for node in suffix if node.role == "llm"]
@@ -279,7 +280,7 @@ def _build_plan(
     if target_head is None:
         return _err(
             session_id, target_msg_id,
-            "rewind target has no persistent predecessor",
+            Both("rewind target has no persistent predecessor", "回退目标之前没有已保存的消息"),
         )
     session_dir = store._session_dir(session_id)
     journal = CheckpointStore(session_dir)
@@ -368,7 +369,8 @@ def _build_plan(
     changing = [row for row in rows if row["action"] != "skip"]
     skipped = [row for row in rows if row["action"] == "skip"]
     conflicts = [row["path"] for row in skipped] if mode != CONVERSATION else []
-    error = NO_CODE_RESTORE_MESSAGE if unavailable else ("Some files cannot be safely restored; no changes were made." if conflicts else None)
+    error = NO_CODE_RESTORE_MESSAGE if unavailable else (
+        Both("Some files cannot be safely restored; no changes were made.", "有些文件无法安全恢复，没有进行任何更改。") if conflicts else None)
     return {
         "status": "unavailable" if unavailable else "blocked" if conflicts else "ready",
         "phase": "plan",

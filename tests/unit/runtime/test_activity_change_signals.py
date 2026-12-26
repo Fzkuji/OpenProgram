@@ -85,9 +85,14 @@ def test_reports_and_a_persons_message_signal_the_inbox(heard, monkeypatch, tmp_
 
     monkeypatch.setattr(store, "_reports_path", lambda _sid: tmp_path / "reports.jsonl")
     listener = heard("inbox")
-    store._write_reports("c1", [{"id": "r1", "kind": "approval", "at": 1.0}])
+    pending.person_wrote("ordinary-chat", {"role": "user"})
+    assert listener.wait(0) == set()
+    store._write_reports("c1", [{"id": "r1", "kind": "approval", "at": 1.0,
+                                  "deliveries": [{"session_id": "mirror"}]}])
     assert listener.wait(0) == {"inbox:c1"}
 
+    pending.person_wrote("mirror", {"role": "user"})
+    assert listener.wait(0) == {"inbox:mirror"}
     pending.person_wrote("c1", {"role": "user", "display": "runtime"})
     assert listener.wait(0) == set()
     pending.person_wrote("c1", {"role": "user"})

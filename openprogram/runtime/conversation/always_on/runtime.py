@@ -27,6 +27,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from openprogram.host._platform.language import Both
 from openprogram.runtime.conversation.always_on import schedule, store
 
 _log = logging.getLogger(__name__)
@@ -430,13 +431,13 @@ def wake(session_id: str, reason: str = "manual", now: float | None = None) -> d
 def _decide_wake(session_id: str, reason: str, now: float) -> dict[str, Any]:
     session, spec = _session_and_agent(session_id)
     if session is None:
-        raise WakeRefused(f"Unknown conversation {session_id!r}")
+        raise WakeRefused(Both(f"Unknown conversation {session_id!r}", f"没有对话 {session_id!r}"))
     if spec is None:
-        raise WakeRefused("This conversation does not wake")
+        raise WakeRefused(Both("This conversation does not wake", "这个对话不会被唤醒"))
     config = dict(spec.always_on or {})
     if not config.get("enabled"):
         if reason == "manual":
-            raise WakeRefused("Always-on is off for this conversation's Agent")
+            raise WakeRefused(Both("Always-on is off for this conversation's Agent", "这个对话的 Agent 没有开启常驻"))
         return _record(session_id, spec.id, config, now, reason, "disabled")
     if reason != "manual" and schedule.is_quiet(now, config):
         # Saved before quiet hours were set, or the clock moved: skip to
@@ -1242,7 +1243,7 @@ def status(session_id: str, *, report_limit: int = 20) -> dict[str, Any]:
     """The conversation's always-on state, as its Activity panel shows it."""
     session, spec = _session_and_agent(session_id)
     if session is None:
-        raise WakeRefused(f"Unknown conversation {session_id!r}")
+        raise WakeRefused(Both(f"Unknown conversation {session_id!r}", f"没有对话 {session_id!r}"))
     config = dict(spec.always_on or {}) if spec is not None else {}
     enabled = bool(config.get("enabled"))
     state = reap_interrupted(session_id) if enabled else store.load_state(session_id)
@@ -1533,7 +1534,7 @@ def post_report_message(session_id: str, agent_id: str, row: dict[str, Any]) -> 
 def _preference_agent(session_id: str) -> str:
     agent_id = agent_for_session(session_id)
     if agent_id is None:
-        raise WakeRefused("This conversation's Agent is not always-on")
+        raise WakeRefused(Both("This conversation's Agent is not always-on", "这个对话的 Agent 不是常驻 Agent"))
     return agent_id
 
 

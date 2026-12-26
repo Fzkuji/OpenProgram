@@ -149,7 +149,7 @@ enum FolderTrustAlert {
         case "command":
             return zh ? "斜杠命令" : "Slash command"
         case "agent":
-            return zh ? "Agent" : "Agent"
+            return "Agent"
         case "plugins":
             return zh ? "要加载的插件" : "Plugins to load"
         case "settings":
@@ -168,7 +168,7 @@ enum FolderTrustAlert {
     }
 
     private static func reason(_ answer: [String: Any]?) -> String {
-        return answer?["error"] as? String ?? (zh ? "电脑没有回应，或者电脑上的 OpenProgram 版本还不支持。" : "The computer did not answer, or its version of OpenProgram has no such review yet.")
+        return answer.flatMap(AppLanguage.reason) ?? (zh ? "电脑没有回应，或者电脑上的 OpenProgram 版本还不支持。" : "The computer did not answer, or its version of OpenProgram has no such review yet.")
     }
 
     // MARK: - The system's own views

@@ -43,6 +43,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import get_path
 from .base import Agent, Field, Pick, Wiring, Write, find_tool, tool_env
@@ -410,7 +412,7 @@ def _make(agent_id: str, name: str, directory: Callable[[], Path], *, version: C
     def notice() -> str:
         from .running import any_running
         if any_running(r"(^|/)omp( |$)", r"@oh-my-pi/pi-coding-agent"):
-            return "omp reads its settings at start-up — restart open omp sessions to use this."
+            return tr("omp reads its settings at start-up — restart open omp sessions to use this.", "omp 在启动时读取设置；请重启已打开的 omp 对话。")
         return ""
 
     fields = [Field("model", "Model")]

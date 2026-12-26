@@ -24,9 +24,10 @@
 <tr><th scope="row"><code translate="no">speaking(language)</code></th><td>围绕一个请求、命令或消息的处理设置的上下文变量。<code translate="no">asyncio.to_thread</code> 会把它复制到线程；<code translate="no">run_in_executor</code> 不会，这类工作在返回后再翻译</td></tr>
 <tr><th scope="row"><code translate="no">use_for_process</code></th><td>用于只服务一个人的命令行。Worker 会清除它，从终端启动时也一样</td></tr>
 <tr><th scope="row">Agent 运行</th><td>内部始终使用英文，与谁提出请求无关：工具返回的内容由模型读取</td></tr>
-<tr><th scope="row">保存的文字</th><td>以英文保存，并附上中文（<code translate="no">message_zh</code>、<code translate="no">content_zh</code>、<code translate="no">error_zh</code>），由客户端选择。异常用 <code translate="no">zh</code> 携带中文，包装它的错误不会丢掉它；<a href="../providers/reliability/error-taxonomy-propagation.zh.html#new-failure">失败的回复</a>两者都保存</td></tr>
+<tr><th scope="row">保存的文字</th><td>以英文保存，并附上中文（<code translate="no">message_zh</code>、<code translate="no">content_zh</code>、<code translate="no">error_zh</code>，以及 attempt 的 <code translate="no">failure_text_zh</code>），由客户端选择。异常用 <code translate="no">zh</code> 携带中文，包装它的错误不会丢掉它；<a href="../providers/reliability/error-taxonomy-propagation.zh.html#new-failure">失败的回复</a>两者都保存</td></tr>
+<tr><th scope="row">拒绝</th><td>使用 <code translate="no">Both(en, zh)</code>，即带有中文 <code translate="no">zh</code> 的英文字符串：<code translate="no">raise ValueError(Both(…))</code>，或函数返回的 <code translate="no">error</code>。写入日志、比较和交给模型时使用英文；发送回答时由 <code translate="no">said()</code> 选择语言。直接回答提问者的函数使用 <code translate="no">tr</code></td></tr>
 <tr><th scope="row">被拒绝的文件操作</th><td>在拒绝处给出代码（<code translate="no">Refusal</code>），并以英文为重复的请求保存；<code translate="no">files/reasons.py</code> 在发送回答时按句子查找中文。新的拒绝是 <code translate="no">Refusal(sentence, code)</code> 加上该表中的一行；没有中文的句子保持英文，代码不变</td></tr>
-<tr><th scope="row">由代码决定的句子</th><td>只在 Worker 一侧以两种语言写一次。<code translate="no">SEND_REFUSALS</code> 会生成到网页、终端界面和手机 App 中，因为被拒绝的消息只给出代码；新的代码是其中的一个条目。关于<a href="../integrations/own-computers.zh.html">已配对电脑</a>的回答带有 <code translate="no">message_zh</code> 和 <code translate="no">reason_text_zh</code>，关于知识库的回答带有 <code translate="no">reason_zh</code>。对于这些句子，客户端没有自己的对照表</td></tr>
+<tr><th scope="row">由代码决定的句子</th><td>只在 Worker 一侧以两种语言写一次。<code translate="no">SEND_REFUSALS</code>（消息）和 <code translate="no">WAIT_REFUSALS</code>（对审批、提问或受保护表单的回答）会生成到网页、终端界面和手机 App 中，因为拒绝只给出代码；新的代码是其中的一个条目。命令行和渠道读取同样的表。关于<a href="../integrations/own-computers.zh.html">已配对电脑</a>的回答带有 <code translate="no">message_zh</code> 和 <code translate="no">reason_text_zh</code>，关于知识库的回答带有 <code translate="no">reason_zh</code>。对于这些句子，客户端没有自己的对照表</td></tr>
 <tr><th scope="row">不对应请求的消息</th><td>发到聊天中的提问或通知使用该聊天的语言</td></tr>
 </tbody>
 </table>
@@ -45,6 +46,7 @@
 <li>三者使用同一个查找程序 <code translate="no">apps/web/scripts/lint/texts.mjs</code>。中文是下一个参数或列表元素、条件的另一个分支，或同一对象的 <code translate="no">zh</code> 时，视为写在该文字旁边。</li>
 <li>网页和桌面 App 只在文字确定会显示给人时报告：元素的文字、标签、标题、提示、占位文字、说明、消息或错误，以及显示文字的调用的参数。终端界面对每个句子都报告，例外列在它的测试中。</li>
 <li>在所有语言中都相同的文字，在同一行或上一行用注释写明原因：<code translate="no">// one language: a product's name</code>。整个文件都是这类文字时，写一次 <code translate="no">// one language in this file: names of browsers</code>。</li>
+<li>命令行的提问用键区分选项（<code translate="no">setup_sections/prompts.py</code> 的 <code translate="no">_choose_key</code>），因为返回的选项文字随语言而不同。</li>
 </ul>
 
 <h2 id="terms">一个事物一个中文词</h2>
@@ -57,6 +59,7 @@
 <tr><th scope="row">sub-agent, subagent</th><td><code translate="no">子 Agent</code></td><td><code translate="no">子智能体</code>, <code translate="no">子代理</code></td></tr>
 <tr><th scope="row">waiting for approval, waiting for an approval, asks for approval, ask for approval, approval required, pending approval, requires approval, requests approval</th><td><code translate="no">审批</code></td><td><code translate="no">批准</code></td></tr>
 <tr><th scope="row">thinking effort, reasoning effort</th><td><code translate="no">思考强度</code></td><td><code translate="no">思考力度</code>, <code translate="no">推理强度</code>, <code translate="no">推理力度</code></td></tr>
+<tr><th scope="row">provider</th><td><code translate="no">服务商</code></td><td><code translate="no">提供商</code>, <code translate="no">供应商</code></td></tr>
 <tr><th scope="row">need you, needs you, waiting for you</th><td><code translate="no">需要你处理</code></td><td><code translate="no">等待你处理</code>, <code translate="no">等你处理</code></td></tr>
 </tbody>
 </table>
@@ -99,5 +102,5 @@
 </table>
 
 <h2>实现状态</h2>
-<p>已按上述设计实现。客户端代码中抛出的错误不在检查范围内，其中一些会以英文显示。只有英文的部分：日志、给模型的文字、JSON、纯文本聊天、<code translate="no">openprogram setup</code>，以及<a href="../../../interfaces/cli.zh.html#language">命令行页面</a>没有列出的命令的回答。</p>
-<p>尚未实现：手机 App 仍用 <code translate="no">TelegramWorld.swift</code> 中自己的中文对照表显示被拒绝的消息，没有使用生成的 <code translate="no">messageZh</code>。</p>
+<p>已按上述设计实现。客户端代码中抛出的错误不在检查范围内，其中一些会以英文显示。<a href="../../../interfaces/cli.zh.html#language">命令行</a>的所有回答都有两种语言，包括 <code translate="no">openprogram setup</code> 和纯文本聊天。只有英文的部分：日志、给模型的文字和 JSON。</p>
+<p>中文回答中仍有一些原因是英文：更新控制器退回更新的原因、发布的更新文件内部的格式错误、已配对电脑之间网络的拒绝，以及系统权限的详细说明。</p>

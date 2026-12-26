@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any
 
+from openprogram.host._platform.language import Both, read, said, tr
 from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
@@ -55,7 +56,7 @@ class _Worker:
         if self.ws is None:
             endpoint = resolve_worker()
             if endpoint is None:
-                raise ConnectionError("OpenProgram is not running.")
+                raise ConnectionError(tr("OpenProgram is not running.", "OpenProgram 未运行。"))
             self.ws = _open(endpoint)
         return self.ws
 
@@ -81,9 +82,11 @@ class _Worker:
                 continue
             if frame.get("type") == reply and data.get("ok"):
                 return data
-            raise _Refused(str(data.get("error") or data.get("message") or frame.get("error") or "The Worker refused it."),
+            why = data.get("error") or data.get("message") or frame.get("error")
+            raise _Refused(str(tr(why or "The Worker refused it.",
+                                  data.get("message_zh") or data.get("error_zh") or why or "Worker 拒绝了请求。")),
                            str(data.get("code") or ""))
-        raise _Refused("The Worker did not answer in time.", "timeout")
+        raise _Refused(tr("The Worker did not answer in time.", "Worker 没有及时响应。"), "timeout")
 
     def send(self, session_id: str, text: str, compare: dict[str, Any], new: bool) -> str:
         """Send the message; the id it is stored with."""
@@ -107,10 +110,13 @@ class _Worker:
                 return str(data.get("msg_id"))
             answer = send_answer(frame, session_id=session_id, request_id=request_id, client_request_id=request_id)
             if answer is not None:
-                raise _Refused(getattr(answer, "message", "") or f"The message was not sent ({answer.code}).", answer.code)
+                raise _Refused(tr(getattr(answer, "message", ""), getattr(answer, "message_zh", ""))
+                               or tr(f"The message was not sent ({answer.code}).", f"消息未发送（{answer.code}）。"), answer.code)
             if frame.get("type") == "chat_response" and data.get("type") == "error" and data.get("session_id") == session_id:
-                raise _Refused(str(data.get("content") or data.get("error") or "The message was not sent."), str(data.get("code") or ""))
-        raise _Refused("The Worker did not confirm the message; it may still have it.", "timeout")
+                raise _Refused(str(read(data, "content") or read(data, "error") or tr("The message was not sent.", "消息未发送。")),
+                               str(data.get("code") or ""))
+        raise _Refused(tr("The Worker did not confirm the message; it may still have it.",
+                          "Worker 没有确认收到消息；消息可能已经送达。"), "timeout")
 
 
 def _column(text: str) -> dict[str, str]:
@@ -126,10 +132,10 @@ def _estimate_line(options: dict[str, Any], columns: list[dict[str, Any]], text:
     read = int(options.get("context_tokens") or 0) + estimate_message_tokens({"role": "user", "content": text})
     found = estimate(options.get("models") or [], columns, read)
     charged = len(columns) - found["included"] - found["unknown"]
-    parts = [f"about {_usd(found['usd'])}" if charged else "",
-             f"{found['included']} covered by a plan" if found["included"] else "",
-             f"{found['unknown']} without a known price" if found["unknown"] else ""]
-    return found, ", ".join(part for part in parts if part)
+    parts = [tr(f"about {_usd(found['usd'])}", f"约 {_usd(found['usd'])}") if charged else "",
+             tr(f"{found['included']} covered by a plan", f"{found['included']} 个在套餐内") if found["included"] else "",
+             tr(f"{found['unknown']} without a known price", f"{found['unknown']} 个价格未知") if found["unknown"] else ""]
+    return found, tr(", ", "，").join(part for part in parts if part)
 
 
 def _usd(cost: float) -> str:
@@ -143,16 +149,19 @@ def _name(column: dict[str, Any]) -> str:
 def _problem(columns: list[dict[str, Any]], models: list[dict[str, Any]], *, named: bool) -> str | None:
     """Why these models cannot be compared, said before anything is sent or estimated."""
     if not models:
-        return "No model is enabled."
+        return tr("No model is enabled.", "没有启用的模型。")
     if named and not 2 <= len(columns) <= 4:
-        return "Name two to four models: --model PROVIDER/MODEL, once for each."
+        return tr("Name two to four models: --model PROVIDER/MODEL, once for each.",
+                  "请指定两到四个模型：每个模型使用一次 --model PROVIDER/MODEL。")
     if len(columns) < 2:
-        return "Only one model is enabled, and it has one thinking effort. Enable another one to compare."
+        return tr("Only one model is enabled, and it has one thinking effort. Enable another one to compare.",
+                  "只启用了一个模型，而且它只有一种思考强度。请再启用一个模型以便比较。")
     return None
 
 
-_WORDS = {"done": "", "running": "answering", "failed": "failed", "stopped": "stopped", "interrupted": "interrupted",
-          "not_started": "not started", "gone": "no longer in this conversation"}
+_WORDS = {"done": ("", ""), "running": ("answering", "正在回答"), "failed": ("failed", "失败"), "stopped": ("stopped", "已停止"),
+          "interrupted": ("interrupted", "已中断"), "not_started": ("not started", "未开始"),
+          "gone": ("no longer in this conversation", "已不在此对话中")}
 
 
 def _facts(column: dict[str, Any]) -> str:
@@ -160,12 +169,13 @@ def _facts(column: dict[str, Any]) -> str:
 
     tokens = column.get("tokens")
     seconds = (column.get("finished_at") or time.time()) - column["started_at"] if column.get("started_at") else None
-    cost = ("covered by your plan" if column.get("included") else "price unknown" if column.get("cost_usd") is None
-            else _usd(column["cost_usd"])) if tokens else ""
+    cost = (tr("covered by your plan", "在套餐内") if column.get("included")
+            else tr("price unknown", "价格未知") if column.get("cost_usd") is None else _usd(column["cost_usd"])) if tokens else ""
     return " · ".join(part for part in (
-        _WORDS.get(column["status"], column["status"]),
+        tr(*_WORDS.get(column["status"], (column["status"], column["status"]))),
         terminal.clock(seconds) if seconds is not None else "",
-        f"{count(tokens['input'])} in, {count(tokens['output'])} out" if tokens else "", cost,
+        tr(f"{count(tokens['input'])} in, {count(tokens['output'])} out",
+           f"输入 {count(tokens['input'])}，输出 {count(tokens['output'])}") if tokens else "", cost,
     ) if part)
 
 
@@ -178,7 +188,7 @@ def _write_column(column: dict[str, Any], place: int) -> None:
     if text:
         _write_stdout_utf8(text)
     if column.get("error"):
-        _write_stdout_utf8(f"{pen.mark('failed')} {column['error']}")
+        _write_stdout_utf8(f"{pen.mark('failed')} {read(column, 'error')}")
     _write_stdout_utf8("")
 
 
@@ -196,7 +206,8 @@ def _state(worker: _Worker, session_id: str, message_id: str | None) -> dict[str
         except (ConnectionClosed, OSError, WorkerTurnError) as exc:
             worker.close()
             if time.monotonic() >= until:
-                raise _Refused(f"The connection to OpenProgram was lost: {exc}", "disconnected") from exc
+                raise _Refused(tr(f"The connection to OpenProgram was lost: {exc}", f"与 OpenProgram 的连接已断开：{said(exc)}"),
+                               "disconnected") from exc
             time.sleep(_POLL_S)
 
 
@@ -216,7 +227,7 @@ def _follow(worker: _Worker, session_id: str, message_id: str, write, only: int 
             waiting = [comparison["columns"][index] for index in followed if index not in ended]
             if not waiting:
                 return comparison
-            live.show("Waiting for " + ", ".join(_name(column) for column in waiting))
+            live.show(tr("Waiting for ", "正在等待 ") + tr(", ", "、").join(_name(column) for column in waiting))
             time.sleep(_POLL_S)
 
 
@@ -250,9 +261,10 @@ def _again(worker: _Worker, session_id: str, place: int, models: list[str] | Non
     """Ask one model again, or another one in its place, and wait for it."""
     comparison = _state(worker, session_id, None)
     if not 1 <= place <= len(comparison["columns"]):
-        return emit_error(f"--again is 1 to {len(comparison['columns'])}.", as_json=as_json, code=2)
+        return emit_error(tr(f"--again is 1 to {len(comparison['columns'])}.",
+                             f"--again 的取值范围是 1 到 {len(comparison['columns'])}。"), as_json=as_json, code=2)
     if len(models or ()) > 1:
-        return emit_error("--again takes at most one --model.", as_json=as_json, code=2)
+        return emit_error(tr("--again takes at most one --model.", "--again 最多接受一个 --model。"), as_json=as_json, code=2)
     worker.ask("compare_retry", "compare_retried", session_id=session_id, message_id=comparison["id"], column=place - 1,
                **(_column(models[0]) if models else {}))
     return _wait_for(worker, session_id, comparison["id"], as_json, only=place - 1)
@@ -274,13 +286,14 @@ def _wait_for(worker: _Worker, session_id: str, message_id: str | None, as_json:
         if as_json and stopped is not None:
             emit_json({"session_id": session_id, **stopped})
         else:
-            terminal.say("idle" if stopped else "failed", "Stopped." if stopped else "The stop is not confirmed; the models may still be answering.",
+            terminal.say("idle" if stopped else "failed", tr("Stopped.", "已停止。") if stopped
+                         else tr("The stop is not confirmed; the models may still be answering.", "未能确认停止；模型可能仍在回答。"),
                          hint="" if in_chat else f"openprogram compare --session {session_id}", stream=sys.stderr)
         raise
     if as_json:
         emit_json({"session_id": session_id, **comparison})
     elif any(column["status"] not in ("failed", "not_started") for column in comparison["columns"]):
-        terminal.say("idle", "Go on from one reply:",
+        terminal.say("idle", tr("Go on from one reply:", "选择一个回复继续："),
                      hint="/compare take N" if in_chat else f"openprogram compare --session {session_id} --take N", stream=sys.stderr)
     return _exit_code(comparison if only is None else {"columns": [comparison["columns"][only]]})
 
@@ -293,13 +306,15 @@ def _exit_code(comparison: dict[str, Any]) -> int:
 def _take(worker: _Worker, session_id: str, place: int, as_json: bool) -> int:
     comparison = _state(worker, session_id, None)
     if not 1 <= place <= len(comparison["columns"]):
-        return emit_error(f"--take is 1 to {len(comparison['columns'])}.", as_json=as_json, code=2)
+        return emit_error(tr(f"--take is 1 to {len(comparison['columns'])}.",
+                             f"--take 的取值范围是 1 到 {len(comparison['columns'])}。"), as_json=as_json, code=2)
     column = comparison["columns"][place - 1]
     worker.ask("compare_take", "compare_taken", session_id=session_id, message_id=comparison["id"], column=place - 1)
     if as_json:
         emit_json({"session_id": session_id, "taken": place, "model": column["model"], "effort": column.get("effort")})
     else:
-        terminal.say("done", f"The conversation goes on from the reply of {_name(column)}. The others stay as branches.",
+        terminal.say("done", tr(f"The conversation goes on from the reply of {_name(column)}. The others stay as branches.",
+                                f"对话将从 {_name(column)} 的回复继续。其他回复保留为分支。"),
                      hint=f"openprogram --resume {session_id}")
     return 0
 
@@ -314,7 +329,7 @@ def dispatch_compare(args, _parser) -> int:
     except KeyboardInterrupt:
         return print_stop.stopped_exit_code(print_stop.stop_signal())
     except (_Refused, ConnectionError) as exc:
-        return emit_error(str(exc), as_json=args.json)
+        return emit_error(said(exc), as_json=args.json)
     except Exception as exc:  # noqa: BLE001 - said like any other failure
         from websockets.exceptions import ConnectionClosed
 
@@ -322,7 +337,7 @@ def dispatch_compare(args, _parser) -> int:
 
         if not isinstance(exc, (WorkerTurnError, ConnectionClosed)):
             raise
-        return emit_error(str(exc), as_json=args.json)
+        return emit_error(said(exc), as_json=args.json)
     finally:
         worker.close()
 
@@ -335,13 +350,14 @@ def _run(worker: _Worker, args) -> int:
     in_chat, again = getattr(args, "in_chat", False), getattr(args, "again", None)
     if again is not None:
         if not session_id or args.message is not None or args.take is not None:
-            return emit_error("--again needs --session ID, and neither a message nor --take.", as_json=as_json, code=2)
+            return emit_error(tr("--again needs --session ID, and neither a message nor --take.",
+                                 "--again 需要 --session ID，且不能同时给出消息或 --take。"), as_json=as_json, code=2)
         if resolve_worker() is None:
-            return emit_error("OpenProgram is not running.", as_json=as_json, hint="openprogram restart")
+            return emit_error(tr("OpenProgram is not running.", "OpenProgram 未运行。"), as_json=as_json, hint="openprogram restart")
         return _again(worker, session_id, again, args.models, as_json)
     if (args.take is not None or args.message is None) and session_id and not args.models:
         if resolve_worker() is None:
-            return emit_error("OpenProgram is not running.", as_json=as_json, hint="openprogram restart")
+            return emit_error(tr("OpenProgram is not running.", "OpenProgram 未运行。"), as_json=as_json, hint="openprogram restart")
         if args.take is not None:
             return _take(worker, session_id, args.take, as_json)
         # Without a message: what became of the newest comparison.
@@ -353,20 +369,20 @@ def _run(worker: _Worker, args) -> int:
                 _write_column(column, place)
         return _exit_code(comparison)
     if args.take is not None:
-        return emit_error("--take needs the conversation: --session ID", as_json=as_json, code=2)
+        return emit_error(tr("--take needs the conversation: --session ID", "--take 需要指定对话：--session ID"), as_json=as_json, code=2)
     try:
-        text = resolve_prompt(args.message)
+        text = resolve_prompt(args.message, missing=Both("compare needs a message", "compare 需要一条消息"))
     except PromptInputError as exc:
-        return emit_error(str(exc).replace("--print needs a prompt", "compare needs a message"), as_json=as_json, code=2)
+        return emit_error(said(exc), as_json=as_json, code=2)
     if resolve_worker() is None:
-        return emit_error("OpenProgram is not running.", as_json=as_json, hint="openprogram restart")
+        return emit_error(tr("OpenProgram is not running.", "OpenProgram 未运行。"), as_json=as_json, hint="openprogram restart")
 
     named = [_column(item) for item in args.models or ()]
     # A model named here need not be enabled; one that is not there is refused with its reason.
     options = worker.ask("compare_options", "compare_options", **({"session_id": session_id} if session_id else {}),
                          **({"columns": named} if named else {}))
     if session_id and not in_chat and not options.get("stored", True):
-        return emit_error(f"No conversation {session_id}.", as_json=as_json, code=2, hint="openprogram sessions list")
+        return emit_error(tr(f"No conversation {session_id}.", f"没有对话 {session_id}。"), as_json=as_json, code=2, hint="openprogram sessions list")
     columns = named or options["columns"]
     problem = _problem(columns, options.get("models") or [], named=bool(named))
     if problem:
@@ -375,15 +391,16 @@ def _run(worker: _Worker, args) -> int:
     tools = {"none": "none", "read-only": "read_only", None: options["tools"]}[args.tools]
     found, line = _estimate_line(options, columns, text)
     called = {row["model"]: row["name"] for row in options.get("models") or []}
-    names = ", ".join(_name({**column, "name": called.get(column["model"])}) for column in columns)
+    names = tr(", ", "、").join(_name({**column, "name": called.get(column["model"])}) for column in columns)
     if args.estimate:
         if as_json:
             emit_json({"columns": columns, "tools": tools, "estimate": found})
         else:
-            print(f"{names}: {line}")
+            print(tr(f"{names}: {line}", f"{names}：{line}"))
         return 0
     if not as_json:
-        terminal.say("idle", f"{names}: {line}; {'read-only tools' if tools == 'read_only' else 'no tools'}", stream=sys.stderr)
+        terminal.say("idle", tr(f"{names}: {line}; {'read-only tools' if tools == 'read_only' else 'no tools'}",
+                                f"{names}：{line}；{'只读工具' if tools == 'read_only' else '不使用工具'}"), stream=sys.stderr)
 
     new = not session_id or not options.get("stored", True)
     session_id = session_id or f"local_{uuid.uuid4().hex[:10]}"

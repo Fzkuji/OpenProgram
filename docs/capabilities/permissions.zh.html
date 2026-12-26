@@ -17,7 +17,7 @@
 <tbody>
 <tr><th scope="row">选择</th><td>Web、App：输入框底部。终端：<code translate="no">/permissions</code>；<code translate="no">Shift+Tab</code> 按 Auto、Manual、Plan、Bypass permissions 的顺序循环。</td></tr>
 <tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Auto。每一轮都用它，有人看着与否都一样。</td></tr>
-<tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。</td></tr>
+<tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。OpenProgram 保留独立的沙箱设置。Codex 的“完全访问”会关闭 Codex 自己的沙箱。</td></tr>
 <tr><th scope="row">网页或文件里有疑似注入的措辞</th><td>模型会在内容前看到一条提示。权限不变，除非打开 <code translate="no">security.injection_keywords_escalate</code>：这时对话算作读到过可疑内容，下面两行才适用。读到的内容里有密钥、外部文字被原样带进对外调用，这两种情况始终处理。</td></tr>
 <tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
 <tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
@@ -51,7 +51,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">控件</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">工具审批卡片</th><td>只显示当前操作，没有变更历史。<strong>同意</strong>和<strong>拒绝</strong>点击即提交。</td></tr>
+<tr><th scope="row">工具审批卡片</th><td>只显示当前操作，没有变更历史。<strong>同意</strong>和<strong>拒绝</strong>点击即提交。如果 Python 代码在执行电脑上没有隔离，卡片会提示它拥有该电脑上运行账户的全部权限。</td></tr>
 <tr><th scope="row"><strong>拒绝并说明</strong></th><td>“拒绝”旁的说明按钮；按 <code translate="no">Ctrl+Enter</code> 发送。模型收到你的说明并照做。</td></tr>
 <tr><th scope="row">拒绝</th><td>任务继续：拒绝作为该工具的结果，操作不执行，模型被要求停下来问你。</td></tr>
 <tr><th scope="row">提问卡片</th><td>每个问题在控件上方。多问题和表单字段一起用<strong>提交回答</strong>提交，答案继续对应问题显示。跳过会告诉模型该问题没有回答。</td></tr>

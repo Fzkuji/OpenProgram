@@ -11,6 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
+from openprogram.host._platform.language import Both
 from ..admission_input.agent_input_budget import (
     AGENT_TURN_INPUT_MAX_BYTES,
     AgentInputBudgetError,
@@ -86,7 +87,7 @@ def _validate_agent_turn_payload(payload: Mapping[str, Any]) -> None:
     try:
         encoded = _json(budget_payload(payload))
     except AgentInputBudgetError as exc:
-        raise ExecutionConflict(exc.code, str(exc)) from exc
+        raise ExecutionConflict(exc.code, Both.of(exc)) from exc
     except (TypeError, ValueError) as exc:
         raise ExecutionConflict("invalid_agent_input", "Agent turn input must be JSON serializable") from exc
     if len(encoded.encode("utf-8")) > _AGENT_TURN_INPUT_MAX_BYTES:

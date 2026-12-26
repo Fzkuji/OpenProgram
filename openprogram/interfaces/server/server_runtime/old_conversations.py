@@ -13,6 +13,7 @@ import re
 from typing import Any
 from urllib.parse import unquote
 
+from openprogram.host._platform.language import Both, said
 from openprogram.state.store.record import old_form
 from openprogram.state.store.record.record import RECORD, conversations_root, folder_name
 
@@ -44,16 +45,19 @@ def explanation(error: old_form.StillOld) -> dict[str, Any]:
     """``code``, ``message`` and ``retryable`` of the answer."""
     if error.reason:
         return {"code": "conversation_not_converted", "retryable": False, "message":
-                f"This conversation could not be brought into the new form ({error.reason[:120]}). It is kept unchanged."}
+                Both(f"This conversation could not be brought into the new form ({error.reason[:120]}). It is kept unchanged.",
+                     f"这个对话无法转换为新的格式（{error.reason[:120]}）。它保持不变。")}
     return {"code": "conversation_converting", "retryable": True, "message":
-            "This conversation is being brought into the new form. Try again in a moment."}
+            Both("This conversation is being brought into the new form. Try again in a moment.",
+                 "这个对话正在转换为新的格式。请稍后重试。")}
 
 
 async def still_old(_request: Any, error: old_form.StillOld) -> Any:
     from starlette.responses import JSONResponse
 
     about = explanation(error)
-    return JSONResponse({"error": about["message"], **about}, status_code=409)
+    message = said(about["message"])
+    return JSONResponse({"error": message, **about, "message": message}, status_code=409)
 
 
 class OldConversationMiddleware:

@@ -95,7 +95,6 @@ class QuestionsOperations:
             questions=questions,
             timeout=timeout,
             on_asked=_on_asked,
-            transport=transport,  # 超时收回前端卡片走同一条通道
         )
 
 

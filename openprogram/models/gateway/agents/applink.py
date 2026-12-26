@@ -19,20 +19,23 @@ import sys
 from pathlib import Path
 from typing import Callable, Optional
 
+from ..edit import Explained
+
 #: The app behind each import link's scheme.
 LINK_APPS = {"cindy": "Cindy", "lody": "Lody", "aionui": "AionUi", "cherrystudio": "Cherry Studio"}
 
 
-class NoLinkHandler(Exception):
+class NoLinkHandler(Explained):
     """Nothing on this computer opens the app's links (magpie ``NoLinkHandlerError``)."""
 
     def __init__(self, app: str, scheme: str, exe: str = ""):
         self.app, self.scheme, self.exe = app, scheme, exe
         if exe:
-            message = f"{app}'s links ({scheme}://) open {exe}, which isn't there"
+            super().__init__(f"{app}'s links ({scheme}://) open {exe}, which isn't there",
+                             zh=f"{app} 的链接（{scheme}://）由 {exe} 打开，但该程序不存在")
         else:
-            message = f"nothing on this computer opens {app}'s links ({scheme}://)"
-        super().__init__(message)
+            super().__init__(f"nothing on this computer opens {app}'s links ({scheme}://)",
+                             zh=f"这台电脑上没有程序可以打开 {app} 的链接（{scheme}://）")
 
 
 class Unknown(Exception):

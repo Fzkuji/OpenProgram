@@ -689,6 +689,8 @@ class Conversation:
         if not notices:
             return
         changes.signal(change_notices.RECORDS_TOPIC, self.session_id)
+        if change_notices.line_moved(notices):
+            changes.signal(change_notices.LINE_MOVED_TOPIC, self.session_id)
 
     def round_now(self) -> int:
         return 0

@@ -61,8 +61,13 @@ def test_copy_is_false_when_the_tool_fails(monkeypatch, failure):
     assert clipboard.copy("text") is False
 
 
-def test_the_repl_copies_the_last_reply_without_an_extra_package(monkeypatch):
+@pytest.mark.parametrize("language, success", [
+    ("en", "Copied 10 chars to clipboard."),
+    ("zh", "已将 10 个字符复制到剪贴板。"),
+])
+def test_the_repl_copies_the_last_reply_without_an_extra_package(monkeypatch, language, success):
     """`/copy` used pyperclip, which the product does not install: it never copied anywhere."""
+    from openprogram.host._platform.language import speaking
     from openprogram.interfaces.cli.repl import handlers
     from openprogram.interfaces.server import persistence
 
@@ -71,12 +76,15 @@ def test_the_repl_copies_the_last_reply_without_an_extra_package(monkeypatch):
         "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "the answer"}]})
     monkeypatch.setattr(clipboard, "copy", lambda text: copied.append(text) or True)
     monkeypatch.setitem(__import__("sys").modules, "pyperclip", None)
-    console = SimpleNamespace(print=lambda text: printed.append(text))
-    handlers._handle_copy(console, SimpleNamespace(id="main"), "s1")
-    assert copied == ["the answer"] and "Copied 10 chars" in printed[0]
+    console = SimpleNamespace(print=lambda text, **options: printed.append((text, options)))
+    with speaking(language):
+        handlers._handle_copy(console, SimpleNamespace(id="main"), "s1")
+    assert copied == ["the answer"] and success in printed[0][0]
 
     monkeypatch.setattr(clipboard, "copy", lambda _text: False)
     monkeypatch.setattr(clipboard, "support", lambda: {"available": False, "reason": "clip.exe is not on PATH."})
     printed.clear()
-    handlers._handle_copy(console, SimpleNamespace(id="main"), "s1")
-    assert "clip.exe is not on PATH." in printed[0] and printed[1] == "the answer"
+    with speaking(language):
+        handlers._handle_copy(console, SimpleNamespace(id="main"), "s1")
+    assert "clip.exe is not on PATH." in printed[0][0]
+    assert printed[1] == ("the answer", {"markup": False})

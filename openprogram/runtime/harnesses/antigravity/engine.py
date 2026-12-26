@@ -51,15 +51,15 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from openprogram.runtime.harnesses import folder_files, handoff, launch, split_ref, steering, turn_files
+from openprogram.runtime.harnesses import folder_files, handoff, launch, steering, turn_files
 from openprogram.runtime.harnesses.antigravity import agy, client
 from openprogram.runtime.harnesses.failure import agent_failed, not_installed
+from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
 
@@ -127,20 +127,12 @@ def _without_pictures(text: str, count: int) -> str:
     return f"{text}\n\n[{count} attached image{'s' if count > 1 else ''} could not be passed on to {LABEL}.]"
 
 
-class AntigravityTurn:
+class AntigravityTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out,
                  execution_context: Optional[dict] = None) -> None:
-        self.req = req
-        self.history = history
-        self.on_event = on_event
-        self.cancel_event = cancel_event or threading.Event()
-        self.assistant_msg_id = assistant_msg_id
-        self.blocks: list[dict] = ordered_blocks_out if ordered_blocks_out is not None else []
-        self.execution_context = execution_context or {}
-        self.tool_calls: list[dict] = []
-        self.usage: dict = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
-                            "provider_request_count": 0, "agent_iteration_count": 0, "context_tokens": 0}
-        _, self.model_id = split_ref(getattr(req, "model_override", None))
+        super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
+                         assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out,
+                         execution_context=execution_context)
         self.cid: Optional[str] = None
         #: The steps of the person's messages this turn sent.
         self.own: list[str] = []
@@ -161,8 +153,6 @@ class AntigravityTurn:
         #: Whether the turn has its reply and only waits for a message in ``waiting``.
         self.idle = False
         self.last_sign = time.monotonic()
-        self.open_cards: dict[str, dict] = {}
-        self.pending: list[str] = []
         self.via = APP
         self.key = _thread_key(req, history)
         self.cwd: Optional[str] = None
@@ -170,12 +160,6 @@ class AntigravityTurn:
         self.run_: Optional[agy.Run] = None
 
     # -- frames and blocks ------------------------------------------------
-
-    def _emit(self, event: dict) -> None:
-        self.on_event({"type": "chat_response", "data": {
-            "type": "stream_event", "session_id": self.req.session_id,
-            "msg_id": self.req.user_msg_id, "event": event,
-        }})
 
     def _add_text(self, kind: str, text: str) -> None:
         if not text:
@@ -195,37 +179,7 @@ class AntigravityTurn:
         from openprogram.state.store.session.external_import.model import ANTIGRAVITY
         from openprogram.state.store.session.external_import.tool_names import named_call
         tool, arguments, _ = named_call(ANTIGRAVITY, tool, arguments)
-        if not isinstance(arguments, dict):
-            arguments = {"input": arguments}
-        shown = json.dumps(arguments, ensure_ascii=False, default=str)
-        block = {"type": "tool", "tool": tool, "tool_call_id": call_id, "input": shown}
-        last = self.blocks[-1] if self.blocks else None
-        if last is None or last.get("type") == "tool":
-            block["round_start"] = True
-        self.blocks.append(block)
-        self.open_cards[call_id] = block
-        self.pending.append(call_id)
-        self._emit({"type": "tool_use", "tool": tool, "input": shown, "tool_call_id": call_id})
-
-    def _end_card(self, call_id: str, result: str, is_error: bool = False, outcome: str = "success") -> None:
-        block = self.open_cards.pop(call_id, None)
-        if call_id in self.pending:
-            self.pending.remove(call_id)
-        if block is None:
-            return
-        from openprogram.runtime.conversation.event_parsing import STORED_RESULT_KEY, shorten
-        shown = shorten(result)
-        event = {"type": "tool_result", "tool": block["tool"], "result": shown, "is_error": is_error,
-                 "outcome": outcome, "tool_call_id": call_id}
-        if shown != result:
-            event[STORED_RESULT_KEY] = result
-        self.tool_calls.append({"id": call_id, "tool_call_id": call_id, "tool": block["tool"],
-                                "input": block["input"], "result": shown, "is_error": is_error, "outcome": outcome})
-        self._emit(event)
-
-    def _close_cards(self) -> None:
-        for call_id in list(self.open_cards):
-            self._end_card(call_id, "Stopped", True, "cancelled")
+        super()._start_card(call_id, tool, arguments)
 
     # -- the conversation -------------------------------------------------
 
@@ -706,7 +660,7 @@ class AntigravityTurn:
         if self._opens_turn(step):
             ours = self._is_ours(index, step)
             self.theirs = self.via == APP and not ours
-            self.interrupted = bool(self.pending)
+            self.interrupted = bool(self.open_cards)
             return not ours  # the person wrote again in the app: this turn is over
         answers = source == "MODEL" and kind == "PLANNER_RESPONSE"
         if self.interrupted and answers:
@@ -729,14 +683,13 @@ class AntigravityTurn:
             calls = [c for c in step.get("tool_calls") or [] if isinstance(c, dict)]
             for k, call in enumerate(calls):
                 self._start_card(f"{self.cid}:{index}:{k}", str(call.get("name") or "tool"), call.get("args"))
-            return not calls and not self.pending
+            return not calls and not self.open_cards
         if source == "MODEL":  # a call's result, in the order they were made
             self.left_work = self.left_work or antigravity.is_background_handoff(step)
-            if self.pending:
+            if self.open_cards:
                 from openprogram.state.store.session.external_import.model import ANTIGRAVITY
                 from openprogram.state.store.session.external_import.tool_names import named_call
-                call_id = self.pending[0]
-                tool = self.open_cards[call_id]
+                call_id, tool = next(iter(self.open_cards.items()))
                 _, _, result = named_call(ANTIGRAVITY, str(tool.get("tool")), {}, antigravity._result(step.get("content")))
                 self._end_card(call_id, result or "", step.get("status") == "ERROR",
                                "error" if step.get("status") == "ERROR" else "success")

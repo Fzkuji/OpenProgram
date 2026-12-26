@@ -52,6 +52,7 @@ from dataclasses import dataclass
 
 from openprogram.host._platform import environment as platform_environment
 from openprogram.host._platform.filesystem import drive_path
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.host.sandbox import protected_writes
 from openprogram.state.sandbox.settings import (
     DEFAULT_DENY_READ,
@@ -172,9 +173,9 @@ _execution_policy_override: contextvars.ContextVar[
 def write_limit_reason() -> str | None:
     """Why the Windows sandbox that limits writing only cannot run here, or None."""
     if sys.platform != "win32":
-        return "it needs Windows"
+        return Both("it needs Windows", "它需要 Windows")
     if platform_environment.windows_native_sandbox_off():
-        return "OPENPROGRAM_WINDOWS_SANDBOX is off"
+        return Both("OPENPROGRAM_WINDOWS_SANDBOX is off", "OPENPROGRAM_WINDOWS_SANDBOX 已关闭")
     from openprogram.host.sandbox import windows_write_limit
     return windows_write_limit.unavailable_reason()
 
@@ -215,7 +216,7 @@ def unavailable_reason() -> str | None:
     if sys.platform == "darwin":
         if os.path.exists("/usr/bin/sandbox-exec"):
             return None
-        return "macOS needs /usr/bin/sandbox-exec"
+        return Both("macOS needs /usr/bin/sandbox-exec", "macOS 需要 /usr/bin/sandbox-exec")
     if sys.platform.startswith("linux"):
         bwrap_err = bubblewrap_unavailable_reason()
         if bwrap_err is None:
@@ -230,11 +231,13 @@ def unavailable_reason() -> str | None:
         if platform_environment.windows_wsl_sandbox_reason() is None:
             return None
         reason = platform_environment.windows_wsl_sandbox_reason()
-        return (
+        return Both(
             f"Sandbox unavailable: needs WSL2 ({reason}). Install it with `wsl --install`, "
-            "then install bubblewrap in the default distribution"
+            "then install bubblewrap in the default distribution",
+            f"沙箱不可用：需要 WSL2（{chinese_of(reason) or reason}）。请运行 `wsl --install` 安装 WSL2，"
+            "然后在默认的发行版中安装 bubblewrap",
         )
-    return f"no sandbox backend for platform {sys.platform!r}"
+    return Both(f"no sandbox backend for platform {sys.platform!r}", f"平台 {sys.platform!r} 没有可用的沙箱")
 
 
 def active_backend_name() -> str:
@@ -265,7 +268,8 @@ def bubblewrap_unavailable_reason() -> str | None:
     """Why bubblewrap cannot confine a process here, from really running it."""
     executable = shutil.which("bwrap")
     if not executable:
-        return "Linux needs bubblewrap (install the `bubblewrap` package)"
+        return Both("Linux needs bubblewrap (install the `bubblewrap` package)",
+                    "Linux 需要 bubblewrap（请安装 `bubblewrap` 软件包）")
     return _bwrap_unavailable_reason(executable)
 
 
@@ -302,16 +306,19 @@ def _bwrap_unavailable_reason(executable: str) -> str | None:
             env={},
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"Linux bubblewrap probe failed: {exc}"
+        return Both(f"Linux bubblewrap probe failed: {exc}", f"检查 Linux 的 bubblewrap 失败：{exc}")
     if proc.returncode == 0:
         return None
     lines = (proc.stderr or proc.stdout).strip().splitlines()
     detail = f": {lines[-1]}" if lines else ""
-    remedy = ""
+    remedy = remedy_zh = ""
     if _apparmor_restricts_namespaces():
         remedy = (". AppArmor restricts these namespaces on this system, as Ubuntu 24.04 does by default; "
                   "to allow them, run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`")
-    return "Linux bubblewrap cannot create the required namespaces" + detail + remedy
+        remedy_zh = ("。这个系统的 AppArmor 限制了这些命名空间，Ubuntu 24.04 默认如此；"
+                     "要允许它们，请运行 `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`")
+    return Both("Linux bubblewrap cannot create the required namespaces" + detail + remedy,
+                "Linux 的 bubblewrap 无法创建所需的命名空间" + detail + remedy_zh)
 
 
 def code_isolation() -> str:

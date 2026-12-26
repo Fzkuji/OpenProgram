@@ -96,7 +96,9 @@ def test_skylight_remote_windows_releases_create_retained_cf_pointers(monkeypatc
         objc_object=lambda c_void_p: ("wrapped", c_void_p),
     )
     fake_cf = SimpleNamespace(CFDataCreate=lambda alloc, data, length: data)
+    timeouts = []
     fake_ax = SimpleNamespace(
+        AXUIElementSetMessagingTimeout=lambda elem, seconds: timeouts.append(seconds) or 0,
         AXUIElementCopyAttributeValue=lambda elem, attr, _: roles[elem[1]]
     )
     sys_modules = __import__("sys").modules
@@ -107,6 +109,15 @@ def test_skylight_remote_windows_releases_create_retained_cf_pointers(monkeypatc
     found = sky.remote_windows(123, {77}, limit=5)
     assert found == {77: ("wrapped", 0x1001)}
     assert released == [0x1000, 0x1001], "both discarded non-windows and matched windows must release +1 Create retain"
+    assert timeouts == [mac_skylight.REMOTE_REPLY_SECONDS, mac_skylight.REMOTE_REPLY_SECONDS, 0.0]
+
+    # Even an application with a visible window may have offscreen helper windows
+    # that never answer an Accessibility request. One timeout must not multiply by the limit.
+    released.clear()
+    clock = iter((0.0, 0.0, 1.0))
+    monkeypatch.setattr(mac_skylight, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    assert sky.remote_windows(123, {77}, limit=5) == {}
+    assert released == [0x1000]
 
 
 def test_synthetic_event_tagging_stamps_mac_screen_events(monkeypatch):

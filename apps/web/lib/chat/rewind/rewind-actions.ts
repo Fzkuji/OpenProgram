@@ -160,7 +160,7 @@ async function instantRewind(sessionId: string, msgId: string, text: string, pla
  *  the conversation so it matches the files. */
 function reportFailedApply(sessionId: string, reply: Reply<RewindResult> | null): string {
   const status = reply?.status ?? 0;
-  const message = applyErrorText(status, reply?.data.error, translateText, reply?.data.status);
+  const message = applyErrorText(status, reply?.data.code ?? reply?.data.error, translateText, reply?.data.status);
   if (applyOutcomeUnknown(status, reply?.data.status)) {
     reloadConversation(sessionId);
     void refreshRewindMarks(sessionId);
@@ -266,7 +266,7 @@ export async function confirmRewind(): Promise<void> {
     phase: "ready",
     error: blocking
       ? blockingText(blocking, translateText)
-      : applyErrorText(status, reply?.data.error, translateText, reply?.data.status),
+      : applyErrorText(status, reply?.data.code ?? reply?.data.error, translateText, reply?.data.status),
     blocking,
   });
   if (applyOutcomeUnknown(status, reply?.data.status)) {

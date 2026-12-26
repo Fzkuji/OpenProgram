@@ -100,7 +100,7 @@
 "Chat.NextUnreadTopicSwipeProgress" = "上滑跳转到下一个对话";
 "Chat.NextUnreadTopicSwipeAction" = "松开跳转到下一个对话";
 "ShareMenu.SelectTopic" = "选择对话";
-/* 智能体给出的文件都在它的电脑上。智能体是私聊，项目是群聊。 */
+/* Agent 给出的文件都在它的电脑上。Agent 是私聊，项目是群聊。 */
 "Notifications.PrivateChats" = "Agent";
 "Notifications.GroupChats" = "项目";
 "AutoDownloadSettings.Contacts" = "Agent";

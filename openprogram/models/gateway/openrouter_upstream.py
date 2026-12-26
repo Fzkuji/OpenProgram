@@ -29,6 +29,8 @@ import re
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
+from openprogram.host._platform.language import Both
+
 #: The host whose provider routing field a model's upstream is sent as.
 HOST = "openrouter.ai"
 #: The key a provider's picks are kept under in its config.
@@ -69,7 +71,7 @@ def clean(value: Any) -> str:
     if text in _AUTO:
         return ""
     if len(text) > 80 or not _SLUG.match(text):
-        raise UpstreamError(f"{text!r} is no provider of OpenRouter's: give its slug, as deepinfra or deepinfra/fp4")
+        raise UpstreamError(Both(f"{text!r} is no provider of OpenRouter's: give its slug, as deepinfra or deepinfra/fp4", f"{text} 不是 OpenRouter 的服务商：请填写它的标识，例如 deepinfra 或 deepinfra/fp4"))
     return text
 
 
@@ -94,11 +96,11 @@ def set_model_upstream(ref: str, slug: Any) -> dict[str, str]:
     ``SetModelUpstream``). The provider's picks as kept."""
     provider, _, model = str(ref or "").strip().partition("/")
     if not provider or not model:
-        raise UpstreamError("name the model as provider/model")
+        raise UpstreamError(Both("name the model as provider/model", "请把模型写成 服务商/模型 的形式"))
     slug = clean(slug)
     if slug and not picks_upstream(provider):
-        raise UpstreamError(f"{provider} is not OpenRouter: only a model of a provider at openrouter.ai can be "
-                            "sent to one of its providers")
+        raise UpstreamError(Both(f"{provider} is not OpenRouter: only a model of a provider at openrouter.ai can be "
+                                      "sent to one of its providers", f"{provider} 不是 OpenRouter：只有 openrouter.ai 服务商的模型可以指定由它的某个服务商处理"))
     from openprogram.state.user.config import update_config
 
     def change(cfg: dict[str, Any]) -> None:
@@ -162,22 +164,22 @@ def endpoints(ref: str, timeout: float = 15.0) -> list[dict[str, Any]]:
     from openprogram.host.security.safe_http import safe_client
     provider, _, model = str(ref or "").strip().partition("/")
     if not provider or not model or ".." in model:
-        raise UpstreamError("name the model as provider/model")
+        raise UpstreamError(Both("name the model as provider/model", "请把模型写成 服务商/模型 的形式"))
     if not picks_upstream(provider):
-        raise UpstreamError(f"{provider} is not OpenRouter")
+        raise UpstreamError(Both(f"{provider} is not OpenRouter", f"{provider} 不是 OpenRouter"))
     url = f"https://{HOST}/api/v1/models/{'/'.join(quote(part, safe='') for part in model.split('/'))}/endpoints"
     try:
         # OpenRouter's fixed origin, as the provider's own model list is read
         with safe_client("provider.fixed_api", timeout=httpx.Timeout(timeout)) as client:
             reply = client.get(url, headers={"Accept": "application/json"})
     except httpx.HTTPError as exc:
-        raise UpstreamError(f"OpenRouter could not be reached: {exc}") from exc
+        raise UpstreamError(Both(f"OpenRouter could not be reached: {exc}", f"无法连接 OpenRouter：{exc}")) from exc
     if reply.status_code != 200:
-        raise UpstreamError(f"OpenRouter answered {reply.status_code}")
+        raise UpstreamError(Both(f"OpenRouter answered {reply.status_code}", f"OpenRouter 返回 {reply.status_code}"))
     try:
         found = ((reply.json() or {}).get("data") or {}).get("endpoints") or []
     except ValueError as exc:
-        raise UpstreamError(f"OpenRouter's list can't be read: {exc}") from exc
+        raise UpstreamError(Both(f"OpenRouter's list can't be read: {exc}", f"无法读取 OpenRouter 的列表：{exc}")) from exc
 
     def per_m(value: Any) -> float:
         try:

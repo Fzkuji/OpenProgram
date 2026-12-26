@@ -9,6 +9,8 @@ import json
 import os
 import sys
 
+from openprogram.host._platform.language import tr
+
 
 def run(args) -> int:
     from openprogram.runtime.commands.directory_references import listing
@@ -26,19 +28,19 @@ def run(args) -> int:
             item = references.add_reference(
                 args.name, args.target, writable=args.writable, branch=args.branch or "",
                 description=args.description or "", base=os.getcwd())
-            access = "writable" if item.writable else "read-only"
-            print(f"Added @{item.name} = {item.path} ({access})")
+            access = tr("writable", "可写") if item.writable else tr("read-only", "只读")
+            print(tr(f"Added @{item.name} = {item.path} ({access})", f"已添加 @{item.name} = {item.path}（{access}）"))
             return 0
         if verb == "remove":
             item = references.remove_reference(args.name)
-            print(f"Removed @{item.name}")
+            print(tr(f"Removed @{item.name}", f"已移除 @{item.name}"))
             return 0
         if verb == "refresh":
             item = references.refresh_reference(args.name)
-            print(f"Refreshed @{item.name} from {item.repository}")
+            print(tr(f"Refreshed @{item.name} from {item.repository}", f"已从 {item.repository} 更新 @{item.name}"))
             return 0
     except references.ReferenceError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(tr(f"error: {exc}", f"错误：{exc}"), file=sys.stderr)
         return 1
     args._cmd_parser.print_commands()
     return 2

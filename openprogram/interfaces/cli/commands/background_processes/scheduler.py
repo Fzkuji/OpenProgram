@@ -1,8 +1,14 @@
 """``openprogram scheduler <verb>`` CLI commands."""
 from __future__ import annotations
 
+from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.cli import terminal
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
 from openprogram.interfaces.cli.commands.background_processes import event_tasks
+
+#: The fields ``show`` prints, in Chinese; in English a field is its own word.
+_FIELDS_ZH = {"id": "ID", "title": "标题", "type": "类型", "enabled": "已启用", "cron": "Cron", "run_at": "运行时间", "watch": "监视",
+              "cwd": "工作目录", "prompt": "提示词", "command": "命令", "reminder": "提醒", "notes": "备注", "event": "事件"}
 
 
 def _cmd_list(*, as_json: bool = False) -> int:
@@ -13,7 +19,7 @@ def _cmd_list(*, as_json: bool = False) -> int:
         emit_json({"tasks": tasks})
         return 0
     if not tasks:
-        print("No scheduled tasks.")
+        print(tr("No scheduled tasks.", "没有定时任务。"))
         return 0
     from openprogram.runtime.scheduler import event_sources
 
@@ -21,13 +27,13 @@ def _cmd_list(*, as_json: bool = False) -> int:
         [
             str(t.get("id", "")),
             str(t.get("type", "")),
-            "yes" if t.get("enabled") else "no",
-            f"when {event_sources.told(t['event'])}" if t.get("event") else str(t.get("cron") or t.get("run_at") or "-"),
+            tr("yes", "是") if t.get("enabled") else tr("no", "否"),
+            tr(f"when {event_sources.told(t['event'])}", f"事件：{event_sources.told(t['event'], True)}") if t.get("event") else str(t.get("cron") or t.get("run_at") or "-"),
             str(t.get("title", "")),
         ]
         for t in tasks
     ]
-    print(format_table(["id", "type", "enabled", "schedule", "title"], rows))
+    print(format_table(["id", tr("type", "类型"), tr("enabled", "已启用"), tr("schedule", "计划"), tr("title", "标题")], rows))
     return 0
 
 
@@ -36,19 +42,24 @@ def _cmd_show(task_id: str, *, as_json: bool = False) -> int:
 
     task = service.get_task(task_id)
     if task is None:
-        return emit_error(f"Task {task_id!r} not found", as_json=as_json)
+        return emit_error(tr(f"Task {task_id!r} not found", f"没有任务 {task_id!r}"), as_json=as_json)
     if as_json:
         emit_json(task)
         return 0
-    for key in ("id", "title", "type", "enabled", "cron", "run_at", "watch", "cwd", "prompt", "command", "reminder", "notes"):
+
+    def show(key: str, value: object) -> None:
+        print(terminal.fit(tr(key, _FIELDS_ZH[key]), 10) + tr(f": {value}", f"：{value}"))
+
+    for key in _FIELDS_ZH:
         val = task.get(key)
-        if val not in (None, ""):
-            print(f"{key:10}: {val}")
+        if key != "event" and val not in (None, ""):
+            show(key, tr(str(val), "是" if val else "否") if isinstance(val, bool) else val)
     if task.get("event"):
         from openprogram.runtime.scheduler import event_sources
 
-        print(f"{'event':10}: {event_sources.told(task['event'])}")
-        print(f"{'':10}  openprogram scheduler events {task_id}  shows what started it")
+        show("event", tr(event_sources.told(task["event"]), event_sources.told(task["event"], True)))
+        print(f"{'':10}  " + tr(f"openprogram scheduler events {task_id}  shows what started it",
+                                 f"查看是什么启动了它：openprogram scheduler events {task_id}"))
     return 0
 
 
@@ -71,11 +82,11 @@ def _cmd_add(args, *, as_json: bool = False) -> int:
             event=event_tasks.event_of(args),
         )
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(task)
     else:
-        print(f"Created task {task.get('id')!r}: {task.get('title')}")
+        print(tr(f"Created task {task.get('id')!r}: {task.get('title')}", f"已创建任务 {task.get('id')!r}：{task.get('title')}"))
     return 0
 
 
@@ -100,19 +111,19 @@ def _cmd_update(task_id: str, args, *, as_json: bool = False) -> int:
     try:
         event = event_tasks.event_of(args)
     except ValueError as exc:
-        return emit_error(str(exc), as_json=as_json, code=2)
+        return emit_error(said(exc), as_json=as_json, code=2)
     if event:
         patch["event"] = event
     if not patch:
-        return emit_error("Pass at least one field to update", as_json=as_json, code=2)
+        return emit_error(tr("Pass at least one field to update", "请至少指定一个要更新的字段"), as_json=as_json, code=2)
     try:
         task = service.update_task(task_id, patch)
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(task)
     else:
-        print(f"Updated task {task_id!r}.")
+        print(tr(f"Updated task {task_id!r}.", f"已更新任务 {task_id!r}。"))
     return 0
 
 
@@ -122,12 +133,11 @@ def _cmd_set_enabled(task_id: str, *, enabled: bool, as_json: bool = False) -> i
     try:
         task = service.update_task(task_id, {"enabled": enabled})
     except Exception as exc:
-        return emit_error(str(exc), as_json=as_json)
+        return emit_error(said(exc), as_json=as_json)
     if as_json:
         emit_json(task)
     else:
-        verb = "Enabled" if enabled else "Disabled"
-        print(f"{verb} task {task_id!r}.")
+        print(tr(f"{'Enabled' if enabled else 'Disabled'} task {task_id!r}.", f"已{'启用' if enabled else '禁用'}任务 {task_id!r}。"))
     return 0
 
 
@@ -136,11 +146,11 @@ def _cmd_remove(task_id: str, *, as_json: bool = False) -> int:
 
     removed = service.delete_task(task_id, by="cli")
     if not removed:
-        return emit_error(f"Task {task_id!r} not found", as_json=as_json)
+        return emit_error(tr(f"Task {task_id!r} not found", f"没有任务 {task_id!r}"), as_json=as_json)
     if as_json:
         emit_json({"deleted": True, "id": task_id})
     else:
-        print(f"Removed task {task_id!r}.")
+        print(tr(f"Removed task {task_id!r}.", f"已移除任务 {task_id!r}。"))
     return 0
 
 

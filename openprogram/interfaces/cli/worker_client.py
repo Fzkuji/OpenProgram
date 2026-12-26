@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
-from openprogram.host._platform.language import current, tr
+from openprogram.host._platform.language import current, said, tr
 
 
 def require_backend_endpoint():
@@ -27,7 +27,7 @@ def require_backend_endpoint():
     except OwnerAuthError as exc:
         from openprogram.interfaces.cli import terminal
 
-        terminal.say("failed", tr("OpenProgram is not running.", "OpenProgram 未运行。"), detail=str(exc), hint="openprogram restart", stream=sys.stderr)
+        terminal.say("failed", tr("OpenProgram is not running.", "OpenProgram 未运行。"), detail=said(exc), hint="openprogram restart", stream=sys.stderr)
         sys.exit(1)
 
 

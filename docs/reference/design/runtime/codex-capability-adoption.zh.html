@@ -26,22 +26,22 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">子系统</th><th scope="col">决定和原因</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">context</code></th><td>已有上下文投影、摘要、预算和占用统计。算法或供应商端点不同属于重叠实现，保持原样。</td></tr>
+<tr><th scope="row"><code translate="no">context</code></th><td>已有上下文投影、摘要、预算和占用统计。算法或服务商端点不同属于重叠实现，保持原样。</td></tr>
 <tr><th scope="row"><code translate="no">patch</code></th><td>已有补丁编辑、文件变更记录和工作树。移动语法、模糊匹配、行尾保留和流式补丁进度属于现有功能扩展，不纳入本批。</td></tr>
 <tr><th scope="row"><code translate="no">runtime</code></th><td>已有持久执行、程序化工具调用和取消。JavaScript/V8 或另一种传输方式属于重叠实现。</td></tr>
 <tr><th scope="row"><code translate="no">history</code></th><td>已有持久化、分支、可恢复执行和会话 UI。Codex 存储迁移与压缩针对不同格式，不重写我们的存储。</td></tr>
 <tr><th scope="row"><code translate="no">memory</code></th><td>已有持久记忆、源资料归档与整理。外部记忆导入和被动屏幕记忆属于该系统扩展，本批不改。</td></tr>
 <tr><th scope="row"><code translate="no">permissions</code></th><td>已有规则执行、审批和模型审查，保持不变。仅保留独立的只读规则解释与自检 CLI。</td></tr>
 <tr><th scope="row"><code translate="no">sandbox</code></th><td>已有 Seatbelt 与 bubblewrap/WSL 隔离。原生 Windows 和 Landlock 属于替代实现，不纳入。</td></tr>
-<tr><th scope="row"><code translate="no">providers</code></th><td>已有模型发现、凭据、代理 HTTP、故障切换与传输。OpenAI 专用压缩和无界重试属于重叠或供应商特有行为，不替换。</td></tr>
+<tr><th scope="row"><code translate="no">providers</code></th><td>已有模型发现、凭据、代理 HTTP、故障切换与传输。OpenAI 专用压缩和无界重试属于重叠或服务商特有行为，不替换。</td></tr>
 <tr><th scope="row"><code translate="no">multiagent</code></th><td>已有子 Agent、消息、持久任务和目标。不会增加第二套协作或目标系统。</td></tr>
 <tr><th scope="row"><code translate="no">mcp</code></th><td>已有 MCP 工具、资源、认证和资源接口。已承载 MCP Apps 视图（<a href="../integrations/extensions/mcp-apps.zh.html">MCP Apps</a>）。协议版本和端点覆盖属于集成扩展，不自动迁移。</td></tr>
 <tr><th scope="row"><code translate="no">discovery</code></th><td>已有工具发现、市场安装、插件 hooks 和技能。推荐、分享和依赖安装属于系统扩展，保持不变。</td></tr>
 <tr><th scope="row"><code translate="no">interaction</code></th><td>已有提问、用户回复、后续消息和消息渠道。异步变体和提及 UI 属于重叠交互。</td></tr>
-<tr><th scope="row"><code translate="no">web</code></th><td>已有网页搜索、图像查看、浏览器工具和 GUI 控制。供应商特有的外部浏览器或完整 CDP 变体不作为独立缺口。</td></tr>
+<tr><th scope="row"><code translate="no">web</code></th><td>已有网页搜索、图像查看、浏览器工具和 GUI 控制。服务商特有的外部浏览器或完整 CDP 变体不作为独立缺口。</td></tr>
 <tr><th scope="row"><code translate="no">media</code></th><td>已有图像、附件、语音输出、听写和画布。全双工语音和图像预算算法与现有媒体系统重叠，不替换，也不声称能力一致。</td></tr>
 <tr><th scope="row"><code translate="no">desktop</code></th><td>已有 worker 管理、聊天、调度和更新。传输与守护进程变体保持不变。</td></tr>
-<tr><th scope="row"><code translate="no">diagnostics</code></th><td>已有用量记录、执行观察和健康诊断。套餐用量历史与内部 Responses 元数据属于供应商特有或重叠功能。</td></tr>
+<tr><th scope="row"><code translate="no">diagnostics</code></th><td>已有用量记录、执行观察和健康诊断。套餐用量历史与内部 Responses 元数据属于服务商特有或重叠功能。</td></tr>
 <tr><th scope="row"><code translate="no">hooks</code></th><td>已有 hooks 与 gate 系统，保持不变；本批不增加压缩 gate。</td></tr>
 <tr><th scope="row"><code translate="no">guidance</code></th><td>已有 Agent 工作区指令、时间环境上下文、渲染指导和文档依赖。项目规则层级与上下文余量工具与现有能力重叠，已撤回候选改动。</td></tr>
 <tr><th scope="row"><code translate="no">wait</code></th><td>已有等待、轮询与调度，不增加重复的 sleep 工具。</td></tr>

@@ -1,7 +1,7 @@
 <title>请求修复</title>
-<meta name="description" content="修复被提供商因形态拒绝的请求，并记住拒绝教会的东西。">
+<meta name="description" content="修复被服务商因形态拒绝的请求，并记住拒绝教会的东西。">
 <h1>请求修复</h1>
-<p>每条提供商流都经过它：<code translate="no">streaming.stream._metered</code> 在调用提供商前调用 <code translate="no">request_repair.prepared</code>，并通过 <code translate="no">request_repair.repairing</code> 读事件。</p>
+<p>每条服务商流都经过它：<code translate="no">streaming.stream._metered</code> 在调用服务商前调用 <code translate="no">request_repair.prepared</code>，并通过 <code translate="no">request_repair.repairing</code> 读事件。</p>
 
 <table class="stack">
 <thead><tr><th scope="col">钩子</th><th scope="col">时机</th><th scope="col">返回</th></tr></thead>
@@ -18,7 +18,7 @@
 <tr><th scope="row">事件</th><td>不扣留；消费方只看到回复开始一次</td></tr>
 <tr><th scope="row">重发</th><td>去掉第一个 <code translate="no">start</code>；拒绝本身不传出</td></tr>
 <tr><th scope="row">已有 <code translate="no">start</code> 之外的内容</th><td>事件直接透传，不再重发</td></tr>
-<tr><th scope="row">修复与取消</th><td>快照中已包含服务端工具执行记录时，即使拒绝消息紧跟 <code translate="no">start</code>，也直接返回。重发修复后的请求前重新检查取消信号和期限。<code translate="no">RepairingStream.cancel_producer</code> 在限定时间内关闭当前提供商流。</td></tr>
+<tr><th scope="row">修复与取消</th><td>快照中已包含服务端工具执行记录时，即使拒绝消息紧跟 <code translate="no">start</code>，也直接返回。重发修复后的请求前重新检查取消信号和期限。<code translate="no">RepairingStream.cancel_producer</code> 在限定时间内关闭当前服务商流。</td></tr>
 <tr><th scope="row">没有修复认识的拒绝</th><td>继续交给<a href="llm-fault-tolerance.zh.html">重试和故障转移</a></td></tr>
 </tbody>
 </table>
@@ -30,7 +30,7 @@
 <tr><th scope="row">拒绝</th><td>状态 413，或 body、request、payload、entity too large；不是上下文溢出（<code translate="no">failures/overflow.py</code>）</td><td>“does not support assistant message prefill”、“Requests ending with a model turn are not supported”、“last message cannot be from the assistant”</td><td>对话补全或 Responses 请求收到 4xx，前 1 MiB 里有 “isn't”、“is not” 或 “not supported on this route”</td></tr>
 <tr><th scope="row">见于</th><td>Anthropic 的 32 MB <code translate="no">request_too_large</code>、中转</td><td>部分网关后的 Anthropic 模型、火山引擎 Agent Plan、Vertex AI 上的 Gemini</td><td>Amazon Bedrock Mantle，模型发到了不服务它的前缀：GPT 和 <code translate="no">xai.*</code> 猜在 <code translate="no">/openai/v1</code>，其余猜在 <code translate="no">/v1</code></td></tr>
 <tr><th scope="row">学到</th><td>比已发送小的最小声明值，否则已发送的 ¾</td><td>该模型拒绝</td><td>该模型在另一个前缀</td></tr>
-<tr><th scope="row">记忆键</th><td>提供商和 base URL</td><td>提供商、API 和模型</td><td>主机、API 和模型，进程运行期间有效，不写盘</td></tr>
+<tr><th scope="row">记忆键</th><td>服务商和 base URL</td><td>服务商、API 和模型</td><td>主机、API 和模型，进程运行期间有效，不写盘</td></tr>
 <tr><th scope="row">修复</th><td>调整到上限的 ¾：最早的历史图片逐张换成一条说明</td><td>加一条用户消息 <code translate="no">Continue.</code></td><td>在托管客户端里、任何事件之前，换到另一个前缀再问一次（<code translate="no">bedrock_auth.mantle_send</code>）</td></tr>
 <tr><th scope="row">不动</th><td>最新用户消息的图片、所有文字、工具结果的文字</td><td>以工具调用结尾的对话</td><td><code translate="no">/anthropic</code> 上的 Messages、其他主机、5xx</td></tr>
 <tr><th scope="row">放弃</th><td>所有更早的图片都去掉仍太大：拒绝继续传出</td><td>–</td><td>另一个前缀也因路由拒绝，或没有响应：撤销记忆，传出第一次的拒绝</td></tr>

@@ -25,6 +25,8 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 _IOPM_ASSERTION_LEVEL_ON = 255  # kIOPMAssertionLevelOn in IOPMLib.h
 _REASON = "OpenProgram active agent execution"
@@ -46,8 +48,10 @@ def support(platform: str | None = None, which: Callable[[str], str | None] | No
         if which("systemd-inhibit"):
             return {"available": True, "reason": ""}
         return {"available": False,
-                "reason": "Preventing idle sleep on Linux needs systemd-inhibit (systemd-logind)."}
-    return {"available": False, "reason": f"Preventing idle sleep is not supported on {platform}."}
+                "reason": Both("Preventing idle sleep on Linux needs systemd-inhibit (systemd-logind).",
+                               "在 Linux 上阻止空闲睡眠需要 systemd-inhibit（systemd-logind）。")}
+    return {"available": False, "reason": Both(f"Preventing idle sleep is not supported on {platform}.",
+                                               f"不支持在 {platform} 上阻止空闲睡眠。")}
 
 
 def _acquire_assertion() -> Callable[[], None]:

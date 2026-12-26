@@ -325,9 +325,9 @@ def _fallback_tools_and_prompt(
         if has_tool_snapshot:
             tools = []
         elif latest_tools:
-            tools = _agent_tools(names=list(latest_tools))
+            tools = _agent_tools(names=list(latest_tools), live_descriptions=False)
         else:
-            tools = _agent_tools(toolset="full")
+            tools = _agent_tools(toolset="full", live_descriptions=False)
     except Exception:
         tools = []
 

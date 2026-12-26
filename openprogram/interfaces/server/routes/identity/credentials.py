@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from openprogram.host._platform.language import said, tr
 from openprogram.models.auth.store import get_store
 from openprogram.models.auth.types import AuthEvent, Credential
 from openprogram.models.auth.summary import mask_secret
@@ -146,7 +147,7 @@ def discover_credentials() -> dict[str, Any]:
             # One broken source shouldn't poison discovery of the others.
             found.append({
                 "source_id": getattr(src, "source_id", src.__class__.__name__),
-                "error": str(e),
+                "error": said(e),
             })
             continue
         for cred in creds:
@@ -155,7 +156,7 @@ def discover_credentials() -> dict[str, Any]:
                 "credential": _credential_view(cred),
                 "removal_steps": [
                     {
-                        "description": step.description,
+                        "description": tr(step.description, step.description_zh or step.description),
                         "executable": step.executable,
                         "kind": step.kind,
                         "target": step.target,

@@ -26,7 +26,8 @@ def _doing(payload: dict[str, Any]) -> str:
 
     steps, tool = payload.get("steps") or {}, payload.get("tool") or {}
     if steps.get("current"):
-        return f"{steps['current']} ({min(steps['done'] + 1, steps['total'])} of {steps['total']})"
+        step = min(steps["done"] + 1, steps["total"])
+        return tr(f"{steps['current']} ({step} of {steps['total']})", f"{steps['current']}（第 {step} 步，共 {steps['total']} 步）")
     return now_text(str(tool.get("name") or ""), tool.get("input")) if tool.get("name") else ""
 
 

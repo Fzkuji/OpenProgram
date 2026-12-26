@@ -15,6 +15,8 @@ import time
 import uuid
 from typing import Any
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 MAX_EDGES = 50
@@ -228,7 +230,10 @@ def list_rewind_marks(session_id: str) -> list[dict[str, Any]]:
     return marks
 
 
-def _refused(session_id: str, code: str, message: str) -> dict[str, Any]:
+_MOVED_ON = Both("The conversation moved on. Reload and try again.", "对话已有新内容。请重新加载后再试。")
+
+
+def _refused(session_id: str, code: str, message: Both) -> dict[str, Any]:
     return {
         "status": "refused", "session_id": session_id, "code": code,
         "error": message, "head_changed": False, "new_head_id": None,
@@ -263,11 +268,11 @@ def _switch(
     store = default_store()
     pair = store._open(session_id)
     if pair is None:
-        return _refused(session_id, "unknown_session", "This conversation no longer exists.")
+        return _refused(session_id, "unknown_session", Both("This conversation no longer exists.", "这个对话已不存在。"))
     _log_handle, index = pair
     session = store.get_session(session_id) or {}
     if session.get("archived"):
-        return _refused(session_id, "archived", "An archived conversation can't be rewound.")
+        return _refused(session_id, "archived", Both("An archived conversation can't be rewound.", "已归档的对话不能回退。"))
     edges = [dict(edge) for edge in session.get("rewind_edges") or []]
     candidates = [
         edge for edge in edges
@@ -275,11 +280,11 @@ def _switch(
         and (not edge_id or edge.get("id") == edge_id)
     ]
     if not candidates:
-        return _refused(session_id, "retired", "This rewind can no longer be switched.")
+        return _refused(session_id, "retired", Both("This rewind can no longer be switched.", "这次回退已不能再切换。"))
     edge = candidates[-1]
     head = index.head_id
     if expected_head_id is not None and expected_head_id != head:
-        return _refused(session_id, "stale", "The conversation moved on. Reload and try again.")
+        return _refused(session_id, "stale", _MOVED_ON)
     if any(
         row.get("id") != edge.get("id")
         and row.get("status") == "rewound"
@@ -288,18 +293,18 @@ def _switch(
         and row.get("target_head_id") == head
         for row in edges
     ):
-        return _refused(session_id, "unsent", "Send a message, then try again.")
+        return _refused(session_id, "unsent", Both("Send a message, then try again.", "请先发送一条消息，然后再试。"))
     chain = set(_chain_ids(index))
     undoing = status == "rewound"
     required = edge.get("target_head_id") if undoing else edge.get("source_head_id")
     if required not in chain:
-        return _refused(session_id, "stale", "The conversation moved on. Reload and try again.")
+        return _refused(session_id, "stale", _MOVED_ON)
     destination = (
         edge.get("source_head_id") if undoing
         else edge.get("undone_from_head_id") or edge.get("target_head_id")
     )
     if destination not in index.nodes_by_id:
-        return _refused(session_id, "gone", "Those messages are no longer in this conversation.")
+        return _refused(session_id, "gone", Both("Those messages are no longer in this conversation.", "那些消息已不在这个对话中。"))
     pending_note = session.get("pending_rewind_note") or {}
     prompt_text = ""
     if undoing:
@@ -342,9 +347,9 @@ def _switch(
             withdraw=True,
         )
     except ValueError as exc:
-        return _refused(session_id, "unreadable", str(exc))
+        return _refused(session_id, "unreadable", Both.of(exc))
     if not moved:
-        return _refused(session_id, "stale", "The conversation moved on. Reload and try again.")
+        return _refused(session_id, "stale", _MOVED_ON)
     forget_read_baselines(session_id)
     from openprogram.runtime.conversation import turn_hooks
     turn_hooks.conversation_moved(session_id)

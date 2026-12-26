@@ -37,6 +37,8 @@ export interface Capability {
   status: string;
   detail?: string;
   instruction?: string;
+  detail_zh?: string;
+  instruction_zh?: string;
   can_request?: boolean;
   request_mode?: string;
   settings_url?: string | null;

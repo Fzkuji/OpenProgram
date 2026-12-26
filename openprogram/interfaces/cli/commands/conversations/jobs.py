@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from openprogram.host._platform.language import tr
+from openprogram.interfaces.cli import worker_client
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json
 
 
@@ -49,7 +51,7 @@ def _print_payload(payload: dict, *, as_json: bool) -> int:
     views = payload.get("jobs")
     if views is None:
         views = [payload["job"]] if payload.get("job") is not None else []
-    print("\n\n".join(_format_view(view) for view in views) or "No jobs.")
+    print("\n\n".join(_format_view(view) for view in views) or tr("No jobs.", "没有后台任务。"))
     return 0
 
 
@@ -74,20 +76,20 @@ def _cmd_jobs_cancel(
     job = runner.get_job(job_id)
     record = default_store().get_execution(job_id)
     if job is None and record is None:
-        return emit_error(f"Job {job_id!r} not found", as_json=as_json)
+        return emit_error(tr(f"Job {job_id!r} not found", f"没有后台任务 {job_id!r}"), as_json=as_json)
 
     try:
         resolve_backend_endpoint()
     except OwnerAuthError:
         cancelled = runner.cancel_execution(job_id, reason=reason)
         if cancelled is None:
-            return emit_error(f"Could not cancel job {job_id!r}", as_json=as_json)
+            return emit_error(tr(f"Could not cancel job {job_id!r}", f"无法取消后台任务 {job_id!r}"), as_json=as_json)
         status_val = getattr(getattr(cancelled, "status", None), "value", None) or str(getattr(cancelled, "status", "cancelled"))
         payload = {"job_id": job_id, "status": status_val, "via": "local", "reason": reason}
         if as_json:
             emit_json(payload)
         else:
-            print(f"Cancelled job {job_id} ({status_val})")
+            print(tr(f"Cancelled job {job_id} ({status_val})", f"已取消后台任务 {job_id}（{status_val}）"))
         return 0
 
     import uuid
@@ -112,11 +114,12 @@ def _cmd_jobs_cancel(
     )
     if status_code >= 400:
         detail = resp.get("error") if isinstance(resp, dict) else resp
-        return emit_error(f"Worker refused cancel ({status_code}): {detail}", as_json=as_json)
+        return emit_error(tr(f"Worker refused cancel ({status_code}): {detail}",
+                             f"Worker 拒绝了取消请求（{status_code}）：{worker_client.problem(resp, str(detail))}"), as_json=as_json)
     if as_json:
         emit_json({"job_id": job_id, "via": "worker", **(resp if isinstance(resp, dict) else {"response": resp})})
     else:
-        print(f"Cancelled job {job_id} via worker")
+        print(tr(f"Cancelled job {job_id} via worker", f"已通过 Worker 取消后台任务 {job_id}"))
     return 0
 
 
@@ -129,7 +132,7 @@ def _cmd_jobs_logs(
     store = default_store()
     record = store.get_execution(job_id)
     if record is None:
-        return emit_error(f"Job {job_id!r} not found", as_json=as_json)
+        return emit_error(tr(f"Job {job_id!r} not found", f"没有后台任务 {job_id!r}"), as_json=as_json)
 
     replay = store.read_event_replay(job_id, after_sequence=after, include_events=True)
     raw_events = getattr(replay, "events", None) or []
@@ -144,7 +147,7 @@ def _cmd_jobs_logs(
         })
         return 0
     if not events:
-        print(f"No events for job {job_id} after sequence {after}.")
+        print(tr(f"No events for job {job_id} after sequence {after}.", f"后台任务 {job_id} 在序号 {after} 之后没有事件。"))
         return 0
     for ev in events:
         seq = ev.get("sequence", "?")

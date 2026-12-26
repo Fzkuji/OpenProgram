@@ -34,6 +34,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from openprogram.host._platform.language import said, tr
+
 _log = logging.getLogger(__name__)
 
 
@@ -72,7 +74,7 @@ def _require_local_request(request: Request) -> None:
     if not is_local_loopback_request(request):
         raise HTTPException(
             status_code=403,
-            detail="channel access management requires a local owner request",
+            detail=tr("channel access management requires a local owner request", "只能由所有者在这台电脑上管理渠道的访问权限"),
         )
 
 
@@ -174,7 +176,7 @@ def register(app: FastAPI) -> None:
                 req.channel, req.account_id, req.token, req.app_token,
             )
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, said(exc)) from exc
         try:
             _acc.create(ch, acct_id)
         except ValueError:
@@ -198,7 +200,7 @@ def register(app: FastAPI) -> None:
         try:
             ch, acct_id, _ = remove_channel_account_and_unbind(_s, channel, account_id)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, said(exc)) from exc
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         return JSONResponse(
@@ -235,7 +237,7 @@ def register(app: FastAPI) -> None:
             )
             entry = _bindings_mod.add(agent_id, match)
         except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+            raise HTTPException(400, said(exc)) from exc
         except Exception as e:  # noqa: BLE001
             raise HTTPException(500, f"{type(e).__name__}: {e}")
         if current_worker_pid() is None:
@@ -304,11 +306,11 @@ def register(app: FastAPI) -> None:
         channel = body.channel.strip().lower()
         account_id = body.account_id.strip() or "default"
         if channel not in _access.GROUP_CHANNELS or _acc.get(channel, account_id) is None:
-            raise HTTPException(status_code=404, detail="no such group-capable account")
+            raise HTTPException(status_code=404, detail=tr("no such group-capable account", "没有这个支持群组的账号"))
         try:
             user_id = _access.add_group_user(channel, account_id, body.user_id, body.access)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=said(exc)) from exc
         return JSONResponse(content={"ok": True, "user_id": user_id})
 
     @app.delete("/api/channels/access/group-users/{channel}/{account_id}/{user_id}")
@@ -324,9 +326,9 @@ def register(app: FastAPI) -> None:
         try:
             removed = _access.remove_group_user(channel, account_id, user_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=said(exc)) from exc
         if not removed:
-            raise HTTPException(status_code=404, detail="group user not found")
+            raise HTTPException(status_code=404, detail=tr("group user not found", "没有这个群组用户"))
         return JSONResponse(content={"ok": True, "user_id": user_id})
 
     @app.post("/api/channels/access/approve")
@@ -341,11 +343,11 @@ def register(app: FastAPI) -> None:
                 body.code,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=said(exc)) from exc
         if user_id is None:
             raise HTTPException(
                 status_code=404,
-                detail="pending pairing code not found or expired",
+                detail=tr("pending pairing code not found or expired", "配对码不存在或已过期"),
             )
         return JSONResponse(content={"ok": True, "user_id": user_id})
 
@@ -362,7 +364,7 @@ def register(app: FastAPI) -> None:
         try:
             removed = _access.revoke(channel, account_id, user_id)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=said(exc)) from exc
         if not removed:
-            raise HTTPException(status_code=404, detail="paired sender not found")
+            raise HTTPException(status_code=404, detail=tr("paired sender not found", "没有这个已配对的发送者"))
         return JSONResponse(content={"ok": True, "user_id": user_id})

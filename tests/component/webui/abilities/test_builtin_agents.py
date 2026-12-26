@@ -403,3 +403,25 @@ def test_untouched_builtins_follow_the_window_language_and_edited_ones_stay(tmp_
         assert "decision" in client.post("/api/agents/builtin-language", json={"language": "en"}).json()["rewritten"]
         assert manager.get("decision").name == "Decision"
         assert client.post("/api/agents/builtin-language", json={"language": "fr"}).status_code == 400
+
+
+def test_new_agent_list_reuses_saved_records_but_follows_an_external_edit(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    monkeypatch.setattr(manager, "_state_root", lambda: tmp_path)
+    created = manager.create("main", name="Original", make_default=True)
+    path = manager._agent_file("main")
+    original = path.read_text()
+    created.name = "Local edit"
+
+    def read_text(self, *args, **kwargs):
+        assert self != path, "reopened the record immediately after writing it"
+        return read(self, *args, **kwargs)
+
+    read = Path.read_text
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read_text)
+        assert manager.list_all()[0].name == "Original"
+    path.write_text(json.dumps({**json.loads(original), "name": "External edit"}))
+    assert manager.get("main").name == "External edit"

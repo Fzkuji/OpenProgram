@@ -260,15 +260,14 @@ extension TelegramServer {
 
             let dict = response as? [String: Any]
             let code = dict?["code"] as? String
-            let errMsg = (dict?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let zh = AppLanguage.isChinese
             let userMessage: String
             if code == "no_background_model" {
                 userMessage = zh ? "未配置后台翻译模型" : "No background model configured"
             } else if code == "text_too_long" {
                 userMessage = zh ? "思考内容过长，无法翻译" : "Thinking text is too long to translate"
-            } else if let errMsg, !errMsg.isEmpty {
-                userMessage = errMsg
+            } else if let reason = dict.flatMap({ AppLanguage.reason($0) }) {
+                userMessage = reason
             } else {
                 userMessage = zh ? "翻译失败，请稍后重试" : "Translation failed"
             }

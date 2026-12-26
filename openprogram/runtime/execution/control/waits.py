@@ -194,23 +194,11 @@ class WaitsOperations:
             ):
                 restart_needed_for_wait = True
             try:
-                granted = waits.resolve_system_access(
+                waits.resolve_system_access(
                     wait.wait_id, report=system_access_snapshot, owner_id=self.owner_id,
                 )
             except Exception:
-                granted = None
-            if granted is not None:
-                try:
-                    from openprogram.runtime.events import emit_ws_frame
-                    execution = self.executions.get_execution(granted.execution_id)
-                    emit_ws_frame({"type": "system_access.resolved", "data": {
-                        "wait_id": granted.wait_id,
-                        "execution_id": granted.execution_id,
-                        "session_id": execution.session_id if execution else None,
-                        "required_capabilities": list(granted.request.get("required_capabilities", [])),
-                    }})
-                except Exception:
-                    _log.debug("failed to publish system access resolution", exc_info=True)
+                _log.debug("system access wait %s not resolved", wait.wait_id, exc_info=True)
         if restart_needed_for_wait:
             schedule_worker_restart_for_permission()
 

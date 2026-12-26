@@ -10,6 +10,8 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from openprogram.host._platform.language import Both
+
 TOKEN_CHANNEL_PLATFORMS = frozenset({"telegram", "discord", "slack"})
 _CHANNEL_PATH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -144,15 +146,16 @@ def validate_channel_account_payload(
     acct_id = account_id.strip() if isinstance(account_id, str) else ""
     tok = token.strip() if isinstance(token, str) else ""
     if ch not in TOKEN_CHANNEL_PLATFORMS:
-        raise ValueError(
+        raise ValueError(Both(
             "Only token-based platforms (telegram/discord/slack) support direct "
             "account creation. For WeChat use the QR login via WebSocket action "
-            "'start_channel_login' or the CLI."
-        )
+            "'start_channel_login' or the CLI.",
+            "只有使用令牌的平台（telegram/discord/slack）可以直接创建账号。"
+            "微信请使用 WebSocket 操作 'start_channel_login' 或命令行扫码登录。"))
     if not acct_id or not tok:
-        raise ValueError("channel, account_id, and token are required")
+        raise ValueError(Both("channel, account_id, and token are required", "需要 channel、account_id 和 token"))
     if not _CHANNEL_PATH_ID.fullmatch(acct_id):
-        raise ValueError("invalid channel account id")
+        raise ValueError(Both("invalid channel account id", "渠道账号的 ID 无效"))
     return ch, acct_id, tok
 
 
@@ -168,9 +171,9 @@ def validate_channel_account_credentials(
     if ch == "slack":
         app_tok = app_token.strip() if isinstance(app_token, str) else ""
         if not app_tok:
-            raise ValueError(
-                "Slack requires both bot_token (xoxb-...) and app_token (xapp-...)"
-            )
+            raise ValueError(Both(
+                "Slack requires both bot_token (xoxb-...) and app_token (xapp-...)",
+                "Slack 需要 bot_token（xoxb-...）和 app_token（xapp-...）"))
         creds["app_token"] = app_tok
     return ch, acct_id, creds
 
@@ -187,9 +190,9 @@ def validate_channel_binding_payload(
     clean_agent = agent_id.strip() if isinstance(agent_id, str) else ""
     clean_channel = channel.strip() if isinstance(channel, str) else ""
     if not clean_agent:
-        raise ValueError("agent_id is required")
+        raise ValueError(Both("agent_id is required", "需要 agent_id"))
     if not clean_channel:
-        raise ValueError("channel is required")
+        raise ValueError(Both("channel is required", "需要 channel"))
 
     match: dict[str, Any] = {"channel": clean_channel}
     if isinstance(account_id, str) and account_id.strip():

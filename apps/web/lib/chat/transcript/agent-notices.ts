@@ -16,7 +16,7 @@
  */
 import type { NoticeItem } from "../../session-store/types";
 
-const KINDS = new Set(["report", "reply", "idle", "stalled"]);
+const KINDS = new Set(["report", "reply", "idle", "stalled", "returned"]);
 
 export function readNotice(raw: unknown): NoticeItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -32,6 +32,8 @@ export function readNotice(raw: unknown): NoticeItem[] | undefined {
       ...(typeof o.reason === "string" && o.reason ? { reason: o.reason } : {}),
       address: typeof o.address === "string" ? o.address : "",
       line: o.line,
+      ...(typeof o.message === "string" && o.message ? { message: o.message } : {}),
+      ...(typeof o.message_zh === "string" && o.message_zh ? { message_zh: o.message_zh } : {}),
     }];
   });
   return items.length ? items : undefined;
@@ -56,7 +58,8 @@ function blockText(lines: string[]): string[] | null {
 }
 
 /** What the row for ``items[index]`` shows when it opens: the branch's
- *  reply for a reply or idle item, the task it was given for a report or a
+ *  reply for a reply or idle item, the message for one that was given back,
+ *  the task it was given for a report or a
  *  stalled agent (the report itself is in the agent's context, not the
  *  notice). */
 export function noticeDetail(content: string, items: NoticeItem[], index: number): string {
@@ -74,9 +77,10 @@ export function noticeDetail(content: string, items: NoticeItem[], index: number
     const task = block.find((l) => l.startsWith("Task: "));
     return task ? task.slice("Task: ".length) : "";
   }
-  const marker = item.kind === "idle" ? "Its latest reply:" : `Reply from branch ${item.address}:`;
+  const marker = item.kind === "idle" ? "Its latest reply:" : item.kind === "returned" ? "The message:" : `Reply from branch ${item.address}:`;
   const at = block.indexOf(marker);
   const after = at >= 0 ? block.slice(at + 1) : block;
+  if (item.kind === "returned") return after.join("\n").trim();
   return (blockText(after) ?? after).join("\n").trim();
 }
 

@@ -335,9 +335,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Sorting</th></tr></thead>
 <tbody>
-<tr><th scope="row">After each turn</th><td>A background pass sorts what has no topic, on the same background model as chat titles. It sees the user's words only</td></tr>
+<tr><th scope="row">After each turn</th><td>When up to 40 messages need a topic, the same background model as chat titles sorts them in one batch. It reads only the unsorted user messages and uses the saved topics of earlier messages.</td></tr>
 <tr><th scope="row">Short replies</th><td>One such as "continue" stays with the message before it and costs no call</td></tr>
-<tr><th scope="row">Older chats</th><td>The first time the chart is opened, the same pass sorts their messages, 40 to a call. Until then their topic block is room with nothing drawn</td></tr>
+<tr><th scope="row">Older chats</th><td>A longer backlog waits for the chart to open. The chart sorts all remaining messages in order, 40 per call. Unsorted messages leave a blank space on the chart.</td></tr>
 <tr><th scope="row">Failure</th><td>When a call fails or no model is available, messages stay unsorted and draw with the message before them. The next message tries again; opening the chart tries again no sooner than 10 minutes after the last pass, so a pass's own change notice never starts another</td></tr>
 </tbody>
 </table>

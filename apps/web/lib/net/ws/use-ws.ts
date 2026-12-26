@@ -41,6 +41,7 @@ import { getSocket, setSocket, showConnection } from "@/lib/net/ws/socket";
 import { useSessionStore } from "@/lib/session-store";
 import { receiveFrame } from "./frames";
 import type { Frame, FrameConnection } from "./frames/frame";
+import { readHeldQuestions } from "./frames/questions";
 
 // A window has one shared socket. A replacement shell can mount before
 // React cleans up its predecessor, including during authentication.
@@ -341,6 +342,7 @@ export function useWS(): void {
           action: "set_window_hidden", hidden: document.visibilityState === "hidden",
         })));
         requestFirstPage(frames);
+        readHeldQuestions(frames);
         // A run's step ("Compacting context…") ends with a frame of its
         // own, which a socket that was down may have missed: the step is
         // dropped here. A compaction still going then reads as an ordinary

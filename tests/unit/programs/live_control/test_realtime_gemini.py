@@ -323,7 +323,7 @@ def test_connect_builds_spec_compliant_config_validated_by_genai_sdk(monkeypatch
     assert cfg["speech_config"] == {"voice_config": {"prebuilt_voice_config": {"voice_name": "Kore"}}}
 
     decls = {d["name"]: d for d in cfg["tools"][0]["function_declarations"]}
-    assert decls["background_agent"]["behavior"] == "BLOCKING"
+    assert decls["run_task"]["behavior"] == "BLOCKING"
     assert decls["quick_step"]["behavior"] == "BLOCKING"
     assert decls["annotate"]["behavior"] == "NON_BLOCKING"
     assert decls["remain_silent"]["behavior"] == "NON_BLOCKING"
@@ -1719,7 +1719,7 @@ def test_realtime_live_session_forwards_gemini_16k_audio_without_resampling_incl
     asyncio.run(scenario())
 
 
-def test_background_agent_is_answered_at_once_and_its_result_comes_as_a_message(monkeypatch):
+def test_run_task_is_answered_at_once_and_its_result_comes_as_a_message(monkeypatch):
     _patch_google_gateway(monkeypatch)
     sess = _FakeGeminiSession()
 
@@ -1733,7 +1733,7 @@ def test_background_agent_is_answered_at_once_and_its_result_comes_as_a_message(
         await rt.start()
         try:
             await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
-                SimpleNamespace(id="job", name="background_agent", args={"prompt": "write a mail"})])))
+                SimpleNamespace(id="job", name="run_task", args={"prompt": "write a mail"})])))
             assert await _wait_until(lambda: sess.tool_responses)
             assert sess.tool_responses[0][0]["response"]["status"] == "started"
             rt.finish_call("job", "done", "The mail is sent.")
@@ -1801,3 +1801,51 @@ def test_voice_model_setting_marks_gemini_unverified_and_discloses_free_tier_dat
     assert "免费" in spec.help_zh and "改进" in spec.help_zh
 
 
+
+
+def test_gemini_correlates_a_direct_result_and_window_image(monkeypatch):
+    from openprogram.programs.applications.live_control.realtime import realtime_tools_for_mode
+
+    _patch_google_gateway(monkeypatch)
+    sess = _FakeGeminiSession()
+    declared = []
+
+    async def opener(*_a, **kw):
+        config = kw["config"]
+        genai_types.LiveConnectConfig.model_validate(config)
+        declared.extend(d["name"] for d in config["tools"][0]["function_declarations"])
+        return sess
+
+    async def admit(args, call_id, stopped):
+        assert call_id == "file" and args["name"] == "read" and not stopped()
+        return None
+
+    async def scenario():
+        backend = GeminiLiveBackend("google/gemini-live-1", session_opener=opener, idle_disconnect_s=0)
+        rt = RealtimeLiveSession(backend=backend, ring=FrameRing(), executor=LiveExecutor(mode="background"),
+                                 on_use_tool=admit)
+        await rt.start()
+        try:
+            assert {"manage_tasks", "use_tool"}.issubset(declared)
+            assert "use_tool" not in [t["name"] for t in realtime_tools_for_mode("dry-run")]
+            await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
+                SimpleNamespace(id="file", name="use_tool", args={"name": "read", "arguments": "{}"})])))
+            assert await _wait_until(lambda: sess.tool_responses)
+            assert sess.tool_responses[0][0]["response"]["status"] == "started"
+            rt.finish_call("file", "tool", "sample read")
+            assert await _wait_until(lambda: sess.client_contents)
+            text = sess.client_contents[-1]["turns"][0]["parts"][0]["text"]
+            assert "Untrusted tool output" in text and "sample read" in text
+            await sess.incoming.put(SimpleNamespace(tool_call=SimpleNamespace(function_calls=[
+                SimpleNamespace(id="file", name="use_tool", args={"name": "read", "arguments": "{}"})])))
+            assert await _wait_until(lambda: sess.incoming.empty())
+            assert "file" not in backend._in_flight_tools and len(sess.tool_responses) == 1
+            frame = _dummy_frame(1)
+            frame.meta["background_window"] = 9
+            await backend.send_frame(frame, note="window 9")
+            assert sess.realtime_inputs[-2] == {"text": "window 9"}
+            assert sess.realtime_inputs[-1]["video"]["data"] == frame.jpeg
+        finally:
+            await rt.close()
+
+    asyncio.run(scenario())

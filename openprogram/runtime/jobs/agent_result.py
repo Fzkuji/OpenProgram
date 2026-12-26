@@ -16,7 +16,8 @@ it)::
 ``status`` is one of completed, failed, stopped, stalled. A helper a usage
 limit ended says when the limit resets: nothing continues a helper by itself,
 so its caller starts it again or goes on without it. A stop carries a
-``reason`` (``user``, ``timeout``, ``spend cap``). ``files`` appears only
+``reason`` (``user``, ``timeout``, ``spend cap``), and so does a message that
+was given back (``not delivered``). ``files`` appears only
 when the helper worked in its own worktree. ``usage`` is read from the
 usage ledger (tokens and cost of the model calls of the Job and of every
 helper it started) and from the helper's branch (tool calls); a price the ledger does not know reads
@@ -50,6 +51,24 @@ LIMIT_STOPS = {
     "budget.token_exhausted": "token limit",
 }
 
+#: Why a queued message was given back to its sender (``peer_agents/inbox.py``),
+#: in English and Chinese. The only place that words it.
+NOT_DELIVERED: dict[str, tuple[str, str]] = {
+    "delivery.branch_deleted": ("the branch it was sent to is no longer there", "目标分支已不存在"),
+    "delivery.refused": ("the request was refused", "请求被拒绝"),
+    "delivery.not_started": ("its turn could not be started after several tries", "多次尝试后仍无法开始运行"),
+    "delivery.inbox_full": ("the target's inbox is full, and it was the oldest one there",
+                            "目标对话中等待的消息已达到上限，这是其中最早的一条"),
+    "delivery.stopped": ("the conversation it was sent to was stopped", "目标对话已被停止"),
+    "delivery.deleted": ("the conversation it was sent to was deleted", "目标对话已被删除"),
+}
+
+
+def not_delivered(name: str, reason_code: str) -> tuple[str, str]:
+    """The sentence that says a message to ``name`` was not delivered, in English and Chinese."""
+    why, why_zh = NOT_DELIVERED[reason_code]
+    return (f"The message to \"{name}\" was not delivered: {why}.", f"发给“{name}”的消息没有送达：{why_zh}。")
+
 
 def status_of(job: Job, *, stalled: bool = False) -> tuple[str, str]:
     """``(status, reason)`` as the result block names them."""
@@ -65,7 +84,7 @@ def status_of(job: Job, *, stalled: bool = False) -> tuple[str, str]:
             return ("failed", reason) if reason == "timeout" else ("stopped", reason)
         return "stopped", ""
     if job.status == JobStatus.ERRORED:
-        return "failed", ""
+        return "failed", "not delivered" if job.reason_code in NOT_DELIVERED else ""
     return job.status.value, ""
 
 

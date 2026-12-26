@@ -16,22 +16,17 @@ import { WorkerRequestError, plainText, workerJson } from '../../../utils/worker
 import type { PendingDecision } from '../types.js';
 import { rejectAction, type Answering } from '../questionDecision.js';
 import { tr } from '../../../i18n.js';
+import { WAIT_REFUSALS } from '../../../ws/wire.generated.js';
 
 /** Why the Worker did not take the form, and whether that closes it. */
 function refusal(code: string): { over: boolean; message: string } {
-  switch (code) {
-    case 'secure_input_too_long': return { over: false, message: tr('One of the entries is longer than its field takes.', '有一项超出了该输入框的长度。') };
-    case 'secure_input_not_text': return { over: false, message: tr('An entry is one line of text.', '每一项只能是一行文字。') };
-    case 'secure_input_busy': return { over: false, message: tr('The agent is using this page right now. Try again in a moment.', 'Agent 正在使用此页面，请稍后重试。') };
-    case 'secure_input_moved_on': return { over: true, message: tr('The page or the command has changed since the question, so nothing was filled in. The agent can ask again.', '提问之后页面或命令已发生变化，因此没有填入任何内容。Agent 可以重新询问。') };
-    case 'secure_input_failed': return { over: true, message: tr('The page or the command did not take it. The agent can ask again.', '页面或命令没有接受输入。Agent 可以重新询问。') };
-    case 'secure_input_unavailable': return { over: true, message: tr('The run that asked has ended. Nothing was filled in.', '发起询问的运行已结束，没有填入任何内容。') };
-    case 'timeout': case 'disconnected': case 'unreadable':
-      return { over: false, message: tr('It is not confirmed that this arrived. Check the page or the command before you send it again.', '未能确认是否已送达。重新发送前请查看页面或命令。') };
-    default:
-      return /^(wait_|not_found|stale_live_owner|terminal)/.test(code)
-        ? { over: true, message: tr('The form is already closed.', '表单已关闭。') } : { over: false, message: tr(`Not accepted (${code}). Try again.`, `未被接受（${code}）。请重试。`) };
+  if (Object.hasOwn(WAIT_REFUSALS, code)) {
+    const { over, message, message_zh } = WAIT_REFUSALS[code as keyof typeof WAIT_REFUSALS];
+    return { over, message: tr(message, message_zh) };
   }
+  return { over: false, message: ['timeout', 'disconnected', 'unreadable'].includes(code)
+    ? tr('It is not confirmed that this arrived. Check the page or the command before you send it again.', '未能确认是否已送达。重新发送前请查看页面或命令。')
+    : tr(`Not accepted (${code}). Try again.`, `未被接受（${code}）。请重试。`) };
 }
 
 export function SecureFormPicker({ client, decision: q, onResolve }: {
@@ -58,7 +53,7 @@ export function SecureFormPicker({ client, decision: q, onResolve }: {
 
   const submit = async (): Promise<void> => {
     const missing = fields.findIndex((field) => !held.current[field.name]);
-    if (missing >= 0) { setCursor(missing); setProblem(tr('Fill in every field.', '请填写所有项目。')); return; }
+    if (missing >= 0) { setCursor(missing); setProblem(refusal('secure_input_incomplete').message); return; }
     setSending(true);
     setProblem('');
     try {

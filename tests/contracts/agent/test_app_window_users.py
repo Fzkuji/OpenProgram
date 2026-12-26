@@ -41,6 +41,9 @@ WINDOW_USERS: dict[str, tuple[str, str]] = {
         ("window", "tells the windows showing a page that its record changed; no window, nothing to tell"),
     "openprogram/programs/applications/browser/video.py":
         ("refuses", "the App records its own window; the refusal says a window must be open"),
+    "openprogram/programs/applications/live_control/pages.py":
+        ("fallback", "without a registered window the browser driver handles the page directly; "
+                     "showing it in the App is optional"),
     "openprogram/runtime/conversation/surface_context.py":
         ("fallback", "browser_pages_available counts the driver's own browser; open_page reports "
                      "desktop_unavailable at once and the driver falls back"),

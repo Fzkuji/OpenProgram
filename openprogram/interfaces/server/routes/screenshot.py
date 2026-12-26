@@ -20,6 +20,8 @@ import platform
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
+
 MAX_PNG_BYTES = 64 * 1024 * 1024
 MAX_EXCLUDED = 32
 
@@ -30,7 +32,7 @@ def _local_owner(request: Request) -> JSONResponse | None:
     try:
         require_local_owner_request(request, message="Screenshots are taken on this computer.")
     except ProjectionAccessError:
-        return JSONResponse({"error": "Screenshots are only available to the local owner on this computer."},
+        return JSONResponse({"error": tr("Screenshots are only available to the local owner on this computer.", "只有这台电脑上的所有者可以截图。")},
                             status_code=403)
     return None
 
@@ -93,11 +95,11 @@ def register(app):
             return refused
         png = await request.body()
         if len(png) > MAX_PNG_BYTES:
-            return JSONResponse({"error": "The image is too large."}, status_code=413)
+            return JSONResponse({"error": tr("The image is too large.", "图片太大。")}, status_code=413)
         try:
             png_size(png)
         except ValueError:
-            return JSONResponse({"error": "The body is not a PNG."}, status_code=400)
+            return JSONResponse({"error": tr("The body is not a PNG.", "请求内容不是 PNG 图片。")}, status_code=400)
         return JSONResponse({"lines": await asyncio.to_thread(read_text, png)})
 
 

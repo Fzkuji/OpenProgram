@@ -32,6 +32,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Wiring, Write, picked
 
 #: Effort levels, weakest first (magpie ``cursorLevelRank``).
@@ -334,7 +336,8 @@ def _effort_options() -> list[tuple[str, str]]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)devin( |$)"):
-        return "Devin reads its model at start-up — restart open Devin sessions to use this."
+        return tr("Devin reads its model at start-up — restart open Devin sessions to use this.",
+                  "Devin 在启动时读取模型；请重启已打开的 Devin 对话。")
     return ""
 
 

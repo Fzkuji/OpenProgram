@@ -17,6 +17,7 @@ from contextvars import copy_context
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import said
 from openprogram.host._platform.lean_imports import on_use
 
 from .lifecycle import _actor_and_session
@@ -119,7 +120,7 @@ def register(app):
             try:
                 preview = copy_context().run(run)
             except web_preview.NotStarted as exc:
-                return JSONResponse({"error": str(exc), "code": exc.code, "detail": exc.detail}, status_code=409)
+                return JSONResponse({"error": said(exc), "code": exc.code, "detail": exc.detail}, status_code=409)
             return JSONResponse({"preview": preview}, headers=_NO_STORE)
         except Exception as exc:
             _log.debug("web preview of %s not started", session_id, exc_info=True)

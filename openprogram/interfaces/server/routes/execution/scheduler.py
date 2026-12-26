@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.interfaces.server.caller import authority_of
 
 from . import event_tasks as event_routes
@@ -32,7 +33,7 @@ def _public(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _error(message: str | ValueError, status: int = 400) -> JSONResponse:
-    chinese = getattr(message, "zh", "")
+    chinese = chinese_of(message)
     return JSONResponse(
         content={"error": {"code": "INVALID_ARGUMENT", "message": str(message),
                            **({"message_zh": chinese} if chinese else {})}},

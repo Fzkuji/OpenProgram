@@ -39,6 +39,8 @@ interface EngineRow {
   id: Exclude<Engine, "auto">;
   available: boolean;
   detail: string;
+  /** The local engine and its model are here; absent for the other engines. */
+  model_ready?: boolean;
   /** How far a download of the local engine's model is, 0 to 1; absent while none runs. */
   progress?: number | null;
 }
@@ -189,8 +191,8 @@ export function VoiceSettings() {
         const percent = Math.round(row.progress * 100);
         return text(`Downloading the model, ${percent}%.`, `正在下载模型，${percent}%。`);
       }
-      if (row.detail === "model ready") return text("Installed, model downloaded.", "已安装，模型已下载。");
-      return row.detail.startsWith("downloads whisper.cpp")
+      if (row.model_ready) return text("Installed, model downloaded.", "已安装，模型已下载。");
+      return row.detail.includes("whisper.cpp")
         ? text("whisper.cpp and the model download on first use.", "第一次使用时下载 whisper.cpp 和模型。")
         : text("Installed; the model downloads on first use.", "已安装，第一次使用时下载模型。");
     }

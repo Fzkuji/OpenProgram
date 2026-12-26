@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from . import local_api
@@ -46,6 +47,7 @@ from .base import Agent, Live, Wiring
 from .model_rows import LISTED_KEY, listed_field, provider_field
 
 DOWN = "Avibe adds and removes model sources only while it runs: start it (vibe start), then try again"
+DOWN_ZH = "Avibe 只在运行时才能添加和移除模型来源：请先启动它（vibe start），然后重试"
 PROBE = 1.5   # an Avibe that doesn't answer at once isn't running
 WAIT = 30.0   # adding a source lists its models; removing one rewrites its route chains
 
@@ -231,7 +233,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
         return {**kept, "source": there["id"]}
     client = live_client(home())
     if client is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         return {**kept, "source": _wire(client, at, there)}
     except (AvibeError, local_api.NotRunning) as exc:
@@ -260,7 +262,7 @@ def _disconnect(kept: dict[str, Any]) -> None:
         return
     client = live_client(home())
     if client is None:
-        raise AgentConfigError(DOWN)
+        raise AgentConfigError(DOWN, zh=DOWN_ZH)
     try:
         client.confirmed("delete_source", {"source_id": there["id"]})
     except (AvibeError, local_api.NotRunning) as exc:
@@ -296,8 +298,10 @@ def _check(at: Wiring, kept: dict[str, Any]) -> list[str]:
 
 #: What turning Avibe on does (magpie's note on the provider option).
 NOTE = "OpenProgram is a model source on Avibe's Models page, for Vibey and the agents it runs."
+NOTE_ZH = "OpenProgram 是 Avibe 的 Models 页中的一个模型来源，供 Vibey 和它运行的 Agent 使用。"
 #: The note on the provider choice, shown before connecting (magpie ``Option.Note``).
 PROVIDER_NOTE = "a model source on Avibe's Models page, for Vibey and the agents it runs"
+PROVIDER_NOTE_ZH = "Avibe 的 Models 页中的一个模型来源，供 Vibey 和它运行的 Agent 使用"
 
 
 def agent() -> Agent:
@@ -307,7 +311,8 @@ def agent() -> Agent:
         # Avibe lists the gateway's models as its key is shown them: the
         # models picked for it here (magpie ``ListsModels``)
         # magpie's provider field: its one option carries what turning it on does
-        fields=[listed_field(), provider_field(PROVIDER_NOTE)], wire=lambda at: [], notice=lambda: NOTE,
+        fields=[listed_field(), provider_field(PROVIDER_NOTE, PROVIDER_NOTE_ZH)], wire=lambda at: [],
+        notice=lambda: tr(NOTE, NOTE_ZH),
         live=Live(connect=_connect, disconnect=_disconnect, sync=_sync, check=_check),
         # a source added by hand reads as connected (shared plumbing's hook)
         wired=lambda: wired(),

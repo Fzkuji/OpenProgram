@@ -15,7 +15,7 @@ await build({
   absWorkingDir: web, entryPoints: ['components/chat/messages/bubbles/assistant-bubble.tsx'],
   external: ['react'], bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic', outfile: file,
   plugins: [{ name: 'bubble-services', setup(b) {
-    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/model/call-state','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
+    b.onResolve({ filter: /^(@\/|\.\.?\/)/ }, a => a.importer.endsWith('assistant-bubble.tsx') && !['@/lib/format-utils/format','@/lib/chat/transcript/owned-children','@/lib/chat/transcript/model/row-status','@/lib/chat/transcript/model/call-state','@/lib/chat/transcript/task-blocks','@/lib/chat/transcript/tool-schema-error','@/lib/chat/rewind/rewind-logic','@/lib/net/ws/wire.generated'].includes(a.path) ? { path: a.path, namespace: 'stub' } : null);
     b.onLoad({ filter: /.*/, namespace: 'stub' }, a => ({ resolveDir: web, contents:
       a.path.includes('session-store') ? 'export const useSessionStore = selector => selector(globalThis.approvalState); export const selectRow = () => () => undefined, selectViewRows = () => () => (globalThis.approvalState.rows ?? {});' :
       a.path.endsWith('/user-bubble') ? 'export const goesOnFrom=()=>false; export const UserBubble=()=>null;' :
@@ -207,6 +207,7 @@ test('a failed reply stops showing its error once a newer message follows it', (
   };
   const rows = { u1:{id:'u1',role:'user'}, failed, u2:{id:'u2',role:'user'} };
   assert.match(draw(['u1','failed'], rows), /could not be completed/);
+  assert.match(draw(['u1','failed'], rows, failed, true), /本次回复未能完成。/);
   // The headline is the Worker's sentence, whatever the reason or the raw text says.
   const told = { ...failed, errorReason:'auth', errorHeadline:'Cursor is not signed in.', errorHeadlineZh:'Cursor 没有登录。' };
   const title = (chinese) => /turn-error-title">([^<]*)</.exec(draw(['u1','failed'], { ...rows, failed: told }, told, chinese))[1];

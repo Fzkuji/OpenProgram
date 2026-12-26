@@ -5,20 +5,33 @@ import asyncio
 from typing import Any
 from urllib.parse import quote
 
+from openprogram.host._platform.language import tr
+from openprogram.interfaces.cli import worker_client
 from openprogram.interfaces.cli.commands._output import emit_error, emit_json, format_table
+from openprogram.interfaces.cli.commands.capabilities._words import labelled, word
+
+_STATUS = {
+    "online": ("online", "在线"), "offline": ("offline", "离线"), "revoked": ("revoked", "已撤销"),
+    "active": ("active", "使用中"), "closed": ("closed", "已关闭"), "expired": ("expired", "已过期"),
+}
 
 
 def _validate_path_id(value: str, label: str) -> str:
     cleaned = str(value or "").strip()
     if not cleaned or cleaned in {".", ".."} or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
-        raise ValueError(f"invalid {label}: {value!r}")
+        raise ValueError(tr(f"invalid {label}: {value!r}", f"{label} 无效：{value!r}"))
     return cleaned
+
+
+def _refused(action: str, status: int, payload: Any, *, as_json: bool) -> int:
+    """The Worker did not do ``action``."""
+    return emit_error(tr(f"{action} error ({status}): {payload}",
+                         f"{action}（{status}）：{worker_client.problem(payload, str(payload))}"), as_json=as_json)
 
 
 def _try_worker_request(method: str, path: str, body: dict[str, Any] | None = None) -> tuple[bool, int, Any]:
     """Call running worker HTTP API when available; return ``(False, 0, None)`` offline."""
     from openprogram.host.security.backend_endpoint import OwnerAuthError, resolve_backend_endpoint
-    from openprogram.interfaces.cli import worker_client
 
     try:
         endpoint = resolve_backend_endpoint()
@@ -61,7 +74,7 @@ def _cmd_status(*, as_json: bool = False) -> int:
         if p2p_ok and p2p_st < 400 and isinstance(p2p_doc, dict):
             out["p2p"] = p2p_doc.get("p2p") if "p2p" in p2p_doc else p2p_doc
     elif online and status >= 400:
-        return emit_error(f"Worker error ({status}): {payload}", as_json=as_json)
+        return _refused(tr("Worker", "Worker 出错"), status, payload, as_json=as_json)
     else:
         from openprogram.operations.mesh.coordinator import get_mesh_coordinator
 
@@ -87,19 +100,18 @@ def _cmd_status(*, as_json: bool = False) -> int:
         emit_json(out)
         return 0
     ident_doc = out.get("identity") or {}
-    print(f"Node ID:     {ident_doc.get('node_id', '-')}")
-    print(f"Mesh ID:     {ident_doc.get('mesh_id', '-')}")
-    print(f"Name:        {ident_doc.get('display_name', '-')}")
-    print(f"Worker:      {'running' if out.get('worker_running') else 'offline'}")
-    print(f"Peers:       {out.get('online_peers', 0)} online / {out.get('total_peers', 0)} total")
-    print(f"Outbox:      {out.get('queued_outbox', 0)} queued")
+    online_peers, total, queued = out.get("online_peers", 0), out.get("total_peers", 0), out.get("queued_outbox", 0)
+    print(labelled("Node ID:", "节点 ID：", ident_doc.get("node_id", "-"), 13))
+    print(labelled("Mesh ID:", "Mesh ID：", ident_doc.get("mesh_id", "-"), 13))
+    print(labelled("Name:", "名称：", ident_doc.get("display_name", "-"), 13))
+    print(labelled("Worker:", "Worker：", tr("running", "运行中") if out.get("worker_running") else tr("offline", "未运行"), 13))
+    print(labelled("Peers:", "对端：", tr(f"{online_peers} online / {total} total", f"{online_peers} 个在线，共 {total} 个"), 13))
+    print(labelled("Outbox:", "发件队列：", tr(f"{queued} queued", f"{queued} 条待发送"), 13))
     p2p_info = out.get("p2p")
     if isinstance(p2p_info, dict):
-        print(
-            f"P2P UDP:     v4={p2p_info.get('local_port', '-')}  "
-            f"v6={p2p_info.get('local_ipv6_port', '-')}  "
-            f"direct={len(p2p_info.get('direct_peers') or {})}"
-        )
+        direct = len(p2p_info.get("direct_peers") or {})
+        print(labelled("P2P UDP:", "P2P UDP：", f"v4={p2p_info.get('local_port', '-')}  v6={p2p_info.get('local_ipv6_port', '-')}  "
+                       + tr(f"direct={direct}", f"直连 {direct} 个"), 13))
     return 0
 
 
@@ -107,7 +119,7 @@ def _cmd_peers(*, as_json: bool = False) -> int:
     online, status, payload = _try_worker_request("GET", "/api/mesh/peers")
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Worker error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Worker", "Worker 出错"), status, payload, as_json=as_json)
         peers = list(payload.get("peers") or [])
     else:
         from openprogram.operations.mesh.coordinator import get_mesh_coordinator
@@ -118,19 +130,19 @@ def _cmd_peers(*, as_json: bool = False) -> int:
         emit_json({"peers": peers})
         return 0
     if not peers:
-        print("No paired mesh peers.")
+        print(tr("No paired mesh peers.", "没有已配对的 Mesh 对端。"))
         return 0
     rows = [
         [
             str(p.get("node_id") or ""),
             str(p.get("display_name") or ""),
-            str(p.get("status") or ""),
+            word(_STATUS, str(p.get("status") or "")),
             str(p.get("active_route") or (p.get("routes") or ["-"])[0] if p.get("routes") else "-"),
             str(p.get("mesh_id") or ""),
         ]
         for p in peers
     ]
-    print(format_table(["node_id", "name", "status", "route", "mesh_id"], rows))
+    print(format_table(["node_id", tr("name", "名称"), tr("status", "状态"), tr("route", "路由"), "mesh_id"], rows))
     return 0
 
 
@@ -142,7 +154,7 @@ def _cmd_invite(*, ttl_s: float = 600.0, probe: bool = False, as_json: bool = Fa
     )
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Invite error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Invite", "无法创建邀请"), status, payload, as_json=as_json)
         res = payload
     else:
         async def _op(coord):
@@ -172,23 +184,23 @@ def _cmd_invite(*, ttl_s: float = 600.0, probe: bool = False, as_json: bool = Fa
     if as_json:
         emit_json(res)
         return 0
-    print(f"Node ID:    {res.get('node_id', '-')}")
-    print(f"Mesh ID:    {res.get('mesh_id', '-')}")
-    print(f"Candidates: {len(res.get('candidates') or [])}")
-    print(f"Invite URI: {res.get('invite_uri', '')}")
+    print(labelled("Node ID:", "节点 ID：", res.get("node_id", "-"), 12))
+    print(labelled("Mesh ID:", "Mesh ID：", res.get("mesh_id", "-"), 12))
+    print(labelled("Candidates:", "候选地址：", len(res.get("candidates") or []), 12))
+    print(labelled("Invite URI:", "邀请 URI：", res.get("invite_uri", ""), 12))
     return 0
 
 
 def _cmd_join(target: str, *, code: str | None = None, as_json: bool = False) -> int:
     t = str(target or "").strip()
     if not t:
-        return emit_error("target invite URI or URL is required", as_json=as_json, code=2)
+        return emit_error(tr("target invite URI or URL is required", "请提供邀请 URI 或网址"), as_json=as_json, code=2)
 
     if t.startswith("op2p://"):
         online, status, payload = _try_worker_request("POST", "/api/mesh/p2p/join", {"invite_uri": t})
         if online:
             if status >= 400 or not isinstance(payload, dict):
-                return emit_error(f"P2P join error ({status}): {payload}", as_json=as_json)
+                return _refused(tr("P2P join", "P2P 加入失败"), status, payload, as_json=as_json)
             res = payload
         else:
             async def _op_p2p(coord):
@@ -220,7 +232,7 @@ def _cmd_join(target: str, *, code: str | None = None, as_json: bool = False) ->
         online, status, payload = _try_worker_request("POST", "/api/mesh/join", body)
         if online:
             if status >= 400 or not isinstance(payload, dict):
-                return emit_error(f"Join error ({status}): {payload}", as_json=as_json)
+                return _refused(tr("Join", "加入失败"), status, payload, as_json=as_json)
             res = payload
         else:
             async def _op_join(coord):
@@ -235,7 +247,7 @@ def _cmd_join(target: str, *, code: str | None = None, as_json: bool = False) ->
         emit_json(res)
         return 0
     nid = res.get("node_id") or res.get("paired_node_id") or "-"
-    print(f"Paired with peer {nid} (mode={res.get('mode') or 'direct'}).")
+    print(tr(f"Paired with peer {nid} (mode={res.get('mode') or 'direct'}).", f"已与对端 {nid} 配对（方式：{res.get('mode') or 'direct'}）。"))
     return 0
 
 
@@ -244,7 +256,7 @@ def _cmd_sync(*, peer_id: str | None = None, as_json: bool = False) -> int:
     online, status, payload = _try_worker_request("POST", "/api/mesh/sync/trigger", sync_body)
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Sync error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Sync", "同步失败"), status, payload, as_json=as_json)
         res = payload
     else:
         async def _op_sync(coord):
@@ -262,13 +274,13 @@ def _cmd_sync(*, peer_id: str | None = None, as_json: bool = False) -> int:
         return 0
     results = res.get("results") or {}
     if not results:
-        print("No peers synced.")
+        print(tr("No peers synced.", "没有同步任何对端。"))
         return 0
     rows = [
-        [nid, "ok" if bool(r.get("ok")) else "error", str(r.get("transport") or r.get("error") or "http")]
+        [nid, tr("ok", "成功") if bool(r.get("ok")) else tr("error", "失败"), str(r.get("transport") or r.get("error") or "http")]
         for nid, r in results.items()
     ]
-    print(format_table(["node_id", "result", "detail"], rows))
+    print(format_table(["node_id", tr("result", "结果"), tr("detail", "说明")], rows))
     return 0
 
 
@@ -284,7 +296,7 @@ def _cmd_exec(
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
     if not cmd:
-        return emit_error("command is required", as_json=as_json, code=2)
+        return emit_error(tr("command is required", "请提供要运行的命令"), as_json=as_json, code=2)
 
     from openprogram.operations.mesh.coordinator import get_mesh_coordinator
 
@@ -300,7 +312,7 @@ def _cmd_exec(
     )
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Exec error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Exec", "命令没有运行"), status, payload, as_json=as_json)
         res = payload
     else:
         async def _op_exec(coord):
@@ -362,7 +374,7 @@ def _cmd_handoff(
     )
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Handoff error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Handoff", "移交失败"), status, payload, as_json=as_json)
         res = payload
     else:
         async def _op_handoff(coord):
@@ -384,7 +396,7 @@ def _cmd_handoff(
     if as_json:
         emit_json(res)
         return 0
-    print(f"Handed off session {session_id!r} -> {target_node_id!r}.")
+    print(tr(f"Handed off session {session_id!r} -> {target_node_id!r}.", f"已将对话 {session_id!r} 移交给 {target_node_id!r}。"))
     return 0
 
 
@@ -392,7 +404,7 @@ def _cmd_models(*, as_json: bool = False) -> int:
     online, status, payload = _try_worker_request("GET", "/api/mesh/inference/nodes")
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Models error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Models", "无法列出模型"), status, payload, as_json=as_json)
         nodes = list(payload.get("nodes") or [])
     else:
         from openprogram.operations.mesh.coordinator import get_mesh_coordinator
@@ -414,9 +426,9 @@ def _cmd_models(*, as_json: bool = False) -> int:
                 str(m.get("base_url") or ""),
             ])
     if not rows:
-        print("No shared mesh LLM/GPU models discovered.")
+        print(tr("No shared mesh LLM/GPU models discovered.", "没有发现 Mesh 中共享的 LLM/GPU 模型。"))
         return 0
-    print(format_table(["node_id", "backend", "model", "endpoint"], rows))
+    print(format_table(["node_id", tr("backend", "后端"), tr("model", "模型"), tr("endpoint", "地址")], rows))
     return 0
 
 
@@ -425,7 +437,7 @@ def _cmd_tunnels(*, show_all: bool = False, as_json: bool = False) -> int:
     online, status, payload = _try_worker_request("GET", path)
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Tunnels error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Tunnels", "无法列出隧道"), status, payload, as_json=as_json)
         tunnels = list(payload.get("tunnels") or [])
     else:
         from openprogram.operations.mesh.coordinator import get_mesh_coordinator
@@ -436,7 +448,7 @@ def _cmd_tunnels(*, show_all: bool = False, as_json: bool = False) -> int:
         emit_json({"tunnels": tunnels})
         return 0
     if not tunnels:
-        print("No mesh port tunnels.")
+        print(tr("No mesh port tunnels.", "没有 Mesh 端口隧道。"))
         return 0
     rows = [
         [
@@ -444,11 +456,11 @@ def _cmd_tunnels(*, show_all: bool = False, as_json: bool = False) -> int:
             str(t.get("owner_node_id") or ""),
             str(t.get("target_node_id") or ""),
             f"{t.get('local_bind_port') if t.get('local_bind_port') is not None else t.get('local_port', '-')}->{t.get('target_port', '-')}",
-            str(t.get("status") or ""),
+            word(_STATUS, str(t.get("status") or "")),
         ]
         for t in tunnels
     ]
-    print(format_table(["tunnel_id", "owner", "target", "ports", "status"], rows))
+    print(format_table(["tunnel_id", tr("owner", "所属节点"), tr("target", "目标"), tr("ports", "端口"), tr("status", "状态")], rows))
     return 0
 
 
@@ -464,7 +476,7 @@ def _cmd_revoke(node_id: str, *, reason: str = "", as_json: bool = False) -> int
     )
     if online:
         if status >= 400 or not isinstance(payload, dict):
-            return emit_error(f"Revoke error ({status}): {payload}", as_json=as_json)
+            return _refused(tr("Revoke", "撤销失败"), status, payload, as_json=as_json)
         res = payload
     else:
         async def _op_revoke(coord):
@@ -479,7 +491,7 @@ def _cmd_revoke(node_id: str, *, reason: str = "", as_json: bool = False) -> int
         emit_json(res)
         return 0
     prop = res.get("propagated_to") or []
-    print(f"Revoked peer {node_id!r} (propagated to {len(prop)} peers).")
+    print(tr(f"Revoked peer {node_id!r} (propagated to {len(prop)} peers).", f"已撤销对端 {node_id!r}（已通知 {len(prop)} 个对端）。"))
     return 0
 
 

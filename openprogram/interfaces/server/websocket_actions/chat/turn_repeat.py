@@ -21,13 +21,14 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar
 
+from openprogram.host._platform.language import Both
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 from .turn_request import _send_chat_error
 from .turn_request import client_request_id_of, request_receipt_fields
 
 SESSION_DELETED = "session_deleted"
-SESSION_DELETED_ERROR = "This conversation was deleted, so the message was not sent."
+SESSION_DELETED_ERROR = Both("This conversation was deleted, so the message was not sent.", "这个对话已删除，消息没有发送。")
 
 #: How long a repeat waits for the first attempt to be admitted or refused.
 FIRST_ATTEMPT_WAIT_SECONDS = 1.0
@@ -127,7 +128,7 @@ async def run_one_attempt(session_id: str | None, request_id: str | None,
 
 def pending_send() -> dict:
     return {"code": "request_pending", "retry_after_ms": 1000,
-            "error": "This request is still being admitted."}
+            "error": Both("This request is still being admitted.", "这次请求仍在接受中。")}
 
 
 def admitted_send(session_id: str, request_id: str, fingerprint: str | None = None) -> dict:
@@ -154,7 +155,8 @@ def admitted_send(session_id: str, request_id: str, fingerprint: str | None = No
     matches = receipt.pop("matches")
     if fingerprint is not None and not matches:
         return {"code": "request_conflict", **receipt,
-                "error": "This request ID is already in use. Check the original message before sending again."}
+                "error": Both("This request ID is already in use. Check the original message before sending again.",
+                              "这个请求 ID 已被使用。再次发送之前，请先检查原来的消息。")}
     if not receipt.get("execution_id"):
         return pending_send()
     status = receipt["status"]
@@ -164,9 +166,10 @@ def admitted_send(session_id: str, request_id: str, fingerprint: str | None = No
                if node_id] if saved is not None else []
     if anchors and not default_db().message_was_written(session_id, anchors):
         return {"code": "send_not_saved", **receipt,
-                "error": "The first attempt to send this message was not saved. Send it again."}
+                "error": Both("The first attempt to send this message was not saved. Send it again.",
+                              "第一次发送的这条消息没有保存。请重新发送。")}
     return {"code": "request_admitted", **receipt,
-            "error": "This message was already sent; it is not started twice."}
+            "error": Both("This message was already sent; it is not started twice.", "这条消息已经发送过，不会再次开始。")}
 
 
 def repeated_send(session_id: str | None, request_id: str | None, fingerprint: str | None,

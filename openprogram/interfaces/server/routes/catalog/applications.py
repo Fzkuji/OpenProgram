@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from openprogram.host import runtime_facts
 from openprogram.host._platform.filesystem import register_web_media_types
+from openprogram.host._platform.language import said
 
 
 class _HostModule:
@@ -140,13 +141,19 @@ def _build_service():
 
 async def _until_needed(wanted: asyncio.Event) -> None:
     """Until the first page has its conversations or an application is asked for."""
+    from openprogram.host._platform import changes
     from openprogram.interfaces.server.server_runtime import first_page
 
+    # Start as soon as the list arrives. Polling here lets the socket's
+    # function list or the first conversation load all the Programs first.
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + first_page.FALLBACK_SECONDS
-    while not wanted.is_set() and not first_page.served() and loop.time() < deadline:
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(wanted.wait(), timeout=0.25)
+    unsubscribe = changes.subscribe(first_page.SERVED_TOPIC, lambda _: loop.call_soon_threadsafe(wanted.set))
+    try:
+        if not first_page.served():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(wanted.wait(), timeout=first_page.FALLBACK_SECONDS)
+    finally:
+        unsubscribe()
 
 
 async def ready_service(app):
@@ -322,15 +329,19 @@ def register(app):
     @app.post("/api/applications/exports/reveal")
     async def reveal_export(body: dict):
         """Show an export this worker wrote in the file manager; no other path."""
+        def reveal(path: str):
+            from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
+            from openprogram.interfaces.server.websocket_actions.files.reasons import in_reader_language
+            result = reveal_in_file_manager(path)
+            if result.get("error"):
+                raise ValueError(in_reader_language(result["error"]))
+            return {"ok": True}
+
         async def apply():
             path = str(body.get("path") or "")
             if path not in exported:
                 raise FileNotFoundError("not an export of this session")
-            from openprogram.interfaces.server.websocket_actions.files.mutations import reveal_in_file_manager
-            result = await asyncio.to_thread(reveal_in_file_manager, path)
-            if result.get("error"):
-                raise ValueError(result["error"])
-            return {"ok": True}
+            return await asyncio.to_thread(reveal, path)
         return await guarded(apply)
 
     @app.post("/api/applications/exports/open")
@@ -344,9 +355,9 @@ def register(app):
             try:
                 await asyncio.to_thread(file_manager.open_application, path)
             except file_manager.NoFileManager as exc:
-                raise ValueError(str(exc)) from None
+                raise ValueError(said(exc)) from None
             except OSError as exc:
-                raise ValueError(f"{type(exc).__name__}: {exc}") from None
+                raise ValueError(f"{type(exc).__name__}: {said(exc)}") from None
             return {"ok": True}
         return await guarded(apply)
 

@@ -23,6 +23,9 @@ export type ProgramExplorerEntry = {
   load_state?: "loaded" | "pending" | "error";
   load_error?: string;
   load_note?: string;
+  /** The two in Chinese. */
+  load_error_zh?: string;
+  load_note_zh?: string;
   /** Applications without an Agent entry: why there is nothing to Use. */
   note?: ApplicationNote;
   /** Applications: the glyph and version they declare, and what holds them. */
@@ -53,9 +56,9 @@ export function keptVersionFailure(entry: ProgramExplorerEntry, text: Translate)
   const matched = entry.load_state === "error" ? KEPT_VERSION_NOTE.exec(entry.load_note ?? "") : null;
   if (!matched) return null;
   const [, kept, failed] = matched;
-  const fullError = entry.load_error ?? "";
+  const fullError = text(entry.load_error ?? "", entry.load_error_zh || (entry.load_error ?? ""));
   const reason = fullError.split("\n", 1)[0]
-    .replace(/\s+\([^()]*:\d+\)$/, "")
+    .replace(/(?:\s+\([^()]*:\d+\)|（[^（）]*:\d+）)$/, "")
     .replace(/^[A-Za-z_][\w.]*(?:Error|Exception|Warning|Exit|Interrupt):\s*/, "")
     .replace(/[.。]$/, "");
   return {

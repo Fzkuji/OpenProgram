@@ -121,11 +121,12 @@ def jsonc_load(text: str, where: str = "settings") -> dict[str, Any]:
     try:
         data = json.loads(stripped) if stripped is not None else None
     except ValueError as exc:
-        raise ConfigUnreadable(f"{where} is not valid JSON: {exc}") from exc
+        raise ConfigUnreadable(f"{where} is not valid JSON: {exc}", zh=f"{where} 不是有效的 JSON：{exc}") from exc
     if stripped is None:
-        raise ConfigUnreadable(f"{where} is not valid JSON: an unclosed comment or a stray comma")
+        raise ConfigUnreadable(f"{where} is not valid JSON: an unclosed comment or a stray comma",
+                               zh=f"{where} 不是有效的 JSON：注释没有结束，或有多余的逗号")
     if not isinstance(data, dict):
-        raise ConfigUnreadable(f"{where} is not a JSON object")
+        raise ConfigUnreadable(f"{where} is not a JSON object", zh=f"{where} 不是 JSON 对象")
     return data
 
 
@@ -146,7 +147,7 @@ def _string_end(s: str, i: int) -> int:
         if s[i] == '"':
             return i + 1
         i += 1
-    raise ConfigUnreadable("an unterminated string")
+    raise ConfigUnreadable("an unterminated string", zh="字符串没有结束")
 
 
 def _value_end(s: str, i: int) -> int:
@@ -167,7 +168,7 @@ def _value_end(s: str, i: int) -> int:
                 if depth == 0:
                     return i + 1
             i += 1
-        raise ConfigUnreadable("an unclosed object")
+        raise ConfigUnreadable("an unclosed object", zh="对象没有结束")
     while i < len(s) and s[i] not in ",}] \t\r\n":
         i += 1
     return i
@@ -269,7 +270,7 @@ def _insert_key(raw: str, stripped: str, from_: int, key: str, value: Any) -> st
         open_ += 1
     close = _match_brace(stripped, open_) if open_ < len(raw) else -1
     if close < 0:
-        raise ConfigUnreadable(f"cannot locate the object for {key!r}")
+        raise ConfigUnreadable(f"cannot locate the object for {key!r}", zh=f"找不到 {key!r} 所在的对象")
     literal = json.dumps(key, ensure_ascii=False)
     pretty = _pretty(raw)
     empty = not raw[open_ + 1:close].strip()
@@ -293,13 +294,13 @@ def _insert_key(raw: str, stripped: str, from_: int, key: str, value: Any) -> st
 def _strip(raw: str) -> str:
     stripped = to_json(raw)
     if stripped is None:
-        raise ConfigUnreadable("invalid JSON/JSONC")
+        raise ConfigUnreadable("invalid JSON/JSONC", zh="不是有效的 JSON/JSONC")
     try:
         root = json.loads(stripped)
     except ValueError as exc:
-        raise ConfigUnreadable(f"invalid JSON/JSONC: {exc}") from exc
+        raise ConfigUnreadable(f"invalid JSON/JSONC: {exc}", zh=f"不是有效的 JSON/JSONC：{exc}") from exc
     if not isinstance(root, dict):
-        raise ConfigUnreadable("top level is not a JSON object")
+        raise ConfigUnreadable("top level is not a JSON object", zh="顶层不是 JSON 对象")
     return stripped
 
 
@@ -341,7 +342,7 @@ def _delete(raw: str, parts: list[str]) -> str:
     while a > 0 and stripped[a - 1] in " \t\r\n:":
         a -= 1
     if a == 0 or stripped[a - 1] != '"':
-        raise ConfigUnreadable(f"cannot locate key {'.'.join(parts)!r}")
+        raise ConfigUnreadable(f"cannot locate key {'.'.join(parts)!r}", zh=f"找不到键 {'.'.join(parts)}")
     a -= 1
     while a > 0 and stripped[a - 1] != '"':
         a -= 1
@@ -408,5 +409,5 @@ def jsonc_edit(text: str, *, sets: dict[str, Any] | None = None, deletes: list[s
         raise ConfigUnreadable(f"{where}: {exc}") from exc
     out = keep_crlf(out, raw)
     if not valid_jsonc(out) or jsonc_load(out, where) != expected:
-        raise ConfigUnreadable(f"{where} could not be edited without changing other settings")
+        raise ConfigUnreadable(f"{where} could not be edited without changing other settings", zh=f"无法在不改动其他设置的情况下编辑 {where}")
     return out

@@ -97,7 +97,11 @@ Progress = Callable[..., None]
 
 
 class TranslationError(Exception):
-    """Why there is no translated file, in a sentence for the person or the agent."""
+    """Why there is no translated file, in a sentence for the person or the agent; ``zh`` says it in Chinese."""
+
+    def __init__(self, message: str, *, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh
 
 
 @dataclass
@@ -107,6 +111,8 @@ class Result:
     #: Texts that stay in their language, with the reason.
     left: dict[str, str] = field(default_factory=dict)
     remarks: list[str] = field(default_factory=list)
+    #: ``remarks`` in Chinese; those of the skill's scripts are in English in both.
+    remarks_zh: list[str] = field(default_factory=list)
     #: The terms that were found, beside those the person gave.
     terms: dict[str, str] = field(default_factory=dict)
     #: The models that answered, as ``provider/model``.
@@ -119,7 +125,7 @@ def language_of(said: str) -> tuple[str, str]:
     """``(code, English name)`` of a language a person or a model names; the code is "" for one that is not in the list."""
     wanted = " ".join(str(said or "").split())
     if not wanted:
-        raise TranslationError("Say the language to translate into, such as German or zh-CN.")
+        raise TranslationError("Say the language to translate into, such as German or zh-CN.", zh="请指定要翻译成的语言，例如 German 或 zh-CN。")
     low = wanted.casefold().replace("_", "-")
     for row in _LANGUAGES.split("\n"):
         code, *names = row.split() or [""]
@@ -141,7 +147,8 @@ def language_of(said: str) -> tuple[str, str]:
         head, _, tail = wanted.replace("_", "-").partition("-")
         return (f"{head.lower()}-{tail.upper() if len(tail) == 2 else tail}", f"{name} ({wanted})") if code else ("", wanted)
     if len(wanted) > 60 or not re.search(r"[^\W\d_]", wanted):
-        raise TranslationError(f"Not a language: {wanted[:80]!r}. Name one, such as German or zh-CN.")
+        raise TranslationError(f"Not a language: {wanted[:80]!r}. Name one, such as German or zh-CN.",
+                               zh=f"不是一种语言：{wanted[:80]!r}。请指定一种，例如 German 或 zh-CN。")
     return "", wanted
 
 
@@ -167,18 +174,29 @@ def new_name(path: str, language: str, exists: Callable[[str], bool]) -> str:
         made = f"{stem}.{mark}{f' {number}' if number > 1 else ''}{suffix}"
         if not exists(made):
             return made
-    raise TranslationError(f"There are too many translations beside {path}; remove some.")
+    raise TranslationError(f"There are too many translations beside {path}; remove some.", zh=f"{path} 旁边的译文太多，请删除一些。")
 
 
 def unsupported(path: str) -> str:
-    """Why this file cannot be translated here, or ""."""
+    """Why this file cannot be translated here, for the agent, or ""."""
+    try:
+        require_supported(path)
+    except TranslationError as exc:
+        return str(exc)
+    return ""
+
+
+def require_supported(path: str) -> None:
+    """Raise :class:`TranslationError` for a file that cannot be translated here."""
     suffix = os.path.splitext(path)[1].lower()
     if suffix in SUFFIXES:
-        return ""
+        return
     if suffix in {".doc", ".rtf", ".odt", ".ott", ".wps", ".xls", ".ods", ".et", ".xlsb", ".ppt", ".odp", ".pps", ".dps"}:
         new = ".xlsx" if suffix in {".xls", ".ods", ".et", ".xlsb"} else ".pptx" if suffix in {".ppt", ".odp", ".pps", ".dps"} else ".docx"
-        return f"A {suffix} file cannot be written here. Save it as {new} first, in the program it was made with or in LibreOffice."
-    return "translate_document takes Word (.docx), PowerPoint (.pptx), Excel (.xlsx) and PDF files."
+        raise TranslationError(f"A {suffix} file cannot be written here. Save it as {new} first, in the program it was made with or in LibreOffice.",
+                               zh=f"这里不能写入 {suffix} 文件。请先用创建它的程序或 LibreOffice 另存为 {new}。")
+    raise TranslationError("translate_document takes Word (.docx), PowerPoint (.pptx), Excel (.xlsx) and PDF files.",
+                           zh="可以翻译 Word（.docx）、PowerPoint（.pptx）、Excel（.xlsx）和 PDF 文件。")
 
 
 # ---- the model ------------------------------------------------------------------------------------------
@@ -229,7 +247,7 @@ class Asker:
                     raise _Stopped
         if refused:
             raise Refused("the provider refuses this text")
-        raise TranslationError(f"The model did not answer: {problem[:300]}")
+        raise TranslationError(f"The model did not answer: {problem[:300]}", zh=f"模型没有回答：{problem[:300]}")
 
 
 def models_for(session_id: str | None, chosen: str = "") -> list[tuple[str, str]]:
@@ -241,7 +259,8 @@ def models_for(session_id: str | None, chosen: str = "") -> list[tuple[str, str]
     if chosen:
         provider, _, model = chosen.partition("/")
         if not model:
-            raise TranslationError(f"Not a model: {chosen!r}. Write provider/model, as openprogram models lists them.")
+            raise TranslationError(f"Not a model: {chosen!r}. Write provider/model, as openprogram models lists them.",
+                                   zh=f"不是模型：{chosen!r}。请写成“服务商/模型”，与 openprogram models 列出的一致。")
         return [(provider, model)]
     pairs: list[tuple[str, str]] = []
     if session_id:
@@ -257,7 +276,8 @@ def models_for(session_id: str | None, chosen: str = "") -> list[tuple[str, str]
     if last is not None and not pairs:
         pairs.append(last)
     if not pairs:
-        raise TranslationError("No model has been used yet. Send a message once, or name one, then translate again.")
+        raise TranslationError("No model has been used yet. Send a message once, or name one, then translate again.",
+                               zh="还没有使用过模型。请先发送一条消息或指定一个模型，然后重新翻译。")
     return pairs
 
 
@@ -302,6 +322,23 @@ def fault(text: str, new: str) -> str:
     return "" if _MARK.sub("", new).strip() else "it is empty"
 
 
+#: The reasons why a text stays as it is (:func:`fault`, ``Result.left``) in Chinese. They are read by the model and
+#: come from the skill's scripts too, so they are kept in English.
+_REASONS_ZH = (
+    (r"(?:the mark )?</(\d+)> closes nothing", r"</\1> 没有对应的开始标记"),
+    (r"(?:the mark )?<(\d+)> is not closed", r"<\1> 没有结束标记"),
+    ("the marks are not those of the text, each once|each mark of the text must occur exactly once", "原文的每个标记在译文中必须各出现一次"),
+    ("(?:it|the text) is empty", "译文为空"),
+    ("the model gave no translation", "模型没有给出译文"),
+    ("the provider refuses this text", "服务商拒绝处理这段文字"),
+)
+
+
+def reason_zh(why: str) -> str:
+    """A reason of ``Result.left`` in Chinese; one that is not known stays as it is."""
+    return next((match.expand(chinese) for pattern, chinese in _REASONS_ZH if (match := re.fullmatch(pattern, why))), why)
+
+
 #: So many answers in a row without one text that can be used mean that the model cannot do this at all.
 USELESS = 12
 
@@ -320,7 +357,8 @@ class _Work:
             self._useless = 0 if useful else self._useless + 1
             if self._useless >= USELESS:
                 said = " ".join(reply.split())[:200]
-                raise TranslationError("The model's answers are no translations" + (f" (it says: {said})" if said else "") + ". Choose another model and translate again.")
+                raise TranslationError("The model's answers are no translations" + (f" (it says: {said})" if said else "") + ". Choose another model and translate again.",
+                                       zh="模型的回答不是译文" + (f"（它的回答：{said}）" if said else "") + "。请选择其他模型，然后重新翻译。")
 
     def _said(self, texts: list[str], before: str, more: str = "") -> dict[int, str]:
         """The model's translations by the place of their text in ``texts``."""
@@ -470,7 +508,8 @@ def _only_one(kept: Path, name: str) -> Iterator[None]:
     """
     with _RUNNING_LOCK:
         if kept in _RUNNING:
-            raise TranslationError(f"This file is being translated into {name} already. Wait for it, or stop it first.")
+            raise TranslationError(f"This file is being translated into {name} already. Wait for it, or stop it first.",
+                                   zh=f"这个文件正在翻译成 {name}。请等它完成，或先停止它。")
         _RUNNING.add(kept)
     try:
         with _file_lock(kept.with_suffix(".lock"), name):
@@ -491,7 +530,8 @@ def _file_lock(path: Path, name: str) -> Iterator[None]:
         except BlockingIOError as exc:
             raise TranslationError(
                 f"This file is being translated into {name} already, by another OpenProgram process (the App or the command line). "
-                "Wait for it, or stop it there: what it has done is kept, and this request then goes on from it.") from exc
+                "Wait for it, or stop it there: what it has done is kept, and this request then goes on from it.",
+                zh=f"另一个 OpenProgram 进程（应用或命令行）正在把这个文件翻译成 {name}。请等它完成，或在那里停止它：已完成的部分会保留，之后这次请求从那里继续。") from exc
         except OSError:  # a file system without locks
             _log.warning("%s cannot be locked: the same translation in another process is not noticed", path, exc_info=True)
             yield
@@ -526,12 +566,14 @@ def _script(name: str, *args: str) -> str:
     try:
         done = run_command([sys.executable, "-B", "-X", "utf8", str(_SCRIPTS / name), *args], tree=ProcessTreeOwner(), shell=False, timeout=_SCRIPT_SECONDS)
     except subprocess.TimeoutExpired as exc:
-        raise TranslationError(f"The file could not be worked on within {_SCRIPT_SECONDS // 60} minutes.") from exc
+        raise TranslationError(f"The file could not be worked on within {_SCRIPT_SECONDS // 60} minutes.",
+                               zh=f"处理这个文件的时间超过 {_SCRIPT_SECONDS // 60} 分钟。") from exc
     check_cancelled()
     if done.returncode:
         said = [line for line in done.stderr.strip().splitlines() if line.strip()]
         why = said[-1] if said else f"exit code {done.returncode}"
-        raise TranslationError(f"The file could not be worked on: {re.sub(r'^(?:[A-Za-z_][A-Za-z_.]*)(?:Error|File|Exception): ', '', why)[:400]}")
+        why = re.sub(r"^(?:[A-Za-z_][A-Za-z_.]*)(?:Error|File|Exception): ", "", why)[:400]
+        raise TranslationError(f"The file could not be worked on: {why}", zh=f"无法处理这个文件：{why}")
     return done.stdout
 
 
@@ -552,13 +594,13 @@ def translate(source: str, made: str, language: str, *, ask: Any, glossary: dict
     from openprogram.host.cancellation import check_cancelled
 
     code, name = language_of(language)
-    if why := unsupported(source):
-        raise TranslationError(why)
+    require_supported(source)
     size = os.path.getsize(filesystem_path(source))
     if size > MAX_BYTES:
-        raise TranslationError(f"The file is larger than {MAX_BYTES >> 20} MB.")
+        raise TranslationError(f"The file is larger than {MAX_BYTES >> 20} MB.", zh=f"文件大于 {MAX_BYTES >> 20} MB。")
     given = dict(glossary or {})
     remarks: list[str] = []
+    remarks_zh: list[str] = []
     kept = _kept(known_as or source, code or name, given)
     with _only_one(kept, name), tempfile.TemporaryDirectory(prefix="openprogram-translate-", ignore_cleanup_errors=True) as folder:
         # The scripts get short plain paths, whatever the file is called.
@@ -570,13 +612,14 @@ def translate(source: str, made: str, language: str, *, ask: Any, glossary: dict
             word = os.path.join(folder, "pdf.docx")
             said = _script("pdf_to_word.py", copy, word).strip().splitlines()
             remarks += [line for line in said if line and line != "everything was taken over"]
+            remarks_zh += [*remarks, "Word 文件保留 PDF 的顺序、文字、表格和图片，不保留分页。"]
             remarks.append("The Word file has the order, words, tables and pictures of the PDF, not its pages.")
             copy = word
         listed = os.path.join(folder, "texts.json")
         _script("translate.py", "take", copy, listed)
         texts: list[str] = json.loads(Path(listed).read_text(encoding="utf-8"))
         if not texts:
-            raise TranslationError("The file has no text to translate.")
+            raise TranslationError("The file has no text to translate.", zh="文件中没有可以翻译的文字。")
         _forget_old(kept.parent)
         held = _read_kept(kept)
         work = _Work(ask, name, {**held["terms"], **given}, held["texts"])
@@ -617,7 +660,8 @@ def translate(source: str, made: str, language: str, *, ask: Any, glossary: dict
                 os.unlink(out)
                 _run_parts(work, ask, texts, wrong, whole, whole - sum(map(len, wrong)), progress, keep, check_cancelled)
             if not answer["put"]:
-                raise TranslationError(f"No text of the file could be translated: {next(iter({**answer['left'], **work.left}.values()), 'the model gave no translation')}.")
+                why = next(iter({**answer["left"], **work.left}.values()), "the model gave no translation")
+                raise TranslationError(f"No text of the file could be translated: {why}.", zh=f"文件中没有一段文字可以翻译：{reason_zh(why)}。")
         except BaseException:
             if work.known:
                 keep()
@@ -628,7 +672,8 @@ def translate(source: str, made: str, language: str, *, ask: Any, glossary: dict
     same = [text for text in texts if work.known.get(text) == text and len(_MARK.sub("", text).split()) > 3]
     if len(same) > 2 and len(same) > len(texts) / 4:
         remarks.append(f"{len(same)} of {len(texts)} texts came back unchanged, so they were in {name} already or were not translated.")
-    return Result(name, len(texts), left, remarks + answer["remarks"], {term: new for term, new in work.terms.items() if term not in given},
+        remarks_zh.append(f"{len(texts)} 段文字中有 {len(same)} 段没有变化：它们原来就是 {name}，或没有翻译。")
+    return Result(name, len(texts), left, remarks + answer["remarks"], remarks_zh + answer["remarks"], {term: new for term, new in work.terms.items() if term not in given},
                   list(getattr(ask, "answered", ())), kept)
 
 
@@ -693,4 +738,4 @@ def _run(ask: Any, jobs: list[Callable[[], None]], check_cancelled: Callable[[],
             raise
 
 
-__all__ = ["Asker", "Result", "SUFFIXES", "TranslationError", "forget", "glossary_of", "language_of", "models_for", "new_name", "translate", "unsupported"]
+__all__ = ["Asker", "Result", "SUFFIXES", "TranslationError", "forget", "glossary_of", "language_of", "models_for", "new_name", "reason_zh", "require_supported", "translate", "unsupported"]

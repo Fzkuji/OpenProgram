@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from openprogram.state.paths import get_active_profile
+from openprogram.host._platform.language import tr
 from openprogram.host.worker import paths as worker_paths
 from openprogram.host._platform.filesystem import replace_file
 
@@ -181,7 +182,7 @@ def _restore_install(
         else:
             _write_unit(unit_file, previous)
     except OSError as exc:
-        print(f"warning: could not restore previous systemd unit: {exc}")
+        print(tr(f"warning: could not restore previous systemd unit: {exc}", f"警告：无法恢复之前的 systemd 单元：{exc}"))
     _systemctl("daemon-reload")
     if previous is not None:
         if was_enabled:
@@ -210,18 +211,20 @@ def _resume_previous_worker(
 
 
 def _print_systemd_error(action: str, rc: int, message: str) -> None:
-    print(f"systemctl --user {action} failed (rc={rc}): {message}")
+    print(tr(f"systemctl --user {action} failed (rc={rc}): {message}", f"systemctl --user {action} 失败（返回码 {rc}）：{message}"))
     lowered = message.lower()
     if (
         rc == 127
         or "not found" in lowered
         or "not been booted with systemd" in lowered
     ):
-        print("This Linux host does not provide systemd user services.")
-        print("Use `openprogram worker start` or the host's service manager instead.")
+        print(tr("This Linux host does not provide systemd user services.", "这台 Linux 主机不提供 systemd 用户服务。"))
+        print(tr("Use `openprogram worker start` or the host's service manager instead.",
+                 "请改用 `openprogram worker start` 或这台主机的服务管理器。"))
     elif "failed to connect to bus" in lowered or "no medium found" in lowered:
-        print("No systemd user bus is available in this session.")
-        print("Log in through a normal user session, or run `openprogram worker start`.")
+        print(tr("No systemd user bus is available in this session.", "此登录会话中没有可用的 systemd 用户总线。"))
+        print(tr("Log in through a normal user session, or run `openprogram worker start`.",
+                 "请通过普通的用户登录会话登录，或运行 `openprogram worker start`。"))
 
 
 def _linger_enabled() -> bool | None:
@@ -267,7 +270,7 @@ def install() -> int:
     try:
         previous = unit_file.read_bytes() if unit_file.exists() else None
     except OSError as exc:
-        print(f"failed to read existing systemd unit {unit_file}: {exc}")
+        print(tr(f"failed to read existing systemd unit {unit_file}: {exc}", f"无法读取现有的 systemd 单元 {unit_file}：{exc}"))
         return 1
     enabled_rc, enabled_msg = _systemctl("is-enabled", unit_name)
     if enabled_rc not in {0, 1}:
@@ -295,7 +298,7 @@ def install() -> int:
         unit_file.parent.mkdir(parents=True, exist_ok=True)
         _write_unit(unit_file, _build_unit().encode("utf-8"))
     except OSError as exc:
-        print(f"failed to write systemd unit {unit_file}: {exc}")
+        print(tr(f"failed to write systemd unit {unit_file}: {exc}", f"无法写入 systemd 单元 {unit_file}：{exc}"))
         _resume_previous_worker(
             unit_name=unit_name,
             was_active=was_active,
@@ -327,18 +330,21 @@ def install() -> int:
         )
         return rc or 1
 
-    print(f"openprogram worker installed as systemd user service ({unit_name}).")
-    print(f"  unit:  {unit_file}")
-    print(f"  logs:  {worker_paths.log_path()}")
+    print(tr(f"openprogram worker installed as systemd user service ({unit_name}).",
+             f"openprogram Worker 已安装为 systemd 用户服务（{unit_name}）。"))
+    print(tr(f"  unit:  {unit_file}", f"  单元：{unit_file}"))
+    print(tr(f"  logs:  {worker_paths.log_path()}", f"  日志：{worker_paths.log_path()}"))
     print()
-    print("It is now running and will start at login.")
+    print(tr("It is now running and will start at login.", "它正在运行，并会在登录时启动。"))
     linger = _linger_enabled()
     if linger is False:
-        print("It will stop after logout because user lingering is disabled.")
-        print("To keep it running after logout:  sudo loginctl enable-linger $USER")
+        print(tr("It will stop after logout because user lingering is disabled.", "没有启用用户驻留（linger），因此注销后它会停止。"))
+        print(tr("To keep it running after logout:  sudo loginctl enable-linger $USER",
+                 "要在注销后保持运行：  sudo loginctl enable-linger $USER"))
     elif linger is None:
-        print("To keep it running after logout, verify:  loginctl show-user $USER -p Linger")
-    print("Check status:  openprogram worker status")
+        print(tr("To keep it running after logout, verify:  loginctl show-user $USER -p Linger",
+                 "要在注销后保持运行，请检查：  loginctl show-user $USER -p Linger"))
+    print(tr("Check status:  openprogram worker status", "查看状态：  openprogram worker status"))
     return 0
 
 
@@ -374,7 +380,7 @@ def stop_if_installed() -> int | None:
 
     if current_worker_pid() is not None:
         return stop_worker(prefer_service=False)
-    print(f"openprogram worker stopped via systemd ({unit_name}).")
+    print(tr(f"openprogram worker stopped via systemd ({unit_name}).", f"已通过 systemd 停止 openprogram Worker（{unit_name}）。"))
     return 0
 
 
@@ -395,23 +401,24 @@ def uninstall() -> int:
     unit_name = _unit_name()
     unit_file = _unit_path()
     if not unit_file.exists():
-        print(f"openprogram worker: no systemd user unit at {unit_file}.")
+        print(tr(f"openprogram worker: no systemd user unit at {unit_file}.", f"openprogram Worker：{unit_file} 没有 systemd 用户单元。"))
         return 0
     disable_rc, disable_msg = _systemctl("disable", "--now", unit_name)
     if disable_rc != 0:
         _print_systemd_error("disable --now", disable_rc, disable_msg)
-        print(f"The unit file was kept at {unit_file}; uninstall was not applied.")
+        print(tr(f"The unit file was kept at {unit_file}; uninstall was not applied.", f"单元文件保留在 {unit_file}，没有卸载。"))
         return disable_rc or 1
     try:
         unit_file.unlink()
     except OSError as e:
-        print(f"failed to remove {unit_file}: {e}")
+        print(tr(f"failed to remove {unit_file}: {e}", f"无法删除 {unit_file}：{e}"))
         return 1
     reload_rc, reload_msg = _systemctl("daemon-reload")
-    print(f"openprogram worker uninstalled (removed {unit_file}).")
+    print(tr(f"openprogram worker uninstalled (removed {unit_file}).", f"openprogram Worker 服务已卸载（已删除 {unit_file}）。"))
     if reload_rc != 0:
         _print_systemd_error("daemon-reload", reload_rc, reload_msg)
-        print("The service is stopped and disabled; systemd still needs a daemon reload.")
+        print(tr("The service is stopped and disabled; systemd still needs a daemon reload.",
+                 "服务已停止并禁用；systemd 仍需要重新加载配置（daemon-reload）。"))
     return reload_rc
 
 
@@ -422,18 +429,18 @@ def is_installed() -> bool:
 def status() -> int:
     unit_name = _unit_name()
     unit_file = _unit_path()
-    print(f"systemd user unit: {unit_file}")
-    print(f"  installed: {'yes' if unit_file.exists() else 'no'}")
+    print(tr(f"systemd user unit: {unit_file}", f"systemd 用户单元：{unit_file}"))
+    print(tr(f"  installed: {'yes' if unit_file.exists() else 'no'}", f"  已安装：{'是' if unit_file.exists() else '否'}"))
     if not unit_file.exists():
         return 0
     rc, msg = _systemctl("is-enabled", unit_name)
     if rc not in {0, 1}:
         _print_systemd_error("is-enabled", rc, msg)
         return rc or 1
-    print(f"  enabled:   {'yes' if rc == 0 else 'no'}")
+    print(tr(f"  enabled:   {'yes' if rc == 0 else 'no'}", f"  已启用：{'是' if rc == 0 else '否'}"))
     rc, msg = _systemctl("is-active", unit_name)
     if rc not in {0, 3}:
         _print_systemd_error("is-active", rc, msg)
         return rc or 1
-    print(f"  active:    {'yes' if rc == 0 else 'no'}")
+    print(tr(f"  active:    {'yes' if rc == 0 else 'no'}", f"  正在运行：{'是' if rc == 0 else '否'}"))
     return 0

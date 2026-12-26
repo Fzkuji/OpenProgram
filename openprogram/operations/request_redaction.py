@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.secrets import choices, hidden
 from openprogram.state.secrets.choices import NotAccepted, NotStored
 from openprogram.state.secrets.shapes import KIND_LABELS
@@ -49,7 +50,7 @@ def _project(session_id: str) -> tuple[str, str]:
 
 def _agent_name(agent: str) -> str:
     """What the gateway's page calls the agent ``agent``."""
-    fixed = {"": "", "gateway": "the model gateway",  # a request that names no agent
+    fixed = {"": "", "gateway": tr("the model gateway", "模型网关"),  # a request that names no agent
              "codex": "Codex"}  # its App and its terminal program send alike
     if agent in fixed:
         return fixed[agent]
@@ -100,7 +101,7 @@ def _find(session_id: str, placeholder: str) -> dict[str, Any]:
     rows = hidden.session_rows(session_id) if session_id else hidden.recent(200)
     row = next((row for row in rows if _id(row["placeholder"]) == wanted), None)
     if row is None:
-        raise NotFound(f"No hidden value {wanted!r}.")
+        raise NotFound(tr(f"No hidden value {wanted!r}.", f"没有隐去的值 {wanted!r}。"))
     return row
 
 
@@ -108,11 +109,11 @@ def allow(placeholder: str, scope: str, *, session_id: str = "", project_id: str
     """Let the model see a hidden value: for one reply of ``session_id``, in
     its project (or ``project_id``), or always."""
     if scope not in SCOPES:
-        raise NotAccepted("scope", f"The scope is one of {', '.join(SCOPES)}.")
+        raise NotAccepted("scope", tr(f"The scope is one of {', '.join(SCOPES)}.", f"范围只能是 {'、'.join(SCOPES)} 之一。"))
     row = _find(session_id, placeholder)
     if scope == ONCE:
         if not session_id:
-            raise NotAccepted("scope", "One reply is allowed in a conversation.")
+            raise NotAccepted("scope", tr("One reply is allowed in a conversation.", "只允许一次回复时需要指定对话。"))
         hidden.allow_once(session_id, row["digest"])
         entry: dict[str, Any] = {"scope": ONCE}
     else:
@@ -123,12 +124,12 @@ def allow(placeholder: str, scope: str, *, session_id: str = "", project_id: str
 
                 project = get_project(project_id)
                 if project is None:
-                    raise NotFound(f"No project {project_id!r}.")
+                    raise NotFound(tr(f"No project {project_id!r}.", f"没有项目 {project_id!r}。"))
                 name = str(project.name)
             else:
                 project_id, name = _project(session_id) if session_id else ("", "")
             if not project_id:
-                raise NotAccepted("no_project", "This conversation belongs to no project.")
+                raise NotAccepted("no_project", tr("This conversation belongs to no project.", "这个对话不属于任何项目。"))
         else:
             project_id = ""
         entry = choices.allow(row["digest"], kind=row["kind"], name=row["name"], project_id=project_id, project_name=name)
@@ -184,13 +185,13 @@ def add(name: str, kind: str, text: str) -> dict[str, Any]:
 
 def remove(entry_id: str) -> None:
     if not choices.remove_own(entry_id):
-        raise NotFound(f"No entry {entry_id!r}.")
+        raise NotFound(tr(f"No entry {entry_id!r}.", f"没有条目 {entry_id!r}。"))
     hidden.tell()
 
 
 def revoke(entry_id: str) -> None:
     if not choices.revoke(entry_id):
-        raise NotFound(f"No allowed value {entry_id!r}.")
+        raise NotFound(tr(f"No allowed value {entry_id!r}.", f"没有允许的值 {entry_id!r}。"))
     hidden.tell()
 
 

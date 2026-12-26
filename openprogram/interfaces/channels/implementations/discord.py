@@ -11,6 +11,7 @@ import asyncio
 import logging
 import threading
 
+from openprogram.host._platform.language import Both
 from openprogram.interfaces.channels.base import Channel
 
 _log = logging.getLogger(__name__)
@@ -35,18 +36,16 @@ class DiscordChannel(Channel):
         creds = _accounts.load_credentials("discord", account_id)
         token = creds.get("bot_token")
         if not token:
-            raise RuntimeError(
-                f"Discord account {account_id!r} has no bot_token. "
-                f"Run `openprogram channels accounts login discord "
-                f"--id {account_id}`."
-            )
+            login = f"openprogram channels accounts login discord --id {account_id}"
+            raise RuntimeError(Both(f"Discord account {account_id!r} has no bot_token. Run `{login}`.",
+                                    f"Discord 账号 {account_id!r} 没有 bot_token。请运行 `{login}`。"))
         try:
             import discord  # type: ignore  # noqa: F401
         except ImportError as e:
-            raise RuntimeError(
+            raise RuntimeError(Both(
                 "Discord channel requires `discord.py`. "
-                "Reinstall the complete OpenProgram release."
-            ) from e
+                "Reinstall the complete OpenProgram release.",
+                "Discord 渠道需要 `discord.py`。请重新安装完整的 OpenProgram 发行版。")) from e
         self.account_id = account_id
         self.token = token
 

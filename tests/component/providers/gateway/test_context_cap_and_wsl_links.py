@@ -137,6 +137,7 @@ def test_the_probe_asks_where_agent_folders_lead() -> None:
 def test_open_and_native_follow_a_link(tmp_path) -> None:
     import os
     from openprogram.models.gateway.agents import wsl
+    from openprogram.models.gateway.agents.engine import AgentConfigError
     root = str(tmp_path / "distro")
     d = wsl.Distro(name="U", home="/home/me", root=root,
                    links={".claude": "/data/claude", ".gemini": "/mnt/c/Users/me/.gemini", ".kimi": ""})
@@ -152,7 +153,10 @@ def test_open_and_native_follow_a_link(tmp_path) -> None:
     # a link the distro couldn't resolve: nothing is opened through it
     with pytest.raises(ValueError, match="couldn't follow"):
         d.open(d.local("/home/me/.kimi/config.toml"))
-    assert "couldn't follow" in d.unreached(".kimi", "config.toml") and d.unreached(".claude") == ""
+    d.require_reach(".claude")
+    with pytest.raises(AgentConfigError, match="couldn't follow") as refused:
+        d.require_reach(".kimi", "config.toml")
+    assert "链接" in refused.value.zh
     assert d.join(".kimi", "config.toml") == d.local("/home/me/.kimi/config.toml")
 
 

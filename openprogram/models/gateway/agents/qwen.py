@@ -26,6 +26,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Members, Wiring, Write
 
 MODELS = "modelProviders.openai"
@@ -70,7 +72,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)qwen( |$)"):
-        return "Qwen Code reads a session's model at start-up — start a new session, or /model anew, to use this."
+        return tr("Qwen Code reads a session's model at start-up — start a new session, or /model anew, to use this.",
+                  "Qwen Code 在启动时读取对话的模型；请开始新对话，或重新运行 /model。")
     return ""
 
 

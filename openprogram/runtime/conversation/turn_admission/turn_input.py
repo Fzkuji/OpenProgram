@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping
 
+from openprogram.host._platform.language import Both
+
 #: ``permission=CONVERSATION``: the conversation's permission mode and rules.
 CONVERSATION = "conversation"
 
@@ -44,13 +46,14 @@ MAX_USER_INPUT_CHARS = 1 << 20
 INPUT_TOO_LARGE = "input_too_large"
 
 
-def input_too_large(text: Any) -> str | None:
+def input_too_large(text: Any) -> Both | None:
     """The message to show when ``text`` is longer than a person may send,
     or None when it may be sent."""
     if not isinstance(text, str) or len(text) <= MAX_USER_INPUT_CHARS:
         return None
-    return (f"This message is {len(text):,} characters; one message can be at most "
-            f"{MAX_USER_INPUT_CHARS:,}. Shorten it, or save it to a file and refer to the file.")
+    return Both(f"This message is {len(text):,} characters; one message can be at most "
+                f"{MAX_USER_INPUT_CHARS:,}. Shorten it, or save it to a file and refer to the file.",
+                f"这条消息有 {len(text):,} 个字符，一条消息最多 {MAX_USER_INPUT_CHARS:,} 个字符。请缩短它，或把内容存为文件并引用该文件。")
 
 #: The run settings a surface may take from the conversation.
 RUN_CONFIG_FIELDS = frozenset({"thinking_effort", "tools_override", "additional_working_dirs"})

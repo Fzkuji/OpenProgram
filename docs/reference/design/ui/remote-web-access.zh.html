@@ -378,7 +378,7 @@ server {
 <h2 id="secrets">已存密钥</h2>
 <p>所有者认证授权的是替换和使用密钥，不是读取。</p>
 <table class="stack">
-<thead><tr><th scope="col"></th><th scope="col">按变量名管理的密钥</th><th scope="col">供应商凭据</th></tr></thead>
+<thead><tr><th scope="col"></th><th scope="col">按变量名管理的密钥</th><th scope="col">服务商凭据</th></tr></thead>
 <tbody>
 <tr><th scope="row">读取</th><td><code translate="no">GET /api/config/key/{env_var}</code>：<code translate="no">{"has_value":false,"masked":""}</code> 或 <code translate="no">{"has_value":true,"masked":"sk-…abc4"}</code>；未声明的名称 <code translate="no">404</code></td><td><code translate="no">GET /api/providers/{provider}/credentials</code>：每行元数据加 <code translate="no">key_tail</code>（最后四个字符）；没有值或完整密钥</td></tr>
 <tr><th scope="row">保留</th><td>在 <code translate="no">api_keys</code> 中省略该名称</td><td>改名、停用、排序和策略都不接收也不改变密钥</td></tr>

@@ -43,7 +43,6 @@ import type {
   ChannelActivity,
   HarnessRow,
   PickerKind,
-  PendingDecision,
   PendingAttach,
   ProjectRow,
   SessionAliasRow,
@@ -72,6 +71,7 @@ import { useRunningCount } from './repl/panels/RunningPanel.js';
 import { useFolderNotice } from './repl/panels/TrustPanel.js';
 import { useLimitContinuation } from './repl/useLimitContinuation.js';
 import { useLowDisk } from './repl/useLowDisk.js';
+import { useOpenQuestions } from './repl/useOpenQuestions.js';
 import { useSystemAccessWaits } from './repl/useSystemAccessWaits.js';
 import { useModelChoice } from './repl/useModelChoice.js';
 import { PRIVATE_ELSEWHERE, PRIVATE_LEFT_OVER, PRIVATE_STARTED, usePrivateChat } from './repl/usePrivateChat.js';
@@ -175,11 +175,6 @@ export const REPL: React.FC<REPLProps> = ({
   const [branchesList, setBranchesList] = useState<BranchRow[]>([]);
   const [conversations, setConversations] = useState<ConversationList>(EMPTY_LIST);
   const [pickerKind, setPickerKind] = useState<PickerKind>(null);
-  // FIFO queue of system "needs a decision" requests (runtime.ask /
-  // confirm / approval). The head occupies the input slot as the
-  // `question` picker; answering pops it and the next surfaces. Mirrors
-  // the web composer's pendingDecisions. Driven by useWsEvents.
-  const [pendingDecisions, setPendingDecisions] = useState<PendingDecision[]>([]);
   const [pendingAttach, setPendingAttach] = useState<PendingAttach | null>(null);
   const [registerForm, setRegisterForm] = useState<{
     channel?: string;
@@ -253,6 +248,7 @@ export const REPL: React.FC<REPLProps> = ({
   /** A recorded task chosen under /storage: it goes with the next message. */
   const nextRecording = useRef<{ id: string; steps: number } | null>(null);
   const accessWait = useSystemAccessWaits(client, conversationId);
+  const questions = useOpenQuestions(client, conversationId, setPickerKind);
   const modelChoice = useModelChoice(client, conversationId);
   const runningCount = useRunningCount(client, conversationId, !!activity);
   const lowDisk = useLowDisk(client, !!activity, panel?.kind === 'storage');
@@ -458,7 +454,7 @@ export const REPL: React.FC<REPLProps> = ({
     setSettingsRows, setJobsList, setSelectedJob,
     setChannelAccounts, setConversations, listOpen: pickerKind === 'resume',
     setQrAscii, setQrStatus,
-    setPickerKind, setPendingDecisions, setChosenChannel, setChosenAccount,
+    setPickerKind, setChosenChannel, setChosenAccount,
     setConversationTitle,
     setConnState: next => {
       if (next === 'disconnected') leaveView();
@@ -985,7 +981,7 @@ export const REPL: React.FC<REPLProps> = ({
   const pickerNode = buildPickerNode({
     controls: pickerScope.current ?? controls,
     client, colors, pushSystem,
-    pickerKind, pendingAttach, pendingDecisions,
+    pickerKind, pendingAttach, questions,
     chosenChannel, chosenAccount, conversationId,
     modelChoice, pickModel, agentsList, harnessesList, projectsList, channelAccounts, branchesList,
     settingsRows, jobsList, selectedJob,
@@ -993,7 +989,7 @@ export const REPL: React.FC<REPLProps> = ({
     contextSearchQuery, searchResults, searchBaseDraft,
     thinkingEffort, permissionMode,
     accountsProviderId, accountsState, accountSelected, accountPendingAdd, accountLogin,
-    setPickerKind, setPendingAttach, setPendingDecisions,
+    setPickerKind, setPendingAttach,
     setChosenChannel, setChosenAccount, setConversationId, setAgent,
     setQrAscii, setQrStatus, clearTranscript: () => transcript.reset(), setRegisterForm,
     setContextSearchQuery, setSearchResults, setPromptDraft,

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sys
 from typing import Any, Optional
+from openprogram.host._platform.language import said, tr
+from openprogram.interfaces.cli.terminal import cells, fit
 from openprogram.models.auth.store import get_store
 from openprogram.models.auth.adoption import _sources, run_adopt_all, source_by_id as _source_by_id
 
@@ -18,7 +20,7 @@ def _cmd_available(
         from openprogram.models.listing import list_providers
         rows = list(list_providers() or [])
     except Exception as e:  # noqa: BLE001
-        print(f"Could not load the provider catalogue: {e}", file=sys.stderr)
+        print(tr(f"Could not load the provider catalogue: {e}", f"无法加载服务商列表：{said(e)}"), file=sys.stderr)
         return 1
 
     q = (query or "").strip().lower()
@@ -47,39 +49,35 @@ def _cmd_available(
         return 0
 
     if not rows:
-        print("No providers match that search." if q else "No providers found.")
+        print(tr("No providers match that search.", "没有匹配的服务商。") if q else tr("No providers found.", "没有找到服务商。"))
         return 0
 
     def _col(key: str, cap: int, header: str) -> int:
         return max(
-            min(cap, max((len(str(r.get(key) or "")) for r in rows), default=0)),
-            len(header),
+            min(cap, max((cells(str(r.get(key) or "")) for r in rows), default=0)),
+            cells(header),
         )
-    id_w = _col("id", 30, "PROVIDER")
-    lbl_w = _col("label", 28, "LABEL")
-    env_w = _col("api_key_env", 26, "KEY ENV")
+    names = tr("PROVIDER", "服务商"), tr("LABEL", "名称"), tr("KEY ENV", "密钥环境变量")
+    id_w, lbl_w, env_w = _col("id", 30, names[0]), _col("label", 28, names[1]), _col("api_key_env", 26, names[2])
 
-    def _fit(s: str, w: int) -> str:
-        # Truncate over-wide values so columns stay aligned.
-        s = s or ""
-        return s if len(s) <= w else s[: w - 1] + "…"
-
-    print(f"{'PROVIDER':<{id_w}}  {'LABEL':<{lbl_w}}  "
-          f"{'KEY ENV':<{env_w}}  MODELS  CFG")
+    print(f"{fit(names[0], id_w)}  {fit(names[1], lbl_w)}  "
+          f"{fit(names[2], env_w)}  {tr('MODELS  CFG', '模型数  已配置')}")
     for r in rows:
         mc = r.get("model_count")
+        # Over-wide values are cut so that columns stay aligned.
         print(
-            f"{_fit(r.get('id'), id_w):<{id_w}}  "
-            f"{_fit(r.get('label'), lbl_w):<{lbl_w}}  "
-            f"{_fit(r.get('api_key_env') or '—', env_w):<{env_w}}  "
+            f"{fit(r.get('id') or '', id_w)}  "
+            f"{fit(r.get('label') or '', lbl_w)}  "
+            f"{fit(r.get('api_key_env') or '—', env_w)}  "
             f"{(str(mc) if mc is not None else '—'):>6}  "
             f"{'✓' if r.get('configured') else '·'}"
         )
-    print(
-        f"\n{len(rows)} provider(s)"
-        + (f" matching {query!r}" if q else "")
-        + ".  Add a key with:  openprogram providers keys <PROVIDER> add"
-    )
+    print(tr(
+        f"\n{len(rows)} provider(s)" + (f" matching {query!r}" if q else "")
+        + ".  Add a key with:  openprogram providers keys <PROVIDER> add",
+        "\n" + (f"有 {len(rows)} 个服务商匹配 {query!r}" if q else f"共 {len(rows)} 个服务商")
+        + "。添加密钥：openprogram providers keys <服务商> add",
+    ))
     return 0
 
 
@@ -92,9 +90,10 @@ def _cmd_list(as_json: bool) -> int:
         print(json.dumps([provider_credentials(p) for p in providers], indent=2, ensure_ascii=False))
         return 0
     if not providers:
-        print("No keys or sign-ins yet. Try:")
-        print("  openprogram providers discover              # sign-ins other tools hold")
-        print("  openprogram providers keys <provider> add   # add a key or sign in")
+        print(tr("No keys or sign-ins yet. Try:", "还没有密钥或登录。可以运行："))
+        print("  openprogram providers discover              " + tr("# sign-ins other tools hold", "# 其他工具已有的登录"))
+        print(tr("  openprogram providers keys <provider> add   # add a key or sign in",
+                 "  openprogram providers keys <服务商> add     # 添加密钥或登录"))
         return 0
     from .keys import _print_list
     for i, provider in enumerate(providers):
@@ -130,17 +129,18 @@ def _cmd_discover(as_json: bool) -> int:
         return 0
 
     if not found:
-        print("Nothing found: no Qwen or GitHub CLI sign-in on this machine.")
+        print(tr("Nothing found: no Qwen or GitHub CLI sign-in on this machine.", "没有找到：这台电脑上没有 Qwen 或 GitHub CLI 的登录。"))
         return 0
 
-    print(f"Found {len(found)} adoptable credential(s):\n")
-    print(f"{'source':28s}  {'provider':24s}  preview")
+    print(tr(f"Found {len(found)} adoptable credential(s):\n", f"找到 {len(found)} 个可以导入的凭据：\n"))
+    print(f"{fit(tr('source', '来源'), 28)}  {fit(tr('provider', '服务商'), 24)}  {tr('preview', '预览')}")
     for f in found:
         if "error" in f:
-            print(f"{f['source_id']:28s}  (error)                   {f['error']}")
+            print(f"{f['source_id']:28s}  {fit(tr('(error)', '出错'), 24)}  {f['error']}")
             continue
         print(f"{f['source_id']:28s}  {f['provider']:24s}  {f['preview']}")
-    print("\nAdopt one with:  openprogram providers adopt <source_id>")
+    print(tr("\nAdopt one with:  openprogram providers adopt <source_id>",
+             "\n导入其中一个：openprogram providers adopt <来源>"))
     return 0
 
 
@@ -150,21 +150,23 @@ def _cmd_adopt(source_id: str) -> int:
     store = get_store()
     src = _source_by_id(source_id)
     if src is None:
-        print(f"Unknown source: {source_id!r}. "
-              f"Run `openprogram providers discover` to see available ids.",
+        print(tr(f"Unknown source: {source_id!r}. "
+                 f"Run `openprogram providers discover` to see available ids.",
+                 f"没有来源 {source_id!r}。运行 `openprogram providers discover` 查看可用的来源。"),
               file=sys.stderr)
         return 1
     try:
         creds = src.try_import(store.root)
     except Exception as e:
-        print(f"Source failed: {e}", file=sys.stderr)
+        print(tr(f"Source failed: {e}", f"无法读取该来源：{said(e)}"), file=sys.stderr)
         return 1
     if not creds:
-        print(f"Source {source_id!r} holds no sign-in to adopt.", file=sys.stderr)
+        print(tr(f"Source {source_id!r} holds no sign-in to adopt.", f"来源 {source_id!r} 中没有可以导入的登录。"), file=sys.stderr)
         return 1
     for cred in creds:
         kept = store.add_credential(cred)
-        print(f"Adopted {kept.provider_id}: {kept.display_label()} ({_payload_summary(kept)})")
+        print(tr(f"Adopted {kept.provider_id}: {kept.display_label()} ({_payload_summary(kept)})",
+                 f"已导入 {kept.provider_id}：{kept.display_label()}（{_payload_summary(kept)}）"))
     return 0
 
 
@@ -180,6 +182,7 @@ def _cmd_adopt_all() -> int:
             print(f"  + {item['provider_id']}: {item['preview']}")
         elif level == "error":
             print(f"  ! {item['source_id']}: {item['error']}", file=sys.stderr)
-    print(f"\nAdopted {result['adopted']} · "
-          f"skipped {result['skipped']} · errored {result['errored']}")
+    print(tr(f"\nAdopted {result['adopted']} · "
+             f"skipped {result['skipped']} · errored {result['errored']}",
+             f"\n已导入 {result['adopted']} 个 · 跳过 {result['skipped']} 个 · 出错 {result['errored']} 个"))
     return 1 if result["errored"] else 0

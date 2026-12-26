@@ -20,6 +20,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Pick, Wiring, Write
 from .model_rows import fixed, window, wrote_before
 
@@ -71,7 +73,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)morph( |$)", r"(^|/)mistermorph( |$)"):
-        return "Mister Morph's Console uses this for new tasks; restart open morph chats to use it there."
+        return tr("Mister Morph's Console uses this for new tasks; restart open morph chats to use it there.",
+                  "Mister Morph 的 Console 对新任务使用这里的设置；已打开的 morph 对话需要重启。")
     return ""
 
 

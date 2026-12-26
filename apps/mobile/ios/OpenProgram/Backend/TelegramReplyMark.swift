@@ -15,7 +15,8 @@ extension TelegramRich {
     }
 
     /// The same of what a reply shows beside its words: its thinking, its
-    /// tool calls and what the person chose to see of them. Nil: none of it.
+    /// tool calls, what the person chose to see of them, and the details of
+    /// its failure. Nil: none of it.
     static func steps(_ blocks: [[String: Any]], running: Bool, thinkingOverrides: [Int: ThinkingDisplay]) -> Int? {
         var hasher = Hasher()
         var isEmpty = true
@@ -40,6 +41,8 @@ extension TelegramRich {
                     hasher.combine(TelegramToolResult.shown(block, .input))
                     hasher.combine(TelegramToolResult.isPartial(block))
                 }
+            case "failure":
+                self.combine(block["detail"], into: &hasher)
             default:
                 continue
             }

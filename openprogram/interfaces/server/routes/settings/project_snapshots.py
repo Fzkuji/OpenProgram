@@ -11,6 +11,7 @@ from __future__ import annotations
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import tr
 from openprogram.interfaces.server.routes.settings.backups import _HEADERS, _not_owner, _refusal
 
 SETTING = "execution.file_snapshots"
@@ -44,11 +45,11 @@ def register(app):
         try:
             deleted = project_snapshots.delete(id)
         except KeyError:
-            return _refusal(404, "There are no snapshots of this project.", "not_found")
+            return _refusal(404, tr("There are no snapshots of this project.", "这个项目没有快照。"), "not_found")
         except project_snapshots.NoSnapshot:
             deleted = False
         except OSError as error:
             return _refusal(500, f"{type(error).__name__}: {error}", "failed")
         if not deleted:
-            return _refusal(409, "A command or an agent still works in this project. Try again when it has ended.", "busy")
+            return _refusal(409, tr("A command or an agent still works in this project. Try again when it has ended.", "仍有命令或 Agent 在这个项目中运行。请在它结束后重试。"), "busy")
         return JSONResponse({"ok": True}, headers=_HEADERS)

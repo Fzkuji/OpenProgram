@@ -12,6 +12,8 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import chinese_of
+
 
 def _refused(en: str, zh: str = "", status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"code": "INVALID_ARGUMENT", "message": en, "message_zh": zh or en}}, status_code=status)
@@ -38,7 +40,7 @@ def _result(call: Any, arguments: tuple[Any, ...], status: int) -> JSONResponse:
     except SourceError as exc:
         return _refused(exc.en, exc.zh)
     except ValueError as exc:
-        return _refused(str(exc), getattr(exc, "zh", ""))
+        return _refused(str(exc), chinese_of(exc))
 
 
 async def _fields(request: Request) -> dict[str, Any] | None:

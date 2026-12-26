@@ -1,11 +1,11 @@
 <title>思考强度</title>
-<meta name="description" content="一个档位选择器如何对应到各提供商的推理参数。">
+<meta name="description" content="一个档位选择器如何对应到各服务商的推理参数。">
 <h1>思考强度</h1>
-<p>目录和提供商配置：<a href="overview.html">模型目录总览</a>。</p>
+<p>目录和服务商配置：<a href="overview.html">模型目录总览</a>。</p>
 
-<h2 id="vendor-parameters">提供商参数</h2>
+<h2 id="vendor-parameters">服务商参数</h2>
 <table class="stack">
-<thead><tr><th scope="col">提供商</th><th scope="col">参数</th><th scope="col">类型</th><th scope="col">取值</th></tr></thead>
+<thead><tr><th scope="col">服务商</th><th scope="col">参数</th><th scope="col">类型</th><th scope="col">取值</th></tr></thead>
 <tbody>
 <tr><th scope="row">Anthropic</th><td><code translate="no">output_config.effort</code></td><td>字符串</td><td>low、medium、high、xhigh、max；按模型 3 到 5 档</td></tr>
 <tr><th scope="row">Anthropic 旧模型</th><td><code translate="no">thinking.budget_tokens</code></td><td>token 数</td><td>连续值</td></tr>
@@ -27,7 +27,7 @@
 <li><code translate="no">get_thinking_config_for_model</code>（<code translate="no">runtime/harnesses/thinking_effort.py</code>）用模型的 <code translate="no">thinking_levels</code> 生成选项。</li>
 <li><code translate="no">_normalize_thinking</code>（<code translate="no">runtime/conversation/session_settings/session_config.py</code>）按 <code translate="no">VALID_THINKING</code> 校验，按会话分支保存。新分支创建时继承一次，切换时恢复对应分支的选择。</li>
 <li><code translate="no">reasoning_from_config</code> 把它作为 <code translate="no">SimpleStreamOptions.reasoning</code> 交给本轮，由 <code translate="no">normalize_reasoning_level</code> 限制在模型的档位之内（见下）。</li>
-<li>提供商的 <code translate="no">stream_simple()</code> 调用 <code translate="no">translate_reasoning(provider, model, level)</code>，把结果写进请求字段，例如 <code translate="no">{"output_config": {"effort": "high"}}</code>。</li>
+<li>服务商的 <code translate="no">stream_simple()</code> 调用 <code translate="no">translate_reasoning(provider, model, level)</code>，把结果写进请求字段，例如 <code translate="no">{"output_config": {"effort": "high"}}</code>。</li>
 </ol>
 
 <h2 id="missing-level">模型没有的档位</h2>
@@ -44,9 +44,9 @@
 <table class="stack">
 <thead><tr><th scope="col">顺序</th><th scope="col">来源</th><th scope="col">例子</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>Fetch 得到的 <code translate="no">thinking_levels</code>：提供商自己的模型 API</td><td>Anthropic capabilities、Codex 按模型的选择器</td></tr>
+<tr><th scope="row">1</th><td>Fetch 得到的 <code translate="no">thinking_levels</code>：服务商自己的模型 API</td><td>Anthropic capabilities、Codex 按模型的选择器</td></tr>
 <tr><th scope="row">2</th><td><code translate="no">provider.json</code> 的 <code translate="no">thinking</code> 下的 <code translate="no">model_overrides</code></td><td>Opus 4.5：3 档</td></tr>
-<tr><th scope="row">3</th><td>提供商级 <code translate="no">effort_map</code> 或 <code translate="no">budget_map</code></td><td>DeepSeek V4：5 档</td></tr>
+<tr><th scope="row">3</th><td>服务商级 <code translate="no">effort_map</code> 或 <code translate="no">budget_map</code></td><td>DeepSeek V4：5 档</td></tr>
 <tr><th scope="row">4</th><td>没有声明：OpenAI 兼容兜底，<code translate="no">effort_string</code> 加 low、medium、high</td><td>groq、mistral、openrouter</td></tr>
 <tr><th scope="row">5</th><td>推理模型仍没有档位：内置阶梯 <code translate="no">minimal</code>（gpt-5.5 没有）、low、medium、high、支持时的 <code translate="no">xhigh</code>、max</td><td>空映射的覆盖项</td></tr>
 </tbody>
@@ -66,10 +66,10 @@
 <tr><th scope="row">档位 <code translate="no">off</code>（或 <code translate="no">none</code>）</th><td>override 的 <code translate="no">off</code>（<code translate="no">null</code> 即 <code translate="no">None</code>），否则它映射表里的，否则服务商映射表里的：OpenAI Responses 上是 <code translate="no">none</code>，所以关掉思考会像 Pi 和 Codex 那样发 <code translate="no">effort: "none"</code>，而不是让服务端按默认强度推理。比 <code translate="no">none</code> 早的模型（o 系列、gpt-5 到 gpt-5-pro）映射为 <code translate="no">null</code>。<code translate="no">off</code> 从不作为选择器里的档位</td></tr>
 <tr><th scope="row">模型覆盖项的映射为空</th><td><code translate="no">None</code>：会推理，但不发强度参数</td></tr>
 <tr><th scope="row">档位在覆盖项映射里</th><td>对应的值</td></tr>
-<tr><th scope="row">提供商映射对该档位的值在覆盖项的值里</th><td>该值，所以 Anthropic 的 <code translate="no">minimal</code> 变成 <code translate="no">low</code></td></tr>
+<tr><th scope="row">服务商映射对该档位的值在覆盖项的值里</th><td>该值，所以 Anthropic 的 <code translate="no">minimal</code> 变成 <code translate="no">low</code></td></tr>
 <tr><th scope="row">覆盖项下的其他情况</th><td>映射含默认强度就用它，否则取映射第一个值</td></tr>
-<tr><th scope="row"><code translate="no">effort_string</code></th><td>提供商 <code translate="no">effort_map</code>，否则 <code translate="no">default_effort</code></td></tr>
-<tr><th scope="row"><code translate="no">budget_tokens</code></th><td>提供商 <code translate="no">budget_map</code>，否则 <code translate="no">8192</code></td></tr>
+<tr><th scope="row"><code translate="no">effort_string</code></th><td>服务商 <code translate="no">effort_map</code>，否则 <code translate="no">default_effort</code></td></tr>
+<tr><th scope="row"><code translate="no">budget_tokens</code></th><td>服务商 <code translate="no">budget_map</code>，否则 <code translate="no">8192</code></td></tr>
 </tbody>
 </table>
 <p class="note">框架只传深度，token 用量由 API 决定。Gemini 和 Anthropic 旧模型要具体数字，所以有 <code translate="no">budget_map</code>。</p>
@@ -77,7 +77,7 @@
 
 <h2 id="probing">探测模型能力</h2>
 <table class="stack">
-<thead><tr><th scope="col">提供商</th><th scope="col">方法</th><th scope="col">精度</th></tr></thead>
+<thead><tr><th scope="col">服务商</th><th scope="col">方法</th><th scope="col">精度</th></tr></thead>
 <tbody>
 <tr><th scope="row">anthropic</th><td><code translate="no">GET /v1/models/{id}</code>，<code translate="no">capabilities.effort.{level}.supported</code></td><td>每一档</td></tr>
 <tr><th scope="row">deepseek</th><td>模型 id：<code translate="no">v4</code> 推理且有强度，<code translate="no">reasoner</code> 或 <code translate="no">r1</code> 推理无强度</td><td>推理、强度</td></tr>
@@ -87,12 +87,12 @@
 <tr><th scope="row">google</th><td>模型名</td><td>推理</td></tr>
 </tbody>
 </table>
-<p class="note">models.dev 也提供 <code translate="no">reasoning</code>。只知道这一项时，档位取提供商映射。</p>
+<p class="note">models.dev 也提供 <code translate="no">reasoning</code>。只知道这一项时，档位取服务商映射。</p>
 
 <details>
 <summary>Fetch 如何使用探测</summary>
 <ul>
-<li>每个提供商目录可有 <code translate="no">probe_thinking.py</code>，暴露 <code translate="no">probe()</code>。</li>
+<li>每个服务商目录可有 <code translate="no">probe_thinking.py</code>，暴露 <code translate="no">probe()</code>。</li>
 <li>补全阶段，条目缺 <code translate="no">reasoning</code> 时，<code translate="no">models/listing/fetchers/__init__.py</code> 经 <code translate="no">_load_probe</code> 调用它。</li>
 <li>没有探测模块或探测失败都不影响 Fetch。</li>
 <li>探测只读。<code translate="no">model_overrides</code> 手工维护。</li>
@@ -101,12 +101,12 @@
 
 <h2 id="actual-levels">各模型的档位</h2>
 <table class="stack">
-<thead><tr><th scope="col">提供商</th><th scope="col">模型</th><th scope="col">档位</th><th scope="col">来源</th></tr></thead>
+<thead><tr><th scope="col">服务商</th><th scope="col">模型</th><th scope="col">档位</th><th scope="col">来源</th></tr></thead>
 <tbody>
 <tr><th scope="row">anthropic</th><td>claude-opus-4-8、claude-fable-5</td><td>low 到 max（5 档）</td><td>覆盖项</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-sonnet-4-6</td><td>low、medium、high、max</td><td>覆盖项</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-opus-4-5</td><td>low、medium、high</td><td>覆盖项</td></tr>
-<tr><th scope="row">deepseek</th><td>v4-flash、v4-pro</td><td>minimal、low、medium、high、max</td><td>提供商映射</td></tr>
+<tr><th scope="row">deepseek</th><td>v4-flash、v4-pro</td><td>minimal、low、medium、high、max</td><td>服务商映射</td></tr>
 <tr><th scope="row">openai-codex</th><td>gpt-5.5</td><td>low、medium、high、xhigh、max（发送为 xhigh）</td><td>覆盖项</td></tr>
 <tr><th scope="row">minimax、minimax-cn 及其编程套餐</th><td>全部</td><td>无：自己决定思考量</td><td>服务商配置</td></tr>
 <tr><th scope="row">openrouter</th><td>支持推理的模型</td><td>low、medium、high</td><td>兜底</td></tr>

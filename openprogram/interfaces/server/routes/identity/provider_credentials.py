@@ -34,6 +34,7 @@ from typing import Any, Callable
 from fastapi import Body, Request
 from fastapi.responses import JSONResponse
 
+from openprogram.host._platform.language import read, said
 from openprogram.interfaces.server.rbac import (
     authorize_session_request,
     require_owner_route,
@@ -52,11 +53,19 @@ def _error(message: str, status: int = 400, **extra: Any) -> JSONResponse:
 
 
 def _answer(run: Callable[[], Any]) -> JSONResponse:
+    status = 200
     try:
         result = run()
     except manage.CredentialEditError as exc:
-        return _error(str(exc), exc.status, **exc.extra)
-    return JSONResponse(content=result if result is not None else {"ok": True})
+        result = {"error": said(exc), **exc.extra}
+        status = exc.status
+    # The public check has one detail field on both success and rejection.
+    check = result.get("check") if isinstance(result, dict) else None
+    if check and "detail_zh" in check:
+        public = {**check, "detail": read(check, "detail")}
+        del public["detail_zh"]
+        result = {**result, "check": public}
+    return JSONResponse(content=result if result is not None else {"ok": True}, status_code=status)
 
 
 def _settings_changed() -> None:
@@ -201,7 +210,7 @@ def register(app):
         try:
             saved = set_pin(session_id, provider, cid)
         except AuthConfigError as exc:
-            return _error(str(exc), 404)
+            return _error(said(exc), 404)
         if not saved:
             return _error("no such conversation", 404)
         try:

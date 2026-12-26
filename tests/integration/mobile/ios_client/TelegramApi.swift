@@ -148,7 +148,7 @@ enum Api {
     }
 
     enum Chat {
-        struct Channel { let flags, flags2: Int32, id, accessHash: Int64, title: String, username: Left, photo: ChatPhoto, date: Int32, restrictionReason: Left, adminRights: ChatAdminRights, bannedRights: Left, defaultBannedRights: ChatBannedRights, participantsCount, usernames, storiesMaxId, color, profileColor, emojiStatus, level, subscriptionUntilDate, botVerificationIcon, sendPaidMessagesStars, linkedMonoforumId, linkedCommunityId, pinnedMsgId: Left }
+        struct Channel { let flags, flags2: Int32, id, accessHash: Int64, title: String, username: Left, photo: ChatPhoto, date: Int32, restrictionReason: Left, adminRights: ChatAdminRights, bannedRights: Left, defaultBannedRights: ChatBannedRights, participantsCount: Int32?, usernames, storiesMaxId, color, profileColor, emojiStatus, level, subscriptionUntilDate, botVerificationIcon, sendPaidMessagesStars, linkedMonoforumId, linkedCommunityId, pinnedMsgId: Left }
         struct Forbidden { let flags: Int32, id, accessHash: Int64, title: String, untilDate: Left }
         case channel(Channel)
         case channelForbidden(Forbidden)

@@ -173,7 +173,7 @@ def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
             return False
         if node.predecessor != head or head not in referenced_heads:
             return False
-        return not any(k in conv_ids for k in idx.children_by_predecessor.get(node_id, []))
+        return not children.get(node_id)
 
     from ..branch_config import branch_record
     referenced_heads = {ref.get("head_id") for ref in (idx.meta.get("branch_refs") or {}).values()
@@ -185,20 +185,22 @@ def branch_rows(idx, merged: set[str]) -> list[dict[str, shared.Any]]:
     head = idx.head_id
     carried_on: set[str] = set()
     conversation = [node for node in idx.beside_calls() if _conversation_node(node)]
-    conv_ids = {node.id for node in conversation}
+    # The visible nodes already carry their effective predecessors, including
+    # links across deleted messages. Asking the record again for each parent's
+    # children would issue a query per message until the facts are ready.
+    children: dict[str, list[shared.Call]] = {}
+    for child in conversation:
+        if child.predecessor is not None:
+            children.setdefault(child.predecessor, []).append(child)
 
     for node_idx, node in enumerate(conversation, 1):
         if (node_idx & 511) == 0:
             shared.time.sleep(0)
-        kids = idx.children_by_predecessor.get(node.id, [])
-        def _opens_task_branch(kid_id: str) -> bool:
-            """A scheduled task's first message leaves this line without ending it."""
-            kid_md = idx.nodes_by_id[kid_id].metadata or {}
-            return kid_md.get("source") == "scheduler" and (node.metadata or {}).get("source") != "scheduler"  # noqa: B023 - called within this iteration
-
-        continued = [k for k in kids if k in conv_ids and not _opens_task_branch(k)]
-        side_only = node.id == head and all(
-            idx.nodes_by_id[k].role == shared.ROLE_USER for k in continued)
+        # A scheduled task's first message leaves this line without ending it.
+        continued = children.get(node.id, [])
+        if (node.metadata or {}).get("source") != "scheduler":
+            continued = [kid for kid in continued if (kid.metadata or {}).get("source") != "scheduler"]
+        side_only = node.id == head and all(kid.role == shared.ROLE_USER for kid in continued)
         if continued and not side_only:
             carried_on.add(node.id)
             if node.id not in retained_tips:
@@ -556,7 +558,10 @@ class BranchesOperations:
         pair = self._open(session_id)
         if pair is None:
             return []
-        return branch_rows(pair[1], self.merged_heads(session_id))
+        # Use the same metadata snapshot for the branch tips and the heads
+        # a merge consumed, just as the stored facts do.
+        idx = pair[1]
+        return branch_rows(idx, set(idx.meta.get("merged_heads") or ()))
 
 
     def set_branch_name(

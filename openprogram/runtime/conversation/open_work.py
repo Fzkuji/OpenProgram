@@ -24,6 +24,8 @@ import threading
 import time
 from typing import Any
 
+from openprogram.host._platform.language import Both
+
 _log = logging.getLogger(__name__)
 
 STATUSES = ("open", "done")
@@ -71,7 +73,7 @@ def _save(session_id: str, items: list[dict[str, Any]]) -> None:
         items = [item for item in items if id(item) not in dropped]
     target = path(session_id)
     if target is None:
-        raise ValueError(f"conversation {session_id!r} not found")
+        raise ValueError(Both(f"conversation {session_id!r} not found", f"没有对话 {session_id!r}"))
     target.write_text(json.dumps({"version": 1, "items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
     _publish(session_id, items)
 
@@ -106,7 +108,7 @@ def _clean(value: Any, limit: int) -> str:
 def add(session_id: str, text: str, *, note: str = "") -> dict[str, Any]:
     text = _clean(text, TEXT_MAX)
     if not text:
-        raise ValueError("text is required")
+        raise ValueError(Both("text is required", "需要文本"))
     with lock(session_id):
         items = load(session_id)
         now = time.time()
@@ -123,16 +125,16 @@ def add(session_id: str, text: str, *, note: str = "") -> dict[str, Any]:
 def update(session_id: str, item_id: str, *, text: str | None = None,
            note: str | None = None, status: str | None = None) -> dict[str, Any]:
     if status is not None and status not in STATUSES:
-        raise ValueError(f"status must be one of {', '.join(STATUSES)}")
+        raise ValueError(Both(f"status must be one of {', '.join(STATUSES)}", f"status 可用的值：{', '.join(STATUSES)}"))
     with lock(session_id):
         items = load(session_id)
         item = next((i for i in items if str(i.get("id")) == str(item_id)), None)
         if item is None:
-            raise KeyError(f"no open work #{item_id}")
+            raise KeyError(Both(f"no open work #{item_id}", f"没有待办事项 #{item_id}"))
         if text is not None:
             text = _clean(text, TEXT_MAX)
             if not text:
-                raise ValueError("text cannot be empty")
+                raise ValueError(Both("text cannot be empty", "文本不能为空"))
             item["text"] = text
         if note is not None:
             item["note"] = _clean(note, NOTE_MAX)
@@ -150,7 +152,7 @@ def remove(session_id: str, item_id: str) -> None:
         items = load(session_id)
         kept = [i for i in items if str(i.get("id")) != str(item_id)]
         if len(kept) == len(items):
-            raise KeyError(f"no open work #{item_id}")
+            raise KeyError(Both(f"no open work #{item_id}", f"没有待办事项 #{item_id}"))
         _save(session_id, kept)
 
 

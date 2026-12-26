@@ -17,6 +17,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Wiring, Write
 
 PROVIDER_ID = "openprogram"
@@ -79,9 +81,11 @@ def _wire(at: Wiring) -> list[Write]:
 
 def _notice() -> str:
     from .running import any_running
-    notes = ["Command Code wants its own sign-in (cmd login) even for models through OpenProgram."]
+    notes = [tr("Command Code wants its own sign-in (cmd login) even for models through OpenProgram.",
+                "Command Code 即使通过 OpenProgram 使用模型，也需要自己的登录（cmd login）。")]
     if any_running(r"(^|/)(cmd|cmdc|command-code|commandcode)( |$)"):
-        notes.append("It reads its settings at start-up — restart open Command Code sessions to use this.")
+        notes.append(tr("It reads its settings at start-up — restart open Command Code sessions to use this.",
+                        "它在启动时读取设置；请重启已打开的 Command Code 对话。"))
     return " ".join(notes)
 
 

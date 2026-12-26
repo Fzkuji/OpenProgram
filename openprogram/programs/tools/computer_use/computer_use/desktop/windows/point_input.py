@@ -34,7 +34,7 @@ class PointInput:
 
     def needs_front(self, hwnd: int, verb: str, chord: str = "") -> bool:
         """Whether a step reaches this window only as real input, for which the window comes forward."""
-        if verb == "scroll":
+        if verb in ("move", "scroll"):
             return False
         # A shortcut is read from the keyboard's state, which posted messages do not change.
         if verb == "press" and "+" in chord.strip("+"):
@@ -45,6 +45,11 @@ class PointInput:
         """Whether the control that has the keyboard inside this window is the system's password field."""
         focused = self._focus_hwnd(WindowState(pid=0, window_title="", window_id=hwnd))
         return _is_edit(focused) and bool(win32._user32().GetWindowLongW(focused, -16) & _ES_PASSWORD)
+
+    def move_point(self, hwnd: int, point: tuple[float, float]) -> None:
+        """Send a mouse-moved message to the child under the given screen point."""
+        state = self._at_window(hwnd)
+        self._do_hover(None, state, {**self._inside(state, point), "seconds": 0.05})
 
     def click_point(self, hwnd: int, point: tuple[float, float], button: str = "left", count: int = 1,
                     modifiers: str = "") -> None:

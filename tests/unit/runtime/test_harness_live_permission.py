@@ -71,11 +71,12 @@ def test_a_card_taken_back_by_the_mode_counts_as_allowed(monkeypatch):
 
     monkeypatch.setattr(live, "_MODE_CHECK_SECONDS", 0.0)
 
-    def wait(owner, kind, request, policy, *, publish, cancel_event, timeout, ended):
-        return (WaitStatus.CANCELLED, None) if ended() else (WaitStatus.DECLINED, None)
+    def wait(owner, kind, request, policy, *, publish, cancel_event, timeout, ended, call):
+        assert call == ("turn_1", "call_1")
+        return (WaitStatus.CANCELLED, live._RETRACTED) if ended() else (WaitStatus.DECLINED, None)
 
     monkeypatch.setattr(live, "_live_wait", wait)
-    ask = dict(tool="bash", arguments={}, publish=lambda frame: None)
+    ask = dict(tool="bash", arguments={}, publish=lambda frame: None, call=("turn_1", "call_1"))
     assert live.ask_live_approval(None, allowed_now=lambda: True, **ask).allowed
     assert live.ask_live_approval(None, allowed_now=lambda: False, **ask).outcome == "deny"
     # Stopped, with no mode change: still cancelled.

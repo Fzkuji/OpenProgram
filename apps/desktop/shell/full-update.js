@@ -117,11 +117,9 @@ while kill -0 "$pid" 2>/dev/null; do
   if [ "$i" -gt 600 ]; then exit 1; fi
 done
 if [ -e "$new" ]; then
-  swapped=""
-  if [ -d "$app" ] && [ -d "$new" ] && [ -x /usr/bin/osascript ]; then
-    swapped=$(/usr/bin/osascript -l JavaScript -e 'function run(a){ObjC.bindFunction("renamex_np",["int",["char *","char *","unsigned int"]]);return $.renamex_np(a[0],a[1],2)}' "$new" "$app" 2>/dev/null)
-  fi
-  if [ "$swapped" = "0" ]; then
+  # Use only the installed helper. Old bundles and unsupported volumes use the rollback path.
+  swap="$app/Contents/Resources/seed/swap-app"
+  if [ -d "$app" ] && [ -d "$new" ] && [ -x "$swap" ] && "$swap" "$new" "$app"; then
     rm -rf "$new"
     rmdir "$(dirname "$new")" "$(dirname "$(dirname "$new")")" 2>/dev/null
   else

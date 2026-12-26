@@ -38,12 +38,14 @@ _WARNED_PROVIDERS: set[str] = set()
 
 
 class SpeechError(RuntimeError):
-    """No audio was made. The message says why; ``code`` lets a page say it in its own language."""
+    """No audio was made. The message says why, and ``zh`` says it in Chinese; ``code`` lets a page say it in its
+    own words."""
 
-    def __init__(self, code: str, message: str, service: str = "") -> None:
+    def __init__(self, code: str, message: str, service: str = "", *, zh: str = "") -> None:
         super().__init__(message)
         self.code = code
         self.service = service
+        self.zh = zh
 
 
 #: The services by the names they are known by.
@@ -52,17 +54,20 @@ _SERVICE_NAMES = {"openai": "OpenAI", "elevenlabs": "ElevenLabs"}
 
 def _no_key(engine: str) -> SpeechError:
     service = _SERVICE_NAMES[engine]
-    return SpeechError("no_key", f"There is no API key for {service}. Add one in Settings → Voice.", service)
+    return SpeechError("no_key", f"There is no API key for {service}. Add one in Settings → Voice.", service,
+                       zh=f"没有 {service} 的 API 密钥。请在“设置 → 语音”中添加。")
 
 
 def _refused(engine: str, response: Any) -> SpeechError:
     """What the service's answer other than 200 means."""
     service, status = _SERVICE_NAMES[engine], response.status_code
     if status in (401, 403):
-        return SpeechError("key_refused", f"{service} refused the API key (HTTP {status}).", service)
+        return SpeechError("key_refused", f"{service} refused the API key (HTTP {status}).", service,
+                           zh=f"{service} 拒绝了 API 密钥（HTTP {status}）。")
     if status in (402, 429):
-        return SpeechError("limit", f"{service} reports a used-up quota or too many requests (HTTP {status}).", service)
-    return SpeechError("http", f"{service} answered with HTTP {status}.", service)
+        return SpeechError("limit", f"{service} reports a used-up quota or too many requests (HTTP {status}).", service,
+                           zh=f"{service} 报告额度已用尽或请求过多（HTTP {status}）。")
+    return SpeechError("http", f"{service} answered with HTTP {status}.", service, zh=f"{service} 返回 HTTP {status}。")
 
 
 def _read_tts_cfg() -> dict[str, Any]:
@@ -149,15 +154,16 @@ def _player_argv(path: str) -> list[str] | None:
     return None
 
 
-def _player_hint() -> str:
-    return ("install ffplay/mpv (or run in Windows PowerShell)" if sys.platform == "win32"
-            else "install afplay/mpg123/ffplay")
+def _player_hint() -> tuple[str, str]:
+    """What to install to play MP3, in English and in Chinese."""
+    return (("install ffplay/mpv (or run in Windows PowerShell)", "请安装 ffplay 或 mpv（或在 Windows PowerShell 中运行）")
+            if sys.platform == "win32" else ("install afplay/mpg123/ffplay", "请安装 afplay、mpg123 或 ffplay"))
 
 
 def _play_file(path: str, *, cleanup: bool = False) -> None:
     argv = _player_argv(path)
     if argv is None:
-        _log.warning("no mp3 player found (%s); audio written to %s", _player_hint(), path)
+        _log.warning("no mp3 player found (%s); audio written to %s", _player_hint()[0], path)
         return
     try:
         proc = subprocess.Popen(
@@ -212,7 +218,8 @@ def _openai_tts(text: str, cfg: dict[str, Any]) -> str:
                       "response_format": "mp3"},
             )
     except Exception as e:
-        raise SpeechError("unreachable", f"OpenAI could not be reached ({type(e).__name__}).", "OpenAI") from e
+        raise SpeechError("unreachable", f"OpenAI could not be reached ({type(e).__name__}).", "OpenAI",
+                          zh=f"无法连接 OpenAI（{type(e).__name__}）。") from e
     if r.status_code != 200:
         raise _refused("openai", r)
     fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
@@ -254,7 +261,8 @@ def _elevenlabs_tts(text: str, cfg: dict[str, Any]) -> str:
                 },
             )
     except Exception as e:
-        raise SpeechError("unreachable", f"ElevenLabs could not be reached ({type(e).__name__}).", "ElevenLabs") from e
+        raise SpeechError("unreachable", f"ElevenLabs could not be reached ({type(e).__name__}).", "ElevenLabs",
+                          zh=f"无法连接 ElevenLabs（{type(e).__name__}）。") from e
     if r.status_code != 200:
         raise _refused("elevenlabs", r)
     fd, path = tempfile.mkstemp(prefix="op-tts-", suffix=".mp3")
@@ -273,16 +281,19 @@ def _make(provider: str, text: str, cfg: dict[str, Any]) -> str:
     if provider == "elevenlabs":
         return _elevenlabs_tts(text, cfg)
     if provider in ("", "none"):
-        raise SpeechError("no_engine", "No voice service is chosen. Choose OpenAI or ElevenLabs in Settings → Voice.")
+        raise SpeechError("no_engine", "No voice service is chosen. Choose OpenAI or ElevenLabs in Settings → Voice.",
+                          zh="没有选择朗读服务。请在“设置 → 语音”中选择 OpenAI 或 ElevenLabs。")
     raise SpeechError("no_engine", f"The voice service {provider!r} is not available in OpenProgram. "
-                      "Choose another one in Settings → Voice.")
+                      "Choose another one in Settings → Voice.",
+                      zh=f"OpenProgram 没有朗读服务 {provider}。请在“设置 → 语音”中选择其他服务。")
 
 
 def play(text: str) -> None:
     """Read ``text`` aloud and return when it has been played; raises :class:`SpeechError`."""
     cfg = _read_tts_cfg()
     if _player_argv("") is None:
-        raise SpeechError("player", f"No program that plays MP3 was found: {_player_hint()}.")
+        hint, hint_zh = _player_hint()
+        raise SpeechError("player", f"No program that plays MP3 was found: {hint}.", zh=f"没有找到可以播放 MP3 的程序：{hint_zh}。")
     _play_file(_make((cfg.get("provider") or "none").lower(), text, cfg), cleanup=True)
 
 
@@ -360,7 +371,7 @@ def audio(text: str, voice: str = "") -> bytes:
         with open(path, "rb") as f:
             return f.read()
     except OSError as exc:
-        raise SpeechError("file", f"The audio could not be read back: {exc}") from exc
+        raise SpeechError("file", f"The audio could not be read back: {exc}", zh=f"无法读取生成的音频：{exc}") from exc
     finally:
         try:
             os.unlink(path)

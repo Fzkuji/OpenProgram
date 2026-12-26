@@ -97,7 +97,7 @@
 <tr><th scope="row"><code translate="no">bash</code></th><td>运行 shell 命令，返回输出和退出码。等待结束后仍在运行就作为对话继续。</td></tr>
 <tr><th scope="row"><code translate="no">write_stdin</code></th><td>等待该对话的更多输出、中断它或向它输入</td></tr>
 <tr><th scope="row"><code translate="no">execute_code</code></th><td>在全新的隔离子进程运行 Python。返回 stdout、stderr、退出码。退出码 0 才算成功；非零或超时是错误，部分输出保留。</td></tr>
-<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。在 macOS 和 Linux 上，这段代码在沙箱里运行；在 Windows 上它以你自己的权限运行，审批时会写明；这段代码和它启动的每个程序各自最多使用 512 MB 内存。</td></tr>
+<tr><th scope="row"><code translate="no">ptc_execute</code></th><td>运行会调用其他工具的 Python 片段，一步完成许多读取或搜索，只返回它的输出。其中需要你审批的调用会被拒绝，Agent 要直接发起那一次。最多 100 次调用、300 秒（默认 30 秒）。执行电脑决定隔离方式，可使用系统沙箱或已配置的 Docker 容器。直接在主机上运行时，审批卡会提示这段代码拥有运行账户的全部权限。</td></tr>
 </tbody></table>
 <h3 id="commands-that-keep-running">持续运行的命令</h3>
 <p><code translate="no">bash</code> 最多等 <code translate="no">yield_time_ms</code>（最小 250，默认和最大 30000），然后返回 <code translate="no">Process exited with code N</code> 或 <code translate="no">Process running with session ID &lt;id&gt;</code> 和已有输出。不需要单独的启动步骤。</p>

@@ -10,16 +10,16 @@ from __future__ import annotations
 
 import re
 
-from openprogram.host._platform.language import tr
+from openprogram.host._platform.language import Both, chinese_of, tr
 
 
-class Refusal(str):
+class Refusal(Both):
     """The sentence of a refused file action, with the ``code`` a client decides by."""
 
     code: str
 
-    def __new__(cls, sentence: str, code: str) -> Refusal:
-        refusal = super().__new__(cls, sentence)
+    def __new__(cls, sentence: str, code: str, zh: str = "") -> Refusal:
+        refusal = super().__new__(cls, sentence, zh)
         refusal.code = code
         return refusal
 
@@ -40,7 +40,7 @@ def system_code(exc: Exception) -> str:
 
 def failed(exc: Exception) -> Refusal:
     """What an action answers that ended with ``exc``."""
-    return Refusal(f"{type(exc).__name__}: {exc}", system_code(exc))
+    return Refusal(f"{type(exc).__name__}: {exc}", system_code(exc), chinese_of(exc))
 
 
 _ZH = {
@@ -86,8 +86,8 @@ _WINDOWS_NAME = re.compile(r"invalid file name (.+): Windows (does not allow a c
 
 def in_reader_language(message: str) -> str:
     """``message`` for the person who asked."""
-    whole = _ZH.get(message)
-    if whole is not None:
+    whole = chinese_of(message) or _ZH.get(message)
+    if whole:
         return tr(message, whole)
     if name := _WINDOWS_NAME.fullmatch(message):
         why = "Windows 不允许名称中有冒号" if "colon" in name[2] else "Windows 会去掉名称末尾的点或空格"

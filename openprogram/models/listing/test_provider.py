@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.models.usage.probe_log import KIND_CONNECTIVITY, probe
 
 
@@ -76,13 +77,13 @@ def _codex_ping(
     api_key = resolve_api_key_with_auth_store(provider_id)
     base = _resolve_base_url(provider_id)
     if not base:
-        return {"ok": False, "error": "No base URL resolvable"}
+        return {"ok": False, "error": tr("No base URL resolvable", "没有可用的 Base URL")}
 
     if not model:
         from openprogram.models.providers import get_models
         ms = get_models(provider_id)
         if not ms:
-            return {"ok": False, "error": "No model available to test with"}
+            return {"ok": False, "error": tr("No model available to test with", "没有可用于测试的模型")}
         model = ms[0].id
 
     url = base.rstrip("/") + "/codex/responses"
@@ -108,8 +109,9 @@ def _codex_ping(
         except Exception:
             return {
                 "ok": False,
-                "error": ("No usable Codex sign-in. "
-                          "Run `openprogram providers keys openai-codex add`."),
+                "error": tr("No usable Codex sign-in. "
+                            "Run `openprogram providers keys openai-codex add`.",
+                            "没有可用的 Codex 登录。请运行 openprogram providers keys openai-codex add。"),
             }
     if api_key:
         from openprogram.models.providers.adapters.openai_codex.oauth import _get_account_id_from_jwt
@@ -134,12 +136,14 @@ def _codex_ping(
                 if r.status_code != 200:
                     return {
                         "ok": False,
-                        "error": f"HTTP {r.status_code} for {normalize_origin(url)}",
+                        "error": tr(f"HTTP {r.status_code} for {normalize_origin(url)}",
+                                    f"{normalize_origin(url)} 返回 HTTP {r.status_code}"),
                         "latency_ms": latency_ms,
                     }
         return {"ok": True, "latency_ms": latency_ms, "model": model}
     except Exception as e:
         return {
             "ok": False,
-            "error": f"Request failed: {type(e).__name__} for {normalize_origin(url)}",
+            "error": tr(f"Request failed: {type(e).__name__} for {normalize_origin(url)}",
+                        f"请求 {normalize_origin(url)} 失败：{type(e).__name__}"),
         }

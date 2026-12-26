@@ -13,6 +13,8 @@ from pathlib import Path
 import sys
 from typing import Any, Optional
 
+from openprogram.host._platform.language import read, said, tr
+
 # Information only: an old pointer is still the newest one this install can verify.
 STALE_POINTER_DAYS = 60
 
@@ -21,20 +23,24 @@ def _print_store_status(status: dict, *, as_json: bool, dry_run: bool) -> int:
     if as_json:
         print(json.dumps({"ok": True, "dry_run": dry_run, **status}, indent=2))
         return 0
-    print(f"  current        {status['current_version'] or 'unknown'}")
+    print(tr("  current        ", "  当前版本  ") + str(status["current_version"] or tr("unknown", "未知")))
     latest = status["latest_version"]
     if status.get("commit"):
-        latest = f"{latest} (build {status['commit']}, published {status['published_at']})"
-    print(f"  latest         {latest}")
+        latest = tr(f"{latest} (build {status['commit']}, published {status['published_at']})",
+                    f"{latest}（构建 {status['commit']}，发布于 {status['published_at']}）")
+    print(tr(f"  latest         {latest}", f"  最新版本  {latest}"))
     if (status.get("published_days_ago") or 0) >= STALE_POINTER_DAYS:
-        print(f"  note           nothing has been published for {status['published_days_ago']} days")
-    print("  update         " + ("available" if status["update_available"] else "up to date"))
+        print(tr(f"  note           nothing has been published for {status['published_days_ago']} days",
+                 f"  说明      已有 {status['published_days_ago']} 天没有发布新版本"))
+    print(tr("  update         ", "  更新      ") + (tr("available", "有可用的更新") if status["update_available"]
+                                                    else tr("up to date", "已是最新")))
     if status["update_available"] and status["can_apply"]:
-        print(f"  download       {status['download_bytes'] / (1024 ** 2):.1f} MB")
+        size = f"{status['download_bytes'] / (1024 ** 2):.1f} MB"
+        print(tr(f"  download       {size}", f"  下载大小  {size}"))
     elif status["update_available"]:
-        print(f"  cannot apply   {status['detail']}")
+        print(tr(f"  cannot apply   {status['detail']}", f"  无法应用  {status['detail']}"))
     if dry_run:
-        print("  dry run        no files or processes changed")
+        print(tr("  dry run        no files or processes changed", "  试运行    没有更改文件或进程"))
     return 0
 
 
@@ -102,7 +108,8 @@ def run(
             if found.published is None or found.done is not None or official_update._busy(official_update.SelfUpdateStore()):
                 return None
             if not as_json:
-                print(f"The installed updater could not do it ({reason}). {found.target} now installs itself.")
+                print(tr(f"The installed updater could not do it ({reason}). {found.target} now installs itself.",
+                         f"已安装的更新程序无法完成更新（{reason}）。现在由 {found.target} 自行安装。"))
             return route.run_new_code(layout, found.published, found.transport, as_json=as_json, directory=directory)
         except Exception as exc:  # noqa: BLE001 - the first failure is the one to report.
             logging.getLogger(__name__).warning("the new version could not be started: %s", exc)
@@ -136,26 +143,28 @@ def run(
                 if screen is not None:
                     screen.finish(result.outcome != ABORTED)
     except Unreachable as exc:
-        return say(False, "release-refused", str(exc), prepared=False, applied=False)
+        return say(False, "release-refused", said(exc), prepared=False, applied=False)
     except Exception as exc:  # noqa: BLE001 - whatever stopped the installed updater, the new version may not have it.
         refused = isinstance(exc, ReleaseError)
         if not refused:
             logging.getLogger(__name__).exception("the update stopped")
-        detail = str(exc) if refused else f"The update stopped: {type(exc).__name__}: {exc}"
+        detail = said(exc) if refused else tr(f"The update stopped: {type(exc).__name__}: {exc}",
+                                              f"更新已停止：{type(exc).__name__}: {exc}")
         code = None if check_only or dry_run else new_version_installs_itself(detail)
         return code if code is not None else say(False, "release-refused", detail, prepared=False, applied=False)
+    message = read(vars(result), "message")
     if result.outcome == ABORTED:
-        code = new_version_installs_itself(result.message)
+        code = new_version_installs_itself(message)
         if code is not None:
             return code
     if prepare:
         ok = result.outcome in (official_update.PREPARED, UP_TO_DATE, WAITING_FOR_RUNTIME)
-        return say(ok, result.outcome, result.message, prepared=result.outcome == official_update.PREPARED,
+        return say(ok, result.outcome, message, prepared=result.outcome == official_update.PREPARED,
                    applied=False, **about, result=result.to_dict())
     # ``applied``: this installation now runs the newest code it may take. False
     # while an update waits for its platform's runtime, which is no failure (``ok``),
     # and while it waits for Restart to update to swap in the new App it needs (``prepared``).
     staged = result.outcome == official_update.PREPARED
     return say(result.outcome in (ACTIVATED, UP_TO_DATE, WAITING_FOR_RUNTIME) or staged, result.outcome,
-               result.message, applied=result.outcome in (ACTIVATED, UP_TO_DATE), prepared=staged, **about,
+               message, applied=result.outcome in (ACTIVATED, UP_TO_DATE), prepared=staged, **about,
                result=result.to_dict())

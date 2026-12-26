@@ -25,13 +25,19 @@ const RELAUNCH_POLL_MS = 1000;
 const RELAUNCH_LOCK_WAIT_MS = 5_000;
 
 /** Whether Shift is held right now. A failure to tell means no. */
-function shiftHeld(platform = process.platform, run = spawnSync, { seedDirectory, existsSync = fs.existsSync } = {}) {
+function shiftHeld(platform = process.platform, run = spawnSync, {
+  seedDirectory, existsSync = fs.existsSync, load = require,
+} = {}) {
   if (platform === "darwin") {
-    const result = run("/usr/bin/osascript", [
-      "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); String($.NSEvent.modifierFlags)',
-    ], { encoding: "utf8", timeout: 1500, windowsHide: true });
-    const flags = Number.parseInt(String(result?.stdout || "").trim(), 10);
-    return Number.isInteger(flags) && (flags & (1 << 17)) !== 0;
+    // A child can return its flags but never finish exiting. A spawnSync
+    // timeout still waits for that exit, which prevents the first window.
+    if (!seedDirectory) return false;
+    try {
+      const readShift = load(path.join(seedDirectory, "shift-held.node"));
+      return readShift() === true;
+    } catch {
+      return false;
+    }
   }
   if (platform === "win32") {
     // Query Shift natively from the bundled seed launcher (which always matches
@@ -364,7 +370,7 @@ function runShell(
     return { ...choice, phase: "setup" };
   }
   store.refreshIdentity(root, seedDirectory, shellVersion);
-  if (isShiftHeld(platform, spawnSync, { seedDirectory }) || process.argv.includes(store.RECOVERY_ARGUMENT)) {
+  if (process.argv.includes(store.RECOVERY_ARGUMENT) || isShiftHeld(platform, spawnSync, { seedDirectory })) {
     void showOnly("shift");
     return { ...choice, phase: "shift" };
   }

@@ -33,6 +33,8 @@ import sys
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from openprogram.host._platform.language import said, tr
+
 _log = logging.getLogger(__name__)
 _STREAM_KEEPALIVE_SECONDS = 30.0
 NOT_ENABLED = {"error": "Live Control is not enabled.", "reason_code": "live_control_not_enabled"}
@@ -168,14 +170,14 @@ def _local_owner(request) -> JSONResponse | None:
         require_local_owner_request(request, message="Live Control is only available to the local owner.")
     except ProjectionAccessError:
         return JSONResponse(
-            {"error": "Live Control is only available to the local owner on this computer."},
+            {"error": tr("Live Control is only available to the local owner on this computer.", "只有这台电脑上的所有者可以使用实时控制。")},
             status_code=403,
         )
     return None
 
 
 def _missing() -> JSONResponse:
-    return JSONResponse({"error": "Unknown Live Control session."}, status_code=404)
+    return JSONResponse({"error": tr("Unknown Live Control session.", "没有这次实时控制。")}, status_code=404)
 
 
 def register(app):
@@ -314,11 +316,11 @@ def register(app):
         from openprogram.interfaces.speech import speech_to_text as voice
         audio = await request.body()
         if len(audio) > voice.MAX_AUDIO_BYTES:
-            return JSONResponse({"error": "The recording is too long to transcribe in one piece."}, status_code=413)
+            return JSONResponse({"error": tr("The recording is too long to transcribe in one piece.", "录音太长，无法一次转写。")}, status_code=413)
         try:
             transcribed = await asyncio.to_thread(voice.transcribe, audio)
         except voice.VoiceError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=422)
+            return JSONResponse({"error": said(exc)}, status_code=422)
         text = str(transcribed.get("text") or "").strip()
         if not text:
             return JSONResponse({"text": "", "accepted": False})

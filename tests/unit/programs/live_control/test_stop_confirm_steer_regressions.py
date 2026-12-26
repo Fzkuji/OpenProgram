@@ -1283,6 +1283,8 @@ def _held_step():
 
 @pytest.mark.parametrize(("after", "goes_on"), [
     ([LiveEvent("speech_stopped")], True),  # a cough
+    ([LiveEvent("speech_stopped"), LiveEvent("transcript", text="打开日历", role="user")], False),
+    ([LiveEvent("transcript", text="改成明天", role="user"), LiveEvent("speech_stopped")], False),
     ([], False),  # they still speak, and the service answers when they are done
     ([LiveEvent("speech_stopped"), LiveEvent("transcript", text="停", role="user")], False),
 ])

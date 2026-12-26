@@ -765,7 +765,7 @@ def test_background_executor_ref_click_scroll_and_target_changed(monkeypatch):
         owner_at=lambda _pt: SimpleNamespace(own=False, bundle="com.apple.Safari", pid=404, name="Safari", label="Safari"),
     )
     fake_cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda _o, _w: [],
     )

@@ -50,6 +50,12 @@ def refresh_context_stats(session_id: str, msg_id: str = "") -> None:
     _server().refresh_context_stats(session_id, msg_id)
 
 
+def context_used(session_id: str, branch_id: str, usage: dict, **report) -> None:
+    from openprogram.interfaces.server.websocket_actions.chat.context_usage import record_turn_usage
+
+    record_turn_usage(session_id, branch_id, usage, **report)
+
+
 def branches_changed(session_id: str) -> None:
     from openprogram.state.store.session.graph.branches import build_branches_payload
 

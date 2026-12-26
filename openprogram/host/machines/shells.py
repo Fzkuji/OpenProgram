@@ -9,6 +9,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
+from openprogram.host._platform.language import Both
 from openprogram.host.backend import wsl
 from openprogram.host.backend import DEFAULT_DOCKER_IMAGE
 from openprogram.host.backend.mesh import MeshExecutionBackend
@@ -21,6 +22,12 @@ def _docker_settings(settings: dict) -> dict:
     return {**settings, "image": str(settings.get("image") or "").strip() or DEFAULT_DOCKER_IMAGE}
 
 
+def _connected(lines: list[str]) -> Both:
+    """The machine answered, with the folder it answered from."""
+    folder = f" · {lines[-1]}" if lines else ""
+    return Both("Connected" + folder, "已连接" + folder)
+
+
 def _check_ssh(machine) -> tuple[bool, str]:
     backend = SshBackend(machine.connection.get("target"), machine.connection.get("workdir"))
     result = backend.run("pwd; uname -s 2>/dev/null || true", timeout=20)
@@ -30,8 +37,8 @@ def _check_ssh(machine) -> tuple[bool, str]:
             from openprogram.host.machines import note_host
             note_host(machine.id, system=system)
             lines.pop()
-        return True, "Connected" + (f" · {lines[-1]}" if lines else "")
-    return False, (result.stderr.strip() or f"ssh exited {result.exit_code}")[:500]
+        return True, _connected(lines)
+    return False, result.stderr.strip()[:500] or Both(f"ssh exited {result.exit_code}", f"ssh 以退出码 {result.exit_code} 结束")
 
 
 def _check_wsl(machine) -> tuple[bool, str]:
@@ -48,14 +55,14 @@ def _check_wsl(machine) -> tuple[bool, str]:
     from openprogram.host.machines import note_host
     note_host(machine.id, system="linux")
     if not wsl.is_running(distro):
-        return True, "Installed; starts when it is used"
+        return True, Both("Installed; starts when it is used", "已安装，使用时启动")
     result = wsl.WslBackend(distro, machine.connection.get("workdir")).run("pwd", timeout=20)
     if result.exit_code == 0:
-        lines = result.stdout.strip().splitlines()
-        return True, "Connected" + (f" · {lines[-1]}" if lines else "")
+        return True, _connected(result.stdout.strip().splitlines())
     if result.timed_out:
-        return False, "the distribution did not answer within 20s"
-    return False, (result.stderr.strip() or f"wsl.exe exited {result.exit_code}")[:500]
+        return False, Both("the distribution did not answer within 20s", "发行版在 20 秒内没有响应")
+    return False, result.stderr.strip()[:500] or Both(f"wsl.exe exited {result.exit_code}",
+                                                      f"wsl.exe 以退出码 {result.exit_code} 结束")
 
 
 def _admit_wsl(settings: dict) -> None:
@@ -108,12 +115,13 @@ def _check_docker(machine) -> tuple[bool, str]:
         proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     except FileNotFoundError:
-        return False, "Docker is not installed (docker CLI not on PATH)"
+        return False, Both("Docker is not installed (docker CLI not on PATH)", "没有安装 Docker（PATH 中没有 docker 命令）")
     except subprocess.TimeoutExpired:
-        return False, "Docker did not answer within 20s"
+        return False, Both("Docker did not answer within 20s", "Docker 在 20 秒内没有响应")
     if proc.returncode != 0:
-        return False, (proc.stderr.strip() or "Docker is not running")[:500]
-    return True, f"Docker {proc.stdout.strip()} · image {machine.connection.get('image')}"
+        return False, proc.stderr.strip()[:500] or Both("Docker is not running", "Docker 没有运行")
+    version, image = proc.stdout.strip(), machine.connection.get("image")
+    return True, Both(f"Docker {version} · image {image}", f"Docker {version} · 镜像 {image}")
 
 
 def ssh_host(target: str) -> str:
@@ -143,8 +151,9 @@ def _admit_ssh(settings: dict) -> None:
         # forwarded here, each with its own operating system.
         return
     if here.is_this_computer(ssh_host(target)):
-        raise KindError(f"Refused: the SSH target {target} is this computer, which is built in and runs "
-                        "commands without being added as a machine.")
+        raise KindError(Both(f"Refused: the SSH target {target} is this computer, which is built in and runs "
+                             "commands without being added as a machine.",
+                             f"已拒绝：SSH 目标 {target} 就是这台电脑。这台电脑是内置的，不添加为机器也能运行命令。"))
 
 
 def _check_mesh(machine) -> tuple[bool, str]:
@@ -152,7 +161,7 @@ def _check_mesh(machine) -> tuple[bool, str]:
     nid = str(conn.get("node_id") or "").strip()
     pid = str(conn.get("project_id") or "default").strip() or "default"
     if not nid:
-        return False, "mesh peer node_id is not configured"
+        return False, Both("mesh peer node_id is not configured", "没有设置对端的 node_id")
     result = MeshExecutionBackend(
         node_id=nid,
         project_id=pid,
@@ -161,9 +170,9 @@ def _check_mesh(machine) -> tuple[bool, str]:
         timeout_s=10.0,
     ).run("pwd", timeout=10.0)
     if result.exit_code == 0:
-        lines = result.stdout.strip().splitlines()
-        return True, "Connected" + (f" · {lines[-1]}" if lines else "")
-    return False, (result.stderr.strip() or f"mesh exited {result.exit_code}")[:500]
+        return True, _connected(result.stdout.strip().splitlines())
+    return False, result.stderr.strip()[:500] or Both(f"mesh exited {result.exit_code}",
+                                                      f"mesh 以退出码 {result.exit_code} 结束")
 
 
 def _ssh_where(settings: dict) -> str:

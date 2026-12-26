@@ -5,6 +5,7 @@ import asyncio
 
 from fastapi import FastAPI, Request
 import httpx
+import pytest
 
 from openprogram.interfaces.cli.commands.conversations import execution as cli_exec
 from openprogram.interfaces.cli.parser import build_parser
@@ -16,8 +17,10 @@ from openprogram.models.usage.event import UsageEvent
 from openprogram.models.usage.ledger import UsageLedger
 from openprogram.runtime.execution.store import ExecutionStore
 from openprogram.runtime.permissions.authority import owner_authority
+from tests.support.state_backend import own_state_backend  # noqa: F401
 
 
+@pytest.mark.usefixtures("own_state_backend")
 def test_live_fork_invoices_diagnostics_and_sdk_cli_parity(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
 
@@ -107,7 +110,8 @@ def test_live_fork_invoices_diagnostics_and_sdk_cli_parity(tmp_path, monkeypatch
             diag = await client.get("/api/diagnostics")
             assert diag.status_code == 200
             dj = diag.json()
-            assert dj["state_backend"]["ok"] is True
+            assert dj["state_backend"]["ok"] is True, dj["state_backend"]
+            assert dj["state_backend"]["path"] == str(tmp_path / "state" / "state_adapter.db")
             assert "webhook_worker" in dj and "otel" in dj
 
     asyncio.run(_run_http())

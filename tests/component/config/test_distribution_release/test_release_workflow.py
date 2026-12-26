@@ -900,7 +900,7 @@ def test_a_feature_release_tags_and_dispatches_the_build_and_leaves_the_announce
     assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.0"]
     waiter = repository / "scripts/release/announce-calls.log"
     for _ in range(100):
-        if waiter.exists():
+        if waiter.exists() and waiter.read_bytes().endswith(b"\n"):
             break
         time.sleep(0.05)
     assert waiter.read_text().split() == ["v1.2.0", "101"]
@@ -1051,7 +1051,7 @@ def test_a_full_patch_release_dispatches_the_build_and_leaves_the_announcement(
     assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.1"] * 2
     waiter = repository / "scripts/release/announce-calls.log"
     for _ in range(100):
-        if waiter.exists():
+        if waiter.exists() and waiter.read_bytes().endswith(b"\n"):
             break
         time.sleep(0.05)
     assert waiter.read_text().split() == ["v1.2.1", "101"]

@@ -89,6 +89,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import said, tr
+
 from .base import ROOT, Agent, Field, Wiring, Write
 from .shellfn import posix_quote, ps_quote
 
@@ -382,9 +384,12 @@ def _notice() -> str:
     held = shellfn.shell_function_in("agy")
     if held:
         profiles = ", ".join(shellfn.tilde_home(p) for p in held)
-        return (f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
-                f"OpenProgram's gateway and model (in a terminal open now: {command}).{after}")
-    return f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}{after}"
+        return tr(f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
+                  f"OpenProgram's gateway and model (in a terminal open now: {command}).{after}",
+                  f"在新终端中输入 agy 即可：OpenProgram 已把它加到 {profiles}，让 agy 使用 OpenProgram 的网关和模型启动"
+                  f"（在已打开的终端中请运行：{command}）。{after}")
+    return tr(f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}{after}",
+              f"agy 只在启动时接受 OpenProgram 的网关和模型，请用这条命令启动：{command}{after}")
 
 
 def _check() -> str:
@@ -402,11 +407,13 @@ def _check() -> str:
         return ""
     present, models = get_path(doc, MODELS_KEY)
     if not present or not isinstance(models, dict) or model not in models:
-        return f"Antigravity CLI's custom model {model} ({OVERRIDE}) is gone, so it no longer reaches OpenProgram"
+        return tr(f"Antigravity CLI's custom model {model} ({OVERRIDE}) is gone, so it no longer reaches OpenProgram",
+                  f"Antigravity CLI 的自定义模型 {model}（{OVERRIDE}）已不存在，因此它不再连接到 OpenProgram")
     provider = doc.get("modelProvider")
     if provider != "gemini":
         said = provider if isinstance(provider, str) and provider else "(default)"
-        return f"Antigravity CLI's modelProvider ({OVERRIDE}) is {said}, not gemini, so it asks Google directly"
+        return tr(f"Antigravity CLI's modelProvider ({OVERRIDE}) is {said}, not gemini, so it asks Google directly",
+                  f"Antigravity CLI 的 modelProvider（{OVERRIDE}）是 {said}，不是 gemini，因此它直接请求 Google")
     return ""
 
 
@@ -443,19 +450,21 @@ def follow_model(*, release_followed_gateway: bool = False) -> str:
     from ..edit import ConfigText, ConfigUnreadable, get_path, load
     from . import antigravity, find
 
+    from .cli_follow import NotFollowed
+
     def read(path: Path) -> dict:
         try:
             source = ConfigText.read(path)
             return load("jsonc", source.text, str(path)) if source.exists else {}
         except ConfigUnreadable as exc:
-            raise ValueError(f"Cannot read Antigravity configuration at {path}.") from exc
+            raise NotFollowed(f"Cannot read Antigravity configuration at {path}.", zh=f"无法读取 {path} 中的 Antigravity 配置。") from exc
 
     if not find("agy").bin_path():
-        raise ValueError("Install Antigravity CLI (agy) to follow its model.")
+        raise NotFollowed("Install Antigravity CLI (agy) to follow its model.", zh="请安装 Antigravity CLI（agy），以跟随它的模型。")
     try:
         record = stash.entry("agy") or {}
     except stash.StashUnreadable as exc:
-        raise ValueError("Cannot read Antigravity CLI's gateway settings.") from exc
+        raise NotFollowed("Cannot read Antigravity CLI's gateway settings.", zh="无法读取 Antigravity CLI 的网关设置。") from exc
     if (record.get("values") or {}).get("model"):
         override = read(override_path())
         model = override.get("model")
@@ -466,18 +475,21 @@ def follow_model(*, release_followed_gateway: bool = False) -> str:
         ref = entry.get("modelName") if isinstance(entry, dict) else None
         if (override.get("modelProvider") != "gemini" or not isinstance(model, str) or not model.startswith(PREFIX)
                 or not isinstance(ref, str) or "/" not in ref):
-            raise ValueError("Select a working OpenProgram model in Antigravity CLI first.")
+            raise NotFollowed("Select a working OpenProgram model in Antigravity CLI first.",
+                             zh="请先在 Antigravity CLI 中选择一个可用的 OpenProgram 模型。")
         return ref
     # agy cannot override the enterprise gateway set by the desktop app.
     shared = read(antigravity.files()[0])
     if antigravity.wired(shared) and not release_followed_gateway:
-        raise ValueError("Antigravity CLI currently uses the desktop gateway. Select a CLI model first.")
+        raise NotFollowed("Antigravity CLI currently uses the desktop gateway. Select a CLI model first.",
+                         zh="Antigravity CLI 目前使用桌面应用的网关。请先选择一个 CLI 模型。")
     settings = read(config_path())
     if (settings.get("modelProvider") or settings.get("model")
             or get_path(read(antigravity.admin_path()), "gateway.url")[1]
             or os.environ.get("AGY_LLM_GATEWAY_URL")
             or get_path(shared, "gateway.enabled")[1] and not antigravity.wired(shared)):
-        raise ValueError("Select an OpenProgram model in Antigravity CLI to follow this custom configuration.")
+        raise NotFollowed("Select an OpenProgram model in Antigravity CLI to follow this custom configuration.",
+                         zh="请在 Antigravity CLI 中选择一个 OpenProgram 模型，以跟随这项自定义配置。")
     return ""
 
 
@@ -487,7 +499,8 @@ def through_said() -> str:
     if _values().get("model"):
         return ""
     app = through_app()
-    return f"On OpenProgram through the {app} app · goes off only with {app}" if app else ""
+    return tr(f"On OpenProgram through the {app} app · goes off only with {app}",
+              f"通过 {app} 应用使用 OpenProgram · 只会随 {app} 一起停用") if app else ""
 
 
 # agy in a WSL distro (magpie agyIn with a distro's place, agyDistroFunction)
@@ -618,9 +631,12 @@ def distro_notice(at: Place, key: str, gw: str, model: str) -> str:
     held = shellfn.shell_function_in_at(distro_profiles(at), "agy")
     if held:
         profiles = ", ".join(at.native(p) for p in held)
-        return (f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
-                f"OpenProgram's gateway and model (in a terminal open now: {command}).")
-    return f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}"
+        return tr(f"Type agy in a new terminal: OpenProgram added it to {profiles}, to start agy on "
+                  f"OpenProgram's gateway and model (in a terminal open now: {command}).",
+                  f"在新终端中输入 agy 即可：OpenProgram 已把它加到 {profiles}，让 agy 使用 OpenProgram 的网关和模型启动"
+                  f"（在已打开的终端中请运行：{command}）。")
+    return tr(f"agy takes OpenProgram's gateway and model only from how it is started — start it with {command}",
+              f"agy 只在启动时接受 OpenProgram 的网关和模型，请用这条命令启动：{command}")
 
 
 WSL_PREFIX = "agy@wsl:"
@@ -655,10 +671,9 @@ def agent_in(distro: Any, live: bool = True) -> Agent:
 
     def wire(at: Wiring) -> list[Write]:
         if not live:
-            raise AgentConfigError(f"WSL {distro.name} isn't running; start it to change its Antigravity CLI")
-        why = distro.unreached(".gemini", "antigravity-cli")
-        if why:
-            raise AgentConfigError(why)
+            raise AgentConfigError(f"WSL {distro.name} isn't running; start it to change its Antigravity CLI",
+                                   zh=f"WSL {distro.name} 没有运行；请先启动它，再更改其中的 Antigravity CLI")
+        distro.require_reach(".gemini", "antigravity-cli")
         from .wsl_rows import note
         note(at.record, distro)
         text = override_text(at.model, at.models, settings)
@@ -720,8 +735,9 @@ def distro_check(at: Place, gw: str) -> str:
         except OSError:
             continue
         if f"GOOGLE_GEMINI_BASE_URL='{gw}'" not in text:
-            return (f"Antigravity CLI's function agy in {at.native(path)} names OpenProgram at an address "
-                    "it no longer has")
+            return tr(f"Antigravity CLI's function agy in {at.native(path)} names OpenProgram at an address "
+                      "it no longer has",
+                      f"{at.native(path)} 中 Antigravity CLI 的 agy 函数使用的 OpenProgram 地址已失效")
     return ""
 
 
@@ -791,10 +807,14 @@ ADD = "+add"
 SWITCH_NOTE = ("Picking one of the Google accounts below signs agy, and the Antigravity app, which reads the same "
                "keyring entry, in to it. OpenProgram's gateway serves no request on these accounts: agy's requests "
                "on them go straight to Google.")
+SWITCH_NOTE_ZH = ("选择下面的一个 Google 账号，会让 agy 和读取同一密钥环条目的 Antigravity 应用登录该账号。"
+                  "OpenProgram 的网关不使用这些账号处理请求：agy 用它们发出的请求直接发往 Google。")
 
 KEYCHAIN_NOTE = (" agy keeps its sign-in in macOS' keychain only, so OpenProgram reads it there as you turn this on "
                  "and as you pick an account, writes the account picked, and keeps the one it replaces; macOS may "
                  "ask you to allow it. Off, OpenProgram doesn't use the keychain.")
+KEYCHAIN_NOTE_ZH = ("agy 的登录信息只保存在 macOS 钥匙串中，因此 OpenProgram 会在你开启此项和选择账号时读取它，写入所选账号，"
+                    "并保留被替换的账号；macOS 可能会请你允许。关闭时，OpenProgram 不使用钥匙串。")
 
 
 def _account_options() -> list[tuple[str, ...]]:
@@ -808,7 +828,7 @@ def _account_options() -> list[tuple[str, ...]]:
     try:
         on, _ = agy_accounts.agy_on_held()
     except agy_accounts.KeyringError as exc:
-        on, unread = "", str(exc)
+        on, unread = "", said(exc)
     held = agy_pick.waiting()
     by_act = agy_accounts.by_act()
     out: list[tuple[str, ...]] = []
@@ -817,28 +837,36 @@ def _account_options() -> list[tuple[str, ...]]:
         if held is not None and held.to.lower() == account.email.lower():
             note = held.said()
         elif on and account.email.lower() == on.lower():
-            note = ("agy and the Antigravity app were signed in to it when OpenProgram last used macOS' keychain; "
-                    "turn Only Switch agy's Sign-in off and on to look again" if by_act else
-                    "agy and the Antigravity app are signed in to it")
+            note = (tr("agy and the Antigravity app were signed in to it when OpenProgram last used macOS' keychain; "
+                       "turn Only Switch agy's Sign-in off and on to look again",
+                       "OpenProgram 上次使用 macOS 钥匙串时，agy 和 Antigravity 应用登录的是这个账号；关闭再开启“只切换 agy 的登录”可重新查看") if by_act else
+                    tr("agy and the Antigravity app are signed in to it", "agy 和 Antigravity 应用已登录这个账号"))
         elif unread:
-            note = f"agy's sign-in couldn't be read ({unread}), so who it is on is unknown"
+            note = tr(f"agy's sign-in couldn't be read ({unread}), so who it is on is unknown",
+                      f"无法读取 agy 的登录信息（{unread}），因此不知道它使用哪个账号")
         elif not account.home:
-            note = ("agy's own sign-in from before, which agy no longer holds: picking it needs it signed in "
-                    "again")
+            note = tr("agy's own sign-in from before, which agy no longer holds: picking it needs it signed in "
+                      "again",
+                      "agy 之前自己的登录，agy 已不再保存：要选择它，需要重新登录")
         else:
-            note = ("kept by OpenProgram: picking it signs agy in to it, and keeps the account agy is on now; "
-                    "agy and the Antigravity app read it at start"
-                    + ("; agy's sign-in in macOS' keychain is read and written for it" if by_act else ""))
+            note = (tr("kept by OpenProgram: picking it signs agy in to it, and keeps the account agy is on now; "
+                       "agy and the Antigravity app read it at start",
+                       "由 OpenProgram 保存：选择它会让 agy 登录这个账号，并保留 agy 现在的账号；agy 和 Antigravity 应用在启动时读取")
+                    + (tr("; agy's sign-in in macOS' keychain is read and written for it",
+                          "；会在 macOS 钥匙串中读取和写入 agy 的登录信息") if by_act else ""))
         out.append((account.email, account.email, note))
     if on and not any(account.email.lower() == on.lower() for account in listed):
-        out.insert(0, (on, on, "agy is signed in to it outside OpenProgram, which keeps no copy of it"))
-    out.append((ADD, "Add another Google account",
-                f"Opens Google's sign-in in your browser, under Antigravity's own client. {agy_signin.RISK}"))
+        out.insert(0, (on, on, tr("agy is signed in to it outside OpenProgram, which keeps no copy of it",
+                                  "agy 在 OpenProgram 之外登录了这个账号，OpenProgram 没有保存它的副本")))
+    out.append((ADD, tr("Add another Google account", "添加其他 Google 账号"),
+                tr(f"Opens Google's sign-in in your browser, under Antigravity's own client. {agy_signin.RISK}",
+                   f"以 Antigravity 自己的客户端身份，在浏览器中打开 Google 登录。{agy_signin.RISK_ZH}")))
     return out
 
 
 def _switch_only_options() -> list[tuple[str, ...]]:
-    return [("on", "On", SWITCH_NOTE + (KEYCHAIN_NOTE if sys.platform == "darwin" else ""))]
+    note = tr(SWITCH_NOTE, SWITCH_NOTE_ZH)
+    return [("on", tr("On", "开启"), note + (tr(KEYCHAIN_NOTE, KEYCHAIN_NOTE_ZH) if sys.platform == "darwin" else ""))]
 
 
 def _read_back() -> dict[str, str]:

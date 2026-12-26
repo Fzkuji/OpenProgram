@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from openprogram.host._platform.language import Both, tr
+
 from . import wsl_net
 
 #: WSL's networking modes in which a distro's 127.0.0.1 is Windows' (magpie ``wslrun.HostLoopback``).
@@ -233,28 +235,28 @@ class Distro:
             return Path(local)
         to = self.links[best]
         if not to:
-            raise ValueError(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
-                             "failed), so nothing is written through it; check where it points from a shell there")
+            raise ValueError(Both(f"~/{best} in WSL {self.name} is a link OpenProgram couldn't follow (readlink -f there "
+                                       "failed), so nothing is written through it; check where it points from a shell there", f"WSL {self.name} 中的 ~/{best} 是 OpenProgram 无法跟随的链接（在其中运行 readlink -f 失败），因此不通过它写入任何内容；请在那里的 Shell 中检查它指向哪里"))
         return Path(str(self.where(to)) + rest)
 
     def join(self, *parts: str) -> Path:
         """``~/<parts>`` where OpenProgram can open it (magpie ``place.join``):
         through a link of the distro's, where it leads; below one the distro
-        couldn't resolve, as it is (:meth:`unreached` says why)."""
+        couldn't resolve, as it is (:meth:`require_reach` says why)."""
         local = self.local(self.home).joinpath(*parts)
         try:
             return self.open(local)
         except ValueError:
             return local
 
-    def unreached(self, *parts: str) -> str:
-        """Why ``~/<parts>`` can't be opened: a link on the way the distro
-        couldn't resolve; ``""`` when it can."""
+    def require_reach(self, *parts: str) -> None:
+        """Raise ``AgentConfigError`` when ``~/<parts>`` can't be opened: a
+        link on the way the distro couldn't resolve."""
+        from .engine import AgentConfigError
         try:
             self.open(self.local(self.home).joinpath(*parts))
         except ValueError as exc:
-            return str(exc)
-        return ""
+            raise AgentConfigError(str(exc)) from exc
 
     def mirrored(self, cfg: Optional[str] = None) -> bool:
         """Its 127.0.0.1 is Windows': wslinfo says mirrored or consomme, or,
@@ -478,11 +480,15 @@ def check(distro: Distro, agent: str, url: str) -> str:
 def not_mirrored(distro: Distro, agent: str, url: str) -> str:
     """The notice of an agent in a distro not known to be in mirrored
     networking (magpie ``noticeWSLNotMirrored`` / ``noticeWSLNoMode``)."""
-    said = f"WSL {distro.name} is in {distro.net} networking" if distro.net else \
-        f"WSL {distro.name} doesn't say its networking mode, and %UserProfile%\\.wslconfig doesn't set mirrored"
-    return (f"{said}, so {agent} there reaches OpenProgram's gateway at {url}, Windows' address on the WSL "
-            "network: OpenProgram must listen there, and Windows' firewall may keep WSL out. On Windows 11, "
-            "networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig lets it reach 127.0.0.1 instead.")
+    said = tr(f"WSL {distro.name} is in {distro.net} networking", f"WSL {distro.name} 使用 {distro.net} 网络") if distro.net else \
+        tr(f"WSL {distro.name} doesn't say its networking mode, and %UserProfile%\\.wslconfig doesn't set mirrored",
+           f"WSL {distro.name} 没有说明它的网络模式，%UserProfile%\\.wslconfig 也没有设置镜像网络")
+    return tr(f"{said}, so {agent} there reaches OpenProgram's gateway at {url}, Windows' address on the WSL "
+              "network: OpenProgram must listen there, and Windows' firewall may keep WSL out. On Windows 11, "
+              "networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig lets it reach 127.0.0.1 instead.",
+              f"{said}，因此其中的 {agent} 通过 {url}（Windows 在 WSL 网络中的地址）访问 OpenProgram 的网关：OpenProgram 必须在该地址监听，"
+              "而且 Windows 防火墙可能阻止 WSL。在 Windows 11 上，也可以在 %UserProfile%\\.wslconfig 的 [wsl2] 下设置 "
+              "networkingMode=mirrored，让它访问 127.0.0.1。")
 
 
 __all__ = ["Distro", "HOST_LOOPBACK", "LINK_PATHS", "below", "check", "link_paths", "config", "decode", "look", "names", "not_mirrored", "on", "parse_probe",

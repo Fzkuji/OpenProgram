@@ -92,7 +92,7 @@ def install(commit: str) -> int:
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--install":
         return install(sys.argv[2])
-    fields = dict(line.partition("=")[::2] for line in (STORE / "current").read_text().splitlines())
+    fields = dict(line.partition("=")[::2] for line in (STORE / "current").read_text(encoding="utf-8").splitlines())
     python = STORE / "versions" / fields["version"] / "venv" / "bin" / "python"
     commit = carry_over(sys.argv[1] if len(sys.argv) > 1 else "dev")
     try:

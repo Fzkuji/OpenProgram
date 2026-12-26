@@ -45,8 +45,7 @@ RECALL_TOOL: dict[str, Any] = {
         "Look up what was said or done before: in this conversation, in the user's other conversations and in "
         "OpenProgram's memory. It answers at once and changes nothing. Use it when the user refers to something from "
         "earlier that you do not have (\"the file from yesterday\", \"as I told you\", \"what did we do last?\"), before "
-        "you say that you do not know. It only finds words that were written down: for everything that needs work, "
-        "thinking or the screen use background_agent."
+        "you say that you do not know. Use current tools to verify anything that may have changed."
     ),
     "parameters": {
         "type": "object",
@@ -188,16 +187,17 @@ def _marked(text: str, ending: str) -> str:
 
 def _steps(store: Any, conversation: str, reply_id: str) -> str:
     """What a reply did, on one short line."""
+    from openprogram.state.store.session.reading.parts import arguments_of, call_of, caller_of
+
     names: Counter[str] = Counter()
-    for call in store.get_descendants(conversation, reply_id):
-        if call.get("role") != "tool" or call.get("caller") != reply_id:
+    for row in store.get_descendants(conversation, reply_id):
+        if row.get("role") != "tool" or caller_of(row) != reply_id:
             continue
-        used = json.loads(call.get("extra") or "{}").get("tool_use") or {}
-        name = str(used.get("name") or call.get("function") or "")
-        sent = used.get("arguments")
-        if isinstance(sent, str):
-            sent = json.loads(sent or "{}")
-        names[str(sent.get("line") or name) if name == STEP_TOOL and isinstance(sent, dict) else name] += 1
+        call = call_of(row)
+        name = call.name or ""
+        if name == STEP_TOOL:
+            name = arguments_of(call.seen_input).get("line") or name
+        names[str(name)] += 1
     return _line(", ".join(f"{name} ×{count}" if count > 1 else name for name, count in names.items() if name), _STEP_CHARS)
 
 
@@ -295,11 +295,19 @@ def _requests_here(conversation: str) -> Iterable[str]:
 def _requests_elsewhere(conversation: str) -> list[str]:
     store, until = _store(), time.monotonic() + _SEARCH_S
     found: list[str] = []
+    # Only an explicit recall opens other branches. Count reads, including
+    # branches with no eligible request, not just the lines returned.
+    opened = 0
     for listed in store.list_sessions(limit=4 * _MOST_CONVERSATIONS):
-        if len(found) == _MOST_CONVERSATIONS or time.monotonic() > until:
+        if opened >= _MOST_CONVERSATIONS or time.monotonic() > until:
             break
+        # The catalog preview comes from the selected branch's last user message.
+        # A title alone or a reply without a request must not consume a read.
+        if not listed.get("preview") and not listed.get("old_form"):
+            continue
         if listed["id"] != conversation and not listed.get("agent_trial"):
             where = f" in \"{_line(listed.get('title') or 'New chat', 60)}\""
+            opened += 1
             found += islice(_requests(store.get_branch_outline(listed["id"]), where), 1)
     return found
 

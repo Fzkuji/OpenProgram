@@ -14,7 +14,7 @@ import contextlib
 import json
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from heapq import merge
 from itertools import islice
@@ -96,10 +96,25 @@ class Ask:
     text: str
 
 
-def asks_on_branch(index: Any, session_id: str, head: str | None) -> list[Ask]:
-    """What the user themself sent on the branch, oldest first."""
-    sent = (index.get(message_id) for message_id in branch_view(index, session_id, head).asks())
-    return [Ask(user.id, _text(user)) for user in sent if user is not None]
+def asks_on_branch(
+    index: Any, session_id: str, head: str | None, *,
+    assigned: Collection[str] = (), max_pending: int | None = None,
+) -> list[Ask] | None:
+    """User messages in branch order, or None for a deferred backfill.
+
+    An assigned message supplies the preceding topic by ID alone. Only
+    messages still needing a topic need their text from the record.
+    """
+    ids = branch_view(index, session_id, head).asks()
+    if max_pending is not None and sum(mid not in assigned for mid in ids) > max_pending:
+        return None
+    sent = []
+    for mid in ids:
+        if mid in assigned:
+            sent.append(Ask(mid, ""))
+        elif (user := index.get(mid)) is not None:
+            sent.append(Ask(user.id, _text(user)))
+    return sent
 
 
 def list_task_runs(index: Any, entries: Iterable[Mapping[str, Any]], reads: RunReads) -> dict[str, Any]:
@@ -238,8 +253,7 @@ def _chart_event(event: Mapping[str, Any], index: Any, chart: ChartReads, jobs: 
     if kind == "replied":
         return {"kind": kind, "at": event["at"], "text": event["text"][:CHART_VALUE_CHARS]}
     if kind == "attempt":
-        failure = event["failure_text"]
-        return {**event, "failure_text": failure[:CHART_ERROR_CHARS] if isinstance(failure, str) else None}
+        return {**event, **{key: event[key] and event[key][:CHART_ERROR_CHARS] for key in ("failure_text", "failure_text_zh")}}
     if kind != "subagent":
         return None
     job = jobs.get(event["job_id"])
@@ -510,6 +524,7 @@ def _attempt_events(link: RunExecution, reads: RunReads) -> list[dict[str, Any]]
             "number": attempt.generation,
             "ended_at": attempt.ended_at, "status": attempt.status.value, "outcome": attempt.outcome,
             "reason_code": record.reason_code if last else None, "failure_text": attempt.failure_text,
+            "failure_text_zh": attempt.failure_text_zh,
             "checkpoint_id": checkpoints.get(attempt.attempt_id) or (record.checkpoint_head_id if last else None),
         })
     return events

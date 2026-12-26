@@ -140,6 +140,14 @@ def stored_branch_settings(session_id: str | None, shown: dict | None) -> dict |
     return snapshot(shown if shown is not None else (db.get_session(session_id) or {}))
 
 
+def _init_standalone_providers(_s) -> None:
+    # The Worker warms providers after startup. Its first settings read
+    # needs the selected model, not a scan of installed harnesses.
+    from openprogram.host.worker.lock import this_process_is_the_worker
+    if not this_process_is_the_worker():
+        _s._init_providers()
+
+
 def build_agent_settings_payload(
     _s,
     *,
@@ -150,7 +158,7 @@ def build_agent_settings_payload(
 ) -> dict:
     """Assemble the ``agent_settings`` payload synchronously for a session or default view."""
     if init_providers:
-        _s._init_providers()
+        _init_standalone_providers(_s)
 
     chat_session_id = None
     chat_locked = False
@@ -472,7 +480,7 @@ def register(app):
         ``settings`` holds the answered branch's stored settings once the
         conversation exists."""
         from openprogram.interfaces.server import server as _s
-        await asyncio.to_thread(_s._init_providers)
+        await asyncio.to_thread(_init_standalone_providers, _s)
 
         if session_id:
             content = await run_for_conversation(

@@ -29,7 +29,7 @@ import time
 import uuid
 from typing import Callable, Iterator, Optional, Sequence
 
-from openprogram.host._platform.language import current, tr
+from openprogram.host._platform.language import chinese_of, current, tr
 from openprogram.host._platform.language import said as _said
 from openprogram.state.messages.failure_text import headline
 from openprogram.runtime.events import emit_ws_frame as _emit_ws_frame
@@ -94,7 +94,7 @@ def fixed_reply(name: str) -> str:
 
 def _error_line(e: BaseException) -> str:
     """A failure as a reply: a refusal of OpenProgram itself is a sentence for the sender as it stands."""
-    return tr("[error] ", "[错误] ") + (_said(e) if getattr(e, "zh", "") else f"{type(e).__name__}: {e}")
+    return tr("[error] ", "[错误] ") + (_said(e) if chinese_of(e) else f"{type(e).__name__}: {e}")
 
 
 _SESSION_LOCKS: dict[str, list] = {}
@@ -1200,7 +1200,7 @@ class _BlockStreamer:
 
     def flush(self, *, response_ended: bool = True) -> None:
         """工具调用开始: 缓冲全发. ``response_ended`` 为假表示这次响应还在继续
-        (模型供应商自己执行的工具)."""
+        (模型服务商自己执行的工具)."""
         pending = self.streamed[self.sent_upto:]
         if pending.strip() and pending.count("```") % 2 == 0:
             self._emit(len(pending))

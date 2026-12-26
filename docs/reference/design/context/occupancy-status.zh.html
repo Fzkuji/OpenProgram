@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">session_stats.compute_breakdown</code></th><td><code translate="no">rendered_history</code></td><td>唯一度量。按折叠后的消息计数，含 thinking 和工具块</td></tr>
 <tr><th scope="row"><code translate="no">engine.compact</code></th><td><code translate="no">estimate_total_used</code></td><td>压缩前后各一次，写入 <code translate="no">compaction_finished</code></td></tr>
-<tr><th scope="row"><code translate="no">refresh_context_stats</code></th><td>分项和总量</td><td>递增 <code translate="no">_context_rev</code>，依据改为 <code translate="no">estimated</code>。手动或自动压缩后运行</td></tr>
+<tr><th scope="row"><code translate="no">refresh_context_stats</code></th><td>分项和总量</td><td>递增 <code translate="no">_context_rev</code>，依据改为 <code translate="no">estimated</code>。在不移动消息的变化之后调用：压缩、切换模型、子 Agent 的卡片</td></tr>
 <tr><th scope="row"><code translate="no">GET /api/sessions/{id}/context</code></th><td>当前快照</td><td>仅图未变时复用</td></tr>
 <tr><th scope="row"><code translate="no">session_context_stats</code></th><td>上次请求</td><td>仅 HEAD 和 <code translate="no">_context_rev</code> 都未变时复用</td></tr>
 <tr><th scope="row"><code translate="no">get_branch</code></th><td>未折叠分支</td><td>聊天历史。占用计算不用它</td></tr>
@@ -18,14 +18,29 @@
 </table>
 <p class="note">缓存只按 HEAD 取键时的症状：<code translate="no">/compact</code> 报告 40.7k，面板仍显示 Messages 125k。摘要已存，快照是旧的。</p>
 
+<h2 id="when">什么时候计数</h2>
+<p>计数跟随两个通知，不管由谁引起：存储通知显示的分支变了（<code translate="no">LINE_MOVED_TOPIC</code>：HEAD 移动，或者消息被删除、撤回、恢复）；<code translate="no">TURN_ENDED_TOPIC</code> 通知一轮结束或交还了分支。</p>
+<p>任何入口（发送、编辑、重试、检出、回退、合并、定时运行）都不自己要求计数。<code translate="no">context_count.py</code> 把同时到来的通知合成一次计数，在对话旁边进行。</p>
+<table class="stack">
+<thead><tr><th scope="col">显示的分支</th><th scope="col">计数</th></tr></thead>
+<tbody>
+<tr><th scope="row">有一轮在上面运行，并接着已计数的那条线</th><td>不计数：这一轮的每个请求都会实测并显示</td></tr>
+<tr><th scope="row">有一轮在上面运行，但已是另一条线（重试、编辑、切换）</th><td>立刻给出估算，圆环不再保留离开的分支的数字</td></tr>
+<tr><th scope="row">没有轮次占用，且上次计数后变过</th><td>估算</td></tr>
+<tr><th scope="row">没有轮次占用，且有一轮在这条线上实测了最后一次请求</th><td>这次实测，此时完成的回复已在分支上</td></tr>
+</tbody>
+</table>
+<p class="note">各种轮次都在同一个驱动中运行（<code translate="no">production_driver/execution.py</code>）。它把轮次的 <code translate="no">context_usage</code> 报告连同轮次写入的分支（<code translate="no">branch_holder.branch_of</code>）交给界面；在对话旁边运行的轮次没有这个分支。只有这个分支正在显示时，服务器才保留报告。</p>
+
 <h2 id="stored-count">存下的计数</h2>
 <p>计数要渲染分支再分词，代价随对话变长而增长。所以计数在图变化的地方做并存下；打开对话时读它（<code translate="no">token_accounting/context_record.py</code>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">由谁写</th><td>轮次结束（<code translate="no">_broadcast_context_stats</code>）和每次图变化（<code translate="no">refresh_context_stats</code>），包括不移动 HEAD 的压缩。每次都整个替换对话目录中的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD；HEAD 处的回复还在写入时，写它所回答的消息，因为回复会在同一个 id 下继续增长。面板自己的读取不写</td></tr>
+<tr><th scope="row">由谁写</th><td>显示的分支的每次计数，实测或估算，包括不移动 HEAD 的压缩。每次都整个替换对话目录中的 <code translate="no">context-count.json</code>，写入分项和计数时的 HEAD；HEAD 处的回复还在写入时，写它所回答的消息，因为回复会在同一个 id 下继续增长。面板自己的读取不写</td></tr>
 <tr><th scope="row">字段</th><td><code translate="no">context_head_id</code>、<code translate="no">context_tokens</code>、<code translate="no">context_window</code>、<code translate="no">breakdown</code></td></tr>
 <tr><th scope="row">在同一个 HEAD 打开</th><td><code translate="no">load_session</code> 读这份记录，不计数；面板在对话打开之前来问时也一样</td></tr>
+<tr><th scope="row">新的计数完成前打开</th><td>上次计数记有它结束处的消息（<code translate="no">head_id</code>）和 <code translate="no">_context_rev</code>。如果之后变过（包括在另一个进程里），就不显示它：显示为 HEAD 保存的记录，没有就先不给数字，等正在进行的计数发来</td></tr>
 <tr><th scope="row">HEAD 沿同一条链前进了</th><td>只数存下的 HEAD 之后的消息，最多 64 条，从 HEAD 往回走找到（<code translate="no">SessionStore.get_branch_since</code>）；结果标 <code translate="no">counted_since</code></td></tr>
 <tr><th scope="row">没有可用记录</th><td>换了分支、差得更远、之后做过压缩（HEAD 不动，记录随压缩删除），或从没数过的对话：加载后数一次并存下。工具进程的补数（<code translate="no">context_record.backfill</code>）会在第一次打开前做这件事</td></tr>
 </tbody>
@@ -116,8 +131,9 @@
 <tr><th scope="row"><code translate="no">compaction/summarize.py</code></th><td><code translate="no">find_cut_index</code>；可在调用模型前短路</td></tr>
 <tr><th scope="row"><code translate="no">persistence.py</code></th><td><code translate="no">rendered_history</code>；插入时保留旧轮次</td></tr>
 <tr><th scope="row"><code translate="no">openprogram/interfaces/server/server_runtime/context_stats.py</code></th><td><code translate="no">_context_rev</code>、刷新、实测复用、<code translate="no">_conv_model_ref</code>、<code translate="no">_branch_at_head</code></td></tr>
+<tr><th scope="row"><code translate="no">server_runtime/context_count.py</code></th><td>显示的分支变化或一轮结束时计数</td></tr>
 <tr><th scope="row"><code translate="no">websocket_actions/chat/commands.py</code></th><td>手动压缩后刷新</td></tr>
-<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>每次实测请求后刷新，含自动压缩</td></tr>
+<tr><th scope="row"><code translate="no">websocket_actions/chat/context_usage.py</code></th><td>接收轮次的报告：每次实测请求一份，含自动压缩，结束时一份用量</td></tr>
 <tr><th scope="row"><code translate="no">routes/files/tree.py</code></th><td><code translate="no">GET /api/sessions/{id}/context</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/components/chat/badges/</code></th><td><code translate="no">context-badge.tsx</code>、<code translate="no">context-breakdown-panel.tsx</code></td></tr>
 <tr><th scope="row"><code translate="no">apps/web/lib/net/ws/frames/context.ts</code></th><td>压缩事件</td></tr>

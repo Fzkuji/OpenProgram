@@ -45,6 +45,7 @@ from openprogram.state.org_hierarchy import (
     reset_org_hierarchy_store,
 )
 from openprogram.state.sandbox.volumes import get_sandbox_volume_store, reset_sandbox_volume_store
+from tests.support.state_backend import own_state_backend  # noqa: F401
 
 _OWNER_RAW = bytes.fromhex("ab" * 32)
 
@@ -486,6 +487,7 @@ def test_ptc_hardened_os_sandbox_isolation_and_fail_closed(
             escape_file.unlink()
 
 
+@pytest.mark.usefixtures("own_state_backend")
 def test_docker_gpu_ports_and_multi_region_gpu_residency_worker_placement(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

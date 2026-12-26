@@ -47,6 +47,11 @@ SESSIONS_PER_AGENT = 500
 #: only while the conversation's facts are not known.
 _wrote_at: dict[str, float] = {}
 
+#: Only a conversation with a decision (or a copy) can answer one. Remember
+#: those seen in this process, including reports kept before a restart. Never
+#: forget one on a partial read: the next message might still answer it.
+_decision_sessions: set[str] = set()
+
 
 def _db():
     from openprogram.runtime.context.session_database import default_db
@@ -61,8 +66,9 @@ def person_wrote(session_id: str, message: dict[str, Any]) -> None:
         # The windows ask again at once, before the facts of a conversation
         # that has just changed are there.
         _wrote_at[session_id] = last_person_at([message])
-        from openprogram.host._platform import changes
-        changes.signal(store.INBOX_TOPIC, session_id)
+        if session_id in _decision_sessions:
+            from openprogram.host._platform import changes
+            changes.signal(store.INBOX_TOPIC, session_id)
 
 
 def _last_written(session_ids: Iterable[str]) -> dict[str, float]:
@@ -77,6 +83,12 @@ def _last_written(session_ids: Iterable[str]) -> dict[str, float]:
 def _answered_in(session_id: str, row: dict[str, Any]) -> tuple[str, ...]:
     """The conversations a decision can be answered in: its own and those it was copied to."""
     return session_id, *delivery.mirror_sessions(row)
+
+
+def note_decisions(session_id: str, rows: list[dict[str, Any]]) -> None:
+    for row in rows:
+        if row.get("kind") == "approval":
+            _decision_sessions.update(_answered_in(session_id, row))
 
 
 def _waiting(session_id: str, rows: list[dict[str, Any]], written: Mapping[str, float]) -> list[dict[str, Any]]:
@@ -157,9 +169,11 @@ def items(now: float | None = None) -> list[dict[str, Any]]:
         spec = manager.get(agent_id)
         collect(session, agent_id, (spec.name or spec.id) if spec is not None else agent_id)
     # Asked for together, so all of them share one wait.
-    written = _last_written({
+    possible_answers = {
         sid for session, _, _, rows in reported for row in rows if row.get("kind") == "approval"
-        for sid in _answered_in(str(session["id"]), row)})
+        for sid in _answered_in(str(session["id"]), row)}
+    _decision_sessions.update(possible_answers)
+    written = _last_written(possible_answers)
     for session, agent_id, agent_name, rows in reported:
         show(session, agent_id, agent_name, _waiting(str(session["id"]), rows, written))
     found.sort(key=lambda item: item["at"], reverse=True)

@@ -64,11 +64,6 @@ function updateExecution(msg: Frame, recovered: boolean): void {
     observeAdmission(sid, { execution_id: eid, status_version: execution.status_version });
   }
   const terminal = TERMINAL.has(String(execution.status));
-  if (terminal) {
-    for (const decision of store.pendingDecisions) {
-      if (decision.executionId === eid) store.dequeueDecision(decision.id);
-    }
-  }
   // restoreForegroundExecutionTask is the single owner of
   // reservation binding. A display anchor can be shared across
   // branches and is never evidence of foreground ownership.

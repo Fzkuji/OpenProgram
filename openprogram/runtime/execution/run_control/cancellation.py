@@ -163,11 +163,18 @@ def cancel_session_executions(session_id: str) -> list[dict[str, Any]]:
 
     A chat turn lives only in the execution store until its projection
     reaches the session graph, so the store is read first; graph nodes
-    then cover function runs that have no canonical record.
+    then cover function runs that have no canonical record. The messages
+    that wait for the session are given back first: a cancelled one would
+    tell its sender nothing.
     """
+    from openprogram.runtime import conversation_link
     from openprogram.runtime.context.session_database import default_db
     from openprogram.runtime.execution import default_store
 
+    try:
+        conversation_link.inbox().clear(session_id)
+    except Exception:
+        _log.warning("messages waiting for session %s not given back", session_id, exc_info=True)
     results: list[dict[str, Any]] = []
     canonical_ids: set[str] = set()
     for execution in default_store().list_nonterminal(session_id=session_id):

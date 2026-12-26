@@ -24,6 +24,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Field, Wiring, Write
 from .opencode_format import (PACKAGES, PROTOCOLS, config_file, config_home, discovers, installed_version,
                               is_two, offered, opencode_writes)
@@ -100,7 +102,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)opencode( |$)"):
-        return "OpenCode reads its config at start-up — restart open opencode sessions to use this."
+        return tr("OpenCode reads its config at start-up — restart open opencode sessions to use this.",
+                  "OpenCode 在启动时读取配置；请重启已打开的 opencode 对话。")
     return ""
 
 

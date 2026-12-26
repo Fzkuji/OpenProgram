@@ -57,6 +57,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from openprogram.host._platform.language import tr
+
+from ..edit import Explained
 from .base import Agent, App, Live, Wiring
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, listed, listed_field
 
@@ -82,17 +85,21 @@ PROCESSES = (r"PI-Desktop\.app/Contents/MacOS/PI-Desktop( |$)", r"(^|[/\\])PI-De
 PI_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 NO_DB = "PI-Desktop hasn't made its settings yet: open PI-Desktop once, then try again"
+NO_DB_ZH = "PI-Desktop 还没有创建设置：请打开一次 PI-Desktop，然后重试"
 PLUGIN = f"PI-Desktop's provider \"{PROVIDER_ID}\" belongs to one of its plugins, so OpenProgram leaves it alone"
+PLUGIN_ZH = f"PI-Desktop 的服务商“{PROVIDER_ID}”属于它的一个插件，因此 OpenProgram 不作更改"
 LAYOUT = "PI-Desktop's settings aren't laid out as OpenProgram knows them, so OpenProgram leaves them alone"
+LAYOUT_ZH = "PI-Desktop 的设置结构与 OpenProgram 所知的不同，因此 OpenProgram 不作更改"
 NOTICE = ("PI-Desktop reads its providers at start-up — restart PI-Desktop to see OpenProgram's models in its "
           "model picker.")
+NOTICE_ZH = "PI-Desktop 在启动时读取服务商；请重启 PI-Desktop，在模型菜单中查看 OpenProgram 的模型。"
 
 #: The system PI-Desktop's folders are looked for on (``darwin``, ``windows``,
 #: ``linux``); ``None`` is this one. Tests stand in another.
 OS: Optional[str] = None
 
 
-class Unknown(Exception):
+class Unknown(Explained):
     """PI-Desktop's data folder can't be told, or its settings can't be read."""
 
 
@@ -131,7 +138,8 @@ def data_dir() -> Path:
     if env:
         if not os.path.isabs(env):
             raise Unknown(f"PI_DESKTOP_DATA_DIR is a relative folder ({env}), which PI-Desktop resolves "
-                          "from where it was started")
+                          "from where it was started",
+                          zh=f"PI_DESKTOP_DATA_DIR 是相对文件夹（{env}），PI-Desktop 从启动它的位置解析它")
         return Path(os.path.normpath(env))
     goos, user = _os(), Path.home()
     default = user / ".pi-desktop"
@@ -149,7 +157,7 @@ def data_dir() -> Path:
     roots = pref.get("roots") if isinstance(pref, dict) else None
     data = roots.get("data") if isinstance(roots, dict) else None
     if not isinstance(pref, dict) or pref.get("version") != 1 or not isinstance(data, str) or not _absolute(goos, data):
-        raise Unknown(f"{location} isn't a storage location PI-Desktop reads")
+        raise Unknown(f"{location} isn't a storage location PI-Desktop reads", zh=f"{location} 不是 PI-Desktop 可以读取的存储位置")
     return Path(data)
 
 
@@ -246,11 +254,12 @@ def read_secret(folder: Path, key: bytes, ref: str) -> str:
     except ValueError:
         blob = b""
     if len(blob) < 13:
-        raise Unknown(f"PI-Desktop's key for {PROVIDER_NAME} isn't one it reads")
+        raise Unknown(f"PI-Desktop's key for {PROVIDER_NAME} isn't one it reads", zh=f"PI-Desktop 无法读取它保存的 {PROVIDER_NAME} 密钥")
     try:
         return _gcm(key).decrypt(blob[:12], blob[12:], None).decode("utf-8")
     except (InvalidTag, UnicodeDecodeError) as exc:
-        raise Unknown(f"PI-Desktop's key for {PROVIDER_NAME} isn't one it reads") from exc
+        raise Unknown(f"PI-Desktop's key for {PROVIDER_NAME} isn't one it reads",
+                      zh=f"PI-Desktop 无法读取它保存的 {PROVIDER_NAME} 密钥") from exc
 
 
 def put_key(folder: Path, key: bytes, value: str) -> bool:
@@ -298,7 +307,7 @@ def _schema(conn: sqlite3.Connection) -> None:
     meta = conn.execute("SELECT count(*) FROM pragma_table_info('secrets_meta') WHERE name IN (?, ?, ?, ?, ?, ?)",
                         META_COLUMNS).fetchone()[0]
     if not all(column in columns for column in COLUMNS) or meta != len(META_COLUMNS):
-        raise Unknown(LAYOUT)
+        raise Unknown(LAYOUT, zh=LAYOUT_ZH)
 
 
 def edit(folder: Path, change: Edit) -> None:
@@ -307,19 +316,20 @@ def edit(folder: Path, change: Edit) -> None:
     isn't there yet, or one without the columns OpenProgram writes, is left alone."""
     path = folder / "pi.sqlite"
     if not path.exists():
-        raise Unknown(NO_DB)
+        raise Unknown(NO_DB, zh=NO_DB_ZH)
     try:
         key = (folder / "secrets" / ".machine-key").read_bytes()
     except FileNotFoundError as exc:
-        raise Unknown(NO_DB) from exc
+        raise Unknown(NO_DB, zh=NO_DB_ZH) from exc
     except OSError as exc:
-        raise Unknown(f"PI-Desktop's key: {exc}") from exc
+        raise Unknown(f"PI-Desktop's key: {exc}", zh=f"PI-Desktop 的密钥：{exc}") from exc
     if len(key) != 32:
-        raise Unknown("PI-Desktop's key isn't one it reads, so OpenProgram leaves its settings alone")
+        raise Unknown("PI-Desktop's key isn't one it reads, so OpenProgram leaves its settings alone",
+                      zh="PI-Desktop 无法读取自己的密钥，因此 OpenProgram 不更改它的设置")
     try:
         conn = sqlite3.connect(str(path), timeout=5.0, isolation_level=None)
     except sqlite3.Error as exc:
-        raise Unknown(f"PI-Desktop's settings: {exc}") from exc
+        raise Unknown(f"PI-Desktop's settings: {exc}", zh=f"PI-Desktop 的设置：{exc}") from exc
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -337,7 +347,7 @@ def edit(folder: Path, change: Edit) -> None:
             conn.execute("ROLLBACK")
             raise
     except sqlite3.Error as exc:
-        raise Unknown(f"PI-Desktop's settings: {exc}") from exc
+        raise Unknown(f"PI-Desktop's settings: {exc}", zh=f"PI-Desktop 的设置：{exc}") from exc
     finally:
         conn.close()
 
@@ -363,7 +373,7 @@ def wire(base_url: str, key: str, models: list[dict[str, Any]], keep_prefix: boo
 
     def change(tx: _Tx, cur: Optional[Row], owner: Optional[str]) -> None:
         if owner is not None:
-            raise Unknown(PLUGIN)
+            raise Unknown(PLUGIN, zh=PLUGIN_ZH)
         url = base_url
         if cur is not None and keep_prefix:
             url = prefix_of(cur["base_url"], base_url) + base_url
@@ -376,7 +386,8 @@ def wire(base_url: str, key: str, models: list[dict[str, Any]], keep_prefix: boo
                 had = None
             if not isinstance(had, dict):
                 raise Unknown(f"PI-Desktop's settings for {PROVIDER_NAME} aren't JSON it reads, "
-                              "so OpenProgram leaves them alone")
+                              "so OpenProgram leaves them alone",
+                              zh=f"PI-Desktop 中 {PROVIDER_NAME} 的设置不是它可以读取的 JSON，因此 OpenProgram 不作更改")
             if had.get("models") == models:
                 config = cur["config_json"]
             else:
@@ -412,7 +423,7 @@ def unwire(tx: _Tx, cur: Optional[Row], owner: Optional[str]) -> None:
     if cur is None:
         return
     if owner is not None:
-        raise Unknown(PLUGIN)
+        raise Unknown(PLUGIN, zh=PLUGIN_ZH)
     tx.conn.execute("DELETE FROM secrets_meta WHERE secret_ref = ?", (SECRET_REF,))
     tx.conn.execute("DELETE FROM providers WHERE id = ?", (PROVIDER_ID,))
     try:
@@ -524,7 +535,7 @@ def through(prefix: str) -> None:
     except Unknown as exc:
         raise _error(exc) from exc
     if not wired(folder):
-        raise AgentConfigError("PI-Desktop isn't on OpenProgram")
+        raise AgentConfigError("PI-Desktop isn't on OpenProgram", zh="PI-Desktop 没有使用 OpenProgram")
     record = stash.entry("pi_desktop") or {}
     at = wiring(agent(), dict(record.get("values") or {}))
     kept = _write(at, keep_prefix=False, base_url=prefix + at.base("openai-chat"))
@@ -547,7 +558,7 @@ def _notice() -> str:
         on = wired(data_dir())
     except Unknown:
         on = False
-    return NOTICE if on and any_running(*PROCESSES) else ""
+    return tr(NOTICE, NOTICE_ZH) if on and any_running(*PROCESSES) else ""
 
 
 def agent() -> Agent:

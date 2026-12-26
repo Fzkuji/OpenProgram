@@ -64,11 +64,56 @@ def test_agent_settings_kept_when_default_enabled(settings_client, monkeypatch):
     assert body["chat"]["model"] == "gpt-5.5"
 
 
-def test_agent_settings_initializes_providers_off_event_loop(
+def test_agent_settings_in_worker_does_not_start_a_provider_probe(settings_client, monkeypatch):
+    from openprogram.host.worker import lock
+    from openprogram.interfaces.server import server
+
+    client, rm = settings_client
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: True)
+    monkeypatch.setattr(server, "_init_providers", lambda: pytest.fail("the Worker already warms providers"))
+    monkeypatch.setattr(rm, "_default_is_enabled", lambda *_: True)
+    monkeypatch.setattr(rm, "_exec_provider", None)
+    monkeypatch.setattr(rm, "_exec_model", None)
+    body = client.get("/api/agent_settings").json()
+    assert body["chat"]["model"] == "gpt-5.5"
+    assert body["exec"]["provider"] is None
+    # The session-loaded frame builds the same payload directly.
+    from openprogram.interfaces.server.routes.execution.runtime import build_agent_settings_payload
+    assert build_agent_settings_payload(server)["chat"] == body["chat"]
+
+
+def test_worker_announces_the_first_execution_model_once(settings_client, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from openprogram.host.worker import lock
+
+    client, rm = settings_client
+    sent = []
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: True)
+    monkeypatch.setattr(rm, "_providers_initialized", False)
+    monkeypatch.setattr(rm, "_available_providers", {})
+    for name in ("_chat_runtime", "_default_runtime", "_default_provider", "_exec_provider", "_exec_model"):
+        monkeypatch.setattr(rm, name, None)
+    monkeypatch.setattr(rm, "_default_is_enabled", lambda *_: True)
+    monkeypatch.setattr(rm, "_probe_order", lambda: ["openai"])
+    monkeypatch.setattr(rm, "_probe_one_provider", lambda p: (p, SimpleNamespace(model="gpt-5.5"), ["gpt-5.5"]))
+    monkeypatch.setattr(rm, "_probe_rest_async", lambda **_: None)
+    monkeypatch.setattr(rm, "_log", lambda *_: None)
+    monkeypatch.setattr(rm, "_broadcast", lambda payload: sent.append(json.loads(payload)))
+    rm._init_providers()
+    rm._init_providers()
+    assert sent == [{"type": "agent_settings_changed", "data": {}}]
+    assert client.get("/api/agent_settings").json()["exec"]["model"] == "gpt-5.5"
+
+
+def test_standalone_agent_settings_initializes_providers_off_event_loop(
     settings_client, monkeypatch,
 ):
     import asyncio
+    from openprogram.host.worker import lock
 
+    # A standalone web server has no Worker to perform the delayed probe.
+    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: False)
     c, _rm = settings_client
     seen = {}
 

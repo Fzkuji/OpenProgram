@@ -58,7 +58,9 @@ from typing import Any, Callable, Optional
 
 import yaml
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+from ..edit import Explained
 from .base import Agent, App, Field, Wiring, Write, find_tool, tool_env
 from .model_rows import PROVIDER_ID, PROVIDER_NAME, max_tokens, name as model_name, native_api, window
 
@@ -276,7 +278,7 @@ _Loader.add_multi_constructor("tag:yaml.org,2002:js", lambda loader, suffix, nod
 _ID_LINE = re.compile(r"""^(?:- |  )id:\s*['"]?([^'"#\s]+)['"]?\s*(#.*)?$""")
 
 
-class PatchUnreadable(Exception):
+class PatchUnreadable(Explained):
     pass
 
 
@@ -292,9 +294,9 @@ class Item:
         try:
             doc = yaml.load("\n".join(self.lines), Loader=_Loader)  # noqa: S506 - SafeLoader subclass
         except yaml.YAMLError as exc:
-            raise PatchUnreadable(f"the {self.id} entry is not YAML: {exc}") from exc
+            raise PatchUnreadable(f"the {self.id} entry is not YAML: {exc}", zh=f"条目 {self.id} 不是 YAML：{exc}") from exc
         if not isinstance(doc, list) or len(doc) != 1 or not isinstance(doc[0], dict):
-            raise PatchUnreadable(f"the {self.id} entry is not one OpenProgram can edit")
+            raise PatchUnreadable(f"the {self.id} entry is not one OpenProgram can edit", zh=f"条目 {self.id} 不能由 OpenProgram 编辑")
         return doc[0]
 
     def config(self) -> dict[str, Any]:
@@ -318,7 +320,8 @@ def _tagged(value: Any) -> bool:
 def item_of(node: dict[str, Any], ours: bool) -> Item:
     """``node`` written as a patch list entry, marked when it is OpenProgram's."""
     if _tagged(node):
-        raise PatchUnreadable(f"the {node.get('id')} entry holds a !!js value OpenProgram cannot write back")
+        raise PatchUnreadable(f"the {node.get('id')} entry holds a !!js value OpenProgram cannot write back",
+                              zh=f"条目 {node.get('id')} 中的 !!js 值不能由 OpenProgram 写回")
     text = yaml.safe_dump([node], sort_keys=False, allow_unicode=True, default_flow_style=False, width=4096)
     lines = text.rstrip("\n").split("\n")
     if ours:
@@ -343,14 +346,15 @@ def parse(text: str, where: str = "patch list") -> tuple[list[str], list[Item]]:
             # "---" may open a patch list, once, and stays in the head
             marker = line.rstrip() == "---" and not opened
             if stripped and not stripped.startswith("#") and stripped != "[]" and not marker:
-                raise PatchUnreadable(f"{where} is not a list of entries OpenProgram can edit")
+                raise PatchUnreadable(f"{where} is not a list of entries OpenProgram can edit",
+                                      zh=f"{where} 不是 OpenProgram 可以编辑的条目列表")
             if stripped and not stripped.startswith("#"):
                 opened = True
             if stripped != "[]":
                 head.append(line)
             continue
         elif stripped and not stripped.startswith("#") and not line.startswith(" "):
-            raise PatchUnreadable(f"{where} is not a list of entries OpenProgram can edit")
+            raise PatchUnreadable(f"{where} is not a list of entries OpenProgram can edit", zh=f"{where} 不是 OpenProgram 可以编辑的条目列表")
         else:
             items[-1].lines.append(line)
         last = items[-1]
@@ -1054,7 +1058,7 @@ def _patch_write(path: Path, build: Callable[[list[Item]], list[Item]]) -> Optio
         head, items = parse(text, str(path))
         new_items = build(items)
     except PatchUnreadable as exc:
-        raise ConfigUnreadable(f"{path}: {exc}") from exc
+        raise ConfigUnreadable(f"{path}: {exc}", zh=f"{path}：{exc.zh or exc}") from exc
     content = join(head, new_items)
     content = mark_patch(content, text)
     if content == text:
@@ -1216,7 +1220,7 @@ class Home:
         from .model_rows import unprefixed
         dir_ = self.dir()
         if dir_ is None:
-            raise AgentConfigError("its data folder can't be told: nothing to write")
+            raise AgentConfigError("its data folder can't be told: nothing to write", zh="无法确定它的数据文件夹：没有可写入的内容")
         models = self.models(at.models)
         ref = unprefixed(at.model)
         record = self._record()
@@ -1227,7 +1231,8 @@ class Home:
         effort = self._effort(at, recorded, models, ref)
         if self.legacy():
             if own_pick(ref):
-                raise AgentConfigError("a DeepSeek Harness before profiles picks its own models in dsh itself")
+                raise AgentConfigError("a DeepSeek Harness before profiles picks its own models in dsh itself",
+                                       zh="没有 profile 功能的旧版 DeepSeek Harness 在 dsh 中自行选择模型")
             return self._wire_legacy(dir_, at, models, ref, effort)
         writes: list[Write] = []
         for f in self.files():
@@ -1279,14 +1284,16 @@ class Home:
             return ""
         if self.legacy() or own_pick(ref):
             if value not in OWN_EFFORTS:
-                raise AgentConfigError(f"DeepSeek Harness takes an effort of {', '.join(OWN_EFFORTS)}, not {value!r}")
+                raise AgentConfigError(f"DeepSeek Harness takes an effort of {', '.join(OWN_EFFORTS)}, not {value!r}",
+                                       zh=f"DeepSeek Harness 可用的思考强度是 {'、'.join(OWN_EFFORTS)}，不支持 {value}")
             return value
         offered = levels_at(next((m for m in models if m.get("id") == ref), {}))
         if value in offered:
             return value
         if not offered:
-            raise AgentConfigError(f"DeepSeek Harness has no thinking levels for {ref}")
-        raise AgentConfigError(f"DeepSeek Harness takes an effort of {', '.join(offered)} for {ref}, not {value!r}")
+            raise AgentConfigError(f"DeepSeek Harness has no thinking levels for {ref}", zh=f"DeepSeek Harness 没有为 {ref} 提供思考强度")
+        raise AgentConfigError(f"DeepSeek Harness takes an effort of {', '.join(offered)} for {ref}, not {value!r}",
+                               zh=f"对 {ref}，DeepSeek Harness 可用的思考强度是 {'、'.join(offered)}，不支持 {value}")
 
     def _wire_legacy(self, dir_: Path, at: Wiring, models: list[dict[str, Any]], ref: str,
                      effort: Optional[str]) -> list[Write]:
@@ -1297,7 +1304,7 @@ class Home:
         try:
             head, items = parse(text, str(f)) if exists else ([], [])
         except PatchUnreadable as exc:
-            raise ConfigUnreadable(f"{f}: {exc}") from exc
+            raise ConfigUnreadable(f"{f}: {exc}", zh=f"{f}：{exc.zh or exc}") from exc
         if effort is None:
             i = find(items, "llm-deepseek")
             effort = str(items[i].config().get("reasoningEffort") or "") if i >= 0 else ""
@@ -1466,12 +1473,15 @@ _RUNNING = (r"DeepSeek Harness\.app/", r"DSH (NEXT|Desktop)\.app/", r"(^|/)dsh( 
 def _notice() -> str:
     return notice_for(
         home,
-        "DeepSeek Harness Desktop hasn't been opened yet: it starts on this the first time it opens.",
+        tr("DeepSeek Harness Desktop hasn't been opened yet: it starts on this the first time it opens.",
+           "还没有打开过 DeepSeek Harness 桌面应用：它第一次打开时就会使用这里的设置。"),
         lambda: desktop_installed(), _fresh, _RUNNING,
-        "dsh reads its config at start-up — restart open dsh sessions to use this.",
-        "New dsh sessions start on this. A session made before keeps its model, open now or reopened "
-        "later, until you pick another in it with /model or the model button by its message box. "
-        "A dsh started with -p or in a terminal reads it at start-up.")
+        tr("dsh reads its config at start-up — restart open dsh sessions to use this.", "dsh 在启动时读取配置；请重启已打开的 dsh 对话。"),
+        tr("New dsh sessions start on this. A session made before keeps its model, open now or reopened "
+           "later, until you pick another in it with /model or the model button by its message box. "
+           "A dsh started with -p or in a terminal reads it at start-up.",
+           "新的 dsh 对话使用这里的设置。之前创建的对话无论已打开还是稍后重新打开，都保持原来的模型，直到你用 /model "
+           "或输入框旁的模型按钮另选。用 -p 或在终端中启动的 dsh 在启动时读取。"))
 
 
 def _held() -> list[Path]:

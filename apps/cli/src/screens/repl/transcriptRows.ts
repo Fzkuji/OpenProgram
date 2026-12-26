@@ -20,6 +20,7 @@ import { rowsOfTurns } from '../../../../web/lib/chat/transcript/model/turn-rows
 import type { Row, Since, TranscriptChange, TranscriptUpdate, Turn as WireTurn } from '../../../../web/lib/chat/transcript/model/wire-types.generated.ts';
 import type { TodoItem, ToolCall, Turn, TurnBlock } from '../../components/Turn.js';
 import type { TranscriptPage } from '../../ws/client.js';
+import { UNSAID_FAILURE } from '../../ws/wire.generated.js';
 import { toolKind } from '../../components/tools/toolView.js';
 import { editStartLine } from './wsHandlers/streamingHelpers.js';
 import { tr } from '../../i18n.js';
@@ -116,7 +117,7 @@ function footnoteOf(row: ChatMsg): string | undefined {
 function failureOf(row: ChatMsg): Turn['failure'] {
   if (row.status !== 'error' || row.rowKind !== 'assistant') return undefined;
   const said = row.errorHeadline ? tr(row.errorHeadline, row.errorHeadlineZh || row.errorHeadline)
-    : tr('This reply could not be completed.', '本次回复未能完成。');
+    : tr(UNSAID_FAILURE.message, UNSAID_FAILURE.message_zh);
   return { said, ...(row.errorDetail ? { detail: row.errorDetail } : {}) };
 }
 
@@ -130,11 +131,15 @@ export function recordingLabel(steps: number): string {
 export const withoutSteps = (text: string): string =>
   text.replace(RECORDING_BLOCK, (_block, facts: string) => recordingLabel(Number(/\bsteps="(\d+)"/.exec(facts)?.[1] ?? 0)));
 
+/** The notice of a message that was given back says why in the person's language. */
+const inOwnWords = (text: string, notice: ChatMsg['notice']): string => (notice ?? []).reduce(
+  (shown, { line, message, message_zh }) => message ? shown.replace(line, () => tr(message, message_zh || message)) : shown, text);
+
 /** A row as the terminal draws it; null when it has nothing to show. */
 function turnOf(row: ChatMsg, watched: Watched | undefined, typed: string | undefined, streaming: boolean): Turn | null {
   if (watched?.hidden) return null;
   const said = typed ?? (row.content || textOf(row.blocks ?? []));
-  const text = row.role === 'user' ? withoutSteps(said) : said;
+  const text = row.role === 'user' ? inOwnWords(withoutSteps(said), row.notice) : said;
   if (row.role !== 'assistant') return text ? { id: row.id, role: row.role === 'user' ? 'user' : 'system', text } : null;
   const blocks = watched ? replyBlocks(row, watched) : [];
   const failure = failureOf(row);

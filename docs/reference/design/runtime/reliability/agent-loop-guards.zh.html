@@ -59,7 +59,7 @@
 <p>提示会给出上一次的错误，并说明在编辑文件或运行另一条命令（例如服务器启动期间短暂 sleep）之后可以再次执行。本轮的记录保存计数，并在旁边保存每个调用上一次结果的摘要值和节选。从没有该结果的记录恢复的计数从一重新计。</p>
 
 <h2 id="unreadable-arguments">无法读取的参数</h2>
-<p>凡是提供商以文字发送调用参数的适配器，都在调用结束时用 <code translate="no">read_tool_arguments</code>（<code translate="no">openprogram/models/providers/streams/tool_arguments.py</code>）读取。已经是对象的直接采用。只可能表示一个对象的文字会被修复：</p>
+<p>凡是服务商以文字发送调用参数的适配器，都在调用结束时用 <code translate="no">read_tool_arguments</code>（<code translate="no">openprogram/models/providers/streams/tool_arguments.py</code>）读取。已经是对象的直接采用。只可能表示一个对象的文字会被修复：</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">写成</th><th scope="col">读作</th></tr></thead>
 <tbody>

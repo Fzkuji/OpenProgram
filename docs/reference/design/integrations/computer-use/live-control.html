@@ -3,18 +3,50 @@
 <meta name="covers" content="openprogram/programs/applications/live_control/ openprogram/interfaces/server/routes/execution/live_control.py apps/desktop/main/windows/live-control-bar.js">
 <h1>Live control</h1>
 
-<p>In Live Control a voice model hears the user, sees the screen and answers. The voice model handles short actions directly. Longer work runs as one ordinary Agent turn in the user's conversation, with <code translate="no">computer_use</code> and all other tools. What the Agent answers, the voice says.</p>
+<p>One Live Control session shares a conversation with the user. The voice model can act directly, manage several independent tasks and report each result while the user continues speaking.</p>
 <p>The user never has to press or answer a card. The user's page is <a href="../../../../capabilities/live-control.html">Live Control</a>.</p>
 
 <h2 id="flow">From the spoken word to the reply</h2>
 <figure>
 <ol class="flow">
   <li><strong>The user speaks or types</strong><small>A live voice model hears the user (<code translate="no">realtime.py</code>, <code translate="no">gemini_live.py</code>). Without one, speech is transcribed and arrives like typed text at <code translate="no">LiveControlSession.submit_utterance</code>.</small></li>
-  <li><strong>The request is handed on</strong><small>The voice model calls <code translate="no">background_agent</code>. The session takes the user's own words from the transcript and gives the talk before them to the Agent as a note (<code translate="no">codex_voice.py</code>). Without a conversation, <code translate="no">history.ensure_conversation</code> makes one.</small></li>
-  <li><strong>One Agent turn does it</strong><small><code translate="no">jobs.py</code> starts the turn with a picture of the screen and what was said last in the conversation (<code translate="no">recall.recent_talk</code>), not with the whole of it, so that the first step comes in seconds. The turn gets no instructions of its own. What the Agent says between its steps goes to the voice, and the step it is at to the bar. What the user adds goes into the running turn; if the turn takes no more, one more turn follows.</small></li>
-  <li class="flow-end"><strong>The reply</strong><small>The turn's last words answer the call of the voice model at once. The call stays open until then, so the voice does not say earlier that something is done.</small></li>
+  <li><strong>The voice model chooses a tool</strong><small>Use a direct tool for a supported action. For one longer request, <code translate="no">run_task</code> passes the spoken words and recent context to the Agent. For independent goals, <code translate="no">manage_tasks</code> receives a separate instruction and short label for each one.</small></li>
+  <li><strong>Work can continue while the user asks another question</strong><small>Each independent task runs on a separate branch of the conversation. It has its own browser tab selection and window references. A correction addresses one task by ID. The bar shows the latest step.</small></li>
+  <li class="flow-end"><strong>The reply</strong><small>The model receives the result of a direct call or the ID of each task it started. It receives completed results separately, after the user finishes speaking. Acknowledging a request cannot establish that it succeeded.</small></li>
 </ol>
 </figure>
+
+<h2 id="parallel-work">How one voice controls several tasks</h2>
+<p>The realtime model chooses a tool for each action. A complete call can run before the rest of the answer arrives. A partial call cannot trigger input. A repeated call ID is ignored.</p>
+<ol class="flow">
+<li><strong>Observe and operate</strong><small>Use the screen, the built-in browser or a named Mac window. A window watch is temporary, bound to a process and window, rechecked on each capture and independent of the screen used for clicks. Periodic samples omit unchanged pictures. An explicit look or input can request a fresh picture.</small></li>
+<li><strong>Use a tool</strong><small>Discover tools from the current profile, including connected MCP tools, then invoke a specific tool with structured arguments. Use the conversation’s profile, working directory, sandbox, non-interactive approvals, tool hooks and output screening. Treat results and screen text as untrusted. Guide mode cannot do this.</small></li>
+<li><strong>Run independent work</strong><small>Use <code translate="no">manage_tasks</code> to start independent instructions with separate IDs. Keep the original conversation. Parallel turns leave the selected branch in place. A task can reserve an app. Work on another app may proceed while the same app is busy. Foreground input remains exclusive.</small></li>
+<li class="flow-end"><strong>Control the right task</strong><small>List active tasks, then pause, resume, update or cancel a specific ID. Pause applies at the next tool or computer action boundary. A dispatched action can finish. Ambiguous requests require a choice. Stop invalidates pending actions across the session. Completion carries the task identity.</small></li>
+</ol>
+<h2 id="direct-input">How speech controls the screen</h2>
+<p>The voice model calls tools while receiving audio and images. The shared executor handles each complete input command. Read screen text as data. An interruption cancels unsent input. Never retry an uncertain action automatically.</p>
+<p>Click by pixel or control reference. Drag, open context menus, double click, type and use shortcuts directly. Deliver a new view before judging the effect. Request another view if capture fails. A receipt records dispatch. Only the result establishes completion.</p>
+<p>Capture independent windows concurrently. Send each picture with its own dimensions and window ID. The OpenAI-compatible transport replaces the previous image of that window and retains its siblings. A desktop image replaces the set. Coordinates stay on the surface that provided them.</p>
+<p>Direct input pauses the matching task before its next action. Independent work continues. Native locks serialize input. Discard a stale step on resume. Status alone changes no task.</p>
+<p>On Mac, <code translate="no">app_action</code> addresses Dock items by application and quit requests by running instance. A normal quit never escalates to a force quit. Report a declined request separately from an accepted request whose process has not yet ended.</p>
+<p>For a restart, use a single <code translate="no">restart</code> call. <code translate="no">force_restart</code> is for an explicit request to force quit and relaunch.</p>
+<p>Identify the original process and the application bundle before sending a quit request. Wait for that process to exit before opening the bundle. The executable may run outside the installed bundle. A visible window or a successful launch request alone cannot verify a restart.</p>
+<p>Check cancellation, the current mode and application access again before launch. If the same bundle starts a replacement, observe it without quitting it or launching a second copy. Report success only when a different live process for that bundle finishes launching.</p>
+<p>Distinguish an application that was already stopped, an incomplete exit and a failed launch. An uncertain result does not justify another quit request or a guessed click. Verify delayed exit and launch through <code translate="no">LiveControlService.start</code> and check interruption during the wait.</p>
+<p>Check action and picture ordering, priority within one app and continued work on a different app through <code translate="no">LiveControlService.start</code>. Cover a closed target, interruption, Guide mode and explicit denials.</p>
+
+<h2 id="reference-designs">Which ideas transfer</h2>
+<table class="stack fixed"><thead><tr><th scope="col">Project</th><th scope="col">Decision</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://openai.com/index/meet-skydive/">Skydive</a></th><td>Send changing pictures while listening and working. The provider sets the frame rate.</td></tr>
+<tr><th scope="row"><a href="https://github.com/Alezander9/OpenDive/blob/main/tick/loop.go">OpenDive</a></th><td>Dispatch each complete call as it arrives. Partial model output cannot trigger input.</td></tr>
+<tr><th scope="row"><a href="https://github.com/OgnjenAdzic28/hush/blob/main/voice/hush_voice/board.py">Hush Voice</a></th><td>Give each task a stable ID, independent state and control. Keep one conversation and its rules.</td></tr>
+<tr><th scope="row"><a href="https://github.com/Mars-CRM-Agent/OpenSkydive/blob/main/docs/built-in-agent.md">Mars OpenSkydive</a></th><td>Observe a requested window while covered. Confine changes to the named app and verify the window before each capture.</td></tr>
+<tr><th scope="row"><a href="https://github.com/trycua/cua/blob/main/docs/content/docs/cua-driver/concepts/how-cua-driver-works.mdx">Cua Driver</a></th><td>Reuse the Computer Use locks and background delivery. Apps that need focus can refuse input.</td></tr>
+<tr><th scope="row"><a href="https://docs.livekit.io/agents/logic/tools/async/">LiveKit Agents</a></th><td>Accept long work immediately. Deliver its result with the task identity when the user is free to hear it.</td></tr>
+<tr><th scope="row"><a href="https://github.com/ThinkFlowLab/openSkydive">ThinkFlow openSkydive</a></th><td>Retain multiple voice providers and explicit stop controls. Keep the existing desktop bar.</td></tr>
+</tbody></table>
+<p>Acceptance uses the session entry and both voice transports. Two tasks can start from one instruction. Pausing, changing or cancelling one leaves the other runnable. An independent direct call can finish before either. A denied or stale target cannot receive input. A second utterance cannot become the first request while transcription is pending.</p>
 
 <h2 id="parts">The parts</h2>
 <table class="stack fixed">
@@ -23,10 +55,14 @@
 <tr><th scope="row"><code translate="no">session.py</code>, <code translate="no">service.py</code></th><td>The session: its state, the bar's snapshot and events, start, pause and stop. One session at a time</td></tr>
 <tr><th scope="row"><code translate="no">realtime.py</code>, <code translate="no">gemini_live.py</code></th><td>The voice connection to OpenAI-compatible services and to Gemini Live: sound, pictures, tool calls, interruption, reconnecting</td></tr>
 <tr><th scope="row"><code translate="no">codex_voice.py</code></th><td>The prompts, the tools and the words between voice and Agent, ported from Codex (Apache License 2.0)</td></tr>
-<tr><th scope="row"><code translate="no">jobs.py</code></th><td>The work: its turn, corrections, stop, and another model where one fails. Each job has a thread of its own</td></tr>
+<tr><th scope="row"><code translate="no">jobs.py</code></th><td>Reserve applications before launch. Use the worker’s configured capacity. Queue excess work in order. Cancellation can remove a queued task immediately. Keep one final result per task on the selected branch.</td></tr>
+<tr><th scope="row"><code translate="no">task_control.py</code></th><td>Validate a batch of independent tasks. Resolve the target of a control by ID, unique label or application. Decline an ambiguous target.</td></tr>
+<tr><th scope="row"><code translate="no">direct_tools.py</code></th><td>Resolve conversation tools and run one authorized call with its normal input checks, hooks and output screening. The call can return while other tasks run. A lookup returns names from the visible tool set. If a natural-language query matches nothing, the response labels a small sample of available read tools so the model can ask for the right schema. Discovery never executes an action.</td></tr>
+<tr><th scope="row"><code translate="no">window_watch.py</code></th><td>Refresh named windows in rotation after initial delivery. Check the process, window ID and permissions before and after capture. End observation on interruption, disconnect, capture failure, explicit stop or expiry of a requested duration.</td></tr>
 <tr><th scope="row"><code translate="no">talk.py</code>, <code translate="no">history.py</code></th><td>What was said, for the bar and for the conversation. The conversation is the only record</td></tr>
-<tr><th scope="row"><code translate="no">executor.py</code>, <code translate="no">pages.py</code></th><td>Single steps the voice model takes itself with <code translate="no">quick_step</code>: <code translate="no">click #ID</code>, <code translate="no">open</code>, <code translate="no">scroll</code>, and opening, moving through and scrolling a page of the built-in browser. Refused while a job runs</td></tr>
-<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>In Mac background mode the voice model batches one to four independent operations. Accessibility reads by process and window return single-use control references valid for 45 seconds. Different apps run concurrently under the same app locks as computer use. Pressing a control or filling an empty field requires a fresh window, control and permission check. Speech interrupts pending actions. Results retain request order, with no batch retry on partial failure. Unavailable while an Agent job runs.</td></tr>
+<tr><th scope="row"><code translate="no">computer_status.py</code></th><td>Read only the requested memory, home volume, CPU load or named Mac app status. Checks run concurrently with individual timeouts. No volume enumeration or process list is sent to the model. A running process alone cannot establish that the app responds.</td></tr>
+<tr><th scope="row"><code translate="no">executor.py</code>, <code translate="no">pages.py</code></th><td>Realtime input uses the existing pointer, keyboard, app and browser commands, coordinate transforms, program rules and locks.</td></tr>
+<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>On Mac, press by unique label or single-use reference, then read the changed control. Fill empty fields by reference. Operate a watched window using its own pixels. Recheck process, window and geometry before input. Separate apps can proceed together. Serialize steps within an app.</td></tr>
 <tr><th scope="row"><code translate="no">decider.py</code></th><td>For transcribed speech: whether it was meant for OpenProgram</td></tr>
 </tbody>
 </table>
@@ -37,12 +73,13 @@
 <tbody>
 <tr><th scope="row">Permissions</th><td>A turn runs in <code translate="no">auto</code> mode with the rules of the conversation, its deny rules too, and <code translate="no">computer_use</code> allowed. Nobody can answer a card, so a step that needs one is refused with a reason the Agent reads</td></tr>
 <tr><th scope="row">The user speaks while it works</th><td>No new step is sent until the words are known, for 6 seconds at most. If they are for the work, a step planned before is not sent</td></tr>
+<tr><th scope="row">Interrupted input</th><td>A delayed stop addresses only tasks that were active when the user started speaking. An interrupted page read leaves the previous tab and text in place. Direct Mac background keys stay bound to the selected window and are refused if it closes. An interruption while waiting for an application lock cancels unsent input.</td></tr>
 <tr><th scope="row">Stop</th><td>“Stop” ends the work, and the session goes on. <kbd>Esc</kbd> twice, closing the bar and <code translate="no">POST /api/live-control/sessions/{id}/stop</code> end the session as well</td></tr>
 <tr><th scope="row">Pause, or the bar closes</th><td>Work on the screen stops. Work on files and commands goes on in the conversation. After a pause the Agent is asked to go on</td></tr>
 <tr><th scope="row">The microphone is switched</th><td>This takes a new session. It adopts the work, the talk and the conversation of the one before</td></tr>
 <tr><th scope="row">Guide mode (<code translate="no">dry-run</code>)</th><td>Nothing is operated and no work starts. The voice model marks places on the screen</td></tr>
 <tr><th scope="row">Connection lost</th><td>Up to 8 attempts in about a minute. The work goes on, and its result is told once the voice is back</td></tr>
-<tr><th scope="row">Pictures</th><td>Those for the voice model stay in memory, with password managers black. The pictures of the steps are kept in the conversation</td></tr>
+<tr><th scope="row">Pictures</th><td>Voice frames stay in memory. Password managers are hidden. Window observations stay out of the desktop ring and conversation. Some desktop actions can save a screenshot in the conversation.</td></tr>
 <tr><th scope="row">Access</th><td>Only the owner at this computer may start or read a session: <code translate="no">require_local_owner_request</code> on every route</td></tr>
 <tr><th scope="row">OpenProgram ends unexpectedly</th><td>A helper process (<code translate="no">held_input.py</code>) learns of each key and button before it is pressed and releases what is still held. <code translate="no">computer_use</code> has the same helper</td></tr>
 </tbody>
@@ -98,6 +135,14 @@
 </tbody>
 </table>
 
+<h2 id="show-application">Showing a Mac application by voice</h2>
+<p>A Mac status check reports whether the window server lists an ordinary window on the current desktop separately from whether the app is frontmost. A window on this desktop may be covered. If a check cannot confirm a window here, the location is unknown. Never infer a different Space, computer or session from background activation state.</p>
+<p>Opening an app records its existing window IDs from the window server. Once a window is found on this desktop, do not search other Spaces through Accessibility while holding the operation lock. An unresponsive app in that search could block subsequent operations and screen capture.</p>
+<p>On Mac, both operating modes offer <code translate="no">show_app</code> to open or display a window for the user. For an explicit background launch, use <code translate="no">quick_step</code> with <code translate="no">open</code> in background mode. Guide mode offers no operating tools.</p>
+<p>The shared queue dispatches <code translate="no">show_app</code> with one app name directly to the executor. Transcripts can be late or absent. Transcript wording, the assistant’s phrasing and elapsed time do not select the application. A status query is read-only. Spoken text alone cannot trigger an action. A repeated call ID runs once.</p>
+<p>The executor checks application policy, reservations, process identity and exclusive access. Success requires the app to be active and an ordinary window visible on the current desktop. Return the observation or concrete failure to the model and record it in the conversation. Do not report an attempt or OS denial when no window operation was sent.</p>
+<p>Verify through <code translate="no">LiveControlService.start</code> with colloquial requests, follow-ups and a tool arriving before the transcript. Check foreground display, background opening, status alone, stop, Guide mode and actual refusals.</p>
+
 <h2 id="built-in-browser">Steps in the built-in browser</h2>
 <p>The Agent uses the built-in browser with <code translate="no">computer_use(type="browser")</code>. For a <code translate="no">quick_step</code> such as <code translate="no">page open "URL"</code> or <code translate="no">page scroll down</code>, <code translate="no">pages.py</code> makes the same call for the conversation, so its Page access setting and the rules per website hold. The voice model has a tab of its own there, and gets the page's outline as the result.</p>
 
@@ -105,9 +150,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Scope</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>All parts above on macOS and Windows, the desktop bar <code translate="no">live-control-bar.js</code>, the page <code translate="no">live-control/page.tsx</code>, and <code translate="no">openprogram live-control status</code> and <code translate="no">stop</code></td></tr>
-<tr><th scope="row">Tested with stand-ins only</th><td>The whole way from a request to the answer runs in a test with a simulated voice, a simulated turn and a real store. No test uses a real voice service or a real desktop</td></tr>
-<tr><th scope="row">Known limits</th><td>The Agent may believe that something is done when it is not. The voice passes on what it says</td></tr>
+<tr><th scope="row">Implemented</th><td>Realtime voice on macOS and Windows. Window batches and individual window streams use macOS Accessibility and ScreenCaptureKit. The session snapshot exposes active tasks. The existing bar displays the most recent task.</td></tr>
+<tr><th scope="row">Verification</th><td>Scripted providers drive two independent Agent turns. Synthesized Chinese speech with a live voice model opens a real Dock menu and quits a disposable app. Two covered Mac windows verify independent input, pictures and foreground focus. These checks exclude microphone capture.</td></tr>
+<tr><th scope="row">Known limits</th><td>Worker capacity determines how many tasks run at once. Work within one app is serialized. An explicit pause blocks the next tool call or computer action while an earlier dispatch can still finish. A single sample cannot establish a hang or a memory leak.</td></tr>
 <tr><th scope="row">Not built</th><td>Linux. A browser page has the bar inside the page only: the border and the hints are windows of the App, which draws them while it is open</td></tr>
 </tbody>
 </table>

@@ -29,6 +29,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Wiring, Write
 
 PROVIDER_ID = "openprogram"
@@ -72,7 +74,8 @@ def _wire(at: Wiring) -> list[Write]:
 def _notice() -> str:
     from .running import any_running
     if any_running(r"(^|/)nanobot( |$)"):
-        return "nanobot's gateway and WebUI take this at their next reply; restart an open `nanobot agent` chat to use it there."
+        return tr("nanobot's gateway and WebUI take this at their next reply; restart an open `nanobot agent` chat to use it there.",
+                  "nanobot 的网关和 WebUI 从下一次回复起使用这里的设置；已打开的 `nanobot agent` 对话需要重启。")
     return ""
 
 

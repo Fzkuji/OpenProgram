@@ -46,13 +46,14 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
 
     focused_calls: list[tuple[int, int]] = []
     clicked_states: list[tuple[object, tuple[float, float], int]] = []
+    moves = []
     dragged_calls: list[tuple[tuple[float, float], tuple[float, float]]] = []
     posted_chords: list[tuple[int, object]] = []
     secure_field = [False]
     target_bundle = ["com.apple.Safari"]
 
     fake_sky = SimpleNamespace(
-        available=True,
+        available=True, next_group=lambda: 9,
         focus_without_raise=lambda pid, wid: focused_calls.append((pid, wid)) or True,
     )
     monkeypatch.setattr(sky_mod, "skylight", lambda: fake_sky)
@@ -76,7 +77,7 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         },
     ]
     fake_cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
     )
@@ -134,6 +135,9 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         def _post_chord(self, pid, chord):
             posted_chords.append((pid, chord))
 
+        def _primer(self, sky, cg, state, pid, point, group):
+            moves.append((state.window_id, pid, point, group))
+
         def _background_click(self, state, _pid, point, _button, _count, flags):
             clicked_states.append((state, point, flags))
 
@@ -150,6 +154,8 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
     ex = LiveExecutor(mode="background", target_app="Safari")
 
     async def scenario():
+        assert (await ex.execute(parse_line("move 750 120"), frame)).ok
+        assert moves == [(202, 4242, (750.0, 120.0), 9)]
         # Click inside second window (x=750, y=120) must pick window_id=202 without WindowState crash
         await ex.execute(parse_line("hold shift"), frame)
         res = await ex.execute(parse_line("click 750 120"), frame)
@@ -439,7 +445,7 @@ def test_background_lock_busy_parity_and_clipboard(monkeypatch, tmp_path):
         }
     ]
     fake_cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
     )
@@ -571,7 +577,7 @@ def test_background_target_changed_while_waiting_for_lock(monkeypatch, tmp_path)
 
     monkeypatch.setattr(sky_mod, "skylight", lambda: SimpleNamespace(available=True, focus_without_raise=lambda p, w: True))
     fake_cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda _opt, _wid: [
             {
@@ -862,6 +868,7 @@ def test_scroll_scaling_matches_between_drive_and_background_and_supports_norm10
     monkeypatch.setattr(exec_mod, "_cg_module", lambda: fake_drive_cg, raising=False)
 
     class FakeBgCG:
+        kCGWindowListOptionAll = 0
         kCGWindowListOptionOnScreenOnly = 1
         kCGNullWindowID = 0
         kCGEventSourceStateHIDSystemState = 1
@@ -1087,7 +1094,8 @@ def mac(monkeypatch):
         AXUIElementCreateSystemWide=lambda: "system", AXUIElementSetMessagingTimeout=lambda *_args: 0,
         AXUIElementCopyElementAtPosition=lambda *_args: (0, "button"), AXUIElementCopyAttributeValue=attribute)
     cg = SimpleNamespace(
-        kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda *_args: [*state.over, {
+        CGGetDisplaysWithRect=lambda *_: (0, (1,), 1),
+        kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1, kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda *_args: [*state.over, {
             "kCGWindowOwnerPID": 7, "kCGWindowLayer": 0, "kCGWindowNumber": 11, "kCGWindowAlpha": 1.0,
             "kCGWindowName": state.title, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 400}}])
     monkeypatch.setattr(screen_mod, "_frameworks", lambda: (None, ax, cg, None))
@@ -1483,3 +1491,129 @@ def test_a_picture_taken_now_is_kept_though_nothing_changed():
     stream.stop()
     stream._capture_fn = lambda: pytest.fail("the session has ended")
     assert stream.capture_now() is None
+
+
+@pytest.mark.parametrize("change", ["quit", "closed", "interrupted"])
+def test_direct_background_input_never_falls_back_or_outlives_a_lock_wait(mac, mac_apps, monkeypatch, change):
+    from contextlib import contextmanager
+    import threading
+
+    from openprogram.programs.applications.live_control.frames import FrameRing
+    from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import screen
+
+    executor = _mac_executor(mac, "background")
+    executor.programs = _Rules()
+    voice = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=executor)
+    waiting, release = threading.Event(), threading.Event()
+
+    @contextmanager
+    def wait_for_lock(*args, **kwargs):
+        waiting.set()
+        assert release.wait(2)
+        yield
+
+    async def scenario():
+        mac.title = "Mail"
+        assert (await executor.execute(parse_line('open "textedit"'), None)).ok
+        assert (await voice._quick_step('type "intended"'))["ok"]
+        assert mac.posted[-1] == ("type_into", 8, "intended", 21)
+        mac.posted.clear()
+        if change == "quit":
+            owner = screen.backend()._owner
+            monkeypatch.setattr(screen.backend(), "_owner", lambda pid: screen.Owner(8, "", "") if pid == 8 else owner(pid))
+            mac.over.clear()
+        elif change == "closed":
+            mac.over[:] = [_mac_window(8, 22)]
+        else:
+            monkeypatch.setattr(executor, "_hold", wait_for_lock)
+        task = asyncio.create_task(voice._quick_step('type "discarded"'))
+        if change == "interrupted":
+            assert await asyncio.to_thread(waiting.wait, 2)
+            await voice._handle_barge_in("new")
+            release.set()
+        result = await task
+        assert not mac.posted and not result["ok"]
+
+    asyncio.run(scenario())
+
+
+def test_show_requires_a_frontmost_app_and_a_window_here(mac, mac_apps, monkeypatch):
+    from openprogram.host._platform import front
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks
+
+    def activate(pid):
+        mac.posted.append(("activate", pid))
+        mac.front = pid
+        return True
+
+    monkeypatch.setattr(front, "desktop", lambda: SimpleNamespace(activate=activate))
+    monkeypatch.setattr(frameworks, "_screen_locked", lambda: False)
+    executor = _mac_executor(mac, "background")
+    executor.programs = _Rules()
+    assert asyncio.run(executor.execute(parse_line('open "TextEdit"'), None)).ok
+    assert mac.front == 7 and mac.over
+    mac.posted.clear()
+    cmd = Command("open", {"app": "TextEdit", "foreground": True, "expected_pid": 8}, 'show "TextEdit"')
+    result = asyncio.run(executor.execute(cmd, None))
+    assert result.ok and mac.front == 8 and mac.posted == [("activate", 8)]
+    assert result.observed["active"] and result.observed["visible"] and executor.mode == "background"
+    mac.front, mac.posted = 7, []
+    changed = Command("open", {**cmd.args, "expected_pid": 6}, cmd.raw)
+    assert not asyncio.run(executor.execute(changed, None)).ok
+    executor.programs = _Rules("TextEdit")
+    assert not asyncio.run(executor.execute(cmd, None)).ok
+    assert not mac.posted
+
+
+def test_open_visible_window_does_not_wait_for_other_spaces(mac, mac_apps, monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer
+
+    mac.over = [_mac_window(8, 21)]
+    comp = computer.backend()
+    comp.window_ids = comp.windows_elsewhere = lambda pid: pytest.fail("open scanned offscreen AX elements")
+    monkeypatch.setattr(computer, "backend", lambda: comp)
+    executor = _mac_executor(mac, "background")
+    result = asyncio.run(executor.execute(parse_line('open "TextEdit"'), None))
+    assert result.ok and not result.observed["active"] and mac.front == 7
+    assert result.observed["current_desktop_window"] is True
+    assert executor.target_window().key == (8, 21)
+    hint = _mac_window(8, 22)
+    hint["kCGWindowBounds"].update(Width=24, Height=24)
+    mac.over = [hint]
+    result = asyncio.run(executor.execute(parse_line('open "TextEdit"'), None))
+    assert result.ok and not result.observed["current_desktop_window"] and mac.front == 7
+
+
+def test_a_process_in_front_without_a_visible_window_is_not_success(mac, mac_apps, monkeypatch):
+    from openprogram.programs.applications.live_control import executor as actions
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks
+
+    monkeypatch.setattr(frameworks, "_screen_locked", lambda: False)
+    monkeypatch.setattr(actions, "OPEN_SECONDS", 0.0)
+    executor = _mac_executor(mac, "background")
+    executor.programs = _Rules()
+    assert asyncio.run(executor.execute(parse_line('open "TextEdit"'), None)).ok
+    mac.elsewhere, mac.over, mac.front = mac.over, [], 8
+    monkeypatch.setattr(actions.subprocess, "run", lambda *args, **kwargs: None)
+    cmd = Command("open", {"app": "TextEdit", "foreground": True}, 'show "TextEdit"')
+    result = asyncio.run(executor.execute(cmd, None))
+    assert not result.ok and "visible foreground window" in result.error
+
+
+def test_voice_first_shortcut_rechecks_the_visible_window_before_dispatch(mac, mac_apps):
+    mac.front = 8
+    mac.over[:] = [_mac_window(8, 21)]
+    executor = _mac_executor(mac, "background")
+    executor.programs = _Rules()
+    frame = Frame(jpeg=b"", width=1000, height=650, ts=0, seq=1)
+    first = parse_line("press cmd+t")
+    assert executor.bind_visible_keys(first, frame)
+    assert asyncio.run(executor.execute(first, frame)).ok
+    assert len(mac.posted) == 1 and mac.posted[0][:2] == ("press_in", 8)
+    executor.task_over()
+    next_key = parse_line("press cmd+n")
+    assert executor.bind_visible_keys(next_key, frame)
+    mac.front = 7
+    assert not asyncio.run(executor.execute(next_key, frame)).ok
+    assert len(mac.posted) == 1

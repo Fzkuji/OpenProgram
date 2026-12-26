@@ -101,7 +101,7 @@ export const Connectivity = forwardRef<ConnectivityHandle, { providerId: string;
         title={text("Connectivity check", "连接检查")}
         description={local
           ? text("Checks the server's model listing and runs a small completion request when a model is available.", "检查服务器的模型列表，有可用模型时发送一次小型补全请求。")
-          : text("Confirms the key is usable now — a cheap auth check, plus a tiny completion ping when the provider has no billing endpoint.", "确认密钥现在可用：先做廉价鉴权，提供商没有余额端点时再发一次极小的补全探测。")}
+          : text("Confirms the key is usable now — a cheap auth check, plus a tiny completion ping when the provider has no billing endpoint.", "确认密钥现在可用：先做廉价鉴权，服务商没有余额端点时再发一次极小的补全探测。")}
         action={
           <div className="flex items-center gap-2">
             {result && (

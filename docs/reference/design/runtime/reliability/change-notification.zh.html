@@ -55,8 +55,9 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">主题</th><th scope="col">什么时候通知</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、对分支的占用被释放，或 Worker 开始关闭（不带键）</td></tr>
+<tr><th scope="row"><code translate="no">turn_ended</code></th><td>键是会话：一个回合的取消令牌第一次退役、它的这次运行的结束已写入存储、对分支的占用被释放，或 Worker 开始关闭（不带键）</td></tr>
 <tr><th scope="row"><code translate="no">session.records</code></th><td>对话的 record 被写入（正在到达的文字除外）；有实时运行在被关注时，其他进程写入它（<code translate="no">record.sqlite</code> 或其 journal 的内容改变）也算。键是会话</td></tr>
+<tr><th scope="row"><code translate="no">session.line_moved</code></th><td>对话中显示的分支变了：它的分支头移到另一条消息，或者消息被删除、撤回、恢复。键是对话。<a href="../../context/occupancy-status.zh.html#when">上下文计数</a>跟随它和 <code translate="no">turn_ended</code></td></tr>
 <tr><th scope="row"><code translate="no">session_rows</code></th><td>存储写入或删除了一个会话（没有键）：<a href="../../ui/sidebar/session-list-scale.zh.html#change">列表的发送线程</a>查看目录的变更日志。键是会话：无论如何都告知这一行</td></tr>
 <tr><th scope="row"><code translate="no">projects</code></th><td>通知窗口重新读取项目：同一个发送线程重新计算每个项目的对话数</td></tr>
 <tr><th scope="row"><code translate="no">memory.checkpoint</code></th><td>手动编辑记忆，让一个历史检查点进入待办</td></tr>
@@ -192,7 +193,7 @@
 <tr><th scope="row">Job 对账</th><td>每 5 秒：每个会话目录、每条自更新记录</td><td>别的线程的运行表提交、自更新文件，或下一个持久等待的期限；有系统权限等待开着时每 5 秒到期（<code translate="no">SYSTEM_ACCESS_PROBE_SECONDS</code>、<code translate="no">waits.next_due</code>）；两遍至少相隔 5 秒；60 秒兜底。每遍还会检查写入进程意外结束的对话（<code translate="no">reconcile_index</code>），最多每 60 秒一次</td></tr>
 <tr><th scope="row">Job 预算</th><td>每秒四次</td><td>睡到最早的运行时长、空闲、停滞或强制停止期限；别的线程往 <code translate="no">commands</code> 写停止、写入助手用量（<code translate="no">roster</code>，花费检查至少相隔 5 秒）或有 Job 开始时也醒；60 秒兜底。没有 Job 时等一个开始</td></tr>
 <tr><th scope="row">事件效果</th><td>每次提交唤醒，另外每秒一次</td><td>每次提交唤醒，或到失败效果的下一次重试；300 秒兜底</td></tr>
-<tr><th scope="row">智能体通知和排队的消息</th><td>每 2 秒</td><td>有通知排进来（<code translate="no">agent_notices</code>）；有一条在等忙着的对话时，那个对话可能空闲了（<code translate="no">subscribe_idle</code>）；投递失败 2 秒后重试一次；300 秒兜底</td></tr>
+<tr><th scope="row">Agent 通知和排队的消息</th><td>每 2 秒</td><td>有通知排进来（<code translate="no">agent_notices</code>）；有一条在等忙着的对话时，那个对话可能空闲了（<code translate="no">subscribe_idle</code>）；投递失败后处于暂停时每 2 秒查看一次，最多尝试八次，间隔逐次加长；300 秒兜底</td></tr>
 <tr><th scope="row">后台命令退出通知</th><td>每 2 秒</td><td><code translate="no">processes.db</code> 有改动；输出不断进来时最多每 2 秒看一次，对话空闲或监管进程结束时提前；300 秒兜底。每次查看都跟住每条活记录的监管进程（<code translate="no">record_changes.follow_supervisors</code>）；没写下命令结局就结束的，记录立即变成 <code translate="no">unknown</code>。安静运行的命令什么也不写</td></tr>
 <tr><th scope="row">命令的 supervisor</th><td>每 50 毫秒读一次停止和 stdin 行，并查看命令是否还活着</td><td>命令结束（一个线程等进程组的最后一个成员；带终端时是 <code translate="no">SIGCHLD</code> 经 <code translate="no">set_wakeup_fd</code>；Windows 作业对象的完成端口）、写入方插入行后连上它的门铃、阻塞的 stdin 管道重新有空间，或停止的 5 秒宽限到期</td></tr>
 <tr><th scope="row">命令工具调用（<code translate="no">collect</code>）、等待生效的停止或输入、启动</th><td>每 50 毫秒读一次记录</td><td>supervisor 每写一段输出、一次状态或一次确认后的响铃；它的连接关闭；这一轮被停止（<code translate="no">cancellation.on_cancel</code>）；启动时的 <code translate="no">ready</code> 行；等待时间或时限；10 秒兜底。在 Worker、<code translate="no">--print</code> 和脚本里都一样</td></tr>
@@ -254,7 +255,7 @@
 <tr><th scope="row"><code translate="no">conversation.resources</code></th><td>挂上或放开机器、桌面，浏览器页面变化，UI 绑定建立或释放，运行状态变化；一直在运行的运行每走一步不算变化。键是这个会话以及它上面的每个会话，所以助手的改动能到达屏幕上的对话</td><td>对话的资源列表，代替屏幕上每个对话每 3 秒读一次</td></tr>
 <tr><th scope="row"><code translate="no">system_access.waits</code></th><td>运行因权限暂停或继续</td><td>等待权限的列表，代替有等待时每 2 秒读一次</td></tr>
 <tr><th scope="row"><code translate="no">runs</code>、<code translate="no">roster</code></th><td>写入 Job，整理话题，记录助手的用量或停滞</td><td>活动列表和助手名单，代替每 30 秒、整理时每 4 秒读一次</td></tr>
-<tr><th scope="row"><code translate="no">inbox</code>、<code translate="no">work</code></th><td>常驻报告写入或被看过，有人发消息，定时任务或它的运行记录变化</td><td>待处理收件箱和对话的未完成工作，代替每 30 秒读一次</td></tr>
+<tr><th scope="row"><code translate="no">inbox</code>、<code translate="no">work</code></th><td>常驻报告写入或被看过，有人在可以答复审批的对话里发消息，定时任务或它的运行记录变化</td><td>待处理收件箱和对话的未完成工作，代替每 30 秒读一次</td></tr>
 <tr><th scope="row"><code translate="no">programs</code>、<code translate="no">applications</code></th><td>程序重扫或卸载；应用加载、卸载或目录变化</td><td>程序页、新标签页和侧边栏，代替每 5、10、30 秒</td></tr>
 <tr><th scope="row"><code translate="no">mcp</code></th><td>MCP 服务启动、连上、出错、停止或被移除</td><td>MCP 页，代替每 4 秒</td></tr>
 <tr><th scope="row"><code translate="no">channels</code></th><td>账号变化，适配器启动、停止或重试，或运行标记出现、清除</td><td>渠道设置和渠道状态点，代替每 5 秒和 30 秒</td></tr>

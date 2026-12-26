@@ -62,8 +62,8 @@ const MODE_LABELS: {
   },
   {
     value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "2",
-    enDesc: "Accepts all permissions",
-    zhDesc: "接受所有权限",
+    enDesc: "Skips routine approvals. Separate rules and sandbox settings still apply.",
+    zhDesc: "跳过常规审批。单独设置的规则和沙箱仍然生效。",
   },
   {
     value: "ask", en: "Manual", zh: "Manual", key: "3",
@@ -88,8 +88,8 @@ const MODE_LABELS: {
 const HARNESS_LABELS: typeof MODE_LABELS = [
   {
     value: "bypass", en: "Full access", zh: "完全访问", key: "1",
-    enDesc: "Runs anything without asking, outside the sandbox",
-    zhDesc: "不经询问运行任何操作，不受沙箱限制",
+    enDesc: "Turns off Codex approval prompts and its sandbox",
+    zhDesc: "关闭 Codex 的审批提示和沙箱",
   },
   {
     value: "auto", en: "Auto", zh: "自动", key: "2",
@@ -287,7 +287,11 @@ export function usePermissionMode(): PermissionModeHook {
   const [writing, setPending] = useState(false);
   const pending = writing || switching;
   const [error, setError] = useState<string | null>(null);
-  const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_MODE);
+  const [reportedDefault, setReportedDefault] = useState<{
+    sid: string; branchId: string | null; mode: PermissionMode;
+  } | null>(null);
+  const defaultMode = !switching && reportedDefault && reportedDefault.sid === sid
+    && reportedDefault.branchId === branchId ? reportedDefault.mode : null;
   const [externalPreset, setExternalPreset] = useState<string | null>(() => getAntigravityPreset());
   const generation = useRef(0);
   const settingsRef = useRef(settings);
@@ -306,8 +310,9 @@ export function usePermissionMode(): PermissionModeHook {
   const stored = (
     settings.effective_permission
     || settings.permission_mode
-    || (switching ? null : validSnapshotMode)
     || defaultMode
+    || (switching ? null : validSnapshotMode)
+    || DEFAULT_MODE
   ) as PermissionMode;
   const mode: PermissionMode = shownMode(harnessId, stored);
   const options: PermissionModeOption[] = labelsFor(harnessId, isAntigravity ? externalPreset : null)
@@ -318,7 +323,7 @@ export function usePermissionMode(): PermissionModeHook {
       key: m.key,
       description: m.enDesc ? text(m.enDesc, m.zhDesc ?? m.enDesc) : undefined,
       tag: m.tag,
-      isDefault: m.value === DEFAULT_MODE,
+      isDefault: m.value === (defaultMode ?? DEFAULT_MODE),
       danger: m.value === "bypass" && (!isAntigravity || externalPreset === "turbo"),
     }));
   const applyPreset = useCallback((data: { external_permission_preset?: unknown } | null) => {
@@ -379,7 +384,7 @@ export function usePermissionMode(): PermissionModeHook {
         if (data && !data.error) apply(data);
         else if (typeof data?.default_mode === "string" && VALID_MODES.has(data.default_mode as PermissionMode)) {
           const next = data.default_mode as PermissionMode;
-          setDefaultMode((prev) => (prev === next ? prev : next));
+          setReportedDefault({ sid, branchId, mode: next });
         }
       });
     };

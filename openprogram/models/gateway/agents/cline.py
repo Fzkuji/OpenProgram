@@ -45,6 +45,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .base import Agent, Wiring, Write
 
 #: The provider OpenProgram takes in Cline.
@@ -181,15 +183,19 @@ def _notice() -> str:
     from .running import any_running
     if sys.platform == "win32":
         # running can't tell the desktop app from the CLI there
-        return ("Cline reads its provider as a session starts — open sessions keep the model they have; new ones "
-                "use this. Reload VS Code's window for its extension; Cline's desktop app keeps the model picked "
-                "in its own composer — pick OpenProgram's there.")
+        return tr("Cline reads its provider as a session starts — open sessions keep the model they have; new ones "
+                  "use this. Reload VS Code's window for its extension; Cline's desktop app keeps the model picked "
+                  "in its own composer — pick OpenProgram's there.",
+                  "Cline 在对话开始时读取服务商：已打开的对话仍使用原来的模型，新对话使用这里的设置。它的扩展需要重新加载 VS Code 窗口；"
+                  "Cline 桌面应用使用在它自己的输入框中选择的模型，请在那里选择 OpenProgram 的模型。")
     if any_running(r"Cline\.app/", r"(^|/)cline-app( |$)"):
-        return ("Cline's desktop app keeps the model and effort picked in its own composer — pick OpenProgram's "
-                "there; this sets Cline's CLI and VS Code extension.")
+        return tr("Cline's desktop app keeps the model and effort picked in its own composer — pick OpenProgram's "
+                  "there; this sets Cline's CLI and VS Code extension.",
+                  "Cline 桌面应用使用在它自己的输入框中选择的模型和思考强度，请在那里选择 OpenProgram 的模型；这里设置的是 Cline 的 CLI 和 VS Code 扩展。")
     if any_running(r"(^|/)cline( |$)"):
-        return ("Cline reads its provider as a session starts — open sessions keep the model they have; new ones "
-                "use this. Reload VS Code's window for its extension.")
+        return tr("Cline reads its provider as a session starts — open sessions keep the model they have; new ones "
+                  "use this. Reload VS Code's window for its extension.",
+                  "Cline 在对话开始时读取服务商：已打开的对话仍使用原来的模型，新对话使用这里的设置。它的扩展需要重新加载 VS Code 窗口。")
     return ""
 
 

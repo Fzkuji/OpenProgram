@@ -55,6 +55,7 @@ from typing import Any
 
 import importlib
 
+from openprogram.host._platform.language import tr
 from openprogram.models import part_ports
 from openprogram.models.catalogue_read import local_catalogue
 from openprogram.state.facts import model as model_facts, setting_rules
@@ -94,7 +95,7 @@ def _check_replay_recording(_value: Any, config: dict) -> str | None:
 
         ReplayProvider(resolve_recording_selector(str(section.get("file", ""))))
     except (OSError, ValueError, RuntimeError) as exc:
-        return f"invalid replay recording: {exc}"
+        return tr(f"invalid replay recording: {exc}", f"用于回放的录制无效：{exc}")
     return None
 
 

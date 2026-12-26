@@ -30,6 +30,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from .. import edit
 from ..edit import ConfigText
 from .base import Agent, App, Field, Wiring, Write
@@ -182,9 +184,11 @@ def _check() -> str:
         return ""
     present, entry = edit.get_path(doc, ENTRY)
     if not present:
-        return f"MiniMax Code's {ENTRY} (config.yaml) is gone, so it no longer reaches OpenProgram"
+        return tr(f"MiniMax Code's {ENTRY} (config.yaml) is gone, so it no longer reaches OpenProgram",
+                  f"MiniMax Code 的 {ENTRY}（config.yaml）已不存在，因此不再连接到 OpenProgram")
     if isinstance(entry, dict) and entry.get("enabled") is False:
-        return f"MiniMax Code's {ENTRY} (config.yaml) is turned off, so it no longer reaches OpenProgram"
+        return tr(f"MiniMax Code's {ENTRY} (config.yaml) is turned off, so it no longer reaches OpenProgram",
+                  f"MiniMax Code 的 {ENTRY}（config.yaml）已停用，因此不再连接到 OpenProgram")
     return ""
 
 
@@ -196,10 +200,12 @@ def _has_desktop() -> bool:
 def _notice() -> str:
     from .running import any_running
     if _has_desktop():
-        return ("MiniMax Code's desktop app keeps the model last picked in it: restart the app, then pick an "
-                "OpenProgram model once in its model menu. Open mcode sessions need a restart too.")
+        return tr("MiniMax Code's desktop app keeps the model last picked in it: restart the app, then pick an "
+                  "OpenProgram model once in its model menu. Open mcode sessions need a restart too.",
+                  "MiniMax Code 桌面应用使用上次在其中选择的模型：请重启应用，然后在它的模型菜单中选择一次 OpenProgram 的模型。已打开的 mcode 对话也需要重启。")
     if any_running(r"(^|/)mcode( |$)"):
-        return "MiniMax Code reads its settings at start-up — restart open mcode sessions to use this."
+        return tr("MiniMax Code reads its settings at start-up — restart open mcode sessions to use this.",
+                  "MiniMax Code 在启动时读取设置；请重启已打开的 mcode 对话。")
     return ""
 
 

@@ -27,6 +27,7 @@ TOP_LEVEL_FILES = {
     "AGENTS.md",
     "CITATION.cff",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "package-lock.json",
     "package.json",
     "README.md",

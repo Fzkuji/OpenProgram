@@ -64,6 +64,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from openprogram.host._platform.language import chinese_of
 from openprogram.host._platform.process_ownership import no_window_creation_flags, run_with_deadline
 from openprogram.host._platform.processes import kill_process_tree, process_start_token, same_start
 
@@ -874,8 +875,8 @@ def _run_prompt_turn(
                     return outcome
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
-                if admission is None and getattr(exc, "zh", ""):  # a prompt that cannot run says so in a sentence
-                    error = exc.zh if re.search(r"[一-鿿]", spec.get("prompt") or "") else str(exc)
+                if admission is None and chinese_of(exc):  # a prompt that cannot run says so in a sentence
+                    error = chinese_of(exc) if re.search(r"[一-鿿]", spec.get("prompt") or "") else str(exc)
                 print(f"# failed: {error}")  # noqa: T201 - task run log
                 if task is None:
                     return None

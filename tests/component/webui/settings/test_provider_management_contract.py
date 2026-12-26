@@ -76,7 +76,9 @@ def api(tmp_path, monkeypatch, request):
 
     from openprogram.interfaces.server.routes.identity import provider_credentials, providers
     from openprogram.interfaces.server.routes.settings import usage
+    from openprogram.interfaces.server.client_language import ClientLanguageMiddleware
     app = FastAPI()
+    app.add_middleware(ClientLanguageMiddleware)
     providers.register(app)
     provider_credentials.register(app)
     usage.register(app)
@@ -176,3 +178,22 @@ def test_a_rejected_key_is_answered_and_not_stored(api, monkeypatch):
     assert r.status_code == 400 and set(r.json()["check"]) == set(key_check.KeyCheck.__annotations__)
     assert api.store.stored("openrouter").credentials == []
     assert _SECRET not in r.text
+
+
+@pytest.mark.parametrize("status, code", [(cr.UNKNOWN, 200), (cr.INVALID_CREDENTIAL, 400)])
+def test_check_detail_follows_the_caller_without_extra_wire_fields(api, monkeypatch, status, code):
+    probe = cr.CredentialResult("openrouter", status, False, "openrouter_key", http_status=401 if code == 400 else 503,
+                                detail="Could not verify.", detail_zh="无法验证。")
+    monkeypatch.setattr(cr, "validate_credential", lambda *a, **k: probe)
+    url = "/api/providers/openrouter/credentials"
+    preview = api.client.post(url + "/check-key", json={"api_key": _SECRET}, headers={"Accept-Language": "en"})
+    assert preview.status_code == 200
+    assert preview.json()["check"]["detail"] == probe.detail
+    assert "detail_zh" not in preview.json()["check"]
+    # Saving reuses the preview's probe. The preview's language must not be cached with it.
+    saved = api.client.post(url, json={"api_key": _SECRET, "validate": True}, headers={"Accept-Language": "zh-CN"})
+    assert saved.status_code == code
+    check = saved.json()["check"]
+    assert check["detail"] == probe.detail_zh
+    assert set(check) == _keys(key_check.KeyCheck) and "detail_zh" not in check
+    assert _SECRET not in saved.text and _SECRET not in preview.text

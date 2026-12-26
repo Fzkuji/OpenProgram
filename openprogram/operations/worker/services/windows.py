@@ -21,6 +21,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
 from openprogram.host._platform.processes import console_text
 from openprogram.host._platform.scheduled_task import CONSOLE_HOST, PRIORITY, batch_file, console_arguments
 from openprogram.host.worker import paths as worker_paths
@@ -56,7 +57,7 @@ def _ps_quote(value: str) -> str:
 def _powershell(script: str) -> tuple[int, str]:
     executable = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
     if executable is None:
-        return 127, "PowerShell not found"
+        return 127, tr("PowerShell not found", "没有找到 PowerShell")
     # Left to itself, PowerShell writes its progress and an error to stderr as
     # XML; a failure here answers with its message alone. Every script stops at
     # its first error, so one that reaches its end has succeeded; without the
@@ -219,7 +220,7 @@ def _stop_owned_worker() -> int:
         "ForEach-Object{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}"
     )
     if rc != 0:
-        print(f"Windows Task Scheduler stop failed (rc={rc}): {message}")
+        print(tr(f"Windows Task Scheduler stop failed (rc={rc}): {message}", f"Windows 任务计划程序停止任务失败（返回码 {rc}）：{message}"))
         return rc or 1
     return 0
 
@@ -244,7 +245,7 @@ def stop_if_installed() -> int | None:
         return None
     rc = _stop_owned_worker()
     if rc == 0:
-        print(f"openprogram worker stopped via Task Scheduler ({_task_name()}).")
+        print(tr(f"openprogram worker stopped via Task Scheduler ({_task_name()}).", f"已通过任务计划程序停止 openprogram Worker（{_task_name()}）。"))
     return rc
 
 
@@ -285,14 +286,15 @@ def _install() -> int:
     try:
         launcher = _build_script()
     except ValueError as exc:
-        print(f"Windows Task Scheduler install failed: {exc}")
+        print(tr(f"Windows Task Scheduler install failed: {exc}", f"Windows 任务计划程序安装任务失败：{exc}"))
         return 1
     task_script = _script_path()
     installed = task_script.is_file()
     if not installed:
         rc, message = _powershell(_register_script(task_script))
         if rc != 0:
-            print(f"Windows Task Scheduler install failed (rc={rc}): {message}")
+            print(tr(f"Windows Task Scheduler install failed (rc={rc}): {message}",
+                     f"Windows 任务计划程序安装任务失败（返回码 {rc}）：{message}"))
             return rc or 1
     rc = _stop_owned_worker()
     if rc != 0:
@@ -310,19 +312,21 @@ def _install() -> int:
     rc, message = _powershell(script)
     if rc == _NO_TASK:
         task_script.unlink(missing_ok=True)
-        print(f"Windows Task Scheduler has no task {_task_name()} and refuses to register one: {message}")
-        print("The worker no longer starts at login.")
+        print(tr(f"Windows Task Scheduler has no task {_task_name()} and refuses to register one: {message}",
+                 f"Windows 任务计划程序中没有任务 {_task_name()}，并且拒绝注册它：{message}"))
+        print(tr("The worker no longer starts at login.", "Worker 不再在登录时启动。"))
         return rc
     # The call may run out of time after it started the task.
     if rc != 0 and not _worker_exists():
-        print(f"Windows Task Scheduler start failed (rc={rc}): {message}")
+        print(tr(f"Windows Task Scheduler start failed (rc={rc}): {message}", f"Windows 任务计划程序启动任务失败（返回码 {rc}）：{message}"))
         return rc
-    print(f"openprogram worker installed as a per-user scheduled task ({_task_name()}).")
-    print(f"  launcher: {task_script}")
-    print(f"  logs:     {worker_paths.log_path()}")
+    print(tr(f"openprogram worker installed as a per-user scheduled task ({_task_name()}).",
+             f"openprogram Worker 已安装为当前用户的计划任务（{_task_name()}）。"))
+    print(tr(f"  launcher: {task_script}", f"  启动脚本：{task_script}"))
+    print(tr(f"  logs:     {worker_paths.log_path()}", f"  日志：{worker_paths.log_path()}"))
     print()
-    print("It is now running and will start automatically at login.")
-    print("Check status:  openprogram worker status")
+    print(tr("It is now running and will start automatically at login.", "它正在运行，并会在登录时自动启动。"))
+    print(tr("Check status:  openprogram worker status", "查看状态：  openprogram worker status"))
     return 0
 
 
@@ -334,13 +338,15 @@ def uninstall() -> int:
         return 1
     rc, message = _powershell(_remove_script())
     if rc not in (0, _NO_TASK):
-        print(f"Windows Task Scheduler uninstall failed (rc={rc}): {message}")
+        print(tr(f"Windows Task Scheduler uninstall failed (rc={rc}): {message}", f"Windows 任务计划程序卸载任务失败（返回码 {rc}）：{message}"))
         return rc or 1
     _script_path().unlink(missing_ok=True)
     if rc == _NO_TASK:
-        print(f"openprogram worker is not installed: there is no scheduled task {_task_name()}.")
+        print(tr(f"openprogram worker is not installed: there is no scheduled task {_task_name()}.",
+                 f"没有安装 openprogram Worker 服务：不存在计划任务 {_task_name()}。"))
         return 0
-    print(f"openprogram worker uninstalled (removed scheduled task {_task_name()}).")
+    print(tr(f"openprogram worker uninstalled (removed scheduled task {_task_name()}).",
+             f"openprogram Worker 服务已卸载（已删除计划任务 {_task_name()}）。"))
     return 0
 
 
@@ -354,8 +360,8 @@ def status() -> int:
     # this optional task, so skip a several-second PowerShell cold start for
     # the overwhelmingly common negative case.
     if not _script_path().is_file():
-        print(f"Windows scheduled task: {_task_name()}")
-        print("  installed: no")
+        print(tr(f"Windows scheduled task: {_task_name()}", f"Windows 计划任务：{_task_name()}"))
+        print(tr("  installed: no", "  已安装：否"))
         return 0
 
     task = _ps_quote(_task_name())
@@ -369,17 +375,17 @@ def status() -> int:
         "[Console]::Out.WriteLine('last_result=' + $info.LastTaskResult)"
     )
     rc, message = _powershell(script)
-    print(f"Windows scheduled task: {_task_name()}")
+    print(tr(f"Windows scheduled task: {_task_name()}", f"Windows 计划任务：{_task_name()}"))
     if rc == 3:
-        print("  installed: no")
+        print(tr("  installed: no", "  已安装：否"))
         return 0
     if rc != 0:
-        print(f"  status query failed (rc={rc}): {message}")
+        print(tr(f"  status query failed (rc={rc}): {message}", f"  查询状态失败（返回码 {rc}）：{message}"))
         return rc or 1
-    print("  installed: yes")
+    print(tr("  installed: yes", "  已安装：是"))
     for line in message.splitlines():
         print(f"  {line}")
-    print(f"  launcher:  {_script_path()}")
+    print(tr(f"  launcher:  {_script_path()}", f"  启动脚本：{_script_path()}"))
     return 0
 
 

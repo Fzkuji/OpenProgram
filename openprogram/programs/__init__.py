@@ -443,6 +443,7 @@ def agent_tools(
     deny: list[str] | None = None,
     only_available: bool = False,
     include_disabled: bool = False,
+    live_descriptions: bool = True,
 ) -> list[AgentTool]:
     """Return AgentTool instances. Hermes-style preset resolution plus
     an OpenClaw-style allow/deny/source policy chain.
@@ -517,8 +518,9 @@ def agent_tools(
     # MCP servers connect in no fixed order. Their tools go last, by name, so
     # that a restart sends the same array and the provider's cache still holds.
     picked.sort(key=lambda t: (1, t.name) if getattr(t, "_mcp_server", None) else (0, ""))
-    # Each tool as it describes itself now (the ``describe`` hook).
-    return [_current_tool(t) for t in picked]
+    # A fallback token estimate needs only registered descriptions. A live
+    # describe hook can probe external tools, including starting a login shell.
+    return [_current_tool(t) for t in picked] if live_descriptions else picked
 
 
 def apply_tool_policy(

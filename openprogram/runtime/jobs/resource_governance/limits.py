@@ -5,6 +5,8 @@ from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from openprogram.host._platform.language import Both
+
 
 INTEGER_LIMITS = (
     "max_live_per_session",
@@ -98,6 +100,12 @@ _RESOURCE_REASON_CODES = (
     "error.runtime_registration",
     "error.job_missing",
     "error.canonical_unavailable",
+    "delivery.branch_deleted",
+    "delivery.refused",
+    "delivery.not_started",
+    "delivery.inbox_full",
+    "delivery.stopped",
+    "delivery.deleted",
     "completed",
 )
 
@@ -130,28 +138,28 @@ class ResourceLimits:
         raw = dict(value or {})
         unknown = raw.keys() - set(LIMIT_FIELDS)
         if unknown:
-            raise ResourceLimitError(f"unknown resource limits: {', '.join(sorted(unknown))}")
+            raise ResourceLimitError(Both(f"unknown resource limits: {', '.join(sorted(unknown))}", f"没有这些资源限制：{', '.join(sorted(unknown))}"))
         clean: dict[str, Any] = {}
         for name in INTEGER_LIMITS:
             item = raw.get(name)
             if item is not None:
                 if (isinstance(item, bool) or not isinstance(item, int)
                         or item <= 0 or item > INT64_MAX):
-                    raise ResourceLimitError(f"{name} must be a positive integer or null")
+                    raise ResourceLimitError(Both(f"{name} must be a positive integer or null", f"{name} 必须是正整数或 null"))
             clean[name] = item
         cost = raw.get(COST_LIMIT)
         if cost is not None:
             if not isinstance(cost, str):
-                raise ResourceLimitError("max_cost_usd must be a positive decimal string or null")
+                raise ResourceLimitError(Both("max_cost_usd must be a positive decimal string or null", "max_cost_usd 必须是正的十进制数字串或 null"))
             try:
                 decimal = Decimal(cost)
             except InvalidOperation as exc:
                 raise ResourceLimitError(
-                    "max_cost_usd must be a positive decimal string or null"
+                    Both("max_cost_usd must be a positive decimal string or null", "max_cost_usd 必须是正的十进制数字串或 null")
                 ) from exc
             if not decimal.is_finite() or decimal <= 0 or decimal.as_tuple().exponent < -6:
                 raise ResourceLimitError(
-                    "max_cost_usd must be positive with at most 6 decimal places"
+                    Both("max_cost_usd must be positive with at most 6 decimal places", "max_cost_usd 必须为正数，最多 6 位小数")
                 )
             clean[COST_LIMIT] = cost
         else:
@@ -254,7 +262,7 @@ def resolve_resource_limits(
         if name not in JOB_LIMIT_FIELDS and getattr(job_values, name) is not None
     ]
     if forbidden:
-        raise ResourceLimitError("job limits cannot set session capacity")
+        raise ResourceLimitError(Both("job limits cannot set session capacity", "任务的限制不能设置对话的容量"))
 
     fields: dict[str, ResolvedLimit] = {}
     for name in LIMIT_FIELDS:
@@ -265,7 +273,7 @@ def resolve_resource_limits(
             if candidate is None:
                 continue
             if configured is not None and not _less_or_equal(candidate, configured):
-                raise ResourceLimitError(f"{level} {name} cannot widen {source} limit")
+                raise ResourceLimitError(Both(f"{level} {name} cannot widen {source} limit", f"{level} 的 {name} 不能超过 {source} 的限制"))
             configured = candidate
             source = level
         effective = configured

@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import said, tr
+
 
 def _estimate_model_cost(
     model_ref: str,
@@ -178,19 +180,19 @@ def build_trace_report(trace_dir: str | Path, *, session_id: str | None = None) 
 
     root = Path(trace_dir).expanduser()
     if not root.exists() or not root.is_dir():
-        raise FileNotFoundError(f"Trace directory does not exist: {root}")
+        raise FileNotFoundError(tr(f"Trace directory does not exist: {root}", f"trace 目录不存在：{root}"))
 
     store = SessionStore(root)
     try:
         if session_id is not None:
             row = store.get_session(session_id)
             if row is None:
-                raise KeyError(f"Session {session_id!r} not found in {root}")
+                raise KeyError(tr(f"Session {session_id!r} not found in {root}", f"{root} 中没有对话 {session_id!r}"))
             selected_rows = [row]
         else:
             selected_rows = store.list_sessions(include_archived=True, limit=10**9)
             if not selected_rows:
-                raise ValueError(f"No trace sessions found in {root}")
+                raise ValueError(tr(f"No trace sessions found in {root}", f"{root} 中没有带 trace 的对话"))
 
         sessions_out: list[dict[str, Any]] = []
         grand_totals = _empty_usage_totals()
@@ -252,8 +254,8 @@ def _format_cost(cost_usd: float) -> str:
 def format_trace_report(report: dict[str, Any]) -> str:
     """Format a trace report into readable terminal output."""
     lines = [
-        f"Trace directory: {report['trace_dir']}",
-        f"Sessions ({report['session_count']}):",
+        tr(f"Trace directory: {report['trace_dir']}", f"trace 目录：{report['trace_dir']}"),
+        tr(f"Sessions ({report['session_count']}):", f"对话（{report['session_count']}）："),
     ]
     for sess in report["sessions"]:
         u = sess["usage"]
@@ -268,12 +270,12 @@ def format_trace_report(report: dict[str, Any]) -> str:
         u = sess["usage"]
         lines.append("")
         lines.append(
-            f"Session {sess['session_id']} "
+            f"{tr('Session', '对话')} {sess['session_id']} "
             f"(nodes={u['node_count']}, llm={u['llm_calls']}, code={u['code_calls']}, "
             f"tokens={u['total_tokens']}, cost={_format_cost(u['cost_usd'])}):"
         )
         if not sess["nodes"]:
-            lines.append("  (no DAG nodes)")
+            lines.append(tr("  (no DAG nodes)", "  （没有 DAG 节点）"))
             continue
         for node in sess["nodes"]:
             indent = "  " * (node["depth"] + 1)
@@ -295,7 +297,7 @@ def format_trace_report(report: dict[str, Any]) -> str:
 
     total = report["usage"]
     lines.append("")
-    lines.append(f"Total usage across {report['session_count']} session(s):")
+    lines.append(tr(f"Total usage across {report['session_count']} session(s):", f"{report['session_count']} 个对话的总用量："))
     lines.append(
         f"  input_tokens={total['input_tokens']}  output_tokens={total['output_tokens']}  "
         f"cache_read={total['cache_read']}  cache_create={total['cache_create']}  "
@@ -314,7 +316,7 @@ def _cmd_trace_show(
     try:
         report = build_trace_report(directory, session_id=session_id)
     except (FileNotFoundError, KeyError, ValueError) as exc:
-        print(f"[error] {exc}", file=sys.stderr)
+        print(tr("[error] ", "[错误] ") + said(exc), file=sys.stderr)
         return 1
     if as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False, default=str))

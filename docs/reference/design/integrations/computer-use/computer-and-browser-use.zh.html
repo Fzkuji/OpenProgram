@@ -308,7 +308,7 @@
 <tbody>
 <tr><th scope="row">生命周期</th><td>一个解释器服务一次执行尝试，所以变量在本轮剩下的时间里保留，不管它的调用针对哪些目标；失败或超时时换一个新的。</td></tr>
 <tr><th scope="row">持有者</th><td>解释器按对话和执行持有，元素编号和窗口状态按对话和任务持有（<code translate="no">tool.operator</code>，取自调用所在的任务）。</td></tr>
-<tr><th scope="row">共用的键</th><td>对话自己的轮次共用一个键，所以一轮操作的是上一轮读过的窗口。对话启动的 agent 作为自己的任务运行，它的读取和代码从不替换主轮次或另一个 agent 正在操作的东西。</td></tr>
+<tr><th scope="row">共用的键</th><td>普通轮次共用对话的键，后续轮次可以操作之前读过的窗口。每个 agent 任务都有独立的键。<a href="live-control.zh.html">实时控制</a>的每次后台执行也使用独立的键，并行任务各自保留选中的标签页和窗口引用。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

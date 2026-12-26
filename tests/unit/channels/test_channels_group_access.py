@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openprogram.host._platform.language import speaking
 from openprogram.interfaces.channels.inbound import _access, _room
 from openprogram.interfaces.channels import accounts
 from openprogram.interfaces.channels.inbound._message import ChannelMessage
@@ -333,13 +334,21 @@ def test_after_revoke_a_former_contact_can_be_listed_as_chat_only() -> None:
     assert _access.group_sender_access("telegram", "a1", "-100", "555") == "chat"
 
 
-def test_cli_reports_a_bound_contact_listed_as_chat_as_an_error(capsys) -> None:
+@pytest.mark.parametrize("language, prefix, reason", [
+    ("en", "[error]", "bound contact"),
+    ("zh", "[错误]", "已绑定的联系人"),
+])
+def test_cli_reports_a_bound_contact_listed_as_chat_as_an_error(capsys, language, prefix, reason) -> None:
     accounts.create("telegram", "default")
     _access.approve_user("telegram", "default", "555")
-    with pytest.raises(SystemExit):
+    with speaking(language), pytest.raises(SystemExit) as stopped:
         _cli("group-users", "add", "telegram", "555", "--access", "chat")
+    assert stopped.value.code == 1
     out = capsys.readouterr().out
-    assert "[error]" in out and "access revoke telegram 555" in out
+    assert out.startswith(prefix) and reason in out
+    assert "openprogram channels access revoke telegram 555" in out
+    assert _access.group_users("telegram", "default")["group_chat_only"] == {}
+    assert _access.group_sender_access("telegram", "default", "-100", "555") == "full"
 
 
 @pytest.mark.parametrize("via_code", [False, True])

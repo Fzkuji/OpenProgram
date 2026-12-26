@@ -18,8 +18,9 @@ export type MessageStatus =
 export interface NoticeItem {
   /** report: a sub-agent's report is in context; reply: a branch
    *  answered a message; idle: a watched branch went idle; stalled: a
-   *  sub-agent has had no activity for a while and is still running. */
-  kind: "report" | "reply" | "idle" | "stalled";
+   *  sub-agent has had no activity for a while and is still running;
+   *  returned: a message was given back, and `message` says why. */
+  kind: "report" | "reply" | "idle" | "stalled" | "returned";
   name: string;
   failed: boolean;
   status?: string;
@@ -27,6 +28,8 @@ export interface NoticeItem {
   address: string;
   /** The line that starts this agent's part of the notice text. */
   line: string;
+  message?: string;
+  message_zh?: string;
 }
 
 /** The reply moved to another of the provider's credentials before it

@@ -28,6 +28,7 @@ import sys
 import time
 
 from openprogram.host._platform import environment
+from openprogram.host._platform.language import Both
 from openprogram.host._platform.process_ownership import no_window_creation_flags
 from openprogram.host.backend.base import (
     Backend, RunResult, decode_maybe, long_command, run_client, running_on, spawned_on, start_feed, write_script,
@@ -55,15 +56,17 @@ def _same(a: str, b: str) -> bool:
     return a.casefold() == b.casefold()
 
 
-def unavailable(distro: str) -> str | None:
+def unavailable(distro: str) -> Both | None:
     """Why commands cannot run in ``distro``, or None. Starts nothing."""
     names = distributions()
     if any(_same(distro, name) for name in names):
         return None
     if not names:
-        return ("WSL has no Linux distribution on this computer." if sys.platform == "win32"
-                else "WSL distributions exist on Windows only.")
-    return f"WSL has no distribution named {distro!r}; installed: {', '.join(names)}."
+        return (Both("WSL has no Linux distribution on this computer.", "这台电脑的 WSL 中没有 Linux 发行版。")
+                if sys.platform == "win32"
+                else Both("WSL distributions exist on Windows only.", "只有 Windows 上有 WSL 发行版。"))
+    return Both(f"WSL has no distribution named {distro!r}; installed: {', '.join(names)}.",
+                f"WSL 中没有名为 {distro!r} 的发行版；已安装：{', '.join(names)}。")
 
 
 def is_running(distro: str) -> bool:

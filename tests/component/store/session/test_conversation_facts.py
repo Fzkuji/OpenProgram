@@ -169,6 +169,23 @@ def test_a_broken_chain_is_unknown_and_not_a_smaller_number(root, monkeypatch):
 # When a file holds
 
 
+def test_branch_list_without_facts_reads_the_edges_once(root, monkeypatch):
+    _written(root, turns=12)
+    _file(root).unlink(missing_ok=True)
+    store = SessionStore(root, read_only=True)
+    reads = []
+    after = conversation.Conversation._after
+
+    def tracked(self, node_id, edge):
+        reads.append((node_id, edge))
+        return after(self, node_id, edge)
+
+    monkeypatch.setattr(conversation.Conversation, "_after", tracked)
+    with closing(store):
+        assert [row["head_msg_id"] for row in store.list_branches(SID)] == ["a11"]
+    assert not reads
+
+
 def test_a_second_process_reads_the_file_and_no_message(root, folds):
     _written(root)
     folds.clear()
@@ -604,7 +621,7 @@ TABLES = {"capabilities": {tier: sorted(names) for tier, names in authority.TIER
 
 #: ``FACTS_VERSION`` → the digest of what it was made by.
 RECORDED = {1: "84a91e45ede455cc", 2: "0a2621bcb0fd1d23", 3: "09027a091660bbf6", 4: "869fa2dc64d1af5b",
-            5: "b82db85d6ab2c387", 6: "27d7d619426e0313", 7: "d17ec5f2a0465eca"}
+            5: "b82db85d6ab2c387", 6: "27d7d619426e0313", 7: "7ed7564ef0c5f4d8"}
 
 
 def _code(function) -> str:

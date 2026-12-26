@@ -521,16 +521,32 @@ def test_agent_invalid_precondition_is_rejected(tmp_path, monkeypatch, field, va
 
 
 @pytest.mark.parametrize("target", ["record", "index"])
-def test_agent_list_does_not_hide_storage_read_failures(tmp_path, monkeypatch, target):
+@pytest.mark.parametrize("condition", ["cold", "changed", "metadata"])
+def test_agent_list_does_not_hide_storage_read_failures(tmp_path, monkeypatch, target, condition):
     client = _client(tmp_path, monkeypatch, raise_server_exceptions=False)
     path = manager._agent_file("main") if target == "record" else manager._index_file()
-    read_text = Path.read_text
+    if condition == "cold":
+        manager.clear_cache()
+    else:
+        assert client.get("/api/agents").status_code == 200
+        if condition == "changed":
+            # Make the signature change even on a coarse timestamp filesystem.
+            path.write_bytes(path.read_bytes() + b"\n")
+    operation = "stat" if condition == "metadata" else "read_text"
+    original = getattr(Path, operation)
+    attempts = []
+
     def failing_read(self, *args, **kwargs):
         if self == path:
+            attempts.append(self)
             raise OSError("storage unavailable")
-        return read_text(self, *args, **kwargs)
-    monkeypatch.setattr(Path, "read_text", failing_read)
-    assert client.get("/api/agents").status_code == 500
+        return original(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, operation, failing_read)
+        assert client.get("/api/agents").status_code == 500
+        assert attempts
+    assert client.get("/api/agents").status_code == 200
 
 
 def _storage_full(*_args, **_kwargs):

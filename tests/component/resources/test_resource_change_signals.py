@@ -140,22 +140,24 @@ def test_the_steps_of_a_run_that_keeps_running_tell_nobody(tmp_path, monkeypatch
         effects.drain()
         return heard()
 
-    told = {f"{TOPIC}:conversation", "system_access.waits:conversation"}
+    resources = {f"{TOPIC}:conversation"}
+    told = resources | {"system_access.waits:conversation"}
     effects.apply(store.list_events("run-1")[0])
-    assert heard() == told
+    assert heard() == resources
     # Its lease moves its version too.
     assert move() == set()
-    assert move(ExecutionStatus.RUNNING) == told
+    assert move(ExecutionStatus.RUNNING) == resources
     sent = len(frames)
     assert [move() for _ in range(5)] == [set()] * 5
     # The windows still get each step.
     assert len(frames) == sent + 5
-    assert move(ExecutionStatus.PAUSING) == told
+    assert move(ExecutionStatus.PAUSING) == resources
     assert move(ExecutionStatus.PAUSED, "wait_open") == told
     # A wait on screen is answered with the run's version.
     assert move() == told
     assert move(ExecutionStatus.RUNNING) == told
     assert move() == set()
+    assert move(ExecutionStatus.COMPLETED) == resources
 
 
 def test_a_called_jobs_change_names_the_sessions_above_it():

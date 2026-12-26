@@ -447,7 +447,7 @@ def test_speech_holds_the_work_until_it_is_known_what_it_was(work):
             newer = asyncio.create_task(session.submit_utterance("open mail"))
             while not session._giving:
                 await asyncio.sleep(0)
-            session._on_voice_event("realtime.late_stop", {})
+            session._on_voice_event("realtime.late_stop", {"item_id": "u2"})
             assert job._stopping
         assert (await newer)["action"] == "started"
         await session.stop()
@@ -480,6 +480,45 @@ def test_what_is_said_in_a_private_chat_stays_private(monkeypatch):
         session = await _start(draft_id="local_1", private=True)
         await session.submit_utterance("open notes")
         assert asked == {"draft_id": "local_1", "project_id": "", "private": True}
+        await session.stop()
+
+    asyncio.run(scenario())
+
+
+def test_late_stop_cannot_cancel_tasks_started_by_newer_speech(work):
+    async def scenario():
+        session = _typed_session()
+        await session.start()
+        await session.submit_utterance("open notes")
+        session._on_voice_event("realtime.barge_in", {"item_id": "u1"})
+        session._on_voice_event("realtime.barge_in", {"item_id": "u2"})
+        session._on_voice_event("realtime.transcript", {"item_id": "u2", "role": "user", "text": "Read the report"})
+        result = await session._manage_tasks(
+            {"action": "start", "tasks": [{"label": "report", "prompt": "Read the report"}]}, lambda: False)
+        assert result["ok"]
+        session._on_voice_event("realtime.dealt_with", {})
+        old, new = work.jobs
+        session._on_voice_event("realtime.late_stop", {"item_id": "u1"})
+        assert old._stopping and not new._stopping and new._go.is_set()
+        await session.stop()
+
+    asyncio.run(scenario())
+
+
+def test_late_stop_drops_a_correction_queued_before_the_stop(work):
+    async def scenario():
+        session = _typed_session()
+        await session.start()
+        await session.submit_utterance("open notes")
+        async with session._order:
+            earlier = asyncio.create_task(session.submit_utterance("change the title"))
+            while not session._giving:
+                await asyncio.sleep(0)
+            session._on_voice_event("realtime.barge_in", {"item_id": "stop"})
+            session._on_voice_event("realtime.barge_in", {"item_id": "next"})
+            session._on_voice_event("realtime.late_stop", {"item_id": "stop"})
+        assert (await earlier)["action"] == "stopped"
+        assert len(work.jobs) == 1 and work.jobs[0]._stopping
         await session.stop()
 
     asyncio.run(scenario())

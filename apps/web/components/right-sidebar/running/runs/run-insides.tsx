@@ -48,7 +48,7 @@ export function EventDetail({ event, context }: { event: Exclude<ActivityRunEven
       <ActivityKeyValue label={text("Result", "结果")} value={event.result ?? ""} />
     </>;
     case "attempt": {
-      const error = event.failure_text ? <ActivityKeyValue label={text("Error", "报错")} value={event.failure_text} /> : null;
+      const error = event.failure_text ? <ActivityKeyValue label={text("Error", "报错")} value={text(event.failure_text, event.failure_text_zh || event.failure_text)} /> : null;
       if (attemptFailed(event, text)) return error ?? (event.reason_code ? <ActivityKeyValue label={text("Reason code", "原因代码")} value={event.reason_code} /> : null);
       return <>
         {error}

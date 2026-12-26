@@ -37,6 +37,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from openprogram.host._platform import changes
 from openprogram.host._platform.asyncio import run_in_background
+from openprogram.host._platform.language import Both, chinese_of
 from openprogram.state.store.session.session_store.index import ROWS_TOPIC
 
 from .own_computers import while_connected
@@ -53,9 +54,10 @@ CHANGE_FRAMES = frozenset({
     "sessions_list", "projects_changed", "session_alias_changed",
     "running_task", "running_task_clear", "chat_ack", "app_activity",
 })
-#: Frames that say themselves what changed. Workers up to 1.16.1 send parts of rows, and several in one frame.
+#: Frames that say themselves what changed. Workers up to 1.17.0 send parts of rows, and several in one frame.
 ROW_FRAMES = frozenset({"session_updated", "session_deleted", "sessions_batch_updated", "sessions_batch_deleted"})
-NEEDS_UPDATE = "The other computer's OpenProgram needs an update before it can be used from here."
+NEEDS_UPDATE = Both("The other computer's OpenProgram needs an update before it can be used from here.",
+                    "另一台电脑上的 OpenProgram 需要更新，之后才能从这里使用它。")
 
 _lock = threading.Lock()
 # machine id -> rows by conversation id / projects, as that computer sent them
@@ -121,18 +123,48 @@ def _note_owner(session_id: str, machine_id: str) -> None:
         _ambiguous_ids.add(session_id)
 
 
+def _merge_projects(keep: str, old: str) -> None:
+    """Keep project membership for rows from both snapshots until the next project list."""
+    previous = _projects.pop(old, None)
+    if not previous:
+        return
+    current = _projects.get(keep, [])
+    projects = {p["id"]: p for p in current if p.get("id")}
+    # A legacy row has no project_id. Its only membership is in session_ids.
+    assigned = {sid for p in current for sid in p.get("session_ids") or ()}
+    assigned.update(sid for sid, row in _sessions.get(keep, {}).items() if row.get("project_id"))
+    for project in previous:
+        key = project.get("id")
+        if not key:
+            continue
+        target = projects.get(key, project)
+        ids = list(target.get("session_ids") or ()) if key in projects else []
+        extra = [sid for sid in project.get("session_ids") or () if sid not in assigned]
+        assigned.update(extra)
+        projects[key] = {**target, "session_ids": ids + extra}
+    _projects[keep] = list(projects.values())
+
+
 def merge(keep: str, gone: str, *, credential_of: str = "", said: str = ""):
     """``machines.merge_machines``, and what is held here of ``gone`` is ``keep``'s from then on."""
     from openprogram.host.machines import merge_machines
 
     machine = merge_machines(keep, gone, credential_of=credential_of, said=said)
-    ids = {machine.id, *machine.also}
-    with _telling([sid for sid, owner in list(_owner.items()) if owner in ids]):
+    with _lock:
+        ids = {machine.id, *machine.also}
+        listed = {sid for entry in ids for sid in _sessions.get(entry, ())}
+        # A private conversation may have an owner but no visible row.
+        listed.update(sid for sid, owner in _owner.items() if owner in ids)
+        had_projects = any(old in _projects for old in machine.also)
+    with _telling(listed):
         for old in machine.also:
             _earlier_ids[old] = machine.id
-            for held in (_sessions, _projects, _route):
-                if old in held:
-                    held.setdefault(machine.id, held.pop(old))
+            _merge_projects(machine.id, old)
+            if old in _sessions:
+                # One that only the other entry listed is not deleted: the next list says.
+                _sessions[machine.id] = {**_sessions.pop(old), **_sessions.get(machine.id, {})}
+            if old in _route:
+                _route.setdefault(machine.id, _route.pop(old))
             for owned in (_owner, _execution_owner, _command_owner):
                 owned.update({name: machine.id for name, owner in owned.items() if owner == old})
             for session_id, owners in _seen_owner.items():
@@ -141,7 +173,8 @@ def merge(keep: str, gone: str, *, credential_of: str = "", said: str = ""):
                     owners.add(machine.id)
                     if len(owners) == 1:
                         _ambiguous_ids.discard(session_id)
-    _projects_changed()
+    if had_projects:
+        _projects_changed()
     return machine
 
 
@@ -320,7 +353,11 @@ def _store(machine_id: str, kind: str, items: list[dict]) -> None:
     held = _sessions.get(machine_id, {})
     if kind == "sessions":
         rows = {str(row["id"]): row for row in items if row.get("id") and not row.get("machine_id")}
-        _take(machine_id, {sid: rows.get(sid) for sid in {**held, **rows} if held.get(sid) != rows.get(sid)})
+        # A full list sets the order, even when the same rows came in before.
+        # Only changes to their contents or ownership need notifications.
+        changed: dict[str, dict | None] = {sid: row for sid, row in rows.items() if held.get(sid) != row}
+        changed.update((sid, None) for sid in held if sid not in rows)
+        _take(machine_id, changed, snapshot=rows)
     elif (before := _projects.get(machine_id)) != items:
         with _telling(held):
             if machine_id in _earlier_ids:
@@ -336,11 +373,14 @@ def _without_conversations(projects: list[dict] | None) -> list[dict]:
              if name not in ("session_ids", "session_count", "unarchived_session_count")} for project in projects or ()]
 
 
-def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False) -> None:
-    """Put these rows into the copy of that computer's list; None takes one out."""
+def _take(machine_id: str, rows: dict[str, dict | None], *, again: bool = False,
+          snapshot: dict[str, dict] | None = None) -> None:
+    """Apply changed rows and their ownership, retaining a full snapshot's order when supplied."""
     with _telling(rows, again=again):
         if machine_id in _earlier_ids:
             return  # Its connection is about to end.
+        if snapshot is not None:
+            _sessions[machine_id] = snapshot
         held = _sessions.setdefault(machine_id, {})
         for sid, row in rows.items():
             if row is not None:
@@ -497,7 +537,7 @@ async def open_socket(route: str, token: str):
     timeout = 5.0 if is_local else 15.0
     # An address passes from one computer to another: the credential is sent once this one is known.
     if not await asyncio.to_thread(_admitted, route, token, timeout, proxy_url, tls):
-        raise ConnectionError(f"{route} is another computer's now")
+        raise ConnectionError(Both(f"{route} is another computer's now", f"{route} 现在是另一台电脑的地址"))
     try:
         return await connect(
             url,
@@ -912,7 +952,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         if machine is None:
             return
         routes, token = credential(machine)
-        reason = "not paired"
+        reason = Both("not paired", "尚未配对")
         revoked = False
         if token and routes:
             _signed_in[machine_id] = token
@@ -924,16 +964,16 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
                 try:
                     async with socket:
                         await _session(machine_id, socket)
-                    reason = "the connection closed"
+                    reason = Both("the connection closed", "连接已关闭")
                 except Exception as exc:
                     reason = f"{route}: {exc.__class__.__name__}"
             except Exception as exc:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if status in (401, 403):
                     revoked = True
-                    reason = "the other computer revoked this one; pair again"
+                    reason = Both("the other computer revoked this one; pair again", "另一台电脑已撤销这台电脑的访问权限，请重新配对")
                 else:
-                    reason = f"{exc.__class__.__name__}: {exc}"
+                    reason = Both(f"{exc.__class__.__name__}: {exc}", f"{exc.__class__.__name__}：{chinese_of(exc) or exc}")
         else:
             revoked = True
 

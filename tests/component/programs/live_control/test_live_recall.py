@@ -108,3 +108,50 @@ def test_what_is_missing_or_switched_off_gives_less_and_no_error(chat, monkeypat
     monkeypatch.setattr("openprogram.state.memory.is_enabled", lambda: False)
     assert startup_context("") == ""
     assert "Kyocera" not in recall("gone", "printer")
+
+
+def test_recall_skips_empty_conversations_before_counting_the_five_reads(chat, monkeypatch):
+    for number in range(6):
+        name = f"request_{number}"
+        chat.sessions.create_session(name, "main", title=name)
+        _say(chat, name, f"{name}_u", "user", f"question {number}")
+        _say(chat, name, f"{name}_a", "assistant", f"answer {number}")
+    for number in range(8):
+        name = f"only_reply_{number}"
+        chat.sessions.create_session(name, "main", title=name)
+        _say(chat, name, f"{name}_a", "assistant", "No user request here")
+    for number in range(5):
+        chat.sessions.create_session(f"blank_{number}", "main", title=f"empty {number}")
+    opened = []
+    read = type(chat.sessions).get_branch_outline
+
+    def observe(store, session_id, *args, **kwargs):
+        if session_id != SESSION_ID:
+            opened.append(session_id)
+        return read(store, session_id, *args, **kwargs)
+
+    monkeypatch.setattr(type(chat.sessions), "get_branch_outline", observe)
+    monkeypatch.setattr("openprogram.programs.applications.live_control.recall._SEARCH_S", 60.0)
+    result = recall(SESSION_ID, "")
+    assert len(opened) == 5
+    assert all(name.startswith("request_") for name in opened)
+    assert result.count("asked: question ") == 5
+    assert result.count("→ answer ") == 5
+
+
+def test_startup_context_reads_old_step_callers_and_keeps_the_reply_on_bad_input(chat, monkeypatch):
+    _say(chat, SESSION_ID, "request", "user", "Find the invoice")
+    _say(chat, SESSION_ID, "reply", "assistant", "Found it.")
+
+    def calls(store, session_id, reply_id):
+        assert session_id == SESSION_ID and reply_id == "reply"
+        step = {"role": "tool", "extra": {"tool_use": {
+            "caller": "reply", "name": history.STEP_TOOL, "arguments": {"line": "scroll down"}}}}
+        return [step, step,
+                {"role": "tool", "caller": "other", "function": "unrelated"},
+                {"role": "tool", "caller": "reply", "function": "read", "extra": "{"}]
+
+    monkeypatch.setattr(type(chat.sessions), "get_descendants", calls)
+    told = startup_context(SESSION_ID)
+    assert "Found it. (steps: scroll down ×2, read)" in told
+    assert "unrelated" not in told

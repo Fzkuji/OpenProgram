@@ -61,6 +61,7 @@ RUNS_TOPIC = "runs"
 
 _lock = threading.Lock()
 _running: set[str] = set()
+_waiting_charts: set[str] = set()
 _retry_at: dict[str, float] = {}
 
 
@@ -185,11 +186,15 @@ def _ask_model(book: TopicBook, previous: str | None, asks: Sequence[Ask]) -> li
     return cleaned if all(cleaned) else None
 
 
-def sort_asks(session_dir: Path, asks: Sequence[Ask], on_written: Callable[[], None] | None = None) -> bool:
+def sort_asks(
+    session_dir: Path, asks: Sequence[Ask], on_written: Callable[[], None] | None = None, *,
+    book: TopicBook | None = None,
+) -> bool:
     """Give every unsorted message a topic; False when some stayed unsorted.
 
     ``on_written`` hears each batch written, so a long backfill shows as it goes."""
-    book = read_book(session_dir)
+    if book is None:
+        book = read_book(session_dir)
     position = {ask.message_id: number for number, ask in enumerate(asks)}
     pending = [ask for ask in asks if ask.message_id not in book.messages]
     complete = True
@@ -231,38 +236,53 @@ def _runs_changed(session_id: str) -> None:
 
 
 @side_work.ends_with_worker
-def _sort_session(session_id: str) -> None:
+def _sort_session(session_id: str, after_turn: bool = False) -> None:
     from openprogram.runtime.context.session_database import default_db
 
     store = default_db()
-    done = False
+    done = deferred = False
     try:
-        asks = store.read_index(session_id, lambda index: asks_on_branch(index, session_id, index.head_id))
-        done = asks is None or sort_asks(store._session_dir(session_id), asks, lambda: _runs_changed(session_id))
+        directory = store._session_dir(session_id)
+        book = read_book(directory)
+        # An ordinary reply should not trigger a series of model calls for
+        # old history. A chart request can sort every missing batch.
+        asks = store.read_index(session_id, lambda index: asks_on_branch(
+            index, session_id, index.head_id, assigned=book.messages,
+            max_pending=_BATCH if after_turn else None,
+        ))
+        deferred = after_turn and asks is None
+        done = asks is None or sort_asks(directory, asks, lambda: _runs_changed(session_id), book=book)
     except Exception:
         _log.warning("topic sorting failed for %s", session_id, exc_info=True)
     finally:
         with _lock:
             _running.discard(session_id)
+            waiting = session_id in _waiting_charts
+            _waiting_charts.discard(session_id)
             # A chart read waits a while before it asks again, even after a
             # complete pass: a message the pass could not see (another branch,
             # no index) would otherwise restart it on every read the pass's own
             # change notice causes. A new turn still sorts at once.
-            _retry_at[session_id] = time.monotonic() + _RETRY_AFTER_SECONDS
+            # A deferred pass made no attempt. A chart opened during it
+            # will hear the completion signal and can start immediately.
+            if not deferred:
+                _retry_at[session_id] = time.monotonic() + _RETRY_AFTER_SECONDS
             if not done:
                 _log.info("topic sorting left messages unsorted in %s", session_id)
-        # The chart stops waiting for topics once nothing is sorting.
-        _runs_changed(session_id)
+        # A deferred pass wrote nothing. Only a chart that observed the
+        # check in progress needs to read again.
+        if not deferred or waiting:
+            _runs_changed(session_id)
 
 
-def _start(session_id: str) -> None:
+def _start(session_id: str, *, after_turn: bool = False) -> None:
     """The caller holds ``_lock`` and has checked nothing is running."""
     _running.add(session_id)
-    threading.Thread(target=_sort_session, args=(session_id,), name="topic-sorter", daemon=True).start()
+    threading.Thread(target=_sort_session, args=(session_id, after_turn), name="topic-sorter", daemon=True).start()
 
 
 def sort_after_turn(session_id: str) -> None:
-    """A new message always gets a try, even shortly after a failed one.
+    """Try one batch after a turn. Leave a longer history for the chart.
 
     Not while side work is held (``side_work``): the next pass picks the
     message up."""
@@ -271,7 +291,7 @@ def sort_after_turn(session_id: str) -> None:
     with _lock:
         _retry_at.pop(session_id, None)
         if session_id not in _running:
-            _start(session_id)
+            _start(session_id, after_turn=True)
 
 
 def annotate_runs(session_id: str, session_dir: Path, runs: Sequence[dict[str, Any]], asks: Iterable[str]) -> bool:
@@ -289,6 +309,7 @@ def annotate_runs(session_id: str, session_dir: Path, runs: Sequence[dict[str, A
     missing = not book.messages.keys() >= set(asks)
     with _lock:
         if session_id in _running:
+            _waiting_charts.add(session_id)
             return True
         if not missing or time.monotonic() < _retry_at.get(session_id, 0.0):
             return False

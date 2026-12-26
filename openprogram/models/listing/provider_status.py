@@ -18,6 +18,7 @@ import contextlib
 import time
 from typing import Any, Literal, Optional, TypedDict
 
+from openprogram.host._platform.language import read
 from openprogram.models.usage.quota import STALE_AFTER_S, QuotaReport, default_store, report_kind
 
 DAYS = 30
@@ -312,7 +313,7 @@ def keys_of(provider: str) -> list[KeyHealth]:
             "enabled": bool(cred.enabled),
             "active": cred.id == active,
             "cooldown_until": cred.cooldown_until_ms / 1000 if cred.cooldown_until_ms else None,
-            "last_error": (cred.last_error or {}).get("message") or None,
+            "last_error": read(cred.last_error or {}, "message") or None,
             "last_used_at": cred.last_used_at_ms / 1000 if cred.last_used_at_ms else None,
             "use_count": int(cred.use_count or 0),
             "status_at": cred.updated_at_ms / 1000 if cred.updated_at_ms else None,

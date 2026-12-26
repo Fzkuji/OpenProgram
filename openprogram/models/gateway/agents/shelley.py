@@ -37,16 +37,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from openprogram.host._platform.language import tr
+
+from ..edit import Explained
 from . import local_api
 from .base import Agent, AppGone, Field, Live, Wiring, find_tool
 
 DOWN = "Shelley isn't running — start it (shelley serve) and try again"
+DOWN_ZH = "Shelley 没有运行；请启动它（shelley serve），然后重试"
 #: The model of Shelley's own a disconnect puts the default profile on (a
 #: pick of one in the model field), ``""`` for the one it had before.
 _PICK: ContextVar[str] = ContextVar("shelley_pick", default="")
 
 
-class _Down(Exception):
+class _Down(Explained):
     """No Shelley answers."""
 
 
@@ -74,7 +78,7 @@ def call(method: str, path: str, body: Any = None) -> Any:
             continue  # a socket a stopped Shelley left behind
         except local_api.ApiError as exc:
             raise AgentConfigError(f"Shelley: {method} {path}: {exc.status} {exc}") from exc
-    raise _Down(DOWN)
+    raise _Down(DOWN, zh=DOWN_ZH)
 
 
 def custom_models() -> list[dict[str, Any]]:
@@ -93,7 +97,7 @@ def default_profile() -> dict[str, Any]:
     for profile in data if isinstance(data, list) else []:
         if isinstance(profile, dict) and profile.get("default") is True:
             return profile
-    raise AgentConfigError("Shelley has no default profile")
+    raise AgentConfigError("Shelley has no default profile", zh="Shelley 没有默认 profile")
 
 
 def put_default(profile: dict[str, Any]) -> None:
@@ -164,7 +168,7 @@ def _connect(at: Wiring, kept: dict[str, Any]) -> dict[str, Any]:
             made = call("POST", "/api/custom-models", body(at, at.model))
             model_id = made.get("model_id") if isinstance(made, dict) else ""
             if not model_id:
-                raise AgentConfigError("Shelley made the model but gave no id for it")
+                raise AgentConfigError("Shelley made the model but gave no id for it", zh="Shelley 创建了模型，但没有返回它的 ID")
             kept["models"] = [*kept.get("models", []), model_id]
         if "was" not in kept:
             # what the profile had, before OpenProgram's first model
@@ -325,8 +329,9 @@ def _notice() -> str:
     """Shown only while the default profile is on OpenProgram's model."""
     if not on_ours():
         return ""
-    return ("New Shelley conversations start on this; an open one keeps its model until you pick another "
-            "in its model menu.")
+    return tr("New Shelley conversations start on this; an open one keeps its model until you pick another "
+              "in its model menu.",
+              "新的 Shelley 对话使用这里的设置；已打开的对话保持原来的模型，直到你在它的模型菜单中另选。")
 
 
 def agent() -> Agent:

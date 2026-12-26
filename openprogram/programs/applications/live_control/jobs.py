@@ -1,14 +1,16 @@
-"""The work a user asks for in Live Control: one ordinary Agent turn in their conversation does it.
+"""The work a user asks for in Live Control: each task has an independent turn.
 
 A job starts that turn, takes corrections to it, stops it, and tells its answer
 as soon as it ends. The turn is an ordinary one, without instructions of its
-own. Each job has a thread of its own, on which all of this happens, so no
-caller waits and a job goes on when the session that asked for it is gone.
+own. The local worker capacity determines how many turns run at once.
+Queued jobs can be cancelled before any turn starts. A running job can go
+on when the session that asked for it is gone.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
@@ -20,8 +22,10 @@ from typing import Any, Literal, Protocol
 import uuid
 
 from openprogram.host._platform import language
+from openprogram.runtime.jobs.resource_governance.limits import scheduler_capacity
 from openprogram.runtime.permissions.identity import LIVE_CONTROL as HANDOFF_AUTOMATION
 
+from . import task_control
 from .frames import Frame
 from .recall import recent_talk
 
@@ -64,6 +68,14 @@ class Job:
     live_id: str
     conversation: str
     text: str
+    label: str = ""
+    independent: bool = False
+    direct: tuple[str, dict] | None = field(default=None, repr=False)
+    cancelled: threading.Event = field(default_factory=threading.Event, repr=False)
+    _resume_queued: Callable[[], None] | None = field(default=None, repr=False)
+    _withdraw: Callable[[Job], None] | None = field(default=None, repr=False)
+    _cancel_direct: Callable[[], None] | None = field(default=None, repr=False)
+    apps: frozenset[str] = frozenset()
     reply_id: str = ""
     status: Status = "queued"
     doing: str = ""
@@ -90,26 +102,65 @@ class Job:
     _go: threading.Event = field(default_factory=threading.Event, repr=False)
     # The user has added something: a step planned before the Agent read it is not sent.
     _turned: bool = field(default=False, repr=False)
+    # A direct action changed this task's target. Its next pre-planned call must re-read state on resume.
+    _displaced: bool = field(default=False, repr=False)
     # When it was asked for.
     _begun: float = field(default_factory=time.monotonic, repr=False)
     # The model that does the work now, and its name where another one is picked for the conversation.
     model: str = ""
     stand_in: str = ""
 
+    _resumed: threading.Event = field(default_factory=threading.Event, repr=False)
+
     def __post_init__(self) -> None:
+        self.label = self.label or self.text[:60]
         self._go.set()
+        self._resumed.set()
+
+    @property
+    def paused(self) -> bool:
+        return not self._resumed.is_set()
+
+    def set_paused(self, value: bool) -> None:
+        with self._lock:
+            if self._stopping or self.status not in _UNFINISHED:
+                raise ValueError("task has ended")
+            if value:
+                self._resumed.clear()
+            else:
+                self._resumed.set()
+            self._wake.set()
+        # Queue scheduling takes the manager lock, always outside the task lock.
+        if not value and (resume := self._resume_queued):
+            resume()
+
+    def describe(self) -> dict[str, Any]:
+        status = self.status
+        if status in _UNFINISHED:
+            status = "stopping" if self._stopping else "paused" if self.paused else status
+        return {"id": self.id, "label": self.label, "status": status, "doing": self.doing[:150]}
 
     def steer(self, text: str) -> bool:
         """Correct or add to the work. The running turn takes it, or one more turn does; False when the job is over."""
         with self._lock:
-            if self.status not in _UNFINISHED or self._stopping:
+            if self.direct or self.status not in _UNFINISHED or self._stopping:
                 return False
             self._words.append(text)
         self._wake.set()
         return True
 
     def stop(self) -> None:
-        self._stopping = True
+        with self._lock:
+            self._stopping = True
+            self._resumed.set()
+        self.cancelled.set()
+        if withdraw := self._withdraw:
+            withdraw(self)
+        if cancel := self._cancel_direct:
+            try:
+                cancel()
+            except RuntimeError:
+                pass  # its event loop just ended
         self._go.set()
         self._wake.set()
 
@@ -128,8 +179,13 @@ class Job:
         if waited and not self._go.wait(HOLD_S):
             # Nobody said how it ended, and one wait is enough for that.
             self._go.set()
-        if self._stopping:
+        self._resumed.wait()
+        if self._stopping or self.status not in _UNFINISHED:
             return STOPPED
+        with self._lock:
+            if self._displaced:
+                self._displaced = False
+                return "Not sent: the user took over this application. Inspect its current state before continuing."
         if self._turned and self._steerable and (waited or self._unread()):
             return NOT_SENT
         self._turned = False
@@ -147,7 +203,7 @@ class Job:
         if len(text) > _TEXT_CHARS:
             # A question stands at the end, a reason at the beginning.
             text = f"{text[:_TEXT_CHARS - 1]}…" if self.status == "failed" else f"…{text[1 - _TEXT_CHARS:]}"
-        return {"id": self.id, "status": self.status, "doing": self.doing, "text": text,
+        return {**self.describe(), "text": text,
                 "conversation": self.conversation, "stand_in": self.stand_in}
 
 
@@ -197,10 +253,10 @@ def _start_turn(job: Job, text: str, note: str, pictures: list[bytes], model: st
     from openprogram.runtime.conversation.turn_admission.owner_turn import start_owner_turn_when_free
     from openprogram.runtime.permissions.authority import local_owner_authority
 
-    return start_owner_turn_when_free(
-        job.conversation, str((default_db().get_session(job.conversation) or {}).get("agent_id") or "main"), text,
-        wait_s=WAIT_SECONDS, give_up_when=lambda: job._stopping, name=f"live-control-job-{job.id}", msg_id=msg_id,
-        automation=HANDOFF_AUTOMATION, source=source, on_event=on_event, on_done=on_done, notify_on_pause=True,
+    row = default_db().get_session(job.conversation) or {}
+    agent = str(row.get("agent_id") or "main")
+    options = dict(
+        automation=HANDOFF_AUTOMATION, source=source,
         attachments=[{"type": "image", "media_type": "image/jpeg", "data": base64.b64encode(picture).decode("ascii")} for picture in pictures] or None,
         application_note=note or None, model_override=model, thinking_effort="low",
         # The talk is short and wants an answer in seconds: the long conversation around it is not sent. ``note`` has
@@ -213,6 +269,29 @@ def _start_turn(job: Job, text: str, note: str, pictures: list[bytes], model: st
         # The conversation's rules stay, what it denies too. Its mode does not: "ask" could only refuse, and a
         # misheard sentence is no reason to run everything.
         permission_mode="auto", permission_rules=_rules(job.conversation))
+    if not job.independent:
+        return start_owner_turn_when_free(
+            job.conversation, agent, text, wait_s=WAIT_SECONDS, give_up_when=lambda: job._stopping,
+            name=f"live-control-job-{job.id}", msg_id=msg_id, on_event=on_event, on_done=on_done,
+            notify_on_pause=True, **options)
+    # Like the always-on side turn, keep the selected branch, settings and project. No second
+    # conversation, shared branch claim or competing writer for the conversation's head.
+    from openprogram.runtime.conversation.production_driver import CanonicalAgentAdapter
+    from openprogram.runtime.conversation.turn_admission.start_turn import start_turn
+    from openprogram.runtime.conversation.turn_admission.turn_input import build_turn_request
+
+    if job._stopping:
+        return None
+    req = build_turn_request(
+        job.conversation, text, agent_id=agent, msg_id=msg_id, branch_from=row.get("head_id") or None,
+        advance_head=False, background=True, quiet_finish=True,
+        run_config=("additional_working_dirs", "tools_override"), **options)
+    adapter = CanonicalAgentAdapter(event_sink=on_event)
+    admission = adapter.admit(req, trusted_actor=options["authority"], user_message_id=msg_id,
+                              assistant_message_id=job.reply_id, config_snapshot_ref=f"session:{job.conversation}")
+    start_turn(adapter, admission, name=f"live-control-independent-{job.id}",
+               on_done=lambda activated: on_done(activated[1] if activated is not None else None))
+    return admission.execution_id
 
 
 def _state(execution_id: str) -> str:
@@ -295,18 +374,155 @@ def _step_of(tool: str, args: dict[str, Any]) -> str:
     return f'{step["action"]} "{detail[:_DETAIL_CHARS]}"' if detail else str(step["action"])
 
 
+def _app_names(app: str) -> frozenset[str]:
+    from . import host
+
+    names = {app.casefold()}
+    if host.system() == "darwin":
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend
+        if name := backend().app_name(app):
+            names.add(name.casefold())
+    return frozenset(names)
+
+
+def _window_apps(args: dict) -> frozenset[str]:
+    """Use the same top-level and per-action target syntax as computer_use."""
+    from openprogram.programs.tools.computer_use.computer_use import tool
+
+    if args.get("action") == "guide" or str(args.get("type", "")).strip().casefold() != "window":
+        return frozenset()
+    shared = tool._call_args(args.get("args"))
+    if app := tool._text(args.get("app")):
+        shared["app"] = app
+    steps = tool._steps(str(args.get("action") or ""), shared, args.get("actions"))
+    return frozenset(alias for app in tool._distinct_window_apps(shared, steps) for alias in _app_names(app))
+
+
 class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        self._queue: OrderedDict[str, tuple[Job, str, Frame | None]] = OrderedDict()
+        self._workers = 0
 
-    def submit(self, *, text: str, note: str, live: Listener, conversation: str,) -> Job:
-        """Start the work on ``text``, the user's own words, with ``note``, what the voice made of them."""
-        job = Job(id=uuid.uuid4().hex[:12], live_id=live.id, conversation=conversation, text=text, _live=live, _first=text)
-        with self._lock:
-            self._jobs[job.id] = job
-        threading.Thread(target=self._run, args=(job, note, live.newest()), name=f"live-control-job-{job.id}", daemon=True).start()
+    def submit(self, *, text: str, note: str, live: Listener, conversation: str,
+               label: str = "", direct: tuple[str, dict] | None = None) -> Job:
+        """Submit one regular turn or a single direct tool call."""
+        job = Job(id=uuid.uuid4().hex[:12], live_id=live.id, conversation=conversation, text=text,
+                  label=label, independent=bool(direct), direct=direct, _live=live, _first=text)
+        self._start([job], note, None if direct else live.newest())
         return job
+
+    def start_tasks(self, live: Listener, conversation: str, tasks: list[task_control.Instruction],
+                    names: list[frozenset[str]]) -> list[Job]:
+        batch = [Job(id=uuid.uuid4().hex[:12], live_id=live.id, conversation=conversation, text=task.prompt,
+                     label=task.label, independent=True, apps=apps, _live=live, _first=task.prompt)
+                 for task, apps in zip(tasks, names, strict=True)]
+        self._start(batch, "Do only this task. Other tasks run independently. Keep window actions in the "
+                           "background unless the user explicitly asked for the foreground.", None)
+        return batch
+
+    def _start(self, batch: list[Job], note: str, picture: Frame | None) -> None:
+        # Publish all claims before any thread can enter its first tool.
+        with self._lock:
+            active = [job for job in self._jobs.values() if job.live_id == batch[0].live_id]
+            taken = set().union(*(job.apps for job in active))
+            for job in batch:
+                if taken.intersection(job.apps):
+                    raise ValueError("another task owns this app")
+                taken.update(job.apps)
+            self._jobs.update((job.id, job) for job in batch)
+            # Queue excess work instead of rejecting the entire spoken request. Use the worker's
+            # existing pool width. An idle thread exits, so none needs joining when the App closes.
+            for job in batch:
+                job._resume_queued = self._resume_queued
+                job._withdraw = self._withdraw
+                self._queue[job.id] = job, note, picture
+            try:
+                self._schedule()
+            except RuntimeError:
+                for job in batch:
+                    job._withdraw = job._resume_queued = None
+                    self._queue.pop(job.id, None)
+                    self._jobs.pop(job.id, None)
+                raise
+
+    def _resume_queued(self) -> None:
+        with self._lock:
+            self._schedule()
+
+    def _schedule(self) -> None:
+        """Start enough consumers for runnable requests. Caller holds the manager lock."""
+        ready = sum(not job.paused for job, _, _ in self._queue.values())
+        for _ in range(min(ready, scheduler_capacity() - self._workers)):
+            try:
+                threading.Thread(target=self._drain, name="live-control-jobs", daemon=True).start()
+            except RuntimeError:
+                if self._workers:
+                    break  # An existing worker can still take the batch.
+                raise
+            self._workers += 1
+
+    def _withdraw(self, job: Job) -> None:
+        # Exactly one of the worker and the cancelling thread can take the queued job.
+        with self._lock:
+            if self._queue.pop(job.id, None) is None:
+                return
+            job._withdraw = job._resume_queued = None
+        self._end(job, "stopped", withdrawn=True)
+
+    def _drain(self) -> None:
+        while True:
+            with self._lock:
+                key = next((k for k, (candidate, _, _) in self._queue.items() if not candidate.paused), None)
+                if key is None:
+                    self._workers -= 1
+                    return
+                job, note, picture = self._queue.pop(key)
+                job._withdraw = job._resume_queued = None
+            try:
+                if job._stopping:
+                    self._end(job, "stopped")
+                else:
+                    self._run(job, note, picture)
+            except Exception:
+                # An error reporting one result must not strand the rest of the queue.
+                _log.exception("live control job %s could not finish", job.id)
+                with self._lock:
+                    self._jobs.pop(job.id, None)
+
+    def active(self, live_id: str) -> list[Job]:
+        with self._lock:
+            return [job for job in self._jobs.values() if job.live_id == live_id]
+
+    def available(self, live_id: str, names: frozenset[str]) -> bool:
+        with self._lock:
+            return not any(job.live_id == live_id and job.apps & names and not job._stopping and not job.paused
+                           for job in self._jobs.values())
+
+    def take_over(self, live_id: str, names: frozenset[str]) -> list[Job]:
+        """Yield this session's matching tasks at their input boundary. Native locks cover calls already sent."""
+        paused = []
+        with self._lock:
+            for job in self._jobs.values():
+                if job.live_id != live_id or not job.apps.intersection(names):
+                    continue
+                with job._lock:
+                    if job._stopping or job.status not in _UNFINISHED or job.direct:
+                        continue
+                    job._displaced = True
+                    if not job.paused:
+                        job.set_paused(True)
+                        paused.append(job)
+        return paused
+
+    def reserve(self, job: Job, names: frozenset[str]) -> bool:
+        with self._lock:
+            if any(other is not job and other.live_id == job.live_id and other.apps & names
+                   for other in self._jobs.values()):
+                return False
+            job.apps |= names
+            return True
 
     def running(self, live_id: str) -> Job | None:
         with self._lock:
@@ -325,7 +541,7 @@ class JobManager:
             jobs = [job for job in self._jobs.values() if job.live_id == live_id]
         for job in jobs:
             job._unwatched = True
-            if job.operates:
+            if job.operates or job.paused or job.direct:
                 job.stop()
 
     def session_returned(self, live_id: str) -> None:
@@ -349,6 +565,13 @@ class JobManager:
                 self._end(job, "failed")
 
     def _work(self, job: Job, note: str, picture: Frame | None) -> None:
+        if job.direct:
+            from . import direct_tools
+
+            self._change(job, status="running", doing=job.direct[0])
+            ok, job.result = direct_tools.execute(job)
+            self._end(job, "stopped" if job._stopping else "done" if ok else "failed")
+            return
         model = _use(job, _model(job.conversation))
         tried = (model,)
         if not model:
@@ -359,10 +582,14 @@ class JobManager:
             return
         text, source = job.text, "web"
         while True:
-            # Read again for each turn: none sees the one before it.
-            told = "\n\n".join(filter(None, (note, recent_talk(job.conversation))))
+            job._resumed.wait()
+            if job._stopping:
+                self._end(job, "stopped")
+                return
+            # Independent instructions already carry their constraints. Avoid leaking a sibling request.
+            told = note if job.independent else "\n\n".join(filter(None, (note, recent_talk(job.conversation))))
             status = self._turn(job, text, told, [picture.jpeg] if picture is not None else [], model, source)
-            if (status == "failed" and job.execution_id and len(tried) < MODELS
+            if (status == "failed" and not job.doing and job.execution_id and len(tried) < MODELS
                     and (other := _model(job.conversation, tried))):
                 # The model could not be reached, its sign-in or its quota was over: the next one does the work. The user
                 # did not say this one: the chat does not draw it and memory does not quote it.
@@ -375,7 +602,7 @@ class JobManager:
                 job._first = text
             else:
                 return
-            picture = self._look(job)
+            picture = None if job.independent else self._look(job)
 
     def _turn(self, job: Job, text: str, note: str, pictures: list[bytes], model: str, source: str) -> Status:
         """One turn, from its start to its end."""
@@ -398,18 +625,34 @@ class JobManager:
             ended.append(result)
             job._wake.set()
 
-        execution_id = _start_turn(job, text, note, pictures, model, msg_id=msg_id, source=source,
-                                   on_event=on_event, on_done=on_done)
-        if execution_id is None:
-            if job._stopping:
-                return "stopped"
-            job.result = language.tr("The conversation was busy with other work.", "对话一直在忙别的事。")
-            return "failed"
-        job.execution_id, job._first = execution_id, ""
-        _write("mark_spoken", job.conversation, msg_id, job.live_id)
-        # Not before: until now another turn may have worked in this conversation.
-        _hold_steps(job.conversation, job._may_step)
+        # A turn can reach a tool before the caller gets the execution ID. Install its
+        # own guards before admission and keep them independent of other turns in the chat.
+        from openprogram.runtime.events.tool_gate import register_tool_gate
+
+        def before(event):
+            from openprogram.runtime.agent.turns.request import get_turn_request
+            if getattr(get_turn_request(), "user_msg_id", None) != msg_id:
+                return None
+            if event.payload.get("tool") == SCREEN_TOOL:
+                if job._unwatched:
+                    return STOPPED
+                args = event.payload.get("args") or {}
+                if isinstance(args, dict) and not self.reserve(job, _window_apps(args)):
+                    return "Another live task owns that application. Do not operate it."
+            return job._may_step()
+
+        unregister = register_tool_gate(before, name=f"live-control-{job.id}", fail_closed=True)
         try:
+            _hold_steps(msg_id, job._may_step)
+            execution_id = _start_turn(job, text, note, pictures, model, msg_id=msg_id, source=source,
+                                       on_event=on_event, on_done=on_done)
+            if execution_id is None:
+                if job._stopping:
+                    return "stopped"
+                job.result = language.tr("The conversation was busy with other work.", "对话一直在忙别的事。")
+                return "failed"
+            job.execution_id, job._first = execution_id, ""
+            _write("mark_spoken", job.conversation, msg_id, job.live_id)
             self._change(job, status="running")
             while not ended:
                 if job._stopping:
@@ -419,7 +662,8 @@ class JobManager:
                 job._wake.wait()
                 job._wake.clear()
         finally:
-            _hold_steps(job.conversation, None)
+            unregister()
+            _hold_steps(msg_id, None)
             with job._lock:
                 sent, job._sent = [(command_id, words, _taken(command_id)) for command_id, words in job._sent], []
                 job._words[:0] = [words for _, words, taken in sent if not taken]
@@ -478,18 +722,26 @@ class JobManager:
         job.result = str(result.last_round_text or result.final_text or "").strip()
         return "asking" if _asks(job.result) else "done"
 
-    def _end(self, job: Job, status: Status) -> list[str]:
+    def _end(self, job: Job, status: Status, *, withdrawn: bool = False) -> list[str]:
         """End the job, or give back what the user said too late for its last turn and still wants done."""
-        self._adopted(job)
+        if not withdrawn:
+            self._adopted(job)
         with job._lock:
             words, job._words = job._words, []
             if words and status not in ("failed", "stopped") and not job._stopping:
                 return words
             job.status, job.doing = status, ""
+            job._resumed.set()
+            job._go.set()
         with self._lock:
             self._jobs.pop(job.id, None)
         # No turn has these, and the conversation is the only record.
-        if unread := "\n".join(part for part in (job._first, *words) if part):
+        if job.independent and not job.direct:
+            _write("write_exchange", job.conversation, [
+                {"role": "user", "text": job.text, "item": job.id},
+                {"role": "assistant", "item": job.id,
+                 "text": job.result or language.tr("Stopped.", "已停止。")}], job.live_id)
+        elif not job.direct and (unread := "\n".join(part for part in (job._first, *words) if part)):
             _write("write_exchange", job.conversation, [
                 {"role": "user", "text": unread, "item": job.id},
                 {"role": "assistant", "item": job.id,

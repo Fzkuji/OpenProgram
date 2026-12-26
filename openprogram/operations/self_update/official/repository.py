@@ -43,7 +43,15 @@ _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 class ReleaseError(RuntimeError):
-    """An update cannot be used; the message says why, and nothing changed."""
+    """An update cannot be used; the message says why, and nothing changed.
+
+    ``zh`` is the same in Chinese. What is wrong inside a published file has no
+    sentence of its own there: its English text follows the Chinese one.
+    """
+
+    def __init__(self, message: str, zh: str = "") -> None:
+        super().__init__(message)
+        self.zh = zh or f"无法使用发布的更新：{message}"
 
 
 def current_platform() -> str:
@@ -108,7 +116,7 @@ def git(
             timeout=timeout,
         ))
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ReleaseError(f"git {arguments[0]} could not run: {exc}") from exc
+        raise ReleaseError(f"git {arguments[0]} could not run: {exc}", f"无法运行 git {arguments[0]}：{exc}") from exc
     if raw:
         return completed
     return subprocess.CompletedProcess(
@@ -122,7 +130,7 @@ def git(
 def git_output(repository: Path, *arguments: str, **options) -> str:
     result = git(repository, *arguments, **options)
     if result.returncode != 0:
-        raise ReleaseError(f"git {arguments[0]} failed: {result.stderr.strip()}")
+        raise ReleaseError(f"git {arguments[0]} failed: {result.stderr.strip()}", f"git {arguments[0]} 失败：{result.stderr.strip()}")
     return result.stdout.strip()
 
 
@@ -284,10 +292,11 @@ def _restore_official_line(layout: Layout, published_here: Iterable[str]) -> boo
     return True
 
 
-def needs_new_shell(layout: Layout, name: str, shell_compat: object, base: str) -> str | None:
-    """Why the installed shell cannot host an update, if so; a shell staged for the next restart does not count."""
+def needs_new_shell(layout: Layout, name: str, shell_compat: object, base: str) -> tuple[str, str] | None:
+    """Why the installed shell cannot host an update, if so, in English and Chinese; a shell staged for the next restart does not count."""
     if paths.shell_hosts(layout, shell_compat, base, staged=False):
         return None
     if paths.shell_hosts(layout, shell_compat, staged=False):
-        return f"{name} moves Python to {paths.base_minor(base)}, and the installed launcher is built for another line"
-    return f"{name} needs a newer signed shell"
+        return (f"{name} moves Python to {paths.base_minor(base)}, and the installed launcher is built for another line",
+                f"{name} 使用 Python {paths.base_minor(base)}，而已安装的启动器是为另一个版本构建的")
+    return f"{name} needs a newer signed shell", f"{name} 需要更新的已签名 App 外壳"

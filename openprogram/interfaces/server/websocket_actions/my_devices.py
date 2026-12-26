@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 
+from openprogram.host._platform.language import Both, said
 from openprogram.interfaces.server import my_devices_exchange
 from openprogram.interfaces.server.device_access import MEMBER_RE
 from openprogram.interfaces.server.handshake import device_identity
@@ -129,7 +130,7 @@ async def handle_my_devices_view(ws, cmd: dict):
     await _reply(ws, {**view, **request_reference(cmd, "my_devices_view")}, "my_devices_view")
 
 
-NOT_HERE = "Do this at a computer or in the iPhone app."
+NOT_HERE = Both("Do this at a computer or in the iPhone app.", "请在电脑上或 iPhone App 中操作。")
 
 
 def may_decide(scope: dict) -> bool:
@@ -148,13 +149,13 @@ async def handle_my_devices_edit(ws, cmd: dict):
     if not await asyncio.to_thread(may_decide, ws.scope):
         if state.get("device_id") is None:
             raise OperationError("unauthorized", scope="settings")
-        await _refuse(ws, cmd, "not_allowed", NOT_HERE)
+        await _refuse(ws, cmd, "not_allowed", said(NOT_HERE))
         return
     before = ws.scope["app"].state.owner_auth.token
     try:
         view = await asyncio.to_thread(my_devices_exchange.edit, state.get("my_devices"), cmd)
     except my_devices_exchange.EditError as exc:
-        await _refuse(ws, cmd, exc.code, str(exc))
+        await _refuse(ws, cmd, exc.code, said(exc))
         return
     await _reply(ws, {**view, **renewed_token(ws.scope, before), **request_reference(cmd, "my_devices_edit")},
                  "my_devices_view")

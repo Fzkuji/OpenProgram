@@ -54,6 +54,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
 from openprogram.state.files.text_encoding import read_text
 
 from .base import Agent, App, Members, Wiring, Write
@@ -114,6 +115,7 @@ def running() -> bool:
 #: A change refused while OpenPencil runs.
 RUNNING = ("OpenPencil writes its settings back when it quits, over what OpenProgram writes now: "
            "quit OpenPencil, then try again")
+RUNNING_ZH = "OpenPencil 退出时会用自己的设置覆盖 OpenProgram 现在写入的内容：请退出 OpenPencil，然后重试"
 
 
 def _wire(at: Wiring) -> list[Write]:
@@ -122,7 +124,7 @@ def _wire(at: Wiring) -> list[Write]:
     if running() and not at.syncing:
         # a sync while it runs is written as well: a quit puts back what it
         # read, and the next sync puts OpenProgram's models back again
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
     try:
         text = read_text(path)
     except OSError:
@@ -135,14 +137,15 @@ def _wire(at: Wiring) -> list[Write]:
         except ValueError:
             doc = None
         if not isinstance(doc, dict):
-            raise AgentConfigError(f"{path} isn't JSON OpenPencil reads")
+            raise AgentConfigError(f"{path} isn't JSON OpenPencil reads", zh=f"{path} 不是 OpenPencil 可以读取的 JSON")
         version = doc.get("version")
         if type(version) is not int or version != 1:
             raise AgentConfigError(f"{path} says version {json.dumps(version)}, not the 1 OpenPencil reads, "
-                                   "so OpenProgram leaves it alone")
+                                   "so OpenProgram leaves it alone",
+                                   zh=f"{path} 的版本是 {json.dumps(version)}，不是 OpenPencil 读取的版本 1，因此 OpenProgram 不作更改")
         agents = doc.get("builtin_agents")
         if agents is not None and not isinstance(agents, list):
-            raise AgentConfigError(f"{path}: builtin_agents is not a list")
+            raise AgentConfigError(f"{path}: builtin_agents is not a list", zh=f"{path}：builtin_agents 不是列表")
         # an entry there already keeps the name and the on/off the user gave it
         for was in agents or []:
             if isinstance(was, dict) and was.get("id") == ID:
@@ -162,7 +165,7 @@ def _refuse_running(record: dict[str, Any]) -> None:
     """Disconnecting while OpenPencil runs is refused, as connecting is."""
     from .engine import AgentConfigError
     if running():
-        raise AgentConfigError(RUNNING)
+        raise AgentConfigError(RUNNING, zh=RUNNING_ZH)
 
 
 def _unwired(record: dict[str, Any]) -> None:
@@ -183,8 +186,9 @@ def _unwired(record: dict[str, Any]) -> None:
 def _notice() -> str:
     from .running import any_running
     if any_running(PROCESS):
-        return ("OpenPencil reads its settings when it starts and writes them all back when it quits — quit OpenPencil "
-                "before changing this, then open it and pick an OpenProgram model in its chat's model picker.")
+        return tr("OpenPencil reads its settings when it starts and writes them all back when it quits — quit OpenPencil "
+                  "before changing this, then open it and pick an OpenProgram model in its chat's model picker.",
+                  "OpenPencil 在启动时读取设置，在退出时全部写回；请在更改之前退出 OpenPencil，然后打开它，在对话的模型菜单中选择 OpenProgram 的模型。")
     return ""
 
 

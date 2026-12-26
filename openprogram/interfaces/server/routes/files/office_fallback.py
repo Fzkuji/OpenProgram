@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from openprogram.host._platform.language import tr
+
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_BLOCKS, MAX_ROWS, MAX_COLUMNS, MAX_SHEETS, MAX_SLIDES = 2000, 500, 100, 50, 300
 
@@ -140,12 +142,12 @@ def _checked(target: Path | str | bytes, name: str) -> tuple[str | bytes, str]:
     else:
         target = Path(target)
         if not target.is_file():
-            raise OfficeFallbackError("Document not found", 404, "not_found")
+            raise OfficeFallbackError(tr("Document not found", "没有这个文档"), 404, "not_found")
         source, name, size = filesystem_path(str(target)), name or target.name, target.stat().st_size
     if size > MAX_FILE_BYTES:
-        raise OfficeFallbackError(f"The document is larger than {MAX_FILE_BYTES // 1024 // 1024} MiB", 413, "too_large")
+        raise OfficeFallbackError(tr(f"The document is larger than {MAX_FILE_BYTES // 1024 // 1024} MiB", f"文档大于 {MAX_FILE_BYTES // 1024 // 1024} MiB"), 413, "too_large")
     if not _office.is_office(name, source):
-        raise OfficeFallbackError(f"Not an Office document: {name}", 415, "unsupported")
+        raise OfficeFallbackError(tr(f"Not an Office document: {name}", f"不是 Office 文档：{name}"), 415, "unsupported")
     return source, name
 
 

@@ -51,8 +51,8 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         # Keeps the operated window under a live capture so macOS marks it,
         # and tells the App where it is for the control overlay.
         self._watch = window_watch.WindowWatch(report=_report_control)
-        # pid -> (window ids searched for, the elements found for them)
-        self._remote: dict[int, tuple[frozenset[int], dict[int, Any]]] = {}
+        # pid -> (window ids searched for, the elements found for them, retry time)
+        self._remote: dict[int, tuple[frozenset[int], dict[int, Any], float]] = {}
         # Out-of-process file dialogs: pid -> whether it is the panel service;
         # the service's window id -> the app window that shows it; app pid ->
         # the file dialogs on screen for it now, as (host window id, bounds).
@@ -207,6 +207,17 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
                 if not self._keys_reach(pid, state):
                     return "background_keys_unreachable"
         return None
+
+    def move_point(self, pid: int, window_id: int, point: tuple[float, float]) -> None:
+        """Send a mouse-moved event to one window without moving the hardware pointer."""
+        from openprogram.host._platform import front
+        from . import frameworks
+
+        with self._lock, front.kept(lambda p: p == pid):
+            state = self._window_state_for_id(pid, window_id)
+            sky = self._route(state)
+            _, _, cg, _ = frameworks._frameworks()
+            self._primer(sky, cg, state, pid, point, sky.next_group())
 
     def click_point(
         self,

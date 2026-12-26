@@ -34,6 +34,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.language import tr
+
 from . import model_rows
 from .base import Agent, App, Field, Members, Pick, Wiring, Write
 
@@ -109,11 +111,12 @@ def _notice() -> str:
     # Vibe Desktop's app server reads config.toml when a chat starts and
     # doesn't watch it: a chat open before keeps what it read
     if _desktop():
-        return ("Vibe Desktop reads its settings when a chat starts — start a new chat there to use this. "
-                "Open vibe sessions need a restart too.")
+        return tr("Vibe Desktop reads its settings when a chat starts — start a new chat there to use this. "
+                  "Open vibe sessions need a restart too.",
+                  "Vibe Desktop 在对话开始时读取设置；请在其中开始新对话。已打开的 vibe 对话也需要重启。")
     from .running import any_running
     if any_running(r"(^|/)vibe( |$)"):
-        return "Vibe reads its settings at start-up — restart open vibe sessions to use this."
+        return tr("Vibe reads its settings at start-up — restart open vibe sessions to use this.", "Vibe 在启动时读取设置；请重启已打开的 vibe 对话。")
     return ""
 
 

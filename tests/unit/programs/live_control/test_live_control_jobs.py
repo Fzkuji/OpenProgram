@@ -329,3 +329,72 @@ def test_only_a_live_control_turn_may_use_openprograms_own_windows_in_auto():
             assert password_fields_refused() is not refused
         finally:
             reset_turn_request(token)
+
+
+def test_reserved_app_is_checked_for_the_effective_arguments_of_every_step(world, monkeypatch):
+    from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
+    from openprogram.runtime.events import get_event_bus, make_event
+
+    first, live, turn = _submit(world)
+    second, _, other = _submit(world, "check appointments", live)
+    monkeypatch.setattr(jobs, "_app_names", lambda app: frozenset({app.casefold()}))
+    assert world.manager.reserve(first, frozenset({"notes"}))
+    token = set_turn_request(SimpleNamespace(user_msg_id=second.reply_id.removesuffix("_reply")))
+    try:
+        def allowed(**args):
+            event = make_event("tool.before", "test", {"tool": "computer_use", "args": {"type": "window", **args}})
+            return get_event_bus().emit_gate(event).allowed
+
+        assert not allowed(action="click", args={"app": "Notes", "element": 1})
+        assert not allowed(app=" ", action="click", args={"app": "Notes", "element": 1})
+        assert not allowed(actions=[{"action": "click", "args": {"app": "Notes", "element": 1}}])
+        assert not allowed(actions=[{"action": "click", "app": "Notes", "element": 1}])
+        assert allowed(action="click", args={"app": "Calendar", "element": 1})
+    finally:
+        reset_turn_request(token)
+        turn.end("done")
+        other.end("done")
+        assert wait_until(lambda: not world.manager.active(live.id))
+
+
+def test_queue_accepts_excess_work_and_cancels_without_waiting_for_running_turn(world, monkeypatch):
+    monkeypatch.setattr(jobs, "scheduler_capacity", lambda: 1)
+    first, live, turn = _submit(world)
+    manager = world.manager
+    queued = manager.submit(text="check mail", note="", live=live, conversation="chat_1")
+    last = manager.submit(text="check notes", note="", live=live, conversation="chat_1")
+    assert queued.status == last.status == "queued"
+    queued.stop()
+    assert queued.status == "stopped" and queued not in manager.active(live.id)
+    assert len(world.turns) == 1
+    turn.end("finished")
+    later = _next_turn(world, 2)
+    assert later.text == "check notes"
+    later.end("checked")
+    assert wait_until(lambda: not manager.active(live.id) and manager._workers == 0)
+    assert first.status == last.status == "done" and live.ended.count("stopped") == 1
+
+
+def test_paused_queued_task_yields_to_unrelated_work_then_resumes(world, monkeypatch):
+    monkeypatch.setattr(jobs, "scheduler_capacity", lambda: 1)
+    _, live, turn = _submit(world)
+    manager = world.manager
+    paused = manager.submit(text="mail", note="", live=live, conversation="chat_1")
+    later = manager.submit(text="notes", note="", live=live, conversation="chat_1")
+    paused.set_paused(True)
+    try:
+        turn.end("finished")
+        assert wait_until(lambda: len(world.turns) == 2, timeout=1)
+        assert world.turns[-1].text == "notes"
+        world.turns[-1].end("checked")
+        assert wait_until(lambda: later.status == "done" and manager._workers == 0)
+        assert paused.paused and not paused.execution_id
+        paused.set_paused(False)
+        resumed = _next_turn(world, 3)
+        assert resumed.text == "mail"
+        resumed.end("checked")
+        assert wait_until(lambda: paused.status == "done")
+    finally:
+        for job in manager.active(live.id):
+            job.stop()
+        assert wait_until(lambda: not manager.active(live.id))

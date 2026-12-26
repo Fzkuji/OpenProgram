@@ -687,29 +687,31 @@ def print_status(*, channel_status: Callable[[], list[dict]]) -> int:
     port, pid, source = find_running_webui()
 
     if source == "none":
-        print("openprogram: not running")
+        print(tr("openprogram: not running", "OpenProgram：未运行"))
         from openprogram.host.worker.ports import port_in_use, port_owner_hint
 
         own_port = resolve_worker_port()
         if port_in_use(own_port):
-            print(f"  Port {own_port} is in use by another program or account.")
+            print(tr(f"  Port {own_port} is in use by another program or account.", f"  端口 {own_port} 已被其他程序或账户占用。"))
             hint = port_owner_hint(own_port)
             if hint:
                 print(hint)
         print()
-        print("  Start it with:  openprogram")
-        print("  Or install as a service (auto-start at login):  openprogram worker install")
+        print(tr("  Start it with:  openprogram", "  启动：  openprogram"))
+        print(tr("  Or install as a service (auto-start at login):  openprogram worker install",
+                 "  或安装为服务（登录时自动启动）：  openprogram worker install"))
         return 1
 
 
     started = _worker_start_time(pid) if pid is not None else None
     age = ""
     if started is not None:
-        age = f", up {_format_duration(time.time() - started)}"
+        lasted = _format_duration(time.time() - started)
+        age = tr(f", up {lasted}", f"，已运行 {lasted}")
 
-    port_str = f", port {port}" if port else ""
-    print(f"openprogram: running (PID {pid}{port_str}{age})")
-    print(f"  logs: {paths.log_path()}")
+    port_str = tr(f", port {port}", f"，端口 {port}") if port else ""
+    print(tr(f"openprogram: running (PID {pid}{port_str}{age})", f"OpenProgram：正在运行（PID {pid}{port_str}{age}）"))
+    print(tr(f"  logs: {paths.log_path()}", f"  日志：{paths.log_path()}"))
 
     try:
         rows = channel_status()
@@ -719,9 +721,9 @@ def print_status(*, channel_status: Callable[[], list[dict]]) -> int:
         ]
         if active:
             labels = [f"{r['platform']}:{r['account_id']}" for r in active]
-            print(f"  channels: {', '.join(labels)}")
+            print(tr(f"  channels: {', '.join(labels)}", f"  聊天渠道：{'、'.join(labels)}"))
         else:
-            print("  channels: none configured")
+            print(tr("  channels: none configured", "  聊天渠道：没有配置"))
     except Exception:
         # Status line only.
         _log.debug("channel status unavailable", exc_info=True)

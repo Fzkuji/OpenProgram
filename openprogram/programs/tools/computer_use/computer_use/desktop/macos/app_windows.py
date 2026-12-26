@@ -99,7 +99,7 @@ class AppWindows:
 
         Their ids are the app's off-screen ordinary windows that no listed
         window has; their elements come from SkyLight's remote-token lookup,
-        searched again only when that set of ids changes.
+        repeated when the set of ids changes or a partial result expires.
         """
         if not skylight.skylight().available:
             return []
@@ -122,8 +122,11 @@ class AppWindows:
             return []
         key = frozenset(wanted)
         cached = self._remote.get(pid)
-        if cached is None or cached[0] != key:
-            cached = (key, skylight.skylight().remote_windows(pid, wanted))
+        if cached is None or cached[0] != key or time.monotonic() >= cached[2]:
+            found = skylight.skylight().remote_windows(pid, wanted)
+            # Don't lose a slow window forever or restart a timed-out search on every frame.
+            retry = float("inf") if found.keys() == key else time.monotonic() + 10
+            cached = (key, found, retry)
             self._remote[pid] = cached
         return [element for wid, element in sorted(cached[1].items()) if wid in wanted]
 
