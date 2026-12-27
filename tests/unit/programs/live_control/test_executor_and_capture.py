@@ -1380,6 +1380,77 @@ def test_a_covered_window_is_shown_alone_and_takes_the_clicks_on_its_picture(mac
     assert moved.error.startswith("target_changed")
 
 
+def test_live_action_follows_the_receiving_window_not_the_display(mac, opened, monkeypatch):
+    from openprogram.host import runtime_facts
+    from openprogram.programs.applications.live_control.session import LiveControlSession
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks, window_watch
+
+    cg = frameworks._frameworks()[2]
+    monkeypatch.setattr(window_watch, "_screen_rows", lambda: cg.CGWindowListCopyWindowInfo())
+    monkeypatch.setattr(window_watch, "_screen_events", lambda _: None)
+    monkeypatch.setattr(window_watch, "_button_held", lambda: True)
+    streams, events = [], []
+    monkeypatch.setattr(window_watch, "_open", streams.append)
+    monkeypatch.setattr(runtime_facts, "broadcast", events.append)
+    live = LiveControlSession(mode="background", planner_model="p/m", start_capture=False, start_input_tap=False)
+    opened.on_cue = live._on_cue
+
+    async def run():
+        _, queue = live.subscribe()
+
+        async def wait_for_frame(expected):
+            async with asyncio.timeout(2):
+                while live.control is None or live.control["frame"] != expected:
+                    await queue.get()
+
+        try:
+            picture = _alone(opened, monkeypatch)
+            assert (await opened.execute(parse_line("click 20 30"), picture)).ok
+            assert mac.posted[-1] == ("click_point", 8, 21, (120.0, 130.0))
+            assert live.control["window_id"] == 21 and live.control["frame"] == [100, 100, 300, 200]
+            assert live.control["occluders"]
+            point = next(e["data"] for e in events if e["type"] == "native.action")
+            assert (point["window_id"], point["x"], point["y"]) == (21, 120, 130)
+            live.apply_overlay({"id": "p", "window_id": 21, "kind": "pin", "x": 120, "y": 130, "label": "Target"})
+            mac.under = [_textedit(bounds=(145, 125, 300, 200))]
+            await wait_for_frame([145, 125, 300, 200])
+            pin = live.control["annotations"][0]
+            assert (pin["x"], pin["y"]) == (165, 155)
+            live.apply_overlay({"op": "update", "id": "p", "window_id": 21, "x": 170})
+            pin = live.control["annotations"][0]
+            assert (pin["x"], pin["y"]) == (170, 155)
+            opened.on_annotation = live._on_annotation
+            assert (await opened.execute(parse_line('annotate 20 30 "After moving"'), picture)).ok
+            note = live.control["annotations"][-1]
+            assert (note["x"], note["y"]) == (165, 155)
+            mac.under = []
+            await wait_for_frame(None)
+            assert (await opened.execute(parse_line('annotate 45 30 "Hidden"'), picture)).ok
+            mac.over = [_textedit(bounds=(600, 0, 300, 300))]
+            await wait_for_frame([600, 0, 300, 300])
+            note = live.control["annotations"][-1]
+            assert (note["x"], note["y"]) == (645, 30)
+            assert not live.control["occluders"]
+            display = _alone(opened, monkeypatch)
+            assert not display.window
+            assert (await opened.execute(parse_line("click 620 130"), display)).ok
+            assert mac.posted[-1] == ("click_point", 8, 21, (620.0, 130.0))
+            assert live.control["window_id"] == 21
+            drive = _mac_executor(mac, "drive")
+            drive.on_cue = live._on_cue
+            assert (await drive.execute(parse_line("click 120 130"), display)).ok
+            assert live.control["window_id"] == 11 and live.control["annotations"] == []
+            mac.over = [_textedit(22, "inspector", layer=3)]
+            assert (await drive.execute(parse_line("click 120 130"), display)).ok
+            assert live.control["window_id"] == 22
+            assert not streams
+        finally:
+            await live.stop()
+        assert live.control is None
+
+    asyncio.run(run())
+
+
 def test_a_window_that_is_not_covered_is_worked_in_on_the_picture_of_the_display(mac, opened, monkeypatch):
     mac.over, mac.under = mac.under, []
     frame = _alone(opened, monkeypatch)

@@ -24,6 +24,14 @@ _GRID = (64, 36)
 
 
 @dataclass(frozen=True)
+class FrameSource:
+    """A reference to the view used to plan an action, without keeping its image alive."""
+    seq: int
+    geometry: tuple
+    windows: tuple[tuple[int, int], ...] = ()  # (window ID, delivered sequence) at response start
+
+
+@dataclass(frozen=True)
 class Frame:
     """One captured screen frame kept strictly in memory."""
 
@@ -44,6 +52,21 @@ class Frame:
     # Set when the picture shows one window alone, because others cover it; and then the display that window is on.
     window: WindowTarget | None = None
     display_area: tuple[float, float, float, float] | None = None
+
+    @property
+    def geometry(self) -> tuple:
+        """The coordinate system for an input. A new window can have exactly the old size."""
+        return (self.display_id, self.origin, self.width, self.height, self.logical_size, self.scale,
+                self.meta.get("background_window"),
+                (self.window.key, self.window.bounds, self.window.group) if self.window else None)
+
+    @property
+    def source(self) -> FrameSource:
+        return FrameSource(self.seq, self.geometry, self.meta.get("window_sources", ()))
+
+    @property
+    def surface(self) -> str:
+        return f"Window {self.window.window_id} ({self.window.display_title})" if self.window else "Desktop"
 
     @property
     def screen_area(self) -> tuple[float, float, float, float]:
@@ -272,6 +295,15 @@ class FrameRing:
     def newest(self) -> Frame | None:
         with self._lock:
             return self._frames[-1] if self._frames else None
+
+    async def changed_since(self, started: float, timeout: float) -> Frame | None:
+        """Wait for pixels sampled after the input, even if an older capture finished later."""
+        return await self.wait_for(lambda f: f.ts >= started and f.changed, timeout)
+
+    def at(self, seq: int) -> Frame | None:
+        """The picture sent for a particular action, if it is still in memory."""
+        with self._lock:
+            return next((item for item in reversed(self._frames) if item.seq == seq), None)
 
     def latest(self, n: int = 1) -> list[Frame]:
         with self._lock:

@@ -7,13 +7,15 @@
 <thead class="sr"><tr><th scope="col">To</th><th scope="col">Do this</th></tr></thead>
 <tbody>
 <tr><th scope="row">Start it</th><td>Choose <strong>Live Control</strong> in the <strong>+</strong> menu of the input box or in the menu of the tray icon. For a shortcut that works in any program, set <strong>Start or stop Live Control</strong> under <strong>Settings → Keyboard shortcuts</strong></td></tr>
-<tr><th scope="row">Give an instruction</th><td>The input box now floats over the other programs. Speak to it: the microphone is on from the start where the system already lets OpenProgram use one; otherwise press the microphone first. While it listens, the box shows what you and Live Control say, with one line for what it is doing. Turn the microphone off to type. Drag the box aside by its handle</td></tr>
+<tr><th scope="row">Give an instruction</th><td>The input box now floats over the other programs. Speak to it: the microphone is on from the start where the system already lets OpenProgram use one; otherwise press the microphone first. The conversation and current action appear above the text field. You can send text while the microphone is on. Attachments stay in the editor.</td></tr>
+<tr><th scope="row">Move the bar</th><td>Drag the six-dot button. It highlights when you point at it and stays pressed as you move the bar. With the button focused, you can also use the arrow keys.</td></tr>
 <tr><th scope="row">Change course</th><td>Say or type the next thing: it goes to the work that is running. “Stop” ends the work, and Live Control goes on listening; “continue” takes it up again</td></tr>
 <tr><th scope="row">Pause</th><td>The pause button of the bar. The border turns to the warning colour, work on the screen stops, and Live Control hears nothing until you resume or type a new instruction. Resuming takes the work up again</td></tr>
 <tr><th scope="row">Stop</th><td>Press <kbd>Esc</kbd> twice in any program, except on Windows in one that runs as administrator; close the bar, use the shortcut or the tray icon again, or run <code translate="no">openprogram live-control stop</code>. Keys and buttons that were held are released</td></tr>
 <tr><th scope="row">Held keys</th><td>A key or a mouse button that it holds down is released when the work or the session ends, and also when OpenProgram ends unexpectedly</td></tr>
 </tbody>
 </table>
+<p>On Mac the action cursor moves with the window receiving input. If another window covers the target, it covers the cursor too.</p>
 <p>On Windows a border marks the display it works on for as long as Live Control is on, also while it is paused. The border and the hints do not take clicks, and they are left out of screenshots and recordings.</p>
 
 <h2 id="how-it-works">Who does the work</h2>
@@ -22,7 +24,7 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">What happens</th></tr></thead>
 <tbody>
 <tr><th scope="row">The conversation</th><td>The conversation where you started Live Control keeps your instructions and results. If you started outside a conversation, the first instruction creates one.</td></tr>
-<tr><th scope="row">While it works</th><td>The bar shows the step it is at, and the voice tells you how it goes</td></tr>
+<tr><th scope="row">While it works</th><td>The bar shows the current step and replies in text. You can keep speaking or type an instruction. Live Control does not read replies aloud.</td></tr>
 <tr><th scope="row">Whether it is done</th><td>Each task reports its own result. You can ask which tasks are running at any time.</td></tr>
 <tr><th scope="row">Direct actions</th><td>Right-click, double-click, drag, scroll, type or use shortcuts. Live Control checks a new view after input. It can also read files, search the project, run commands, use connected MCP tools and work in the built-in browser. Direct input pauses the task using that app. Other tasks continue.</td></tr>
 <tr><th scope="row">Ask while work continues</th><td>Try “How much disk space is left?” or, on Mac, “Is Steam running?” Checking the status leaves running tasks alone.</td></tr>
@@ -41,7 +43,7 @@
 <tr><th scope="row">Opening a program</th><td>On Mac, say “open Notes” or “bring it to the front”. Realtime voice uses the conversation to identify the app. To keep your current window in front, say “open Notes in the background” in background mode. On Windows a newly opened program may come to the front.</td></tr>
 <tr><th scope="row">The built-in browser</th><td>It reads the page itself and clicks and types by the page's elements, not through the picture of the screen, so the page need not be on screen. Say "in the built-in browser, open …"</td></tr>
 <tr><th scope="row">With the real pointer and keyboard</th><td>Only when you have turned on <code translate="no">computer_use.whole_screen</code>, for what lies outside a single window, such as the desktop or a system dialog</td></tr>
-<tr><th scope="row">Only hints</th><td>Guide mode marks where to click and says what to do there, and operates nothing. It needs a live voice model. The desktop App draws the hints. Choose it under <strong>Settings → Voice → Live Control → On the screen</strong></td></tr>
+<tr><th scope="row">Only hints</th><td>Guide mode marks where to click and explains the step in text, and operates nothing. It needs a live voice model. The desktop App draws the hints. Choose it under <strong>Settings → Voice → Live Control → On the screen</strong></td></tr>
 </tbody>
 </table>
 
@@ -66,6 +68,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
 <tbody>
+<tr><th scope="row">Voice input</th><td>With a realtime model, microphone audio and screen images go to the selected provider. Replies appear as text. You can turn off the microphone and keep typing.</td></tr>
+<tr><th scope="row">Finding a target</th><td>Describe the control or both ends of a drag. Live Control looks for exact controls and labels first. For a graphic it can send one picture and the descriptions to a vision model. In <strong>Settings → Voice → Live Control → Target location</strong>, follow the working model, choose an enabled vision model, or use local matching only. The choice applies to the next session. The voice model still receives screen updates. Additional model calls may incur charges.</td></tr>
 <tr><th scope="row">What the model sees</th><td>The model receives screen changes during work or speech. On Mac you can ask it to watch several covered windows. Specify a duration or stop by speaking again. Each window has its own view in memory. Some desktop actions save screenshots in the conversation.</td></tr>
 <tr><th scope="row">Which model</th><td>The bar names the model that does the work; click its name for another. With a live voice model it names that one too. <strong>Settings → Voice → Live Control</strong> sets what hears you</td></tr>
 <tr><th scope="row">No microphone</th><td>The bar says so, and typing works all the same</td></tr>

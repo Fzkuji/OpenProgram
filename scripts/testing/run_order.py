@@ -41,6 +41,14 @@ def shares(files: dict[str, int], processes: int, order: dict) -> list[list[str]
     return [sorted(own, key=lambda file: (stage[file], file)) for own in given]
 
 
+def room(order: dict) -> int | None:
+    """How many workers to keep now, or None for a fixed process count."""
+    try:
+        return max(1, int(Path(order["processes"]).read_text(encoding="ascii")))
+    except (KeyError, FileNotFoundError):
+        return None
+
+
 def pytest_addoption(parser) -> None:
     group = parser.getgroup("run order")
     group.addoption("--slow-only-in", metavar="FILES", default=None, help="leave out slow tests, except in these test files")
@@ -50,9 +58,10 @@ def pytest_addoption(parser) -> None:
 def pytest_collection_modifyitems(config, items) -> None:
     if (whole := config.getoption("--slow-only-in")) is None:
         return
+    whole = set(whole.split(","))
     kept, left = [], []
     for item in items:
-        slow = item.get_closest_marker("slow") and item.nodeid.partition("::")[0] not in whole.split(",")
+        slow = item.get_closest_marker("slow") and item.nodeid.partition("::")[0] not in whole
         (left if slow else kept).append(item)
     if left:
         config.hook.pytest_deselected(items=left)
@@ -63,6 +72,8 @@ def pytest_collection_modifyitems(config, items) -> None:
 def pytest_xdist_make_scheduler(config, log):
     if config.getoption("--run-order") is None or config.getvalue("dist") != "worksteal":
         return None
+    if config.pluginmanager.hasplugin("openprogram-files-on-demand"):
+        return None  # that scheduler uses the same shares and process budget
     from xdist.scheduler import WorkStealingScheduling
     from xdist.scheduler.worksteal import MIN_PENDING
 
@@ -92,7 +103,7 @@ def pytest_xdist_make_scheduler(config, log):
                     taken = set(tests)
                     self.pending[:] = tests + [index for index in self.pending if index not in taken]
                     self._send_tests(node, len(tests))
-            wanted = self._room() if self.handed_out else None
+            wanted = room(order) if self.handed_out else None
             if wanted is None:  # nothing is handed out yet, or their number is fixed
                 super().check_schedule()
                 return
@@ -104,12 +115,6 @@ def pytest_xdist_make_scheduler(config, log):
             super().check_schedule()
             if self.leaving is None:
                 self._start_up_to(wanted)
-
-        def _room(self) -> int | None:
-            try:
-                return int(Path(order["processes"]).read_text(encoding="ascii"))
-            except (KeyError, FileNotFoundError):
-                return None
 
         def _up(self) -> list:
             return [node for node in self.nodes if not node.shutting_down]
@@ -123,7 +128,7 @@ def pytest_xdist_make_scheduler(config, log):
             # Every process keeps its next MIN_PENDING tests; a new one can get the others only.
             free = [self.pending, *(self.node2pending[node][MIN_PENDING:] for node in up)]
             if sum(self.seconds[index] for tests in free for index in tests) / (len(up) + 1) > self.start_took:
-                self.coming.append(_another_process(config))
+                self.coming.append(another_process(config))
             else:
                 self.too_late = True
 
@@ -145,7 +150,7 @@ def pytest_xdist_make_scheduler(config, log):
     return LongestFirst(config, log)
 
 
-def _another_process(config):
+def another_process(config):
     """Start one more, as pytest-xdist itself does in the place of one that crashed."""
     import execnet
 

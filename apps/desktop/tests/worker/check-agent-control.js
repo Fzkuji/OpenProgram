@@ -90,17 +90,28 @@ assert.deepEqual(win.sent.at(-1)[1].cursor, { x: 200, y: 60, screen: null, actio
 assert.deepEqual(win.above.at(-1), "window:7:0", "each report orders it again, as the user switches apps");
 assert.ok(win.above.length >= 2);
 
-// A window the server will not order against: the overlay floats instead,
-// and resets setAlwaysOnTop(false) BEFORE moveAbove when going back into the stack.
+// A named window that cannot be ordered never falls back to a global overlay.
 FakeWindow.refuse = true;
 control.showControl({ ...report, frame: [150, 220, 400, 300] });
-assert.equal(win.onTop, true);
-win.orderOps.length = 0;
-FakeWindow.refuse = false;
-control.showControl({ ...report, frame: [150, 220, 400, 300] });
 assert.equal(win.onTop, false);
-assert.deepEqual(win.orderOps, ["top:false", "above:window:7:0"], "setAlwaysOnTop(false) runs before moveAbove");
-
+assert.equal(win.visible, false);
+FakeWindow.refuse = false;
+control.showControl({ ...report, window_id: 8, at: 20 });
+assert.ok(win.visible);
+assert.equal(win.sent.at(-1)[1].cursor, null, "the previous window's cursor stays behind");
+assert.equal(control.showAction({ ...cue, window_id: 7, sequence: 2 }), false, "no late cursor on another app");
+assert.equal(control.showAction({ ...cue, window_id: 8, sequence: 3 }), true);
+const pane = win.sent.at(-1);
+control.showControl({ ...report, at: 19 });
+control.showControl({ ...report, window_id: 8, at: 20 });
+assert.equal(win.sent.at(-1), pane, "late and duplicate control reports do not change a newer target");
+control.showControl({ ...report, window_id: 0 });
+assert.equal(win.onTop, true, "a desktop action still uses a desktop overlay");
+win.orderOps.length = 0;
+control.showControl(report);
+assert.equal(win.onTop, false);
+assert.equal(win.allWorkspaces.value, false);
+assert.deepEqual(win.orderOps, ["top:false", "above:window:7:0"]);
 // Minimized: hidden until it is back.
 control.showControl({ ...report, frame: null });
 assert.equal(win.visible, false);
@@ -108,7 +119,8 @@ control.showControl(report);
 assert.equal(win.visible, true);
 
 // Control ends: the page fades, late showAction cues do NOT reopen it, then the window closes.
-control.showControl({ ...report, active: false, frame: null });
+control.showControl({ ...report, active: false, frame: null, at: 25 });
+control.showControl({ ...report, at: 24 });
 assert.equal(win.sent.at(-1)[1].ending, true);
 assert.equal(control.showAction({ session_id: "s", x: 310, y: 270, sequence: 99, at: 50, action: "click" }), false,
   "a late action cue during fade must not reopen a closing/ended overlay");

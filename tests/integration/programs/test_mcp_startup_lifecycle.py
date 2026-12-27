@@ -200,7 +200,7 @@ def test_public_app_successfully_registers_real_owned_mcp_tools_and_removes_them
 
 
 @pytest.mark.parametrize("operation", ["delete", "disable", "patch"])
-def test_public_queued_server_management_stays_authoritative(app_factory, monkeypatch, operation):
+def test_public_queued_server_management_stays_authoritative(app_factory, tmp_path, monkeypatch, operation):
     from openprogram.extensions.mcp import registry
     from openprogram.extensions.mcp.client import MCPClient
     from openprogram.extensions.mcp.config import MCPServerConfig, save_configs
@@ -212,6 +212,8 @@ def test_public_queued_server_management_stays_authoritative(app_factory, monkey
     pending = {cfg.name for cfg in first}
     second = MCPServerConfig(name="owned-queued", timeout_seconds=10,
                              command=[sys.executable, str(Path(__file__).with_name("_mcp_fake_server.py"))])
+    # A later server in this process must not start the six test servers.
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     save_configs([*first, second])
 
     async def run():

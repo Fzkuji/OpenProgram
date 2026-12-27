@@ -6,6 +6,24 @@ export interface StoredAttachments {
   docs: PendingDoc[];
 }
 
+/** Preview URLs belong to a renderer. Include placeholders so an unfinished read
+ * can fill its own position after the window has moved. */
+export function filesForHandoff(images: PendingImage[], docs: PendingDoc[]): StoredAttachments {
+  return { images: images.map((image) => ({ ...image, previewUrl: null })), docs };
+}
+
+/** A late read only fills an existing placeholder. It cannot put a removed
+ * file back, overwrite a completed read, or replace a newer list. */
+export function handoffItems<T extends { id: string; loading?: boolean }>(
+  current: T[], incoming: T[], pendingOnly: boolean,
+): T[] {
+  const order = pendingOnly ? current : incoming;
+  const other = pendingOnly ? incoming : current;
+  return order.map((item) => item.loading
+    ? other.find((row) => row.id === item.id && !row.loading) ?? item
+    : item);
+}
+
 export interface AttachmentMergeChanges {
   /** The owner was cleared while its IndexedDB read was pending. */
   cleared?: boolean;

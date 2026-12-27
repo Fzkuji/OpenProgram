@@ -11,7 +11,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from openprogram.interfaces.sdk import AsyncOpenProgram, TextDelta
+from openprogram.interfaces.sdk import ApprovalRequest, AsyncOpenProgram, TextDelta
 from openprogram.state.store.record import close_all
 from tests.support.live_worker import Call, Hold, LiveWorker, Say, live_worker
 
@@ -34,14 +34,18 @@ def test_a_conversation_from_its_first_message_to_a_restart(tmp_path: Path) -> N
     with live_worker(tmp_path) as worker:
         worker.model.reply(Say("Let me look."), Call("lookup", {"target": "zircon"}))
         worker.model.reply(Say("The zircon is blue."))
-        worker.model.reply(Say("On my way"), Hold())
-        worker.model.reply(Say("Another answer."))
 
         async def talk(op):
             session = op.session()
             first = await session.send("What colour is the zircon?")
-            pieces = [event.text async for event in first if isinstance(event, TextDelta)]
+            pieces = []
+            async for event in first:
+                assert not isinstance(event, ApprovalRequest), "the scripted lookup should run without approval"
+                if isinstance(event, TextDelta):
+                    pieces.append(event.text)
             done = await first.result()
+            assert worker.model.calls == 2
+            worker.model.reply(Say("On my way"), Hold())
             stopped = await session.send("Take your time.")
             while not worker.model.held.is_set():
                 await asyncio.sleep(0.02)
@@ -63,6 +67,7 @@ def test_a_conversation_from_its_first_message_to_a_restart(tmp_path: Path) -> N
             return await op.session(sid).retry_turn(before[2]["id"])
 
         worker.model.release()
+        worker.model.reply(Say("Another answer."))
         _run(worker, again)
         worker.wait_idle(sid)
         shown = store.get_branch(sid)

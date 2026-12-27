@@ -179,6 +179,26 @@ def test_pre_commit_hook_enforces_staged_checks_end_to_end(synthetic_repo: Path)
 # The command runs the repository contracts itself: about 100 s on an idle
 # machine, so the general limit of 120 s would judge the load, not the result.
 @pytest.mark.timeout(900)
+def test_repo_doctor_rechecks_changed_and_removed_unit_files(synthetic_repo: Path, monkeypatch) -> None:
+    from scripts.checks import repo_doctor
+    from scripts.testing import file_facts
+
+    monkeypatch.setattr(file_facts, "cache_folder", lambda: synthetic_repo / ".facts")
+    rel = "tests/unit/demo/test_probe.py"
+    probe = synthetic_repo / rel
+    _write(probe, "import subprocess\n")
+    assert _git(synthetic_repo, "add", rel).returncode == 0
+    first = repo_doctor.check_unit_test_layout(synthetic_repo)
+    assert not first["ok"] and "subprocess" in first["offenders"][rel]
+    assert repo_doctor.check_unit_test_layout(synthetic_repo) == first
+    _write(probe, "def test_ok(): pass\n")
+    assert repo_doctor.check_unit_test_layout(synthetic_repo)["ok"]
+    _write(probe, "import subprocess\n")
+    assert repo_doctor.check_unit_test_layout(synthetic_repo) == first
+    probe.unlink()
+    assert repo_doctor.check_unit_test_layout(synthetic_repo)["offenders"] == {}
+
+
 def test_repo_doctor_publish_gate_and_json_report() -> None:
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     gate_run, full_run = (subprocess.Popen(

@@ -100,9 +100,6 @@ def test_main_fails_on_a_new_hit_in_a_changed_file(tmp_path: Path, monkeypatch, 
     monkeypatch.setattr(check, "ROOT", tmp_path)
     monkeypatch.setattr(check, "BASELINE", baseline)
     monkeypatch.chdir(tmp_path)
-    original = check.counts_for
-    monkeypatch.setattr(check, "counts_for", lambda paths, root=tmp_path: original(paths, root))
-
     assert check.main(["openprogram/route.py"]) == 1
     assert "openprogram/route.py:3 time.sleep" in capsys.readouterr().err
 
@@ -198,6 +195,37 @@ def later():
     started = check.startup_modules(tmp_path)
     assert {"openprogram.a.first", "openprogram.a.second", "openprogram.routes", "httpx"} <= started
     assert not {"openprogram.later", "openprogram.for_types"} & started
+
+
+def test_cached_checks_follow_startup_changes_and_recheck_unchanged_coroutines(tmp_path, monkeypatch):
+    import os
+
+    from scripts.testing import file_facts
+
+    monkeypatch.setattr(file_facts, "cache_folder", lambda: tmp_path / "cache")
+    startup = tmp_path / "openprogram/interfaces/server/server.py"
+    startup.parent.mkdir(parents=True)
+    startup.write_text("import httpx\n", encoding="utf-8")
+    route = "openprogram/route.py"
+    source = "async def route():\n    import httpx\n    open('a')\n"
+    (tmp_path / route).write_text(source, encoding="utf-8")
+    before, detail = check.counts_for([route], tmp_path)
+    assert before == {route: {"open": 1}} and detail[route] == [(3, "open")]
+    stamp = startup.stat()
+    startup.write_text("import anyio\n", encoding="utf-8")
+    os.utime(startup, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    parse, parsed = check.ast.parse, []
+    monkeypatch.setattr(check.ast, "parse", lambda text, **kw: parsed.append(text) or parse(text, **kw))
+    after, detail = check.counts_for([route], tmp_path)
+    assert parsed == ["import anyio\n"]
+    assert after == {route: {"import httpx": 1, "open": 1}}
+    assert detail[route] == [(2, "import httpx"), (3, "open")]
+    assert check.counts_for([route], tmp_path, partial=True) == (after, detail)
+    (tmp_path / route).write_text(source.replace("open('a')", "pass"), encoding="utf-8")
+    assert check.counts_for([route], tmp_path)[0] == {route: {"import httpx": 1}}
+    startup.unlink()
+    (tmp_path / route).unlink()
+    assert check.counts_for([route], tmp_path) == ({}, {})
 
 
 def test_the_start_of_the_worker_loads_its_routes_and_not_the_mcp_sdk() -> None:

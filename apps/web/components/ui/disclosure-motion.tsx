@@ -32,6 +32,8 @@ const animates = (): boolean => !prefersReducedMotion()
 
 export interface MotionDrawerProps {
   open: boolean;
+  /** Keep both tracks at their current frame while the parent moves. */
+  paused?: boolean;
   children: React.ReactNode;
   id?: string;
   className?: string;
@@ -50,6 +52,7 @@ export interface MotionDrawerProps {
  *  closing animates cleanly to 0px before unmounting its children. */
 export function MotionDrawer({
   open,
+  paused = false,
   children,
   id,
   className,
@@ -162,6 +165,18 @@ export function MotionDrawer({
     hAnim.addEventListener("cancel", onCancelH);
     iAnim.addEventListener("cancel", onCancelI);
   }, [open, mounted, slidePx, scaleFrom, openMs, closeMs, fadeOutMs]);
+
+  useLayoutEffect(() => {
+    if (!paused) return;
+    const height = heightAnimRef.current;
+    const inner = innerAnimRef.current;
+    height?.pause();
+    inner?.pause();
+    return () => {
+      height?.play();
+      inner?.play();
+    };
+  }, [paused, open, mounted, slidePx, scaleFrom, openMs, closeMs, fadeOutMs]);
 
   useEffect(() => () => {
     heightAnimRef.current?.cancel();

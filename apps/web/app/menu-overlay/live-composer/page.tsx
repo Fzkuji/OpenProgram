@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 
 import { Composer } from "@/components/chat/composer";
 import { desktopBridge } from "@/lib/desktop/bridge/bridge-api";
-import { useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { beginFloatingReturn, useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { waitForOwnerAuthBootstrap } from "@/lib/net/auth/owner-auth-bootstrap";
 import { refreshApplications } from "@/lib/net/application-list";
 import { loadAgentSettings, loadSessionAgentSettings } from "@/lib/runtime-bridge/providers";
@@ -20,7 +20,7 @@ import {
 import styles from "./live-composer.module.css";
 
 const SHRINK_DEBOUNCE_MS = 220;
-const STRIP_REVEAL_SETTLE_MS = 320;
+const STRIP_REVEAL_SETTLE_MS = 360;
 const HYDRATE_READY_TIMEOUT_MS = 1200;
 // Match ONLY interactive menus/popovers/effort cards — NEVER HoverTip tooltips
 // ([data-slot="tooltip-content"] / [role="tooltip"]), which would otherwise
@@ -50,7 +50,9 @@ function FloatingLiveComposer() {
   const draftKeyParam = (params.get("draftKey") || "").trim();
   const sid = draftKeyParam || sessionId || "__new__";
   const rawWidth = Number(params.get("width"));
-  const exactBoxWidth = Number.isFinite(rawWidth) && rawWidth >= 320 ? Math.round(rawWidth) : null;
+  const exactBoxWidth = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : null;
+  const [targetWidth, setTargetWidth] = useState<number>();
+  const revealed = useLiveControlStore((s) => s.floatingRevealed);
   const [viewportWidth, setViewportWidth] = useState(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const handoffMinHeightRef = useRef<number>(MIN_COMPOSER_HEIGHT);
@@ -77,9 +79,8 @@ function FloatingLiveComposer() {
     };
   }, []);
 
-  // Listen for main-process reveal & exit lifecycle signals so LiveControlStrip
-  // expands smoothly AFTER the floating Composer overlays the main window at 1:1
-  // coordinates, and collapses cleanly during the glide back home.
+  // The desktop sends reveal and collapse only once the editor reaches
+  // its destination. Keep the editor at its current size during travel.
   // Outside Electron (browser / Playwright preview), reveal immediately.
   useEffect(() => {
     const lc = desktopBridge()?.liveControl;
@@ -89,6 +90,11 @@ function FloatingLiveComposer() {
       return;
     }
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    // Update the layout variable without re-rendering the editor for
+    // each width sample after arrival.
+    const offWidth = lc.onComposerWidth?.((width) => {
+      contentRef.current?.style.setProperty("--live-composer-width", `${width}px`);
+    });
     const offRevealed = lc.onFloatingRevealed(() => {
       useLiveControlStore.getState().setFloatingRevealed(true);
       if (settleTimer) clearTimeout(settleTimer);
@@ -97,6 +103,7 @@ function FloatingLiveComposer() {
         revealFloorActiveRef.current = false;
       }, STRIP_REVEAL_SETTLE_MS);
     });
+    const offReturning = lc.onFloatingReturning?.(beginFloatingReturn);
     const offExiting = lc.onFloatingExiting?.(() => {
       if (settleTimer) {
         clearTimeout(settleTimer);
@@ -107,7 +114,9 @@ function FloatingLiveComposer() {
     });
     return () => {
       if (settleTimer) clearTimeout(settleTimer);
+      offWidth?.();
       offRevealed();
+      offReturning?.();
       offExiting?.();
     };
   }, []);
@@ -133,14 +142,49 @@ function FloatingLiveComposer() {
   // signal `live-control:floating-ready` so main can perform a 0-blink handoff.
   useEffect(() => {
     let cancelled = false;
-    let raf1 = 0;
-    let raf2 = 0;
+    let paintFrame = 0;
+    const lc = desktopBridge()?.liveControl;
+    let latestDraft: string | undefined;
+
+    // The initial frames can be drawn while the native window is hidden.
+    // Recheck after show so a cold renderer never replaces the original
+    // with an empty frame. Both checks include edits made during startup.
+    const confirmEditor = (paintId?: number) => {
+      if (paintFrame) cancelAnimationFrame(paintFrame);
+      let previousBox: HTMLElement | undefined;
+      let previousDraft: string | undefined;
+      const check = () => {
+        if (cancelled) return;
+        const box = contentRef.current?.querySelector<HTMLElement>("[data-composer-box]");
+        // layout-read: confirm that the editor is painted before the native window covers the main one.
+        const rect = box?.getBoundingClientRect();
+        const visible = (paintId === undefined || document.visibilityState !== "hidden")
+          && box && rect && rect.width > 0 && rect.height > 0
+          && box.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        if (visible && previousBox === box && previousDraft === latestDraft) {
+          paintFrame = 0;
+          if (paintId === undefined) lc?.floatingReady?.();
+          else lc?.composerPainted?.(paintId);
+          return;
+        }
+        previousBox = visible ? box : undefined;
+        previousDraft = latestDraft;
+        paintFrame = requestAnimationFrame(check);
+      };
+      paintFrame = requestAnimationFrame(check);
+    };
+    const offShown = lc?.onFloatingShown?.(confirmEditor);
+    const offDraft = lc?.onHandoffDraft?.(({ draftKey, draftText }) => {
+      if (draftKey !== sid) return;
+      latestDraft = draftText;
+      useSessionStore.getState().setComposerInputFor(sid, draftText);
+    });
 
     void (async () => {
-      const lc = desktopBridge()?.liveControl;
       const handoff = await lc?.getHandoff?.().catch(() => null);
       if (cancelled) return;
 
+      setTargetWidth(handoff?.targetWidth);
       if (handoff?.minHeight && Number.isFinite(handoff.minHeight)) {
         const floor = Math.max(MIN_COMPOSER_HEIGHT, Math.round(handoff.minHeight));
         handoffMinHeightRef.current = floor;
@@ -165,7 +209,7 @@ function FloatingLiveComposer() {
           sid,
         );
       }
-      if (typeof handoff?.draftText === "string") {
+      if (latestDraft === undefined && typeof handoff?.draftText === "string") {
         useSessionStore.getState().setComposerInputFor(sid, handoff.draftText);
       }
 
@@ -186,19 +230,15 @@ function FloatingLiveComposer() {
       ]);
       if (cancelled) return;
 
-      raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          if (!cancelled) {
-            lc?.floatingReady?.();
-          }
-        });
-      });
+      if (!lc?.floatingReady) return;
+      confirmEditor();
     })();
 
     return () => {
       cancelled = true;
-      if (raf1) cancelAnimationFrame(raf1);
-      if (raf2) cancelAnimationFrame(raf2);
+      offDraft?.();
+      offShown?.();
+      if (paintFrame) cancelAnimationFrame(paintFrame);
     };
   }, [sessionId, sid]);
 
@@ -284,14 +324,14 @@ function FloatingLiveComposer() {
     };
   }, []);
 
-  const clampedWidth = clampLiveComposerBoxWidth(exactBoxWidth, viewportWidth);
+  const clampedWidth = clampLiveComposerBoxWidth(revealed && targetWidth ? targetWidth : exactBoxWidth, viewportWidth);
 
   return (
     <div className={styles.stage} data-floating-live-composer="">
       <div
         ref={contentRef}
-        className={styles.content}
-        style={clampedWidth ? { width: `${clampedWidth}px` } : undefined}
+        className="max-w-full"
+        style={{ width: `var(--live-composer-width, ${clampedWidth ? clampedWidth + "px" : "100%"})` }}
       >
         <SessionScopeProvider sid={sid}>
           <Composer sessionId={sessionId || undefined} />

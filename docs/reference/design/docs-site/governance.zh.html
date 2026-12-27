@@ -167,6 +167,7 @@
 <tr><th scope="row">主检出提交</th><td><code translate="no">pre-commit</code>，<code translate="no">--staged</code>，暂存了 docs、基线或策略时</td><td>暂存页面的错误</td><td>作者明确；使用 <code translate="no">git commit -- &lt;paths&gt;</code> 时 index 不含其他会话的文件</td></tr>
 <tr><th scope="row">worktree 提交</th><td><code translate="no">commit_gate.py</code> 作为 PreToolUse hook，配置在纳入版本管理的 <code translate="no">.claude/settings.json</code> 里，拦截 <code translate="no">git commit</code> 和 <code translate="no">git merge</code>。</td><td>分支内的错误</td><td><code translate="no">~/.git-hooks</code> 在第一个空格截断 <code translate="no">.git</code> 路径，这里 Git hook 不运行</td></tr>
 <tr><th scope="row">主检出 merge 或快进</th><td><code translate="no">post-merge</code>：<code translate="no">--base ORIG_HEAD --report-only</code></td><td>不阻断</td><td>不会运行 pre-commit；cherry-pick 什么都不运行，由下次部署报告或发布时发现</td></tr>
+<tr><th scope="row"><code translate="no">affected_tests --quick --run</code></th><td>不检查文档</td><td>不能产生 gate 通过记录</td><td>开发中快速检查关联测试。提交前仍需运行 gate。</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code></th><td>每次改动</td><td>指定路径或 worktree 自身改动的错误</td><td>Agent 本来就跑它</td></tr>
 <tr><th scope="row"><code translate="no">affected_tests --run</code>，共享检出，未指定路径</th><td>每次改动</td><td>不阻断，只报告</td><td>工作区里有其他会话的页面</td></tr>
 <tr><th scope="row"><code translate="no">refresh-dev-instance.sh</code></th><td><code translate="no">--base &lt;上次部署&gt; --report-only</code>，再以隔离模式构建</td><td>不阻断</td><td>这里的提交来自所有会话</td></tr>

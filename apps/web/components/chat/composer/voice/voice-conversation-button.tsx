@@ -17,13 +17,18 @@ export function useTalking(chat: string | null): boolean {
   return useVoiceConversation((s) => chat !== null && s.chat === chat);
 }
 
-export function VoiceConversationButton({ chat }: { chat: string }) {
+export function VoiceConversationButton({ chat, live }: {
+  chat: string;
+  live?: { listening: boolean; toggle: () => void };
+}) {
   const { text } = useTranslation();
   const key = useShortcutLabel("chat.voiceConversation");
-  const label = text("Voice conversation", "语音对话");
+  const label = live
+    ? live.listening ? text("Mute Live Control", "关闭实时控制麦克风") : text("Unmute Live Control", "打开实时控制麦克风")
+    : text("Voice conversation", "语音对话");
   return (
     <HoverTip
-      label={(
+      label={live ? label : (
         <TipBody
           title={key ? `${label} (${key})` : label}
           detail={text(
@@ -39,7 +44,7 @@ export function VoiceConversationButton({ chat }: { chat: string }) {
         data-composer-conversation=""
         aria-label={label}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => void startVoiceConversation(chat)}
+        onClick={live ? live.toggle : () => void startVoiceConversation(chat)}
       >
         <AudioLines aria-hidden="true" />
       </button>

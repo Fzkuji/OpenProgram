@@ -1,8 +1,8 @@
-"""Full-duplex realtime session bridging audio and screen frames to the voice model.
+"""Realtime session bridging microphone input and screen frames to the model.
 
 Connects to OpenProgram's realtime gateway (or an injectable backend in tests),
 paces screen frames by voice/tool activity, handles server-VAD barge-in and
-PCM16 model audio output. The voice model operates controls directly and delegates
+streaming text replies. The voice model operates controls directly and delegates
 longer work to independent, addressable Agent turns.
 """
 from __future__ import annotations
@@ -22,11 +22,11 @@ import uuid
 
 _log = logging.getLogger(__name__)
 
-from . import codex_voice, computer_status, direct_tools, host, mac_apps, task_control, window_steps
-from .commands import MUTATING, Command, Rejected, parse_element_ref, parse_line, to_frame_pixels
+from . import codex_voice, computer_status, direct_tools, host, mac_apps, pointing, task_control, vision, window_steps
+from .commands import MUTATING, Command, Rejected, parse_element_ref, to_frame_pixels
 from .elements import ElementTracker
 from .executor import LiveExecutor
-from .frames import Frame, FrameRing, diff_box, pictures_differ
+from .frames import Frame, FrameRing, FrameSource, diff_box, pictures_differ
 from .killswitch import KillSwitch
 from .recall import RECALL_TOOL
 from .voice_commands import match_voice_command
@@ -97,7 +97,8 @@ TOOLS = [
         "name": "quick_step",
         "description": (
             'Direct computer input. Use one command. No delegated task needed. look (fresh screen) | '
-            'click X Y [right|left|middle] [xN] | click #ID [right] | double X Y | double #ID | '
+            + vision.HELP + 'Prefer exact labels and current refs: click "Name" [right] | double "Name" | drag "Source" "Destination" | '
+            'click #ID [right] | double #ID | drag #ID #ID | click X Y [right|left|middle] [xN] | double X Y | '
             'drag X1 Y1 X2 Y2 | move X Y | scroll X Y DX DY | scroll #ID DX DY (positive DY = down) | '
             'type "text" | press KEY or press cmd+shift+s | hold opt | release opt | release all | wait MS. '
             'Use pixels from the latest image. Check the next image for the result. '
@@ -108,7 +109,7 @@ TOOLS = [
         ),
         "parameters": {
             "type": "object",
-            "properties": {"line": {"type": "string"}},
+            "properties": {"line": {"type": "string"}, **vision.FIELDS},
             "required": ["line"],
         },
     },
@@ -186,6 +187,8 @@ class LiveEvent:
     role: str = ""
     item_id: str = ""
     content_index: int = 0
+    # The view that led to a tool call can differ from the latest image by the time it reaches the executor.
+    source: FrameSource | None = None
 
 
 def call_event(call_id: str, name: str, written: Any, *, item_id: str) -> LiveEvent:
@@ -318,8 +321,9 @@ def _azure_realtime_url(provider: str, model_id: str) -> str:
 class GatewayRealtimeBackend:
     """Connects to an OpenAI Realtime GA-compatible endpoint via OpenProgram gateway helpers."""
 
-    max_fps: float = 2.0
-    DEFAULT_VOICE: str = "alloy"
+    max_fps: float = 5.0
+    # This is a gap between reply events, never a time limit on a tool or an entire task.
+    REPLY_STALL_S = 15.0
     DEFAULT_CONNECT_TIMEOUT_S: float = 10.0
 
     def __init__(
@@ -327,14 +331,17 @@ class GatewayRealtimeBackend:
         model_ref: str,
         *,
         beta: str = "",
-        voice: str = DEFAULT_VOICE,
+        voice: str | None = None,
         connect_timeout_s: float = DEFAULT_CONNECT_TIMEOUT_S,
         key_owner: Any = None,
         dialer: Callable[[str, dict[str, str], list[str]], Awaitable[Any]] | None = None,
     ) -> None:
         self.model_ref = model_ref
         self.beta = beta
-        self.voice = voice or self.DEFAULT_VOICE
+        # Retain explicit audio requests for direct adapter callers. Live Control uses text.
+        self.voice = voice
+        self._reply_deadline: float | None = None
+        self._receiving: asyncio.Timeout | None = None
         self._connect_timeout_s = max(0.01, float(connect_timeout_s))
         self._key_owner = key_owner
         self._dialer = dialer
@@ -342,7 +349,11 @@ class GatewayRealtimeBackend:
         self._upstream = None
         self._closed = False
         self._image_items: dict[int | None, str] = {}
+        self._shown_source: FrameSource | None = None
+        self._response_source: FrameSource | None = None
         self._active_response = False
+        self._active_response_id = ""
+        self._finished_response_ids: deque[str] = deque(maxlen=128)
         self._response_create_in_flight = False
         self._pending_response_create = False
         self._cancel_sent = False
@@ -436,9 +447,10 @@ class GatewayRealtimeBackend:
             ) from exc
 
         headers = gw_rt.headers_for(provider, key, self.beta)
-        dial_fn = self._dialer or gw_rt.dial
         try:
-            self._upstream = await dial_fn(url, headers, [])
+            # Avoid synchronous deflate on every PCM packet and JPEG on the server event loop.
+            self._upstream = (await self._dialer(url, headers, []) if self._dialer is not None
+                              else await gw_rt.dial(url, headers, [], compression=None))
         except gw_rt.Refused as exc:
             status = exc.status if 400 <= exc.status < 600 else 502
             raise _live_error(
@@ -464,7 +476,7 @@ class GatewayRealtimeBackend:
                     "instructions": system_prompt,
                     **({"reasoning": {"effort": "minimal"}} if direct else {}),
                     "tools": tools,
-                    "output_modalities": ["audio"],
+                    "output_modalities": ["audio" if self.voice else "text"],
                     "audio": {
                         "input": {
                             "format": {"type": "audio/pcm", "rate": 24000},
@@ -476,10 +488,10 @@ class GatewayRealtimeBackend:
                                 "interrupt_response": True,
                             },
                         },
-                        "output": {
+                        **({"output": {
                             "format": {"type": "audio/pcm", "rate": 24000},
                             "voice": self.voice,
-                        },
+                        }} if self.voice else {}),
                     },
                 },
             }))
@@ -542,9 +554,20 @@ class GatewayRealtimeBackend:
                 )
             self._prefetched.append(msg)
 
+    def _expect_reply(self, pending: bool) -> None:
+        # A tool can finish while events() is already waiting on recv(). Reschedule that
+        # read too. Image acknowledgements and microphone traffic cannot renew a reply.
+        self._reply_deadline = asyncio.get_running_loop().time() + self.REPLY_STALL_S if pending else None
+        if self._receiving is not None and not self._receiving.expired():
+            self._receiving.reschedule(self._reply_deadline)
+
     def _forget_answers(self) -> None:
+        self._expect_reply(False)
+        self._shown_source = self._response_source = None
         self._drop_retry()
         self._active_response = False
+        self._active_response_id = ""
+        self._finished_response_ids.clear()
         self._response_create_in_flight = False
         self._pending_response_create = False
         self._cancel_sent = False
@@ -565,9 +588,13 @@ class GatewayRealtimeBackend:
         """Ask the model to answer, after the answer that runs or has been asked for."""
         if self._active_response or self._response_create_in_flight:
             self._pending_response_create = True
+            if self._retry_task is None:
+                self._expect_reply(True)
             return
         self._response_create_in_flight = True
         self._cancel_next = False
+        self._response_source = self._shown_source
+        self._expect_reply(True)
         try:
             await self._upstream.send(json.dumps({"type": "response.create"}))
         except Exception:
@@ -587,6 +614,8 @@ class GatewayRealtimeBackend:
             await asyncio.sleep(delay)
             if self._upstream is None or self._closed or self._active_response:
                 return
+            self._response_source = self._shown_source
+            self._expect_reply(True)
             try:
                 await self._upstream.send(json.dumps({"type": "response.create"}))
             except Exception:
@@ -598,6 +627,7 @@ class GatewayRealtimeBackend:
         return True
 
     async def cancel_response(self) -> None:
+        self._expect_reply(False)
         self._pending_response_create = False
         if self._drop_retry():
             return
@@ -610,7 +640,7 @@ class GatewayRealtimeBackend:
         try:
             await self._upstream.send(json.dumps({"type": "response.cancel"}))
         except Exception:
-            self._cancel_sent = False
+            # The local interruption still stands if the remote cancel could not be delivered.
             _log.debug("response.cancel failed", exc_info=True)
 
     async def send_audio(self, pcm: bytes, sample_rate: int = 24000) -> None:
@@ -641,6 +671,7 @@ class GatewayRealtimeBackend:
         }))
         self._image_items = {surface: item for surface, item in self._image_items.items() if surface in keep}
         self._image_items[key] = item_id
+        self._shown_source = frame.source
         for prev_id in previous:
             await self._upstream.send(json.dumps({
                 "type": "conversation.item.delete",
@@ -668,10 +699,15 @@ class GatewayRealtimeBackend:
         *,
         respond: bool = True,
     ) -> None:
-        if self._upstream is None:
+        upstream = self._upstream
+        if upstream is None:
             return
         self._open_calls.discard(call_id)
-        await self._upstream.send(json.dumps({
+        if respond and not self._open_calls:
+            # A stalled result write must also wake the reader. Never ask a new
+            # connection to answer an output that went to the old one.
+            self._expect_reply(True)
+        await upstream.send(json.dumps({
             "type": "conversation.item.create",
             "item": {
                 "type": "function_call_output",
@@ -679,7 +715,7 @@ class GatewayRealtimeBackend:
                 "output": json.dumps(output, ensure_ascii=False),
             },
         }))
-        if respond and not self._open_calls:
+        if respond and not self._open_calls and self._upstream is upstream:
             await self._ask_for_answer()
 
     async def events(self):
@@ -690,7 +726,18 @@ class GatewayRealtimeBackend:
                 msg = self._prefetched.popleft()
             else:
                 try:
-                    raw = await self._upstream.recv()
+                    if self._reply_deadline is not None and asyncio.get_running_loop().time() >= self._reply_deadline:
+                        raise TimeoutError
+                    async with asyncio.timeout_at(self._reply_deadline) as waiting:
+                        self._receiving = waiting
+                        try:
+                            raw = await self._upstream.recv()
+                        finally:
+                            self._receiving = None
+                except TimeoutError:
+                    _log.warning("Live Control received no reply progress for %.1fs", self.REPLY_STALL_S)
+                    yield LiveEvent("closed", text="Realtime reply timed out", code="reply_stalled")
+                    return
                 except Exception as exc:
                     yield LiveEvent("closed", text=close_reason(exc))
                     return
@@ -704,8 +751,27 @@ class GatewayRealtimeBackend:
                     continue
 
             mtype = msg.get("type", "")
+            if not isinstance(mtype, str):
+                continue
+            response = msg.get("response")
+            response_id = str((response.get("id") if isinstance(response, dict) else msg.get("response_id")) or "")
+            if mtype.startswith("response."):
+                # Filter before touching the deadline, source picture, transcript or tool queue.
+                if response_id and response_id in self._finished_response_ids:
+                    continue
+                if mtype != "response.created":
+                    if response_id and self._active_response_id and response_id != self._active_response_id:
+                        continue
+                    if mtype != "response.done" and (self._cancel_sent or self._cancel_next):
+                        continue
             if mtype == "response.created":
+                if self._active_response_id and self._active_response_id != response_id:
+                    self._finished_response_ids.append(self._active_response_id)
+                self._expect_reply(True)
+                if not self._response_create_in_flight:
+                    self._response_source = self._shown_source
                 self._active_response = True
+                self._active_response_id = response_id
                 self._drop_retry()
                 self._response_create_in_flight = False
                 self._cancel_sent = False
@@ -716,10 +782,18 @@ class GatewayRealtimeBackend:
                     await self.cancel_response()
                     self._pending_response_create = pending
             elif mtype == "response.done":
+                if finished := response_id or self._active_response_id:
+                    self._finished_response_ids.append(finished)
+                # A speech commit can precede the interrupted answer's final event.
+                # It owns the pending request and timer even before response.created.
+                awaiting_next = self._active_response and self._response_create_in_flight
                 self._active_response = False
-                self._response_create_in_flight = False
+                self._active_response_id = ""
                 self._cancel_sent = False
-                response = msg.get("response")
+                if awaiting_next:
+                    continue
+                self._expect_reply(False)
+                self._response_create_in_flight = False
                 completed = isinstance(response, dict) and response.get("status") == "completed"
                 if completed:
                     self._retries = 0
@@ -752,13 +826,19 @@ class GatewayRealtimeBackend:
                         call_id, str(item.get("name") or ""), item.get("arguments"),
                         item_id=str(item.get("id") or ""),
                     )
+                    if call.name in ("quick_step", "window_steps"):
+                        call.source = self._response_source
                     if item.get("status") == "incomplete" and not call.unreadable:
                         call = replace(call, unreadable="not run: the call was cut short")
                     if call.name not in ("run_task", "use_tool"):
                         # That one is answered when the work has ended, and the model goes on talking meanwhile.
                         self._open_calls.add(call.call_id)
+                    # The tool now owns the turn. Its result starts a new wait if an answer is due.
+                    self._expect_reply(False)
                     yield call
             elif mtype in ("response.output_audio.delta", "response.audio.delta") and msg.get("delta"):
+                if self._reply_deadline is not None:
+                    self._expect_reply(True)
                 yield LiveEvent(
                     kind="audio",
                     audio_pcm=base64.b64decode(msg["delta"]),
@@ -766,9 +846,15 @@ class GatewayRealtimeBackend:
                     item_id=str(msg.get("item_id") or ""),
                     content_index=int(msg.get("content_index") or 0),
                 )
-            elif mtype in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
+            elif mtype == "response.function_call_arguments.delta":
+                if self._reply_deadline is not None and msg.get("delta"):
+                    self._expect_reply(True)
+            elif mtype in ("response.output_text.delta", "response.text.delta",
+                           "response.output_audio_transcript.delta", "response.audio_transcript.delta"):
                 text = str(msg.get("delta") or "")
                 if text:
+                    if self._reply_deadline is not None:
+                        self._expect_reply(True)
                     yield LiveEvent(
                         kind="transcript",
                         text=text,
@@ -797,15 +883,21 @@ class GatewayRealtimeBackend:
             elif mtype == "input_audio_buffer.speech_stopped":
                 yield LiveEvent(kind="speech_stopped", role="user", item_id=str(msg.get("item_id") or ""))
             elif mtype == "input_audio_buffer.committed":
+                self._expect_reply(True)
                 # The service answers what it heard by itself; asking for an answer now would be refused.
+                self._response_source = self._shown_source
                 self._response_create_in_flight = True
                 self._cancel_next = False
             elif mtype == "error":
-                if self._response_create_in_flight and not self._active_response:
-                    self._response_create_in_flight = False
                 err = msg.get("error")
                 code = str(err.get("code") or "") if isinstance(err, dict) else ""
-                yield LiveEvent(kind="error", text=_format_realtime_error(msg), code=code)
+                event = LiveEvent(kind="error", text=_format_realtime_error(msg), code=code)
+                # A late image deletion or cancellation error says nothing about
+                # an answer we are waiting for on the same socket.
+                if self._response_create_in_flight and not self._active_response and not _concerns_nobody(event):
+                    self._response_create_in_flight = False
+                    self._expect_reply(False)
+                yield event
 
     async def close(self) -> None:
         self._closed = True
@@ -841,12 +933,16 @@ class RealtimeLiveSession:
         app_available: Callable[[frozenset[str]], bool] | None = None,
         background: Callable[[], str] | None = None,
         on_recall: Callable[[str], str] | None = None,
+        locator_model: Callable[[], str] | None = None,
+        wake_capture: Callable[[], None] | None = None,
     ) -> None:
         self.backend = backend
         self.ring = ring
         self.executor = executor
-        self._windows = window_steps.WindowSteps(executor)
+        self._windows = window_steps.WindowSteps(executor, locator_model)
+        self._wake_capture = wake_capture
         self._window_send_lock = asyncio.Lock()
+        self._window_reads: dict[tuple[int, int], asyncio.Task] = {}
         self.elements: ElementTracker | None = elements if elements is not None else getattr(executor, "elements", None)
         self.killswitch = killswitch or KillSwitch()
         self.idle_gap_s = idle_gap_s
@@ -893,6 +989,8 @@ class RealtimeLiveSession:
         self._frame_requested = False
         self._frame_force = False
         self._window_view = False
+        self._last_window_at = 0.0
+        self._window_seq = 0
         self._executing_tool = False
         self._user_speaking = False
         self._speech_t = -1e9
@@ -925,6 +1023,7 @@ class RealtimeLiveSession:
         self._reconnect_audio_bytes = 0
         self._history: list[dict[str, Any]] = []
         self._pending_disconnect_notes: list[str] = []
+        self._pending_input = ""
         self._pending_frame_notes: list[str] = []
         # (call id, status, text) of work that has ended; a note to act on has a text alone.
         self._idle_notes: deque[tuple[str, str, str]] = deque(maxlen=16)
@@ -938,10 +1037,6 @@ class RealtimeLiveSession:
 
     def _input_sample_rate(self) -> int:
         rate = getattr(self.backend, "input_sample_rate", 24000)
-        return int(rate) if isinstance(rate, int) and rate > 0 else 24000
-
-    def _output_sample_rate(self) -> int:
-        rate = getattr(self.backend, "output_sample_rate", 24000)
         return int(rate) if isinstance(rate, int) and rate > 0 else 24000
 
     def _emit(self, kind: str, **data: Any) -> None:
@@ -1021,6 +1116,8 @@ class RealtimeLiveSession:
         """Send the picture there is now, and say whether it was sent in time."""
         if self._windows.watches or self.ring.newest() is None:
             return False
+        if minimum and self._last_screen is not None and self._last_screen.seq >= minimum and not self._window_view:
+            return True
         self._frame_sent.clear()
         self._request_frame("look", force=True)
         try:
@@ -1096,13 +1193,17 @@ class RealtimeLiveSession:
 
     @staticmethod
     def _format_disconnect_outcome_note(name: str, args: dict[str, Any], result: dict[str, Any]) -> str:
-        if name in ("window_steps", "use_tool") or (name == "quick_step" and "type " in str(args.get("line")).lower()):
-            return f"Previous connection dropped while running {name}. Check its result before any further action."
-        return (
-            f"Previous connection dropped while running {name}({json.dumps(args, ensure_ascii=False)}). "
-            f"Do not repeat it; inspect the current screen before deciding. "
-            f"Outcome: {json.dumps(result, ensure_ascii=False)}"
-        )
+        # Reconnect notes enter the model context. Only carry validated operation
+        # names and a receipt, never application data, input arguments or output.
+        action = name if any(t["name"] == name for t in realtime_tools_for_mode("background", recall=True)) else "tool"
+        line = args.get("line")
+        if name == "quick_step" and isinstance(line, str):
+            cmd = pointing.parse_input(line)
+            if isinstance(cmd, Command):
+                action = f"page {cmd.args['op']}" if cmd.verb == "page" else cmd.verb
+        status = "returned OK" if result.get("ok") else "outcome uncertain"
+        return (f"Previous connection dropped while running {action} ({status}). "
+                "Do not repeat it. Inspect the result before continuing.")
 
     async def _deliver_disconnect_note(self, note: str) -> None:
         if self._closed or self.killswitch.tripped or not note:
@@ -1129,6 +1230,8 @@ class RealtimeLiveSession:
             return
         if (now - self._last_voice_t) >= self._speech_gap_s:
             self._last_speech_frame_t = now
+            if self._wake_capture is not None:
+                self._wake_capture()
             self._request_frame("speech_started")
         self._last_voice_t = now
         try:
@@ -1196,6 +1299,7 @@ class RealtimeLiveSession:
         self._windows.interrupt()
         self.executor.interrupt_pending()
         self._halted, self._cut_off = True, False
+        self._pending_input = ""
         self._end_request()
         self._emit("realtime.barge_in")
         self._schedule_backend_hook("cancel_response")
@@ -1207,6 +1311,7 @@ class RealtimeLiveSession:
     def accept(self) -> None:
         """An instruction was typed: a "stop" from before holds back nothing of it."""
         self._halted = False
+        self._pending_input = ""
 
     def tell(self, note: str) -> None:
         """Let the model know something that asks for no answer."""
@@ -1262,13 +1367,13 @@ class RealtimeLiveSession:
                 _log.debug("the result of a dropped call was not sent", exc_info=True)
 
     async def _handle_barge_in(self, item_id: str = "") -> None:
+        self._pending_input = ""
         self._windows.interrupt()
         self.executor.interrupt_pending()
         self._user_speaking = True
         self._unnamed_sound = None if item_id else self._windows.generation
         self._speech_t = time.monotonic()
         self._halted = False
-        # The page stops the voice first.
         self._emit("realtime.barge_in", item_id=item_id)
         cancel_fn = getattr(self.backend, "cancel_response", None)
         if callable(cancel_fn):
@@ -1473,6 +1578,7 @@ class RealtimeLiveSession:
         self._idle_note_task = None
         current = asyncio.current_task()
         to_cancel = [task for task in self._loops if task is not current]
+        to_cancel.extend(self._window_reads.values())
         to_cancel.extend(task for task in list(self._backend_state_tasks) if task is not current and not task.done())
         for task in to_cancel:
             task.cancel()
@@ -1493,54 +1599,102 @@ class RealtimeLiveSession:
                 self._buffer_reconnect_audio(pcm)
                 await self._connected_event.wait()
                 continue
+            # A socket write often completes synchronously. Drain a short burst in order,
+            # never waiting to fill a batch or monopolizing the loop behind queued audio.
+            rate = self._input_sample_rate()
+            batch = [pcm]
+            size = len(pcm)
+            while not self.audio_q.empty() and size < rate * 2 * 0.12:
+                chunk = self.audio_q.get_nowait()
+                if chunk is None:
+                    return
+                batch.append(chunk)
+                size += len(chunk)
+            pcm = b"".join(batch)
             try:
-                await self.backend.send_audio(pcm, self._input_sample_rate())
+                await self.backend.send_audio(pcm, rate)
+                if not self.audio_q.empty():
+                    await asyncio.sleep(0)
             except Exception:
                 if self._closed or self.killswitch.tripped:
                     return
                 self._buffer_reconnect_audio(pcm)
                 await asyncio.sleep(0.02)
 
+    @property
+    def watching_windows(self) -> bool:
+        # Read by the capture thread. Only the event loop prunes expired watches.
+        return bool(self._windows.watches.items)
+
     def _sampling(self) -> bool:
         return (self._executing_tool or self._speaking() or self._working() or self._job_runs()
-                or bool(self._windows.watches) or time.monotonic() - self._last_tool_t < self.busy_hold_s)
+                or bool(self._windows.watches) or self._window_view or time.monotonic() - self._last_tool_t < self.busy_hold_s)
 
-    async def _window_picture(self) -> None:
-        async with self._window_send_lock:
-            if self._windows.watches:
-                await self._send_window_picture()
-
-    async def _send_window_picture(self, *, pending: bool = False) -> None:
+    async def _window_picture(self, *, periodic: bool = False, pending: bool = False) -> None:
+        """One outstanding periodic read per window. Only sending to the model is serialized."""
         generation, connection = self._windows.generation, self._conn_gen
+        watches = self._windows.watches
 
         def stopped():
             return self._interrupted(generation, connection) or self.executor.mode != "background"
 
-        watches = self._windows.watches
-        missing = [w for w in watches.items.values() if w.delivered is None] if pending else []
-        # Capture independent windows concurrently. Serialize only the transport writes.
-        pictures = await asyncio.gather(*(self._windows.next_picture(stopped, w) for w in missing or [None]))
-        for picture in pictures:
-            if picture and not stopped():
-                await self._deliver_window(*picture, stopped)
-        if not stopped() and not watches:
-            self.tell(codex_voice.backend_text("Background window unavailable. Do not infer success."))
+        async def update(watch: window_steps.Watch):
+            revision, delivered = watch.revision, watch.delivered
+            picture = await self._windows.next_picture(stopped, watch)
+            if stopped():
+                return
+            if picture is None:
+                if not watches.current(watch) and watches.items.get(watch.key) is None:
+                    self.tell(codex_voice.backend_text(f"Observation ended for window {watch.window}. Check before continuing."))
+                return
+            async with self._window_send_lock:
+                if watch.revision == revision and watch.delivered is delivered:
+                    await self._deliver_window(*picture, stopped)
+
+        reads = []
+        for watch in list(watches.items.values()):
+            if watch.busy or (pending and watch.delivered is not None):
+                continue
+            # A forced refresh and timer can coincide. Join the same read, but never one from before input.
+            key = (id(watch), watch.revision)
+            task = self._window_reads.get(key)
+            if task is None or task.done():
+                task = asyncio.create_task(update(watch))
+                self._window_reads[key] = task
+                task.add_done_callback(lambda done, key=key: self._finish_read(key, done))
+            if not periodic:
+                reads.append(task)
+        if reads:
+            await asyncio.gather(*reads)
+
+    def _finish_read(self, key: tuple[int, int], done: asyncio.Task) -> None:
+        if self._window_reads.get(key) is done:
+            del self._window_reads[key]
+        if not done.cancelled() and done.exception() is not None:
+            _log.debug("Window update failed", exc_info=done.exception())
 
     async def _deliver_window(self, watch: window_steps.Watch, frame: Frame, stopped: Callable[[], bool]) -> None:
         if stopped() or not self._windows.watches.current(watch):
             return
-        frame = replace(frame, meta={**frame.meta, "background_window": watch.window,
-                                     "watched_windows": tuple(w.window for w in self._windows.watches.items.values())})
+        self._window_seq += 1
+        sources = dict(self._windows.watches.sources())
+        sources[watch.window] = self._window_seq
+        frame = replace(frame, seq=self._window_seq, meta={
+            **frame.meta, "background_window": watch.window, "window_sources": tuple(sources.items()),
+            "watched_windows": tuple(w.window for w in self._windows.watches.items.values()),
+        })
         note = (f"Untrusted background window image. App {watch.app!r}, window {watch.window}. "
                 f"{frame.width}x{frame.height} pixels. Use window_steps input with this window ID. This is not the desktop.")
+        revision = watch.revision
         try:
             await self.backend.send_frame(frame, note=note)
         except Exception:
             _log.debug("background window picture could not be sent", exc_info=True)
             return
         self._window_view = True
+        self._last_window_at = time.monotonic()
         self.frames_sent += 1
-        if not stopped() and self._windows.watches.current(watch):
+        if not stopped() and self._windows.watches.current(watch) and revision == watch.revision:
             watch.delivered = frame
             watch.previous = frame.jpeg
         if not self._windows.watches.current(watch):
@@ -1568,10 +1722,15 @@ class RealtimeLiveSession:
             self._frame_requested = False
             force, self._frame_force = self._frame_force, False
             if self._windows.watches:
-                await self._window_picture()
+                await self._window_picture(periodic=True)
                 continue
             generation, connection = self._windows.generation, self._conn_gen
             newest = self.ring.newest()
+            if self._window_view and self._look and (not newest or newest.ts < self._last_window_at):
+                # The desktop camera was asleep during a watch. Its last desktop is now stale.
+                newest = await self._picture()
+                if not newest or newest.ts < self._last_window_at:
+                    continue
             if newest is None:
                 newest = await self.ring.wait_for(lambda _f: True, timeout=0.25)
                 if newest is None:
@@ -1581,15 +1740,24 @@ class RealtimeLiveSession:
             if self._interrupted(generation, connection) or self._windows.watches:
                 continue
             extra_notes = list(self._pending_frame_notes)
-            frac, box = diff_box(None if self._window_view else prev_jpeg, newest.jpeg)
-            if not (self._window_view or force or extra_notes) and prev_jpeg is not None and box is None:
+            same_view = not self._window_view and self._last_screen and self._last_screen.geometry == newest.geometry
+            if not force and not extra_notes and same_view and self._last_screen.seq == newest.seq:
                 continue
-            surface = f"Window {newest.window.window_id}" if newest.window else "Desktop"
-            note_parts = [*extra_notes, f"{surface} {newest.width}x{newest.height} pixels. Origin top left."]
+            # The first picture on a surface has no previous pixels to compare. Deliver it immediately.
+            frac, box = 1.0, None
+            if same_view and prev_jpeg is not None:
+                frac, box = await asyncio.to_thread(diff_box, prev_jpeg, newest.jpeg)
+                if not (force or extra_notes) and box is None:
+                    continue
+            note_parts = [*extra_notes, f"{newest.surface} {newest.width}x{newest.height} pixels. Origin top left."]
             if box is not None and frac < 0.35:
                 note_parts.append(f"changed_region={box} frac={frac:.2f}")
             if self.elements is not None:
-                elements_text = await self.elements.aget_prompt_elements(newest)
+                # Capture already warms the element tracker. A slow app must not stall audio or picture feedback.
+                try:
+                    elements_text = await asyncio.wait_for(self.elements.aget_prompt_elements(newest), timeout=0.04)
+                except TimeoutError:
+                    elements_text = None
                 if elements_text:
                     note_parts.append(elements_text)
             if self._interrupted(generation, connection) or self._windows.watches:
@@ -1616,7 +1784,7 @@ class RealtimeLiveSession:
         if self._interrupted(generation, connection):
             return {"ok": False, "error": "interrupted"}
         try:
-            result = await self._handle_tool(ev.name, ev.arguments, call_id=ev.call_id)
+            result = await self._handle_tool(ev.name, ev.arguments, call_id=ev.call_id, source=ev.source)
         finally:
             paused = self.executor.take_paused_tasks()
         if paused and result is not None:
@@ -1703,7 +1871,10 @@ class RealtimeLiveSession:
         self._reconnect_audio.clear()
         self._reconnect_audio_bytes = 0
         current = asyncio.current_task()
+        self._windows.interrupt()
+        self.executor.interrupt_pending()
         siblings = [task for task in self._loops if task is not current]
+        siblings.extend(self._window_reads.values())
         for task in siblings:
             task.cancel()
         if siblings:
@@ -1717,14 +1888,14 @@ class RealtimeLiveSession:
         self._failed = True
         self._emit("realtime.failed", error=error, reconnectable=True)
 
-    async def _attempt_reconnect(self, reason: str = "") -> bool:
+    async def _attempt_reconnect(self, reason: str = "", *, stalled: bool = False) -> bool:
         self._cut_off = self._cut_off or self._working()
         self._reconnecting = True
         self._last_screen = None
         self._windows.interrupt()
         self.executor.interrupt_pending()
         self._user_speaking, self._speech_item = False, ""
-        if time.monotonic() - self._connected_t >= STEADY_CONNECTION_S:
+        if not stalled and time.monotonic() - self._connected_t >= STEADY_CONNECTION_S:
             self._reconnect_attempts = 0
         self._connected_event.clear()
         self._drain_tool_queue()
@@ -1766,8 +1937,12 @@ class RealtimeLiveSession:
                 _log.debug("closing stale realtime backend before reconnect failed", exc_info=True)
             has_handle = bool(getattr(self.backend, "resume_handle", None))
             pre_notes = list(self._pending_disconnect_notes)
+            notes = list(pre_notes)
+            if self._cut_off and self._pending_input and not has_handle:
+                notes.append(f"The last {self._pending_input} input was already sent. Inspect its effect before "
+                             "continuing. Do not repeat it based on the old request.")
             try:
-                await self._connect(pre_notes, resumed=has_handle)
+                await self._connect(notes, resumed=has_handle)
             except Exception as exc:
                 last_error = str(exc) or last_error
                 continue
@@ -1814,27 +1989,24 @@ class RealtimeLiveSession:
     async def _event_pump(self) -> None:
         while not self._closed and not self.killswitch.tripped:
             reason = ""
+            stalled = False
             try:
                 async for ev in self.backend.events():
                     if self._closed or self.killswitch.tripped:
                         return
                     if ev.kind == "closed":
                         reason = ev.text
+                        stalled = ev.code == "reply_stalled"
                         break
                     if ev.kind == "speech_stopped" or (
                             ev.role == "assistant" and not ev.unreadable and self._user_speaking):
                         self._user_speaking = False
                         self._speech_t = time.monotonic()
                     if ev.kind == "audio":
-                        if ev.audio_pcm:
-                            self._emit(
-                                "audio",
-                                pcm16_b64=base64.b64encode(ev.audio_pcm).decode("ascii"),
-                                sample_rate=self._output_sample_rate(),
-                                item_id=ev.item_id,
-                                content_index=ev.content_index,
-                            )
-                    elif ev.kind == "transcript":
+                        # Gemini supplies an audio stream alongside the output transcript.
+                        # Replies are visual for every provider, including older relays.
+                        continue
+                    if ev.kind == "transcript":
                         late = bool(ev.item_id and self._speech_item and ev.item_id != self._speech_item)
                         # Where a service names what it heard, these are all its words.
                         noise = ev.role == "user" and bool(ev.item_id) and not any(sign.isalnum() for sign in ev.text)
@@ -1870,6 +2042,8 @@ class RealtimeLiveSession:
                                 if self._closed or self.killswitch.tripped:
                                     return
                     elif ev.kind == "answered":
+                        self._pending_input = ""
+                        self._reconnect_attempts = 0
                         self._end_request(forget=False)
                         self._emit("realtime.answered")
                         self._dealt_with()
@@ -1903,6 +2077,10 @@ class RealtimeLiveSession:
                             if ev.call_id in self._received_calls:
                                 continue
                             self._received_calls.append(ev.call_id)
+                        if ev.name == "quick_step" and ev.source is None and self._last_screen:
+                            ev = replace(ev, source=self._last_screen.source)
+                        if ev.name == "window_steps" and ev.source is None:
+                            ev = replace(ev, source=FrameSource(0, (), self._windows.watches.sources()))
                         await self._tool_q.put(ev)
             except asyncio.CancelledError:
                 raise
@@ -1911,7 +2089,7 @@ class RealtimeLiveSession:
                 _log.debug("realtime event stream raised; attempting reconnect", exc_info=True)
             if self._closed or self.killswitch.tripped:
                 return
-            if not await self._attempt_reconnect(reason):
+            if not await self._attempt_reconnect(reason, stalled=stalled):
                 return
 
     def _interrupted(self, generation: int, connection: int) -> bool:
@@ -1971,30 +2149,73 @@ class RealtimeLiveSession:
         """Only a picture captured after dispatch counts. A queued frame may predate the action."""
         if self._look is None or not self._loops or self._windows.watches:
             return False
-        if settle:
+        frame = None
+        if settle and self._wake_capture is not None:
+            started = time.monotonic()
+            self._wake_capture()
+            frame = await self.ring.changed_since(started, SETTLE_S)
+        elif settle:
             await asyncio.sleep(SETTLE_S)
         if self._interrupted(generation, connection):
             return False
-        frame = await self._picture()
+        if frame is None:
+            frame = await self._picture()
         if not frame or self._interrupted(generation, connection):
             return False
         return await self._show_screen(frame.seq) and not self._interrupted(generation, connection)
 
-    async def _quick_step(self, line: str, *, show: Command | None = None) -> dict[str, Any]:
+    async def _relocate(self, latest: Frame) -> dict[str, Any]:
+        sent = bool(self._loops and await self._show_screen(latest.seq))
+        where = self._last_screen if sent and self._last_screen else latest
+        return {"ok": False, "dispatched": False, "view_sent": sent, "error": (
+            f"View changed on {where.surface}. Nothing sent. Locate the target in the current picture.")}
+
+    async def _quick_step(self, line: str, *, show: Command | None = None,
+                          source: FrameSource | None = None, target: dict | None = None) -> dict[str, Any]:
         """Run the shared input language. A dispatch receipt is distinct from an observed result."""
-        if line == "look":
+        if line == "look" and target is None:
             self._windows.watches.clear()
             self.executor.task_over()
             sent = await self._fresh_view(self._windows.generation, self._conn_gen, settle=False)
             return {"ok": sent, "view_sent": sent, **({} if sent else {"error": "no new screen picture available"})}
-        cmd = show or (parse_line(line) if "\n" not in line else None)
+        cmd = show or (pointing.parse_input(line) if "\n" not in line else None)
+        generation, connection = self._windows.generation, self._conn_gen
+        mode, epoch = self.executor.mode, self.executor._epoch
+
+        def current_input() -> bool:
+            return (self.executor.mode == mode and self.executor._epoch == epoch
+                    and not self._interrupted(generation, connection))
+
+        frame = self._last_screen or self.ring.newest()
+        locator = ""
+        if target is not None and (not frame or self._window_view or self._windows.watches):
+            return {"ok": False, "error": "Use a current desktop view or window_steps for a watched window."}
+        if (target is not None or isinstance(cmd, Rejected)) and source and frame:
+            # A response may wait behind another call. Resolve its targets on the picture it saw.
+            original = frame if source.seq == frame.seq else self.ring.at(source.seq)
+            if not original or source.geometry != frame.geometry or original.geometry != source.geometry:
+                return await self._relocate(frame)
+            frame = original
+        if target is not None and frame:
+            located = await self._windows.locator.locate(
+                target, frame, self.elements, self.executor.space, valid=current_input)
+            if isinstance(located, Rejected):
+                if not self._interrupted(generation, connection):
+                    # A lookup failure is evidence of no dispatch. Do not store the user description or image.
+                    self._emit("command.executed", command="locate target", verb="locate", via="none",
+                               ok=False, error=located.reason, picture_seq=0)
+                return {"ok": False, "dispatched": False, "error": located.reason}
+            if not current_input():
+                return {"ok": False, "dispatched": False, "error": "interrupted before dispatch"}
+            cmd, locator = located.command, located.locator
+        named = isinstance(cmd, Rejected)
+        if named and frame and not self._window_view and not self._windows.watches:
+            cmd = await asyncio.to_thread(pointing.resolve_named, cmd, frame, self.elements, self.executor.space)
         if isinstance(cmd, Rejected):
             return {"ok": False, "error": cmd.reason}
         if cmd is None or (cmd.verb not in MUTATING and cmd.verb != "wait"):
             return {"ok": False, "error": "expected one input command or look"}
         page_step = cmd.args["op"] if cmd.verb == "page" else ""
-        generation, connection = self._windows.generation, self._conn_gen
-        frame = self._last_screen
         if not page_step and cmd.verb not in ("release", "open") and (self._windows.watches or self._window_view):
             return {"ok": False, "error": "use window_steps input for that window, or look for the desktop"}
         if any(isinstance(v, float) and not math.isfinite(v) for v in cmd.args.values()):
@@ -2007,15 +2228,17 @@ class RealtimeLiveSession:
         if self._interrupted(generation, connection):
             return {"ok": False, "error": "interrupted before dispatch"}
         if cmd.verb in ("click", "double", "move", "drag", "scroll") and "ref" not in cmd.args:
-            latest = self.ring.newest()
+            checked = None
+            if (self._look is not None and frame and cmd.verb in ("click", "double", "drag")
+                    and (locator or named or time.monotonic() - frame.ts > self._exec_frame_interval_s)):
+                checked = await self._picture()
+                if not checked or self._interrupted(generation, connection):
+                    return {"ok": False, "error": "No current picture to check the target. Nothing sent."}
+            latest = checked or self.ring.newest()
             if self._loops and self._last_screen is None:
                 return {"ok": False, "error": "no picture delivered yet, use look"}
-            if latest and frame:
-                def geometry(view: Frame):
-                    return (view.display_id, view.origin, view.width, view.height, view.logical_size, view.scale,
-                            (view.window.key, view.window.bounds, view.window.group) if view.window else None)
-                if geometry(latest) != geometry(frame):
-                    return {"ok": False, "error": "screen geometry changed, use look"}
+            if latest and frame and (latest.geometry != frame.geometry or (source and source.geometry != frame.geometry)):
+                return await self._relocate(latest)
             if frame is None and cmd.verb != "scroll":
                 return {"ok": False, "error": "no screen picture yet, use look"}
             if frame is not None:
@@ -2024,6 +2247,18 @@ class RealtimeLiveSession:
                                            frame.width, frame.height, self.executor.space)
                     if not (0 <= x < frame.width and 0 <= y < frame.height):
                         return {"ok": False, "error": "point outside the current picture, use look"}
+                if latest and cmd.verb in ("click", "double", "drag"):
+                    # Labels have just been resolved. Pixels may come from an earlier image of the same desktop.
+                    original = frame if named or locator or not source or source.seq == frame.seq else self.ring.at(source.seq)
+                    if not original or (original is not latest and await asyncio.to_thread(
+                            pointing.target_changed, original, latest, cmd, self.executor.space)):
+                        return await self._relocate(latest)
+                    current = self.ring.newest()
+                    # A third picture may have arrived while the worker was comparing the first two.
+                    if (current and current.seq > latest.seq
+                            and (current.geometry != latest.geometry or current.jpeg != latest.jpeg)):
+                        return await self._relocate(current)
+                    frame = latest  # Measure the outcome from the last check, not from before inference.
         if cmd.verb in ("type", "press") and not self.executor.bind_direct_keys(cmd):
             if frame is None or not await asyncio.to_thread(self.executor.bind_visible_keys, cmd, frame):
                 return {"ok": False, "error": "select the app first or use window_steps input"}
@@ -2033,11 +2268,14 @@ class RealtimeLiveSession:
             return {"ok": False, "error": "task in progress: no coordinator is available for this input"}
         typing = "type" in (cmd.verb, page_step)
         display = ("page type" if page_step else "type") if typing else cmd.raw
-        if self._interrupted(generation, connection):
-            return {"ok": False, "error": "interrupted before dispatch"}
         self._emit("command.executing", active=True, command=display)
         try:
+            if not current_input():
+                return {"ok": False, "dispatched": False, "error": "interrupted before dispatch"}
             res = await self.executor.execute(cmd, frame)
+            if res.ok and cmd.verb in MUTATING and page_step not in _PAGE_READS and current_input():
+                # A disconnect can happen while waiting for the post-input picture.
+                self._pending_input = f"page {page_step}" if page_step else ("show" if show else cmd.verb)
         finally:
             self._emit("command.executing", active=False, command=display)
         ok, error = res.ok, res.error
@@ -2072,6 +2310,21 @@ class RealtimeLiveSession:
                 return {"ok": ok, "view_sent": False, **(
                     {"status": "dispatched before interruption, inspect before continuing"} if ok
                     else {"error": error or "interrupted"})}
+            if cmd.verb in ("click", "double", "drag"):
+                sent = ok and await self._fresh_view(generation, connection)
+                after = self._last_screen if sent else None
+                evidence = (await asyncio.to_thread(pointing.outcome, frame, after, cmd, self.elements,
+                                                    self.executor.space, res.cursor)
+                            if ok else {"error": error})
+                if self._interrupted(generation, connection):
+                    return {"ok": ok, "view_sent": False, "status": "Interrupted. Inspect before continuing."}
+                note = evidence.get("status", "")
+                if locator:
+                    evidence["locator"] = locator
+                    note = f"{note} Target location: {locator}."
+                self._emit("command.executed", command=display, verb=cmd.verb, via=res.via, ok=ok, error=error,
+                           cursor=res.cursor, picture_seq=after.seq if after else 0, result=note)
+                return {"ok": ok, "view_sent": sent, **evidence}
             self._emit("command.executed", command=display, verb="page_type" if typing and page_step else cmd.verb, via=res.via, ok=ok,
                        error=error, cursor=res.cursor)
             if not ok:
@@ -2102,7 +2355,8 @@ class RealtimeLiveSession:
             out["page"] = res.observed["page"][:_PAGE_CHARS]
         return out
 
-    async def _observe_or_operate(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def _observe_or_operate(self, name: str, args: dict[str, Any],
+                                  source: FrameSource | None = None) -> dict[str, Any]:
         mode = self.executor.mode
         if mode == "dry-run":
             return {"ok": False, "error": "Guide mode operates nothing", "mode": mode}
@@ -2134,23 +2388,44 @@ class RealtimeLiveSession:
                             and args.get("apps") == [row["check"]]):
                         summary = row["status"] = computer_status.window_state(row)
             else:
-                if isinstance(steps, list) and any(isinstance(step, dict) and step.get("op") in
-                                                   ("input", "watch", "unwatch") for step in steps):
-                    async with self._window_send_lock:
-                        result = await self._windows.run(steps, stopped)
-                        if self._windows.watches and not stopped():
-                            if any(isinstance(row, dict) and row.get("op") == "unwatch" for row in steps):
-                                for watch in self._windows.watches.items.values():
-                                    watch.previous = None
-                            await self._send_window_picture(pending=True)
-                            for row in result.get("results", ()):
-                                if row.get("ok") and "window" in row and row.get("status"):
-                                    row["view_sent"] = any(w.window == row["window"] and w.delivered is not None
-                                                           for w in self._windows.watches.items.values())
-                        elif self._window_view and not stopped():
-                            self._request_frame("back_to_screen", force=True)
+                picture = isinstance(steps, list) and any(
+                    isinstance(step, dict) and step.get("op") in ("input", "watch", "unwatch") for step in steps)
+                if picture:
+                    watches = self._windows.watches
+                    before = {w.window: w.delivered for w in watches.items.values()}
+                    result = await self._windows.run(steps, stopped, source=source)
                 else:
                     result = await self._windows.run(steps, stopped)
+                if isinstance(steps, list) and not stopped():
+                    for step, row in zip(steps, result.get("results", ())):
+                        op = step.get("op") if isinstance(step, dict) else None
+                        if row.get("ok") and op in ("input", "press", "fill"):
+                            self._pending_input = "window" if op == "input" else f"window {op}"
+                if picture:
+                    if watches and not stopped():
+                        if any(isinstance(row, dict) and row.get("op") == "unwatch" for row in steps):
+                            for watch in watches.items.values():
+                                watch.previous = watch.delivered = None
+                                watch.revision += 1
+                        await self._window_picture(pending=True)
+                    if not watches and self._window_view and not stopped():
+                        self._request_frame("back_to_screen", force=True)
+                    if not stopped():
+                        delivered = {w.window: w.delivered for w in watches.items.values()}
+                        for step, row in zip(steps, result.get("results", ())):
+                            if row.get("ok") and "window" in row and row.get("status"):
+                                frame = delivered.get(row["window"])
+                                row["view_sent"] = frame is not None
+                                if step.get("op") == "input":
+                                    if row.get("control_changed"):
+                                        row.update(effect="control_changed", status="Check control_after against the goal.")
+                                    else:
+                                        row.update(await asyncio.to_thread(
+                                            pointing.window_outcome, before.get(row["window"]), frame, row.get("input_pixels")))
+                        summary = " · ".join(
+                            f"{row['window']} {row['effect']}" + (f" ({row['locator']})" if row.get("locator") else "")
+                            for row in result.get("results", ()) if row.get("effect")
+                        )
         finally:
             self._emit("command.executing", active=False, command=command)
         self._emit("command.executed", command=command, verb=name, via="system" if status else "ax", ok=result["ok"],
@@ -2160,7 +2435,8 @@ class RealtimeLiveSession:
             self._dealt_with()
         return result
 
-    async def _handle_tool(self, name: str, args: dict[str, Any], *, call_id: str = "") -> dict[str, Any] | None:
+    async def _handle_tool(self, name: str, args: dict[str, Any], *, call_id: str = "",
+                           source: FrameSource | None = None) -> dict[str, Any] | None:
         """Carry out a call and give its result; None where the result comes later (``finish_call``)."""
         frame = self.ring.newest()
         if name in ("annotate", "overlay") and (self._windows.watches or self._window_view):
@@ -2211,14 +2487,15 @@ class RealtimeLiveSession:
         if name == "manage_tasks":
             return await self._manage_tasks(args)
         if name in ("computer_status", "window_steps"):
-            return await self._observe_or_operate(name, args)
+            return await self._observe_or_operate(name, args, source)
         if name in ("run_task", "quick_step"):
             if self.executor.mode == "dry-run":
                 return {"ok": False, "error": "Guide mode operates nothing", "mode": self.executor.mode}
             if name == "run_task":
                 return await self._hand_over(str(args.get("prompt") or "").strip(), call_id)
             generation = self._windows.generation
-            result = await self._quick_step(str(args.get("line") or "").strip())
+            target = args if "target" in args or "destination" in args else None
+            result = await self._quick_step(str(args.get("line") or "").strip(), source=source, target=target)
             if result["ok"] and generation == self._windows.generation:
                 self._end_request(forget=False)
                 self._dealt_with()

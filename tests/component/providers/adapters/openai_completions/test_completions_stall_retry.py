@@ -19,13 +19,14 @@ import pytest
 from openprogram.models.providers.adapters.openai_completions import openai_completions
 from openprogram.models.providers.types import Context, Model, SimpleStreamOptions
 from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
+from tests.support.provider_waits import set_stream_idle_limit
 
 IDLE_S = 0.3
 
 
 @pytest.fixture(autouse=True)
 def _short_bound(monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", str(IDLE_S))
+    set_stream_idle_limit(monkeypatch, IDLE_S)
     monkeypatch.setattr(openai_completions, "stream_backoff_seconds", lambda *a, **kw: 0.0)
 
 

@@ -10,6 +10,7 @@ from typing import Callable
 
 import pytest
 
+from scripts.checks import check_feature_matrix as checker
 from scripts.checks.check_feature_matrix import MatrixError, check_matrix, main
 
 
@@ -132,6 +133,44 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
     assert result.openprogram_only_full == 9
     assert result.json_schema_status == "●"
     assert result.ssrf_status == "◐"
+
+
+def test_repeated_checks_reuse_only_the_grid_of_identical_html(tmp_path: Path, monkeypatch) -> None:
+    page = tmp_path / "feature-matrix.html"
+    source = MATRIX.read_text(encoding="utf-8")
+    page.write_text(source, encoding="utf-8")
+    check_matrix(page)
+    before = checker._read_grid.cache_info()
+    missing = checker.JSON_SCHEMA_EVIDENCE[0]
+    exists = checker._code_path_exists
+    with monkeypatch.context() as patch:
+        patch.setattr(checker, "_code_path_exists", lambda code: False if code == missing else exists(code))
+        with pytest.raises(MatrixError, match="cites a missing path"):
+            check_matrix(page)
+    assert checker._read_grid.cache_info().hits == before.hits + 1
+
+    # A same-length edit to the same file must be parsed again.
+    page.write_text(source.replace('id="matrix"', 'id="broken"', 1), encoding="utf-8")
+    with pytest.raises(MatrixError, match="outside the canonical|expected one canonical"):
+        check_matrix(page)
+
+
+def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() -> None:
+    source = MATRIX.read_text(encoding="utf-8")
+    original, _, _ = checker._read_grid(source)
+    changed, _, _ = checker._read_grid("<!-- updated summary -->\n" + source)
+    assert changed is original
+
+    with pytest.raises(MatrixError, match="outside the canonical"):
+        checker._read_grid('<th scope="row"><details>extra</details></th>\n' + source)
+    duplicate = source + '\n<h2 id="matrix">'
+    for _ in range(2):
+        with pytest.raises(MatrixError, match="duplicate canonical"):
+            checker._read_grid(duplicate)
+    assert checker._read_grid(source)[0] == original
+    hidden = source.replace('\n<h2 id="matrix">', '<!--\n<h2 id="matrix">-->', 1)
+    with pytest.raises(MatrixError, match="outside the canonical|expected one canonical"):
+        checker._read_grid(hidden)
 
 
 @pytest.mark.parametrize(

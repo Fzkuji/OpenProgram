@@ -217,6 +217,20 @@ def _free_port() -> int:
 @contextmanager
 def live_worker(root: Path) -> Iterator[LiveWorker]:
     """Serve the Worker from ``root`` until the block ends."""
+    from openprogram.interfaces.server.routes import docs
+    from openprogram.models.providers.streaming import background_llm
+
+    with pytest.MonkeyPatch.context() as patch:
+        # Only requests from the conversation can consume the queued replies.
+        # In particular, a title must never reach a later turn's Hold.
+        patch.setattr(background_llm, "background_model", lambda: None)
+        # Use the installed App's docs behavior. A source checkout would scan
+        # and rebuild the entire site during an unrelated conversation test.
+        patch.setattr(docs, "_is_source_checkout", lambda: False)
+        yield from _serve(root, patch)
+
+
+def _serve(root: Path, patch: pytest.MonkeyPatch) -> Iterator[LiveWorker]:
     import uvicorn
 
     from openprogram.interfaces.server import server
@@ -228,7 +242,6 @@ def live_worker(root: Path) -> Iterator[LiveWorker]:
 
     state = root / "state"
     state.mkdir(parents=True, exist_ok=True)
-    patch = pytest.MonkeyPatch()
     patch.setenv("OPENPROGRAM_DATA_DIR", str(state))
     patch.delenv("OPENPROGRAM_PROFILE", raising=False)
     # The store of the process stays at the folder where it was first asked for: this Worker opens its own.
@@ -269,12 +282,12 @@ def live_worker(root: Path) -> Iterator[LiveWorker]:
                                        access_log=False, proxy_headers=False, ))
     thread = threading.Thread(target=uv.run, name="live-worker", daemon=True)
     thread.start()
-    deadline = time.monotonic() + _WAIT_SECONDS
-    while not uv.started:
-        if not thread.is_alive() or time.monotonic() > deadline:
-            raise AssertionError("the Worker did not start")
-        time.sleep(0.02)
     try:
+        deadline = time.monotonic() + _WAIT_SECONDS
+        while not uv.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise AssertionError("the Worker did not start")
+            time.sleep(0.02)
         yield LiveWorker(url=f"http://127.0.0.1:{port}", token=auth.token, state_dir=state,
                          model=model, tools=tools)
     finally:
@@ -282,7 +295,6 @@ def live_worker(root: Path) -> Iterator[LiveWorker]:
         uv.should_exit = True
         thread.join(_WAIT_SECONDS)
         auth.close()
-        patch.undo()
         if previous is None:
             api_registry._registry.pop(_API, None)
             api_registry._original_registry.pop(_API, None)

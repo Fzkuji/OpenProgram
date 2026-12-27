@@ -45,6 +45,7 @@
   "After a one-shot --print call, write its turn to PATH as JSON lines": "单次 --print 调用结束后，把这一轮以 JSON lines 写入 PATH",
   "After a one-shot --print call, write its turn to PATH as JSON lines: every model request, reply text, tool call with its arguments and tool result, in order, with times": "单次 --print 调用结束后，把这一轮以 JSON lines 写入 PATH：每次模型请求、回复文字、带参数的工具调用和工具结果，按顺序并带时间",
   "After a one-shot --print call, write its usage summary to PATH as JSON": "单次 --print 调用结束后，把用量摘要以 JSON 写入 PATH",
+  "After local matching, locate graphics in one image with the working model (auto), an image model (provider/model), or local matching alone (local). Applies to the next session.": "本机匹配后，可用任务模型（auto）或指定图像模型（provider/model）定位单张画面中的目标。local 表示只在本机匹配。下次实时控制开始时生效。",
   "Agent": "Agent",
   "Agent id (e.g. main, family, work)": "Agent ID（如 main、family、work）",
   "Agent id to make the default": "要设为默认的 Agent ID",

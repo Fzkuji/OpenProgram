@@ -224,7 +224,8 @@ def _closed(exc: Any) -> Closed:
     return Closed(getattr(frame, "code", None), getattr(frame, "reason", "") or "")
 
 
-async def dial(url: str, headers: dict[str, str], offered: list[str]) -> Upstream:
+async def dial(url: str, headers: dict[str, str], offered: list[str], *,
+               compression: str | None = "deflate") -> Upstream:
     """Open the session at the vendor (magpie ``dialRealtime``); a refusal's
     status is the vendor's, a handshake that takes too long 504."""
     from websockets.asyncio.client import connect
@@ -235,7 +236,7 @@ async def dial(url: str, headers: dict[str, str], offered: list[str]) -> Upstrea
     from openprogram.host.security.websocket_proxy import client_connection
     host = urlparse(url).hostname or url
     try:
-        connection = await connect(url, additional_headers=headers,
+        connection = await connect(url, additional_headers=headers, compression=compression,
                                    subprotocols=[Subprotocol(p) for p in offered] or None,
                                    proxy=proxy_for_url(url), open_timeout=DIAL_SECONDS, max_size=READ_LIMIT,
                                    ping_interval=None, user_agent_header=None,

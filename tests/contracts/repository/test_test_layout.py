@@ -212,16 +212,22 @@ def _unit_dependency_violations_from_source(source: str) -> set[str]:
 
 
 def _unit_dependency_violations(path: Path) -> set[str]:
+    """The single-file entry point used by scripts.checks.repo_doctor."""
     return _unit_dependency_violations_from_source(path.read_text(encoding="utf-8"))
 
 
-def test_unit_tests_do_not_depend_on_component_resources() -> None:
-    offenders = {
-        path.relative_to(TESTS).as_posix(): sorted(violations)
-        for path in tracked_python_files(TESTS / "unit")
-        if (violations := _unit_dependency_violations(path))
-    }
+def _file_violations(_path: str, source: str) -> list[str]:
+    return sorted(_unit_dependency_violations_from_source(source))
 
+
+def test_unit_tests_do_not_depend_on_component_resources() -> None:
+    # staged_checks also loads this module in a repository without the test runner.
+    from scripts.testing.file_facts import scan_files
+
+    sources = ((path.relative_to(TESTS).as_posix(), path.read_text(encoding="utf-8"))
+               for path in tracked_python_files(TESTS / "unit"))
+    offenders = {name: violations for name, violations in scan_files(sources, _file_violations, checker=__file__)
+                 if violations}
     assert offenders == {}
 
 
@@ -389,7 +395,8 @@ def test_unit_runtime_guard_rejects_leaked_production_thread() -> None:
     thread = None
     try:
         with pytest.raises(pytest.fail.Exception, match="threads running"):
-            with reject_unit_background_threads(monkeypatch, direct_calls_only=True):
+            # The event is deliberately held until the guard rejects the leak.
+            with reject_unit_background_threads(monkeypatch, direct_calls_only=True, join_timeout=0):
                 thread = start_thread(event)
     finally:
         event.set()
@@ -412,7 +419,7 @@ def test_unit_runtime_guard_rejects_leaked_production_pool() -> None:
     pool = None
     try:
         with pytest.raises(pytest.fail.Exception, match="thread pool open"):
-            with reject_unit_background_threads(monkeypatch, direct_calls_only=True):
+            with reject_unit_background_threads(monkeypatch, direct_calls_only=True, join_timeout=0):
                 pool = start_pool(event)
     finally:
         event.set()

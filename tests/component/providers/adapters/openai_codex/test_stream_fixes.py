@@ -469,43 +469,64 @@ def test_parse_sse_stream_raises_stream_aborted_when_signal_set():
     asyncio.run(run())
 
 
-def test_parse_sse_stream_cancel_poll_does_not_cancel_network_read():
+def test_parse_sse_stream_cancel_poll_does_not_cancel_network_read(monkeypatch):
+    from openprogram.models.providers.adapters.openai_codex import read_budget
+
     mod = importlib.import_module(
         "openprogram.models.providers.adapters.openai_codex.openai_codex")
+    monkeypatch.setattr(read_budget, "CANCEL_POLL_S", 0.01)
+    reading, polled = asyncio.Event(), asyncio.Event()
+
+    class StopSignal(asyncio.Event):
+        checks = 0
+
+        def is_set(self):
+            if reading.is_set():
+                self.checks += 1
+                if self.checks == 2:
+                    polled.set()
+            return super().is_set()
 
     class DelayedResponse:
         async def aiter_lines(self):
-            # Longer than the 250 ms Stop-button poll interval. The old
-            # wait_for(__anext__) implementation cancelled this healthy read.
-            await asyncio.sleep(0.35)
+            # Wait for a check while suspended and another on a timer.
+            # A poll that cancels the pending read cannot get this event.
+            reading.set()
+            await polled.wait()
             yield _sse({"type": "response.created", "response": {}})
 
     async def run():
-        signal = asyncio.Event()
+        signal = StopSignal()
         stream = mod._parse_sse_stream(DelayedResponse(), signal=signal)
-        assert await stream.__anext__() == {
+        assert await asyncio.wait_for(stream.__anext__(), timeout=2) == {
             "type": "response.created",
             "response": {},
         }
+        assert signal.checks >= 2
         await stream.aclose()
 
     asyncio.run(run())
 
 
-def test_parse_sse_stream_cancels_pending_read_when_signal_arrives():
+def test_parse_sse_stream_cancels_pending_read_when_signal_arrives(monkeypatch):
+    from openprogram.models.providers.adapters.openai_codex import read_budget
+
     mod = importlib.import_module(
         "openprogram.models.providers.adapters.openai_codex.openai_codex")
+    monkeypatch.setattr(read_budget, "CANCEL_POLL_S", 0.01)
+    reading = asyncio.Event()
 
     class SlowResponse:
         async def aiter_lines(self):
-            await asyncio.sleep(60)
+            reading.set()
+            await asyncio.Event().wait()
             yield _sse({"type": "never"})
 
     async def run():
         signal = asyncio.Event()
         stream = mod._parse_sse_stream(SlowResponse(), signal=signal)
         pending = asyncio.create_task(stream.__anext__())
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(reading.wait(), timeout=1.0)
         signal.set()
         with pytest.raises(StreamAborted):
             await asyncio.wait_for(pending, timeout=1.0)

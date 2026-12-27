@@ -43,6 +43,7 @@ def reject_unit_background_threads(
     monkeypatch: pytest.MonkeyPatch,
     *,
     direct_calls_only: bool = False,
+    join_timeout: float = 5,
 ) -> Iterator[None]:
     """Reject test-owned threads while allowing production internals to run."""
     original_thread = threading.Thread
@@ -102,7 +103,7 @@ def reject_unit_background_threads(
                 cancel()
             if thread.is_alive():
                 # One that is ending ends within this; its first import takes a while on a slow computer.
-                thread.join(timeout=5)
+                thread.join(timeout=join_timeout)
         leaked_pools = [
             pool for pool in constructed_pools if not getattr(pool, "_shutdown", False)
         ]

@@ -409,7 +409,7 @@ describe("DuplexVoiceController permission, session upgrade, and barge-in", () =
     assert.equal(wsCreated, 0);
   });
 
-  test("upgrades cascaded session keeping mode, streams binary PCM, and replies with played ms on barge_in", async () => {
+  test("upgrades cascaded session keeping mode and streams mic PCM without opening a speaker", async () => {
     const env = makeFakeAudioEnv();
     const events = [];
     const wsSent = [];
@@ -470,25 +470,22 @@ describe("DuplexVoiceController permission, session upgrade, and barge-in", () =
     assert.equal(fakeWs.url, "ws://127.0.0.1:18200/ws/live-control/lc_rt_2");
     assert.equal(receivedSnapshots.length, 1);
 
-    // Incoming audio over WS plays through outputCtx; non-audio snapshot/step events over WS are ignored.
-    const outputCtx = env.contexts[1];
-    outputCtx.currentTime = 0.0;
+    // Even an older worker sending PCM cannot open a speaker or send a played receipt.
+    assert.equal(env.contexts.length, 1);
     const pcm = makePcm16(4800); // 200ms @ 24kHz
     const b64 = Buffer.from(pcm).toString("base64");
     assert.equal(decodePcm16Base64(b64).byteLength, 9600);
 
     fakeWs.onmessage?.({ data: JSON.stringify({ type: "audio", item_id: "item_9", pcm16_b64: b64, sample_rate: 24000 }) });
     fakeWs.onmessage?.({ data: JSON.stringify({ type: "audio", item_id: "item_9", pcm16_b64: b64, sample_rate: 24000 }) });
-    assert.equal(outputCtx.sources.length, 2);
-
-    // Barge-in at 120ms flushes playback and sends {"type":"played","item_id":"item_9","ms":120}.
-    outputCtx.currentTime = 0.12;
+    assert.equal(env.contexts.length, 1);
+    assert.equal(env.contexts[0].sources.length, 0);
     fakeWs.onmessage?.({ data: JSON.stringify({ type: "realtime.barge_in", event: { type: "realtime.barge_in" } }) });
     const playedFrames = wsSent
       .filter((x) => typeof x === "string")
       .map((x) => JSON.parse(x))
       .filter((m) => m.type === "played");
-    assert.deepEqual(playedFrames, [{ type: "played", item_id: "item_9", ms: 120 }]);
+    assert.deepEqual(playedFrames, []);
 
     // Binary mic chunks from worklet are sent directly over WS.
     const micChunk = makePcm16(960);

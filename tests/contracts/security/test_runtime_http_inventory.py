@@ -5,19 +5,53 @@ from types import SimpleNamespace
 
 import pytest
 
-from openprogram.host.security import runtime_http_audit
+from openprogram.host.security import runtime_http_audit, runtime_http_source
+from scripts.testing.file_facts import cached_reader
 
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def _source_row(relative: str, text: str) -> list:
+    return runtime_http_audit._facts_row(runtime_http_source.read_source(relative, text))
+
+
+def _inventory(root: Path, **kwargs):
+    # Use the inventory's own serializer. The contract always reads the file,
+    # including same-size changes in a checkout with restored timestamps.
+    checks = (runtime_http_source.__file__, runtime_http_audit.__file__)
+    with cached_reader(_source_row, checker=__file__, dependencies=checks) as lookup:
+        def facts(relative: str, path: Path):
+            # The first three fields of its disk format are stat and digest.
+            row = [None, None, None, *lookup(relative, path.read_text(encoding="utf-8"))]
+            return runtime_http_audit._row_facts(relative, row)
+
+        return runtime_http_audit.scan_runtime_http(root, facts=facts, **kwargs)
+
+
 def test_runtime_http_inventory_has_no_unclassified_calls():
-    result = runtime_http_audit.scan_runtime_http(ROOT / "openprogram")
+    result = _inventory(ROOT / "openprogram")
 
     assert result.unregistered == ()
     assert result.active_unmanaged_transports == ()
     assert result.registry_without_consumer == ()
     assert result.stale_exclusions == ()
+
+
+def test_inventory_always_checks_the_current_sources_and_registry(tmp_path, monkeypatch):
+    monkeypatch.setattr("scripts.testing.file_facts.cache_folder", lambda: tmp_path / "cache")
+    root = tmp_path / "core"
+    root.mkdir()
+    source = root / "module.py"
+    source.write_text("import httpx\nhttpx.Client()\n", encoding="utf-8")
+    for registry in ({}, {"unclaimed": object()}):
+        actual = _inventory(root, exclusions=(), registry=registry)
+        assert actual == runtime_http_audit.scan_runtime_http(root, exclusions=(), registry=registry)
+        assert actual.unregistered and actual.registry_without_consumer == tuple(registry)
+    source.write_text("import httpx\nhttpx.Absent()\n", encoding="utf-8")
+    assert not _inventory(root, exclusions=(), registry={}).unregistered
+    source.write_text("if (", encoding="utf-8")
+    assert _inventory(root, exclusions=(), registry={}).unregistered[0].kind == "source.parse"
 
 
 def test_runtime_http_inventory_ignores_embedded_virtualenv_sources(tmp_path):

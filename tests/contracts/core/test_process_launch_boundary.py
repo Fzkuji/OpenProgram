@@ -24,6 +24,7 @@ import time
 import pytest
 
 from openprogram.host._platform import process_launcher
+from scripts.testing.file_facts import scan_files
 
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "openprogram"
@@ -90,10 +91,15 @@ def ways_past(source: str) -> list[tuple[int, str]]:
     return sorted(found)
 
 
+def _starts(_path: str, source: str) -> list[list]:
+    return [list(item) for item in ways_past(source)]
+
+
 def test_no_start_in_the_product_can_only_be_made_by_a_fork() -> None:
-    found = [f"{path}:{line}: {what}" for path, text in _sources()
-             if path not in {"openprogram/host/_platform/process_launcher.py", COMMAND_HOST}
-             for line, what in ways_past(text)]
+    excluded = {"openprogram/host/_platform/process_launcher.py", COMMAND_HOST}
+    sources = ((path, text) for path, text in _sources() if path not in excluded)
+    found = [f"{path}:{line}: {what}" for path, starts in scan_files(sources, _starts, checker=__file__)
+             for line, what in starts]
     assert not found, (
         "these starts copy the Worker's memory map, or reach the child without the launcher's rules; use subprocess, "
         "asyncio or multiprocessing with cwd, env, start_new_session, process_group and pass_fds:\n" + "\n".join(found))
@@ -138,11 +144,40 @@ def _reaches(module: str, sources: dict[str, str], seen: set[str]) -> bool:
                if isinstance(node, ast.ImportFrom) and node.module)
 
 
+def _module(path: str) -> str:
+    return path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+
+
+def _process_targets(_path: str, text: str) -> dict[str, list[str]]:
+    tree = ast.parse(text)
+    functions = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    targets = [_name(option.value) for node in ast.walk(tree)
+               if isinstance(node, ast.Call) and _name(node.func).rpartition(".")[2] == "Process"
+               for option in node.keywords if option.arg == "target"]
+    # Extracting a source segment scans the entire text. Only target functions need it.
+    installed = [name for name, node in functions.items()
+                 if name in targets and INSTALL in ast.get_source_segment(text, node)]
+    return {"targets": targets, "installed": installed}
+
+
+def test_process_targets_keep_repeated_and_unresolved_names() -> None:
+    source = """def ready():
+    process_launcher.install()
+def other():
+    pass
+mp.Process(target=ready)
+Process(target=ready)
+Process(target=other)
+Process(target=remote.run)
+"""
+    assert _process_targets("worker.py", source) == {
+        "targets": ["ready", "ready", "other", "remote.run"], "installed": ["ready"],
+    }
+
+
 def test_every_process_that_runs_turns_or_tools_installs_it() -> None:
-    sources = {}
-    for path, text in _sources():
-        module = path.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-        sources[module] = text
+    files = {_module(path): (path, text) for path, text in _sources()}
+    sources = {module: text for module, (_, text) in files.items()}
     missing = []
     # The application runner is started by its module name (programs/_host/ui/service.py).
     for module in [name for name in sources if name.endswith((".__main__", ".ui.runner"))]:
@@ -150,19 +185,12 @@ def test_every_process_that_runs_turns_or_tools_installs_it() -> None:
             missing.append(f"python -m {module.removesuffix('.__main__')}")
     # A child of ``multiprocessing`` is a new interpreter: its target installs it.
     targets = 0
-    for module, text in sources.items():
-        if "rocess(" not in text:
-            continue
-        tree = ast.parse(text)
-        functions = {node.name: ast.get_source_segment(text, node) for node in ast.walk(tree)
-                     if isinstance(node, ast.FunctionDef)}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and _name(node.func).rpartition(".")[2] == "Process":
-                for option in node.keywords:
-                    if option.arg == "target":
-                        targets += 1
-                        if INSTALL not in functions.get(_name(option.value), ""):
-                            missing.append(f"{module}: {_name(option.value)}")
+    candidates = ((path, text) for path, text in files.values() if "rocess(" in text)
+    for path, facts in scan_files(candidates, _process_targets, checker=__file__):
+        for target in facts["targets"]:
+            targets += 1
+            if target not in facts["installed"]:
+                missing.append(f"{_module(path)}: {target}")
     assert targets >= 2, "the children of multiprocessing were not found"
     assert not missing, f"these processes start commands by copying their memory map; call {INSTALL} first: {missing}"
 

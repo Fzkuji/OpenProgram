@@ -88,6 +88,43 @@ def test_selects_tests_through_imports_names_and_contracts(tmp_path: Path) -> No
     }
 
 
+@pytest.mark.parametrize("changed", ["openprogram/other.py", "tests/contracts/repository/data.json"])
+def test_a_contract_still_runs_when_history_excludes_an_import_or_sibling(tmp_path, monkeypatch, changed):
+    files = _repository(tmp_path, {LAYOUT: "import openprogram.other\n"})
+    graphs = affected_tests.Graphs.of(tmp_path, files)
+    recorded = affected_tests.executed_code.Reached(recorded={LAYOUT})
+    monkeypatch.setattr(affected_tests.executed_code, "reached_by", lambda *args: recorded)
+
+    for required in (True, False):
+        wider = select([changed], tmp_path, files, graphs, include_contracts=required)
+        assert LAYOUT in wider.python_tests
+        chosen = affected_tests.by_execution(wider, [changed], "HEAD", tmp_path, files, graphs)
+        assert (LAYOUT in affected_tests.stages(chosen)[0].python_tests) == required
+
+
+def test_explicit_docs_and_deleted_module_references_survive_execution_filtering(tmp_path, monkeypatch):
+    docs = "tests/unit/config/test_docs.py"
+    files = _repository(tmp_path, {
+        docs: "import openprogram.other\nfrom scripts.docs_site import nav\n",
+        ENGINE: "import openprogram.removed\n",
+    })
+    graphs = affected_tests.Graphs.of(tmp_path, files)
+    recorded = affected_tests.executed_code.Reached(recorded={docs, ENGINE})
+    monkeypatch.setattr(affected_tests.executed_code, "reached_by", lambda *args: recorded)
+    changed = ["openprogram/other.py", "openprogram/removed.py", "docs/page.html"]
+    wider = select(changed, tmp_path, files, graphs)
+    chosen = affected_tests.by_execution(wider, changed, "HEAD", tmp_path, files, graphs)
+    assert {docs, ENGINE} <= chosen.python_tests.keys()
+
+
+def test_changing_a_test_and_its_conftest_still_runs_its_slow_cases(tmp_path):
+    conftest = "tests/unit/conftest.py"
+    files = _repository(tmp_path, {conftest: ""})
+    selected = select([conftest, ENGINE], tmp_path, files)
+    assert selected.python_tests[ENGINE] == affected_tests.CHANGED_TEST
+    assert f"--slow-only-in={ENGINE}" in commands(selected, tmp_path)[0][1]
+
+
 def test_monkeypatch_string_targets_count_as_imports(tmp_path: Path) -> None:
     files = _repository(tmp_path)
     selection = select(["openprogram/other.py"], tmp_path, files, include_contracts=False)
@@ -787,6 +824,7 @@ def test_the_report_lists_what_failed(tmp_path: Path, monkeypatch) -> None:
     assert affected_tests.main(["openprogram/runtime/planner.py", "apps/cli/a.ts", "--run", "--report", str(target)]) == 1
 
     report = json.loads(target.read_text())
+    assert report["selection_seconds"] >= 0
     assert report["uncovered"] == ["apps/cli/a.ts"] and report["unavailable"] is None
     (failed,) = report["failed"]
     assert failed["files"] == ["tests/unit/runtime/test_planner.py"] and failed["complete"]
@@ -1056,3 +1094,96 @@ def test_only_the_last_run_of_the_same_change_says_what_failed(tmp_path: Path) -
     for _ in range(gate.RUNS_KEPT):
         keep("side", ["newer"])
     assert len(list((tmp_path / "openprogram-gate/runs").iterdir())) == gate.RUNS_KEPT
+
+
+def test_skip_history_only_when_it_cannot_prove_any_requested_result(tmp_path, monkeypatch):
+    files = _repository(tmp_path)
+    graphs = affected_tests.Graphs.of(tmp_path, files)
+    calls = []
+    monkeypatch.setattr(affected_tests, "changed_files", lambda root, commit: calls.append(commit) or [])
+
+    def run(commit, **passed):
+        return {"commit": commit, "passed": {"python": {}, "web": [], "commands": [], **passed}}
+
+    earlier = [
+        run("unrelated", python={LAYOUT: "whole"}, commands=["tsc"]),
+        run("quick", python={ENGINE: "fast", PLANNER: "fast"}),
+        run("quick-again", python={ENGINE: "fast", PLANNER: "fast"}),
+        run("whole", python={ENGINE: "whole", PLANNER: "whole"}),
+        run("redundant", python={ENGINE: "whole"}),
+        run("web", web=["test.ts"], commands=["CLI tsc"]),
+        run("rest", commands=["CLI Vitest"], scopes={"lint ratchet": ["a.ts"]}),
+        run("wider", scopes={"lint ratchet": ["--all"]}),
+    ]
+    wanted = Selection(python_tests={ENGINE: affected_tests.CHANGED_TEST, PLANNER: "imports", LAYOUT: "contract"},
+                       web_tests={"test.ts": "imports"}, cli_changes=["cli"], lint_ratchet=["a.ts", "b.ts"])
+    compare = affected_tests.proven_by(earlier, tmp_path, files, graphs)
+    for slow in (False, True):
+        calls.clear()
+        proven = affected_tests.proven_by(earlier, tmp_path, files, graphs, wanted=wanted, slow=slow)
+        assert affected_tests.without_proven(wanted, proven, slow=slow) == affected_tests.without_proven(wanted, compare, slow=slow)
+        assert not {"unrelated", "quick-again", "redundant"}.intersection(calls)
+        assert ("quick" in calls) is not slow
+
+
+@pytest.mark.parametrize("option", ["--progress", "--report", "--plan", "--stage", "--earlier"])
+def test_quick_checks_cannot_use_gate_inputs_or_results(option, tmp_path):
+    target = tmp_path / "result"
+    with pytest.raises(SystemExit) as error:
+        affected_tests.main(["--quick", "--run", ENGINE, option, "first" if option == "--stage" else str(target)])
+    assert error.value.code == 2 and not target.exists()
+
+
+def test_quick_check_of_named_files_needs_no_graph_or_execution_recorder(tmp_path, monkeypatch, capsys):
+    web = "apps/web/tests/sample.test.mjs"
+    monkeypatch.setattr(affected_tests, "ROOT", tmp_path)
+    monkeypatch.setattr(affected_tests, "repository_files", lambda root: [ENGINE, PLANNER, LAYOUT, web])
+    monkeypatch.setattr(affected_tests, "is_linked_worktree", lambda root: False)
+    monkeypatch.setattr(affected_tests.Graphs, "of", lambda *a, **k: pytest.fail("unexpected graph"))
+    ran = []
+
+    def run_check(planned, root, **kwargs):
+        assert kwargs["progress"] is None
+        ran.extend(planned)
+        return 1
+
+    monkeypatch.setattr(affected_tests, "run_planned", run_check)
+    assert affected_tests.main(["--quick", "--run", f"./{ENGINE}"]) == 1
+    ((_, command),) = ran
+    assert ENGINE in command and PLANNER not in command and LAYOUT not in command
+    assert command[command.index("-n") + 1] == "0"
+    assert "full gate is still required" in capsys.readouterr().out
+    assert affected_tests.main(["--quick", web, LAYOUT]) == 0
+    output = capsys.readouterr().out
+    assert "sample.test.mjs" in output and LAYOUT in output and "not live and not browser" in output
+
+
+def test_quick_code_checks_follow_dependencies_and_leave_the_default_gate_intact(tmp_path, monkeypatch, capsys):
+    live = "tests/live/test_real_account.py"
+    files = _repository(tmp_path, {live: "import openprogram.runtime.planner"})
+    monkeypatch.setattr(affected_tests, "ROOT", tmp_path)
+    monkeypatch.setattr(affected_tests, "repository_files", lambda root: files)
+    monkeypatch.setattr(affected_tests, "is_linked_worktree", lambda root: False)
+    monkeypatch.setattr(affected_tests.executed_code, "reached_by", lambda *args: None)
+    path = "openprogram/runtime/planner.py"
+    assert affected_tests.main(["--quick", path]) == 0
+    quick = capsys.readouterr().out
+    assert ENGINE in quick and PLANNER in quick and live not in quick
+    assert LAYOUT not in quick and "docs check: no" in quick and "counted work: no" in quick
+    assert affected_tests.main([path]) == 0
+    normal = capsys.readouterr().out
+    assert ENGINE in normal and LAYOUT in normal and "docs check: yes" in normal
+    assert affected_tests.main(["--quick", live]) == 1
+    assert "No focused test found" in capsys.readouterr().err
+
+
+def test_web_proof_needs_no_python_execution_scan_and_does_not_prove_python(tmp_path, monkeypatch):
+    files = _repository(tmp_path)
+    graphs = affected_tests.Graphs.of(tmp_path, files)
+    monkeypatch.setattr(affected_tests, "changed_files", lambda root, commit: ["openprogram/runtime/planner.py"])
+    monkeypatch.setattr(affected_tests, "by_execution", lambda *a, **kw: pytest.fail("unneeded Python comparison"))
+    wanted = Selection(python_tests={LAYOUT: "contract"}, web_tests={"a.test.mjs": "imports"})
+    passed = {"python": {ENGINE: "whole", LAYOUT: "whole"}, "web": ["a.test.mjs"], "commands": []}
+    proven = affected_tests.proven_by([{"commit": "old", "passed": passed}], tmp_path, files, graphs, wanted=wanted)
+    assert proven.web == {"a.test.mjs": "old"} and not proven.python
+    assert affected_tests.without_proven(wanted, proven)[0].python_tests == wanted.python_tests

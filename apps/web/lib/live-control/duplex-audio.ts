@@ -1,10 +1,10 @@
 /**
- * Full-duplex Web Audio controller for Live Control realtime voice sessions.
+ * Live Control captures the microphone and shows replies as text.
  *
  * Captures 40 ms PCM16 chunks via a same-origin AudioWorklet directly at the
  * session's `inputRate` (with browser echo cancellation & noise suppression)
- * and plays model PCM16 output at `outputRate` with exact heard-duration
- * accounting for barge-in truncation (`conversation.item.truncate`).
+ * without opening an output device. Low-level DuplexAudio callers can opt
+ * into playback by specifying an output rate.
  */
 import { chosenMicrophone } from "../voice/microphone-choice.ts";
 import { dictating } from "../voice/microphone-use.ts";
@@ -14,7 +14,7 @@ const WORKLET_PROCESSOR_NAME = "pcm-capture-processor";
 
 export interface DuplexAudioStartOptions {
   inputRate: number;
-  outputRate: number;
+  outputRate?: number;
   onChunk: (pcm: ArrayBuffer) => void;
   onLevel: (level: number) => void;
   onDeviceError?: (reason: string) => void;
@@ -167,7 +167,7 @@ export class DuplexAudio {
   async start(opts: DuplexAudioStartOptions): Promise<void> {
     this.stop();
     const inputRate = opts.inputRate > 0 ? opts.inputRate : 24000;
-    const outputRate = opts.outputRate > 0 ? opts.outputRate : 24000;
+    const outputRate = opts.outputRate && opts.outputRate > 0 ? opts.outputRate : 0;
     this.inputRate = inputRate;
     this.outputRate = outputRate;
     this.onDeviceError = opts.onDeviceError ?? null;
@@ -181,9 +181,9 @@ export class DuplexAudio {
     let outputCtx: AudioContext | null = null;
     try {
       inputCtx = new AudioCtx({ sampleRate: inputRate });
-      outputCtx = new AudioCtx({ sampleRate: outputRate });
+      if (outputRate) outputCtx = new AudioCtx({ sampleRate: outputRate });
       if (inputCtx.state === "suspended") await inputCtx.resume();
-      if (outputCtx.state === "suspended") await outputCtx.resume();
+      if (outputCtx?.state === "suspended") await outputCtx.resume();
 
       const workletUrl = opts.workletUrl ?? WORKLET_URL;
       await inputCtx.audioWorklet.addModule(workletUrl);
@@ -573,9 +573,8 @@ export const VOICE_ENDED = "Realtime voice connection error.";
  * 1. Request microphone permission first (no session churn or WS on denial).
  * 2. If the current session is not realtime (or uses a different realtime model, or has lost its voice connection),
  *    stop it and start a new `transport: "realtime"` session keeping the same mode.
- * 3. Connect `/ws/live-control/{id}` (handling ONLY audio + `realtime.barge_in`
- *    so SSE stays the single source of truth for state & steps).
- * 4. Start DuplexAudio at the snapshot's `audio.input_rate` / `audio.output_rate`.
+ * 3. Connect the microphone socket. SSE carries replies, state and steps.
+ * 4. Capture at the session input rate. Never start playback, even with an older worker.
  */
 export class DuplexVoiceController {
   private readonly deps: DuplexVoiceControllerDeps;
@@ -645,9 +644,8 @@ export class DuplexVoiceController {
       }
 
       const inputRate = snap.audio?.input_rate && snap.audio.input_rate > 0 ? snap.audio.input_rate : initialInputRate;
-      const outputRate = snap.audio?.output_rate && snap.audio.output_rate > 0 ? snap.audio.output_rate : 24000;
 
-      // Step 3: Connect `/ws/live-control/{id}` (audio + barge-in only).
+      // Step 3: Connect `/ws/live-control/{id}` (microphone input).
       const wsUrl = args.wsUrlForSession(snap.id);
       const createWs =
         this.deps.createWebSocket ??
@@ -681,29 +679,7 @@ export class DuplexVoiceController {
         } catch {
           return;
         }
-        const kind = msg.type;
-        if (kind === "audio") {
-          const b64 = typeof msg.pcm16_b64 === "string" ? msg.pcm16_b64 : "";
-          const itemId = typeof msg.item_id === "string" ? msg.item_id : "";
-          if (b64) {
-            audio.play(itemId, decodePcm16Base64(b64));
-          }
-          return;
-        }
-        if (kind === "realtime.barge_in") {
-          const flushed = audio.flush();
-          if (flushed && ws && ws.readyState === WS_OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: "played",
-                item_id: flushed.itemId,
-                ms: flushed.playedMs,
-              }),
-            );
-          }
-          return;
-        }
-        if (kind === "error" && typeof msg.error === "string") {
+        if (msg.type === "error" && typeof msg.error === "string") {
           args.onError?.(msg.error);
         }
         // State & step events are handled exclusively by the existing SSE stream.
@@ -721,10 +697,9 @@ export class DuplexVoiceController {
         args.onClose?.();
       };
 
-      // Step 4: Start capture & playback at snapshot rates, reusing the acquired stream.
+      // Step 4: Reuse the acquired microphone stream.
       await audio.start({
         inputRate,
-        outputRate,
         stream,
         onChunk: (pcm) => {
           if (ws && ws.readyState === WS_OPEN) {

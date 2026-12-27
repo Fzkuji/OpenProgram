@@ -66,7 +66,7 @@ import threading
 import time
 import unicodedata
 
-from scripts.testing import memory_disk, processors
+from scripts.testing import file_facts, memory_disk, processors
 
 TRUNK = "dev"
 PASSED, FAILED, NOT_JUDGED, REFUSED = 0, 1, 2, 3
@@ -510,6 +510,7 @@ def prune_bytecode(folder: Path, sources: list[Path]) -> None:
     """Drop the compiled files of everything but ``sources``: tests import from
     temporary folders, whose files are never read again."""
     kept = [folder / str(source).lstrip("/") for source in sources]
+    kept.append(folder / file_facts.CACHE_DIRECTORY)  # content-checked analysis, independent of checkout times
     pending = [folder] if folder.is_dir() else []
     while pending:
         for child in list(pending.pop().iterdir()):
@@ -946,6 +947,7 @@ class Found:
         passed = self.run["passed"]
         if "plan" in line:
             self.plan, self.planned = line, time.monotonic()
+            self.run["seconds"]["selection"] = line.get("selection_seconds", 0)
             # The pytest itself goes on with the rest.
             self.first = {*line["first"], *(f"{label} " for label, first in line["plan"] if first and label != "pytest")}
             self.commands = [label for label, _first in line["plan"]]

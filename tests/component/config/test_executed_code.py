@@ -257,3 +257,58 @@ def test_estimate_shows_missing_history_and_slowest_file() -> None:
     assert "unavailable" in estimate({"a"}, {}, (1, 4))
     assert "12-15 s for 2/3" in estimate({"a", "b", "c"}, {"a": 12, "b": 3}, (1, 4))
     assert "12 s for 2/2" in estimate({"a", "b"}, {"a": 12, "b": 3}, (3, 3))
+
+
+def test_member_search_batches_whole_words_without_conflating_paths_or_substrings(tmp_path, monkeypatch):
+    _git(tmp_path, "init", "--quiet", "-b", "dev")
+    for path, source in {
+        "tests/unit/a b.py": "first.first(); first.second(); third_word = 2",
+        "scripts/other.py": "first_second, second, counter = 1, 2, 3",
+        "openprogram/folder/模块.py": "first = second = 1",
+        "docs/other.py": "first()",
+    }.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source, encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    original = subprocess.run
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(executed_code.subprocess, "run", run)
+    assert executed_code._member_files(tmp_path, {"first", "second", "third", "count"}) == {
+        "first": {"tests/unit/a b.py", "openprogram/folder/模块.py"},
+        "second": {"tests/unit/a b.py", "openprogram/folder/模块.py", "scripts/other.py"},
+        "third": set(), "count": set(),
+    }
+    assert len(calls) == 1
+    assert executed_code._member_files(tmp_path, set()) == {}
+    assert len(calls) == 1
+
+
+def test_interrupted_child_report_keeps_records_beyond_a_gap(tmp_path):
+    (tmp_path / "child-1").write_bytes(b"first\tfile\nstarted\n" + bytes(5) + b"\nother\n" + bytes(100))
+    (tmp_path / "child-2").write_bytes(b"more\tfile\nstarted\n" + bytes(400))
+    seen = executed_code._collected(tmp_path)[("test", "file")]
+    assert (seen.reported, seen.started, seen.others) == (1, 2, 1)
+
+
+def test_the_cold_import_scan_matches_serial_including_syntax_errors(tmp_path, monkeypatch):
+    from scripts.testing import source_facts
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    paths = [f"part_{index}.py" for index in range(270)]
+    for index, path in enumerate(paths):
+        text = "def (" if index % 40 == 0 else f"import part_{index + 1}\npath = 'scripts/{index}.py'\n"
+        (root / path).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(source_facts, "_known", {})
+    monkeypatch.setattr(source_facts, "_store", lambda: tmp_path / "serial")
+    expected = source_facts.facts_of(root, paths)
+    assert len(expected) == 263
+    source_facts._known.clear()
+    monkeypatch.setattr(source_facts, "_store", lambda: tmp_path / "parallel")
+    assert source_facts.facts_of(root, paths, workers=2) == expected

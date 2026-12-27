@@ -122,7 +122,7 @@ def test_default_beta_empty_omits_openai_beta_header_and_sends_ga_session_update
     assert sess["instructions"] == "Test system instructions"
     assert sess["reasoning"] == {"effort": "minimal"}
     assert sess["tools"] == TOOLS
-    assert sess["output_modalities"] == ["audio"]
+    assert sess["output_modalities"] == ["text"]
     assert sess["audio"] == {
         "input": {
             "format": {"type": "audio/pcm", "rate": 24000},
@@ -134,20 +134,10 @@ def test_default_beta_empty_omits_openai_beta_header_and_sends_ga_session_update
                 "interrupt_response": True,
             },
         },
-        "output": {
-            "format": {"type": "audio/pcm", "rate": 24000},
-            "voice": backend_default_voice(sess),
-        },
     }
     # Legacy beta top-level fields must be absent
     for legacy_key in ("input_audio_format", "output_audio_format", "input_audio_transcription", "turn_detection"):
         assert legacy_key not in sess
-
-
-def backend_default_voice(sess: dict[str, Any]) -> str:
-    voice = sess["audio"]["output"]["voice"]
-    assert isinstance(voice, str) and voice
-    return voice
 
 
 def test_connect_waits_for_session_updated_and_raises_on_error_close_or_timeout(monkeypatch):
@@ -806,6 +796,75 @@ class _Voice:
         asyncio.run(held())
 
 
+def test_a_click_from_an_earlier_response_never_moves_to_a_new_window(monkeypatch):
+    from openprogram.programs.applications.live_control.elements import WindowTarget
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    voice = _Voice(monkeypatch)
+    sent = []
+
+    async def execute(cmd, frame):
+        sent.append((cmd.raw, frame.seq))
+        return ExecResult(ok=True, via="test")
+
+    async def scenario():
+        rt = voice.rt
+        rt.executor.execute = execute
+
+        async def view(wid, title):
+            frame = rt.ring.push(jpeg=b"content", width=800, height=600,
+                                 window=WindowTarget(1, wid, "Finder", window_title=title))
+            assert await rt._show_screen(frame.seq)
+
+        await view(10, "Downloads")
+        await voice.says({"type": "response.created"})
+        await view(11, "Installer")
+        await voice.says({"type": "response.output_item.done", "item": {
+            "type": "function_call", "call_id": "old", "name": "quick_step",
+            "arguments": json.dumps({"line": "double 540 156"})}},
+            {"type": "response.done", "response": {"status": "completed"}})
+        while "old" not in voice.outputs():
+            await _flush_loop()
+        out = voice.outputs()["old"]
+        assert not sent and not out["ok"] and out["view_sent"], out
+        assert "Installer" in out["error"]
+
+    voice.run(scenario)
+
+
+def test_quick_step_finds_labels_and_both_drag_ends_in_one_picture(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+
+    voice = _Voice(monkeypatch)
+    rt = voice.rt
+    sent = []
+    rt.ring.push(jpeg=b"files", width=800, height=600, scale=2.0, origin=(-600.0, 75.0))
+    texts = [ocr.TextBox("Installer.dmg", 180, 140, 130, 22), ocr.TextBox("Applications", 500, 200, 60, 40),
+             ocr.TextBox("Open", 100, 100, 50, 30), ocr.TextBox("Open", 200, 330, 50, 30)]
+    monkeypatch.setattr(ocr, "recognize", lambda *_: texts)
+
+    async def execute(cmd, frame):
+        sent.append((cmd.verb, cmd.args, frame.origin))
+        return ExecResult(ok=True, via="test")
+
+    async def step(line):
+        return await rt._handle_tool("quick_step", {"line": line})
+
+    async def run():
+        rt.executor.execute = execute
+        assert (await step('double "Installer.dmg"'))["ok"]
+        assert sent[-1] == ("double", {"x": 245, "y": 151}, (-600.0, 75.0))
+        assert (await step('drag "Installer.dmg" "Applications"'))["ok"]
+        assert sent[-1][1] == {"x1": 245, "y1": 151, "x2": 530, "y2": 220}
+        ambiguous = await step('click "Open"')
+        assert not ambiguous["ok"] and "125" in ambiguous["error"] and "225" in ambiguous["error"]
+        assert not (await step('double "Missing"'))["ok"]
+        assert len(sent) == 2
+
+    asyncio.run(run())
+
+
 def test_run_task_is_answered_only_when_the_work_has_ended(monkeypatch):
     voice = _Voice(monkeypatch)
 
@@ -1272,3 +1331,344 @@ def test_scroll_binds_the_first_picture_delivered_while_capture_waits(monkeypatc
         assert points == [(-480, 70)]
 
     asyncio.run(scenario())
+
+
+def test_first_post_input_change_does_not_wait_for_the_settling_timer(monkeypatch):
+    from openprogram.programs.applications.live_control import realtime
+    from unittest.mock import Mock
+    import time
+
+    def wake():
+        # A slow pre-input capture can be pushed after we requested a fresh picture.
+        rt.ring.push(jpeg=b"before", width=100, height=100, ts=time.monotonic() - 1)
+        asyncio.get_running_loop().call_soon(lambda: rt.ring.push(jpeg=b"after", width=100, height=100))
+
+    look = Mock()
+    voice = _Voice(monkeypatch, look=look, wake_capture=wake)
+    rt = voice.rt
+    monkeypatch.setattr(realtime, "SETTLE_S", 2)
+
+    async def scenario():
+        assert await asyncio.wait_for(rt._fresh_view(rt._windows.generation, rt._conn_gen), timeout=0.7)
+        assert rt._last_screen.jpeg == b"after"
+        look.assert_not_called()
+
+    voice.run(scenario)
+
+
+def test_a_window_input_belongs_to_the_set_of_frames_at_response_start(monkeypatch):
+    from unittest.mock import Mock
+    from openprogram.programs.applications.live_control import host
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    monkeypatch.setattr(host, "system", lambda: "darwin")
+    voice = _Voice(monkeypatch)
+    rt = voice.rt
+    rt.executor.programs = Mock()
+    calls = []
+
+    def operate(step, watch, check):
+        if step.get("op") == "input":
+            calls.append(step)
+            raise AssertionError("unexpected input")
+        return {"_frame": watch.delivered}
+
+    monkeypatch.setattr(rt._windows, "_operate", operate)
+
+    async def scenario():
+        watches = [Watch(i, i, "Demo", "org.test") for i in (11, 22)]
+        for watch in watches:
+            rt._windows.watches.add(watch)
+            await rt._deliver_window(watch, Frame(b"initial", 100, 100, 0, 0), lambda: False)
+        assert set(dict(rt.backend._shown_source.windows)) == {11, 22}
+        await voice.says({"type": "response.created"})
+        await rt._deliver_window(watches[0], Frame(b"replacement", 100, 100, 0, 0), lambda: False)
+        args = {"steps": [{"app": "Demo", "window": 11, "op": "input", "line": "click 10 10"}]}
+        await voice.says({"type": "response.output_item.done", "item": {
+            "type": "function_call", "call_id": "old", "name": "window_steps", "arguments": json.dumps(args)}},
+            {"type": "response.done", "response": {"status": "completed"}})
+        while "old" not in voice.outputs():
+            await _flush_loop()
+        assert not calls and "picture changed" in voice.outputs()["old"]["error"]
+
+    voice.run(scenario)
+
+
+def _reply_clock(monkeypatch):
+    loop = asyncio.get_running_loop()
+    offset = 0.0
+    actual = loop.time
+    monkeypatch.setattr(loop, "time", lambda: actual() + offset)
+
+    async def advance(seconds):
+        nonlocal offset
+        offset += seconds
+        await _flush_loop(10)
+
+    return advance
+
+
+def test_silent_reply_after_tool_result_reconnects_without_replaying_input(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    events, sent = [], []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append(kind))
+    monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(ok=True, via="test")
+
+    async def scenario():
+        voice.rt.executor.execute = execute
+        advance = _reply_clock(monkeypatch)
+        await advance(1.0)
+        assert len(voice.ups) == 1  # Idle listening is not a pending answer.
+        frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
+        assert await voice.rt._show_screen(frame.seq)
+        await voice.calls("first", "quick_step", line="click 90 80")
+        while not voice.creates():
+            await asyncio.sleep(0)
+        assert voice.outputs()["first"]["ok"]
+        # Keep the socket open and acknowledge images. Only the model reply is missing.
+        await voice.says({"type": "error", "error": {"code": "item_delete_invalid_item_id", "message": "removed"}})
+        for _ in range(4):
+            await voice.says({"type": "conversation.item.created"})
+            await advance(0.22)
+        assert "realtime.reconnecting" in events
+        while "realtime.reconnected" not in events:
+            await asyncio.sleep(0)
+        assert len(voice.ups) == 2
+        assert not any(m.get("item", {}).get("type") == "function_call_output" for m in voice.ups[-1].sent)
+        instructions = voice.ups[-1].sent[0]["session"]["instructions"]
+        assert "last click input was already sent" in instructions and "click 90 80" not in instructions
+        assert sent == ["click 90 80"]
+        assert voice.asked == []
+        assert events.count("command.executed") == 1
+
+    voice.run(scenario)
+
+
+def test_realtime_text_progress_keeps_live_connection_and_silence_at_idle(monkeypatch):
+    events = []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append((kind, data)))
+    monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
+
+    async def scenario():
+        advance = _reply_clock(monkeypatch)
+        await voice.says({"type": "input_audio_buffer.committed"}, {"type": "response.created"})
+        for word in ("已", "打", "开"):
+            await advance(0.35)
+            await voice.says({"type": "response.output_text.delta", "item_id": "r1", "delta": word})
+        await voice.says({"type": "response.output_text.done", "item_id": "r1", "text": "已打开"},
+                         {"type": "response.done", "response": {"status": "completed"}})
+        await advance(1.0)
+        assert len(voice.ups) == 1
+        assert "".join(d["text"] for k, d in events if k == "realtime.transcript") == "已打开"
+        assert not any(k == "audio" for k, d in events)
+
+    voice.run(scenario)
+
+
+def test_microphone_bursts_yield_to_events_without_waiting_or_reordering(monkeypatch):
+    voice = _Voice(monkeypatch)
+
+    async def scenario():
+        chunks = [bytes([i, 0]) * 960 for i in range(1, 10)]
+        sent = []
+        at_next_tick = []
+
+        async def send_audio(pcm, sample_rate):
+            if not sent:
+                asyncio.get_running_loop().call_soon(lambda: at_next_tick.append(len(b"".join(sent))))
+            sent.append(pcm)
+
+        monkeypatch.setattr(voice.rt.backend, "send_audio", send_audio)
+        for chunk in chunks:
+            voice.rt.feed_audio(chunk)
+        await _flush_loop(25)
+        assert b"".join(sent) == b"".join(chunks)
+        assert at_next_tick and 0 < at_next_tick[0] < len(b"".join(chunks))
+        assert len(sent) < len(chunks)
+
+    voice.run(scenario)
+
+
+def test_live_model_skips_compression_without_changing_realtime_proxy(monkeypatch):
+    _patch_openai_gateway(monkeypatch)
+    compression = []
+
+    async def connect(url, **kwargs):
+        compression.append(kwargs["compression"])
+        return _FakeUpstream()
+
+    async def scenario():
+        backend = GatewayRealtimeBackend("openai/gpt-realtime-2.1")
+        await backend.connect("sys", TOOLS)
+        await backend.close()
+        other = await gw_rt.dial("wss://test.invalid", {}, [])
+        await other.close(1000, "done")
+        assert compression == [None, "deflate"]
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+    monkeypatch.setattr("openprogram.host.security.http_proxy.proxy_for_url", lambda url: None)
+    asyncio.run(scenario())
+
+
+def test_user_interrupt_and_running_tool_do_not_start_a_silent_reply_reconnect(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    voice = _Voice(monkeypatch)
+    monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
+
+    async def scenario():
+        advance = _reply_clock(monkeypatch)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(cmd, frame):
+            started.set()
+            await release.wait()
+            return ExecResult(ok=True, via="test")
+
+        voice.rt.executor.execute = execute
+        frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
+        assert await voice.rt._show_screen(frame.seq)
+        await voice.calls("once", "quick_step", line="click 10 20")
+        await started.wait()
+        await advance(1.0)
+        assert len(voice.ups) == 1
+        release.set()
+        while not voice.creates():
+            await asyncio.sleep(0)
+        await voice.says({"type": "input_audio_buffer.speech_started", "item_id": "next"})
+        await advance(1.0)
+        assert len(voice.ups) == 1 and not voice.up.closed_args
+
+    voice.run(scenario)
+
+
+@pytest.mark.parametrize("new_started", [False, True])
+def test_old_cancellation_does_not_disarm_the_next_spoken_request(monkeypatch, new_started):
+    events = []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append(kind))
+    monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
+
+    async def scenario():
+        advance = _reply_clock(monkeypatch)
+        await voice.says({"type": "response.created", "response": {"id": "old"}},
+                         {"type": "input_audio_buffer.speech_started", "item_id": "next"},
+                         {"type": "input_audio_buffer.speech_stopped", "item_id": "next"},
+                         {"type": "input_audio_buffer.committed", "item_id": "next"})
+        if new_started:
+            await voice.says({"type": "response.created", "response": {"id": "new"}})
+        await voice.says({"type": "response.done", "response": {"id": "old", "status": "cancelled"}})
+        await advance(1.0)
+        assert "realtime.reconnecting" in events
+        assert "realtime.answered" not in events
+
+    voice.run(scenario)
+
+
+def test_drop_between_click_and_picture_does_not_send_arguments_on_reconnect(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    sent, events = [], []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append(kind))
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(ok=True, via="test")
+
+    async def scenario():
+        checking, resume = asyncio.Event(), asyncio.Event()
+
+        async def picture(*args, **kwargs):
+            checking.set()
+            await resume.wait()
+            return False
+
+        voice.rt.executor.execute = execute
+        monkeypatch.setattr(voice.rt, "_fresh_view", picture)
+        frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
+        assert await voice.rt._show_screen(frame.seq)
+        await voice.calls("once", "quick_step", line="click 90 80")
+        await checking.wait()
+        await voice.says("__CLOSE__")
+        while "realtime.reconnected" not in events:
+            await asyncio.sleep(0)
+        resume.set()
+        while voice.rt._result_due:
+            await asyncio.sleep(0)
+        fresh = voice.ups[-1].sent
+        assert "click 90 80" not in json.dumps(fresh)
+        assert "last click input was already sent" in fresh[0]["session"]["instructions"]
+        assert sent == ["click 90 80"] and len(voice.ups) == 2
+
+    voice.run(scenario)
+
+
+def test_interrupted_response_never_contributes_text_or_clicks_to_a_new_response(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    events, sent = [], []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append((kind, data)))
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(ok=True, via="test")
+
+    async def output(response_id, call_id, line):
+        await voice.says({"type": "response.output_text.delta", "response_id": response_id, "delta": call_id},
+                         {"type": "response.output_item.done", "response_id": response_id, "item": {
+                             "type": "function_call", "status": "completed", "name": "quick_step",
+                             "call_id": call_id, "arguments": json.dumps({"line": line})}})
+
+    async def scenario():
+        voice.rt.executor.execute = execute
+        frame = voice.rt.ring.push(jpeg=b"fixture", width=320, height=200)
+        assert await voice.rt._show_screen(frame.seq)
+        await voice.says({"type": "response.created", "response": {"id": "old"}},
+                         {"type": "input_audio_buffer.speech_started", "item_id": "next"},
+                         {"type": "input_audio_buffer.speech_stopped", "item_id": "next"},
+                         {"type": "input_audio_buffer.committed", "item_id": "next"})
+        await output("old", "cancelled", "click 10 10")
+        await voice.says({"type": "response.created", "response": {"id": "new"}})
+        await output("old", "late", "click 20 20")
+        await voice.says({"type": "response.done", "response": {"id": "old", "status": "cancelled"}})
+        await output("new", "current", "click 30 30")
+        while "current" not in voice.outputs():
+            await asyncio.sleep(0)
+        assert sent == ["click 30 30"]
+        assert [d["text"] for k, d in events if k == "realtime.transcript"] == ["current"]
+        assert voice.outputs()["current"]["ok"]
+
+    voice.run(scenario)
+
+
+@pytest.mark.parametrize("operation", ["press", "fill"])
+def test_background_control_receipt_survives_silent_reply_without_content(monkeypatch, operation):
+    events, sent = [], []
+    voice = _Voice(monkeypatch, on_event=lambda kind, data: events.append(kind))
+    monkeypatch.setattr(GatewayRealtimeBackend, "REPLY_STALL_S", 0.8)
+
+    async def operate(steps, stopped):
+        sent.extend(steps)
+        return {"ok": True, "results": [{"ok": True, "window": 1, "status": "private result"}]}
+
+    async def scenario():
+        advance = _reply_clock(monkeypatch)
+        monkeypatch.setattr(voice.rt._windows, "run", operate)
+        step = {"op": operation, "app": "Demo", "ref": "private-ref"}
+        if operation == "fill":
+            step["text"] = "private input"
+        await voice.calls("once", "window_steps", steps=[step])
+        assert voice.outputs()["once"]["ok"]
+        await advance(1.0)
+        while "realtime.reconnected" not in events:
+            await asyncio.sleep(0)
+        fresh = voice.ups[-1].sent
+        assert f"window {operation}" in fresh[0]["session"]["instructions"]
+        assert all(value not in json.dumps(fresh) for value in ("private-ref", "private result", "private input"))
+        assert sent == [step]
+
+    voice.run(scenario)

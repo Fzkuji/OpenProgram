@@ -128,7 +128,11 @@ class WindowWatch:
     """At most one watched window per session."""
 
     def __init__(self, report: Report | None = None,
-                 make_source: Callable[[Callable[[], None]], _Source] | None = None) -> None:
+                 make_source: Callable[[Callable[[], None]], _Source] | None = None, *,
+                 geometry_only: bool = False) -> None:
+        # Live Control already captures its own pictures and releases the watch
+        # with the overlay. It only needs the event-driven window positions.
+        self._geometry_only = geometry_only
         self._lock = threading.Lock()
         self._watches: dict[str, _Watch] = {}
         self._timer: threading.Timer | None = None
@@ -155,18 +159,22 @@ class WindowWatch:
             else:
                 old, watch = watch, _Watch(window_id, info)
                 self._watches[session] = watch
-                self._schedule()
+                if not self._geometry_only:
+                    self._schedule()
         if reused:
-            if self._report is not None:
+            if self._report is not None and not self._geometry_only:
                 watch.reported.wait(0.05)
             return
         if old is not None:
             old.wake.set()
-            threading.Thread(target=_stop, args=(old,), daemon=True).start()
-        threading.Thread(target=self._start, args=(session, watch), daemon=True).start()
+            if not self._geometry_only:
+                threading.Thread(target=_stop, args=(old,), daemon=True).start()
+        if not self._geometry_only:
+            threading.Thread(target=self._start, args=(session, watch), daemon=True).start()
         if self._report is not None:
             threading.Thread(target=self._follow, args=(session, watch), daemon=True).start()
-            watch.reported.wait(0.05)
+            if not self._geometry_only:
+                watch.reported.wait(0.05)
 
     def _current(self, session: str, watch: _Watch) -> bool:
         with self._lock:
@@ -272,6 +280,11 @@ def _button_held() -> bool:
                                                     Quartz.kCGMouseButtonLeft))
     except Exception:
         return False
+
+
+def screen_rows() -> list[dict]:
+    """A single snapshot shared by hit testing and placement."""
+    return _screen_rows()
 
 
 def _screen_rows() -> list[dict]:

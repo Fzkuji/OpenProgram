@@ -94,6 +94,21 @@ CLI tests are grouped as `startup/`, `input/`, `rendering/`, `repl/`, `commands/
 collects every `*.test.mjs` file in deterministic order; helper and browser-entry files
 are not collected as tests.
 
+## While editing
+
+Run named Python or Web test files directly, or pass source files to select related tests.
+Use repository-relative paths. Omit `--run` and add `--explain` to inspect the selection.
+Add `--slow` to include slow cases in dependent tests.
+
+```bash
+.venv/bin/python -m scripts.testing.affected_tests --quick --run tests/unit/config/test_source_facts.py
+.venv/bin/python -m scripts.testing.affected_tests --quick --explain scripts/testing/source_facts.py
+```
+
+A single Python test file runs without xdist workers. This mode reports failures but
+cannot produce a gate record. It omits the automatic contract suite, docs, work counts
+and separate static checks. Run the required checks below before integrating.
+
 ## Required checks
 
 Run the tests the change affects; the selection always includes the contracts and the docs check:

@@ -33,6 +33,7 @@ from tests.component.cli.test_print_turn import (  # noqa: F401 - fixtures
     MODEL,
     provider,
 )
+from tests.support.provider_waits import set_stream_idle_limit
 
 
 class Stalls:
@@ -75,7 +76,7 @@ class Stalls:
 @pytest.fixture
 def stalling(provider, monkeypatch):
     def install(first: str, stalls: int = 1) -> Stalls:
-        monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", "0.3")
+        set_stream_idle_limit(monkeypatch, 0.3)
         monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0.01)
         provider(0)
         fake = Stalls(first, stalls)
@@ -83,6 +84,17 @@ def stalling(provider, monkeypatch):
         return fake
 
     return install
+
+
+def test_a_temporary_stream_limit_does_not_become_the_http_default(monkeypatch):
+    from openprogram.models.providers.streams.stream_idle import event_idle_timeout_s
+
+    default = event_idle_timeout_s()
+    set_stream_idle_limit(monkeypatch, 0.3)
+    from openprogram.models.providers.http_transport import timeouts
+
+    assert event_idle_timeout_s() == 0.3
+    assert timeouts._event_idle == default
 
 
 def _run(tmp_path) -> tuple[int, dict]:

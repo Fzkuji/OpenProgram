@@ -29,6 +29,7 @@ from openprogram.interfaces.server.websocket_actions.session import listing, sea
 from openprogram.state.store import SessionStore
 from openprogram.state.store.session.conversation import Conversation
 from tests.support.conversation_loops import ROOT, Source
+from tests.support.copies import copy_folder, prepared
 
 SID = "s1"
 
@@ -142,29 +143,43 @@ def test_an_undeclared_store_method_is_noticed():
     assert _public_methods(grown) - {*METADATA, *CONTENT, *WRITE} == {"peek"}
 
 
+def _write_sessions(folder):
+    """Only the closed records belong to the template. Projects name real folders."""
+    from openprogram.state.store.record.database import close_below
+
+    store = SessionStore(folder / "sessions")
+    try:
+        for sid in ("s0", SID, "s2"):
+            store.create_session(sid, "main", title=f"title {sid}")
+            store.append_message(sid, {"id": "u1", "role": "user", "content": "find the zircon"})
+            for reply in ("a1", "a2"):
+                store.append_message(sid, {"id": reply, "role": "assistant", "content": "found", "predecessor": "u1"})
+            store.set_branch_name(sid, "a1", "first")
+        store.state_file(SID, "todo.json").write_text("[]")
+        store.set_archived("s2", True)
+        store.search_messages("zircon")
+    finally:
+        store.close()
+        close_below(folder)  # close() alone leaves databases open on Unix
+
+
 @pytest.fixture
 def written(tmp_path, monkeypatch):
-    """Conversations as an earlier process left them: branches, an archived
-    conversation, one in a project; the last message of each is a reply."""
+    """Conversations as an earlier process left them, with a fresh project for each test."""
     from openprogram.state.store.project import project_store
 
-    # The projects and the agent made here are not left to the tests after this one, nor theirs taken.
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
+    template, _ = prepared(_write_sessions)
+    sessions = copy_folder(template / "sessions", tmp_path / "sessions")
     (tmp_path / "work").mkdir()
     project = project_store.resolve_project(tmp_path / "work", name="Project")
-    store = SessionStore(tmp_path / "sessions")
-    for sid in ("s0", SID, "s2"):
-        store.create_session(sid, "main", title=f"title {sid}")
-        store.append_message(sid, {"id": "u1", "role": "user", "content": "find the zircon"})
-        for reply in ("a1", "a2"):
-            store.append_message(sid, {"id": reply, "role": "assistant", "content": "found", "predecessor": "u1"})
-        store.set_branch_name(sid, "a1", "first")
-    store.state_file(SID, "todo.json").write_text("[]")
-    store.set_archived("s2", True)
-    store.move_session(SID, project.id)
-    store.search_messages("zircon")  # brings the search index up to date
-    store.close()
-    return tmp_path / "sessions", project.id
+    store = SessionStore(sessions)
+    try:
+        store.move_session(SID, project.id)
+        store.search_messages("zircon")  # brings the search index up to date
+    finally:
+        store.close()
+    return sessions, project.id
 
 
 @pytest.fixture

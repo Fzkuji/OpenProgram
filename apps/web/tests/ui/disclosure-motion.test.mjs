@@ -30,6 +30,9 @@ function installWaapiStub() {
       keyframes,
       options,
       get cancelled() { return cancelled; },
+      paused: false,
+      pause() { this.paused = true; },
+      play() { this.paused = false; },
       addEventListener(type, fn) {
         if (listeners[type]) listeners[type].push(fn);
       },
@@ -75,6 +78,27 @@ function installWaapiStub() {
 
 afterEach(() => {
   document.body.innerHTML = "";
+});
+
+test("MotionDrawer holds both tracks during travel and can reverse from that height", async () => {
+  const stub = installWaapiStub();
+  const drawer = (open, paused) => h(MotionDrawer, { open, paused }, h("div", null, "Body"));
+  const view = await render(drawer(false, false));
+  try {
+    await view.rerender(drawer(true, false));
+    await view.rerender(drawer(true, true));
+    assert.deepEqual(stub.calls.map((a) => a.paused), [true, true]);
+    await view.rerender(drawer(true, false));
+    assert.deepEqual(stub.calls.map((a) => a.paused), [false, false]);
+    await view.rerender(drawer(true, true));
+    await view.rerender(drawer(false, false));
+    assert.ok(stub.calls[0].cancelled && stub.calls[1].cancelled);
+    assert.equal(stub.calls[2].keyframes[0].height, "80px");
+    assert.equal(stub.calls[2].paused, false);
+  } finally {
+    await view.unmount();
+    stub.restore();
+  }
 });
 
 test("MotionDrawer starts unmounted when closed, runs dual-track WAAPI open & close, and unmounts on finish", async () => {

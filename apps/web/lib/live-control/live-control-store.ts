@@ -95,6 +95,10 @@ export interface LiveControlStoreState {
   floatingSurface: boolean;
   floatingRemote: boolean;
   floatingRevealed: boolean;
+  /** Preserve only the open drawers while returning to the original editor. */
+  returningDetails: "strip" | "talk" | null;
+  /** Only in the host window, while its floating editor is moving. */
+  movingComposerKey: string | null;
   snapshot: LiveControlAudioSnapshot | null;
   micOn: boolean;
   micConnecting: boolean;
@@ -131,10 +135,15 @@ export interface LiveControlStoreState {
   closeNotice: () => void;
 }
 
-/** Whether the floating bar shows what is said in place of the input box: while the microphone is on, or about to be. */
+/** The floating composer shows the transcript above the editor while the microphone is on or connecting. */
 export function isLiveControlTalking(state: LiveControlStoreState): boolean {
   return state.floatingSurface && state.floatingRevealed && state.active
     && (state.micOn || state.micConnecting || state.micExpected);
+}
+
+function returningDetails(state: LiveControlStoreState): LiveControlStoreState["returningDetails"] {
+  if (!state.floatingSurface || !state.floatingRevealed || !desktopBridge()?.liveControl?.onFloatingExiting) return null;
+  return isLiveControlTalking(state) ? "talk" : "strip";
 }
 
 /** The session is over and its floating window is on its way back. The draft in it goes to the chat's own input box, unsent. */
@@ -267,10 +276,20 @@ function voiceFallbackText(error: unknown): string {
 
 function ensureFloatingExitedListener() {
   if (floatingExitedSubscribed || typeof window === "undefined") return;
-  const onFloatingExited = desktopBridge()?.liveControl?.onFloatingExited;
-  if (!onFloatingExited) return;
+  const live = desktopBridge()?.liveControl;
+  if (!live?.onFloatingExited) return;
   floatingExitedSubscribed = true;
-  onFloatingExited((payload) => {
+  live.onComposerMotion?.(({ draftKey, paintId }) => {
+    useLiveControlStore.setState({ movingComposerKey: draftKey });
+    if (paintId !== undefined) {
+      // Paint the source change under the opaque bar before it moves or closes.
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => live.composerPainted?.(paintId)));
+    }
+  });
+  live.onHandoffDraft?.(({ draftKey, draftText }) => {
+    useSessionStore.getState().setComposerInputFor(draftKey, draftText);
+  });
+  live.onFloatingExited((payload) => {
     useLiveControlStore.getState().syncFloatingClosed(payload);
   });
 }
@@ -316,6 +335,32 @@ function stopLocalMic(flush = false) {
   micRun += 1;
   micDropped = false;
   useLiveControlStore.setState({ micOn: false, micConnecting: false, speaking: false, levels: [] });
+}
+
+function stopLocalSession() {
+  const before = useLiveControlStore.getState();
+  stopLocalMic(false);
+  closeSse();
+  clearOverlayForSession(activeSessionId ?? before.snapshot?.id ?? null);
+  activeSessionId = null;
+  replacingSessionId = null;
+  inFlightAudio = 0;
+  useLiveControlStore.setState({
+    ...NO_SESSION,
+    active: false,
+    starting: false,
+    returningDetails: returningDetails(before),
+    floatingRemote: false,
+    floatingRevealed: false,
+    errorMsg: "",
+    missingPermission: null,
+  });
+}
+
+/** A native stop (tray, shortcut or home menu) must not request another exit. */
+export function beginFloatingReturn() {
+  const state = useLiveControlStore.getState();
+  if (state.floatingSurface && state.active) stopLocalSession();
 }
 
 /** Opening Live Control is to be heard, as far as that asks the user nothing. */
@@ -421,11 +466,7 @@ async function connectSse(id: string) {
       if (isStopped) {
         const wasFloatingSurface = useLiveControlStore.getState().floatingSurface;
         const reason = parsed.snapshot?.error || parsed.event?.data?.reason || undefined;
-        stopLocalMic();
-        clearOverlayForSession(id);
-        closeSse();
-        activeSessionId = null;
-        useLiveControlStore.setState({ ...NO_SESSION, active: false, floatingRevealed: false });
+        stopLocalSession();
         if (wasFloatingSurface) {
           void desktopBridge()?.liveControl?.exitFloating?.({ ...currentDraftSnapshot(), reason });
         } else {
@@ -689,6 +730,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
   floatingSurface: false,
   floatingRemote: false,
   floatingRevealed: false,
+  returningDetails: null,
+  movingComposerKey: null,
   snapshot: null,
   micOn: false,
   micConnecting: false,
@@ -704,7 +747,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
   seenError: "",
 
   setFloatingRevealed(revealed: boolean) {
-    set({ floatingRevealed: revealed });
+    set({ floatingRevealed: revealed, returningDetails: null });
   },
 
   syncFloatingClosed(payload?: FloatingComposerDraftPayload) {
@@ -729,6 +772,8 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       floatingSurface: false,
       floatingRemote: false,
       floatingRevealed: false,
+      returningDetails: null,
+      movingComposerKey: null,
       errorMsg: "",
       missingPermission: null,
     });
@@ -757,19 +802,18 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           const rect = node.getBoundingClientRect();
           return rect.width > 0 && rect.height > 0;
         });
-        const matchedArea =
-          (originSessionId
-            ? visibleAreas.find((node) =>
-                Boolean(node.querySelector(`[data-composer-session="${CSS.escape(originSessionId)}"]`)),
-              )
-            : undefined)
-          ?? visibleAreas[0]
-          ?? null;
+        const sessionState = useSessionStore.getState();
+        const owner = originSessionId || sessionState.activeChatKey;
+        const matchedArea = (owner && visibleAreas.find((node) =>
+          node.dataset.composerKey === owner ||
+          node.querySelector<HTMLElement>("[data-composer-session]")?.dataset.composerSession === owner,
+        )) || visibleAreas[0] || null;
         let composerBounds: FloatingComposerBounds | undefined;
         if (matchedArea) {
           const areaRect = matchedArea.getBoundingClientRect();
           const boxEl =
-            matchedArea.querySelector<HTMLElement>("[data-composer-session]")
+            matchedArea.querySelector<HTMLElement>("[data-composer-box]")
+            ?? matchedArea.querySelector<HTMLElement>("[data-composer-session]")
             ?? matchedArea;
           const boxRect = boxEl.getBoundingClientRect();
           const computedPadBottom = parseFloat(window.getComputedStyle(matchedArea).paddingBottom) || 12;
@@ -789,7 +833,6 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
             clientBottom: Math.round(clientBottom),
           };
         }
-        const sessionState = useSessionStore.getState();
         const { draftKey, draftText } = currentDraftSnapshot(matchedArea, originSessionId);
         const pendingProjectId = draftKey ? (sessionState.pendingProjectsByChat[draftKey] ?? null) : null;
         const composerSettings = draftKey ? (sessionState.composerSettingsBySession[draftKey] ?? null) : null;
@@ -809,6 +852,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
           pendingProjectId,
           composerSettings: composerSettings ? ({ ...composerSettings } as Record<string, unknown>) : null,
           composerBounds,
+          reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
         }).catch(() => false);
         if (entered) return;
         set({ floatingRemote: false });
@@ -824,6 +868,7 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
       active: true,
       starting: true,
       floatingSurface: inFloatingSurface,
+      returningDetails: null,
       floatingRemote: false,
       floatingRevealed: inFloatingSurface ? (hasRevealSignal ? get().floatingRevealed : true) : false,
       errorMsg: "",
@@ -910,28 +955,13 @@ export const useLiveControlStore = create<LiveControlStoreState>((set, get) => (
     }
 
     const draftPayload = wasFloatingSurface ? currentDraftSnapshot() : undefined;
-    stopLocalMic(false);
-    closeSse();
-    clearOverlayForSession(id);
-    activeSessionId = null;
-    replacingSessionId = null;
-    inFlightAudio = 0;
-    // On the floating surface, keep `floatingSurface: true` until the window
-    // closes so Composer does not re-enable tuck or remount LiveControlStrip
-    // mid-exit glide; flip `floatingRevealed: false` so the strip collapses smoothly.
-    set({
-      ...NO_SESSION,
-      active: false,
-      starting: false,
-      floatingSurface: wasFloatingSurface,
-      floatingRemote: false,
-      floatingRevealed: false,
-      errorMsg: "",
-      missingPermission: null,
-    });
-    // The window goes back at once, however long the server takes; the request outlives the page.
+    stopLocalSession();
     if (wasFloatingSurface) {
-      void desktopBridge()?.liveControl?.exitFloating?.(draftPayload);
+      const live = desktopBridge()?.liveControl;
+      const exit = live?.exitFloating?.(draftPayload);
+      // The native return stops the Worker itself. Keep the id-specific
+      // request for older shells and rejected handoffs.
+      if (live?.onFloatingReturning && await exit?.catch(() => false)) return;
     }
     if (id) {
       try {

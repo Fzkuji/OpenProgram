@@ -127,3 +127,139 @@ def test_a_frame_that_comes_later_is_waited_for():
         await task
 
     asyncio.run(scenario())
+
+
+def test_quick_step_never_reuses_a_vanished_target_but_ignores_a_ticking_clock(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
+    from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"))
+    sent = []
+    monkeypatch.setattr(ocr, "recognize", lambda *_: [ocr.TextBox("Open", 20, 10, 20, 20)])
+
+    def show(rect):
+        frame = rt.ring.push(jpeg=_jpeg((0.1, 0.15, 0.2), rect=rect), width=320, height=200)
+        rt._last_screen = frame
+        return frame
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(ok=True, via="test", cursor=(90.0, 80.0))
+
+    async def fresh(*args):
+        show((240, 0, 248, 6))
+        return True
+
+    async def run():
+        rt.executor.execute = execute
+        rt._fresh_view = fresh
+        show((234, 0, 242, 6))
+        result = await rt._handle_tool("quick_step", {"line": "double 90 80"})
+        assert result["effect"] == "unchanged" and result["nearby"][0]["label"] == "Open"
+        show((234, 0, 242, 6))
+        result = await rt._handle_tool("quick_step", {"line": "double #1"})
+        assert result["effect"] == "unchanged"
+        show((80, 65, 110, 95))
+        rt.ring.push(jpeg=_jpeg((0.1, 0.15, 0.2)), width=320, height=200)
+        assert not (await rt._handle_tool("quick_step", {"line": "double 90 80"}))["ok"]
+        # A third frame can arrive while the first two are being compared off the event loop.
+        from openprogram.programs.applications.live_control import pointing
+        compare = pointing.target_changed
+        old = show((80, 65, 110, 95))
+        rt.ring.push(jpeg=_jpeg((0.1, 0.15, 0.2), rect=(80, 65, 110, 95)), width=320, height=200)
+        gone = _jpeg((0.1, 0.15, 0.2))
+
+        def during_comparison(*args):
+            rt.ring.push(jpeg=gone, width=old.width, height=old.height)
+            return compare(*args)
+
+        monkeypatch.setattr(pointing, "target_changed", during_comparison)
+        assert not (await rt._handle_tool("quick_step", {"line": "double 90 80"}))["ok"]
+        assert sent == ["double 90 80", "double #1"]
+
+    asyncio.run(run())
+
+
+def test_a_capture_keeps_its_start_time_for_input_verification():
+    import time
+    from openprogram.programs.applications.live_control.macos_capture import ScreenStream
+    from openprogram.programs.applications.live_control.frames import FrameRing
+
+    points = []
+
+    def capture():
+        points.append(time.monotonic())
+        return b"pixels", 400, 300, 1, (0, 0), 1.0
+
+    stream = ScreenStream(FrameRing(), capture_fn=capture, refused=frozenset())
+    frame = stream.step_once()
+    assert frame.ts <= points[0]
+
+
+def test_unrelated_change_does_not_confirm_a_click(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
+    from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
+
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"))
+    sent = []
+
+    def show(rect=None):
+        rt._last_screen = rt.ring.push(jpeg=_jpeg((0.1, 0.15, 0.2), rect=rect), width=320, height=200)
+
+    async def execute(cmd, frame):
+        sent.append(cmd.raw)
+        return ExecResult(ok=True, via="test", cursor=(90.0, 80.0))
+
+    async def fresh(*args):
+        show(changes.pop(0))
+        return True
+
+    changes = [(212, 78, 305, 150), (66, 58, 108, 95)]
+    monkeypatch.setattr(rt.executor, "execute", execute)
+    monkeypatch.setattr(rt, "_fresh_view", fresh)
+
+    async def run():
+        show()
+        result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
+        assert result["ok"] and result["effect"] == "changed_elsewhere"
+        assert "do not repeat" in result["status"].lower()
+        show()
+        result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
+        assert result["effect"] == "changed"
+        assert len(sent) == 2
+
+    asyncio.run(run())
+
+
+def test_drag_result_locates_both_ends_and_distinguishes_the_drop(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
+    from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
+
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"))
+    calls = []
+
+    def show(x):
+        img = _jpeg((0.1, 0.15, 0.2), rect=(x - 15, 75, x + 15, 105))
+        rt._last_screen = rt.ring.push(jpeg=img, width=320, height=200)
+
+    async def execute(cmd, frame):
+        calls.append(cmd.verb)
+        return ExecResult(ok=True, via="test", cursor=(260.0, 90.0))
+
+    async def fresh(*args):
+        show(260 if len(calls) == 1 else 160)
+        return True
+
+    monkeypatch.setattr(rt.executor, "execute", execute)
+    monkeypatch.setattr(rt, "_fresh_view", fresh)
+
+    async def run():
+        for at_drop in (True, False):
+            show(60)
+            result = await rt._handle_tool("quick_step", {"line": "drag 60 90 260 90"})
+            assert result["input_pixels"] == [(60, 90), (260, 90)]
+            assert result["changed_near_input"] == [True, at_drop]
+        assert calls == ["drag", "drag"]
+
+    asyncio.run(run())

@@ -44,6 +44,11 @@ def _command(folder: Path, processes: int, *arguments: str) -> tuple[list[str], 
             "-p", "scripts.testing.record", "-n", str(processes), "--dist", "worksteal", *arguments], environment
 
 
+def _collection(folder: Path, on_demand: bool) -> None:
+    if on_demand:
+        (folder / "conftest.py").write_text("from tests.support.files_on_demand import pytest_configure\n")
+
+
 def _files(folder: Path, names: str) -> list[str]:
     for name in names:
         (folder / f"test_{name}.py").write_text(NOTED.replace("FILE", name))
@@ -59,7 +64,9 @@ def test_slow_tests_run_only_in_the_files_named_for_it(tmp_path: Path) -> None:
     assert ran == ["a fast", "b fast", "b slow", "c fast"]
 
 
-def test_what_may_fail_soonest_runs_first(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_what_may_fail_soonest_runs_first(tmp_path: Path, on_demand: bool) -> None:
+    _collection(tmp_path, on_demand)
     files = _files(tmp_path, "abcde")
     order = tmp_path / "order.json"
     order.write_text(json.dumps({"soon": ["test_e.py"], "first": ["test_c.py", "test_d.py"],
@@ -68,6 +75,27 @@ def test_what_may_fail_soonest_runs_first(tmp_path: Path) -> None:
     done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
     assert [line.split()[1] for line in (tmp_path / "ran").read_text().splitlines()] == ["e", "c", "d", "a", "b"]
+
+
+def test_on_demand_workers_import_only_the_files_they_run_and_report_each_one(tmp_path: Path):
+    _collection(tmp_path, True)
+    files = _files(tmp_path, "abcdefgh")
+    for name in files:
+        path = tmp_path / name
+        path.write_text(path.read_text() + f'\nnote("{name} import")\n')
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps({"soon": ["test_h.py", "test_g.py"], "first": ["test_e.py", "test_f.py"],
+                                 "seconds": {"test_a.py": 20, "test_h.py": 4, "test_g.py": 3}}))
+    command, environment = _command(tmp_path, 2, "--slow-only-in=test_b.py", f"--run-order={order}", *files)
+    done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    ran = [line.split() for line in (tmp_path / "ran").read_text().splitlines()]
+    imports = [(worker, name) for worker, name, what in ran if what == "import"]
+    assert sorted(name for worker, name in imports) == sorted(files)
+    assert all((worker, f"test_{name}.py") in imports for worker, name, what in ran if what != "import")
+    assert imports[0][1] in {"test_g.py", "test_h.py"}
+    counts = [(line["file"], line["started"]) for line in read_progress(tmp_path / "progress")]
+    assert sorted(counts) == [(name, 2 if name == "test_b.py" else 1) for name in files]
 
 
 def test_every_process_gets_about_the_same_time() -> None:
@@ -102,13 +130,17 @@ def test_last():
 """
 
 
-def test_each_file_is_reported_when_it_ends_and_each_failure_with_what_ran_before_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_each_file_is_reported_when_it_ends_and_each_failure_with_what_ran_before_it(tmp_path: Path, on_demand: bool) -> None:
+    _collection(tmp_path, on_demand)
+    order = tmp_path / "order.json"
+    order.write_text("{}")
     (tmp_path / "test_broken.py").write_text(BROKEN)
     (tmp_path / "test_not_loaded.py").write_text("import nowhere\n")
     (tmp_path / "test_ends.py").write_text(
         "import os, pytest, signal\n\n\ndef test_ends_its_process():\n    os.kill(os.getpid(), signal.SIGKILL)\n\n\n"
         "def test_skipped():\n    pytest.skip()\n")
-    command, environment = _command(tmp_path, 1, "--continue-on-collection-errors", "test_broken.py", "test_ends.py", "test_not_loaded.py")
+    command, environment = _command(tmp_path, 1, "--continue-on-collection-errors", f"--run-order={order}", "test_broken.py", "test_ends.py", "test_not_loaded.py")
     done = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1, done.stdout + done.stderr
     lines = read_progress(tmp_path / "progress")
@@ -118,7 +150,8 @@ def test_each_file_is_reported_when_it_ends_and_each_failure_with_what_ran_befor
     assert set(failing) == {"test_broken.py::test_third", "test_ends.py::test_ends_its_process", "test_not_loaded.py"}
     ended = {line["file"]: (line["failed"], line["skipped"]) for line in lines if "file" in line}
     assert ended == {"test_broken.py": (1, 0), "test_ends.py": (1, 1)}
-    assert "failing now: test_broken.py::test_third" in done.stdout
+    line = next(line for line in done.stdout.splitlines() if "failing now: test_broken.py::test_third" in line)
+    assert "test_broken.py:" in line and "assert False" in line
 
 
 @pytest.mark.parametrize("processes", [0, 2])
@@ -170,8 +203,10 @@ def test_one(number):
 """
 
 
-def test_the_number_of_processes_follows_the_room_there_is(tmp_path: Path) -> None:
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_the_number_of_processes_follows_the_room_there_is(tmp_path: Path, on_demand: bool) -> None:
     """One process, then three, then one again, and every test runs once."""
+    _collection(tmp_path, on_demand)
     (tmp_path / "test_a.py").write_text(FOLLOWS)
     (tmp_path / "ran").touch()
     (tmp_path / "processes").write_text("1")
@@ -184,6 +219,7 @@ def test_the_number_of_processes_follows_the_room_there_is(tmp_path: Path) -> No
     assert sorted(int(number) for _process, number, _room in ran) == list(range(400))
     assert {process for process, _number, room in ran if room == "3"} == {"gw0", "gw1", "gw2"}
     assert len({process for process, *_ in ran[-100:]}) == 1
+    assert [(line["file"], line["started"]) for line in read_progress(tmp_path / "progress")] == [("test_a.py", 400)]
 
 
 def test_no_process_starts_that_would_come_too_late_to_help(tmp_path: Path) -> None:
@@ -212,8 +248,10 @@ def test_one(number):
 
 
 @pytest.mark.parametrize("tests, room", [(4, 2), (4, 6), (9, 2)])
-def test_no_process_starts_that_would_get_no_test(tmp_path: Path, tests: int, room: int) -> None:
+@pytest.mark.parametrize("on_demand", [False, True])
+def test_no_process_starts_that_would_get_no_test(tmp_path: Path, tests: int, room: int, on_demand: bool) -> None:
     """A process keeps the test it runs and the next one, however long they take."""
+    _collection(tmp_path, on_demand)
     (tmp_path / "test_a.py").write_text(LONG.replace("TESTS", str(tests)))
     (tmp_path / "processes").write_text(str(room))
     order = tmp_path / "order.json"

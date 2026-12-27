@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 from openprogram.host._platform import keychain
+from scripts.testing.file_facts import scan_files
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULE = "openprogram.host._platform.keychain"
@@ -114,16 +115,24 @@ def _script_uses(source: str) -> list[tuple[int, str]]:
     return uses
 
 
+def _file_uses(name: str, source: str) -> list[list]:
+    if Path(name).suffix == ".py":
+        if not re.search(r"security|Sec(Item|Keychain)|keyring|secretstorage|cookie|keychain|-password|Security", source):
+            return []
+        uses = _python_uses(source)
+    else:
+        uses = _script_uses(source)
+    return [list(use) for use in uses]
+
+
 def _uses() -> dict[str, list[tuple[int, str]]]:
-    found: dict[str, list[tuple[int, str]]] = {}
-    for path in _files(".py"):
-        source = path.read_text(encoding="utf-8")
-        if re.search(r"security|Sec(Item|Keychain)|keyring|secretstorage|cookie|keychain|-password|Security", source):
-            found[path.relative_to(ROOT).as_posix()] = _python_uses(source)
-    for path in _files("none", ".sh", ".bash", ".zsh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".c", ".m", ".mm",
-                       ".swift", ".json", ".yml", ".plist"):
-        found[path.relative_to(ROOT).as_posix()] = _script_uses(path.read_text(encoding="utf-8", errors="replace"))
-    return {name: uses for name, uses in found.items() if uses}
+    files = _files(".py", "none", ".sh", ".bash", ".zsh", ".js", ".jsx", ".cjs", ".mjs", ".ts", ".tsx", ".c", ".m",
+                   ".mm", ".swift", ".json", ".yml", ".plist")
+    sources = ((path.relative_to(ROOT).as_posix(),
+                path.read_text(encoding="utf-8", errors="strict" if path.suffix == ".py" else "replace"))
+               for path in files)
+    return {name: [(line, text) for line, text in uses]
+            for name, uses in scan_files(sources, _file_uses, checker=__file__) if uses}
 
 
 def test_one_module_reaches_the_keychain() -> None:

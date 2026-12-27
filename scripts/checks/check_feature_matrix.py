@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -80,6 +81,7 @@ class FeatureRow:
     evidence: str
     category: str
     cells: tuple[str, ...]
+    codes: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -192,6 +194,7 @@ class _MatrixParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.section_count = 0
+        self.matrix_position: tuple[int, int] | None = None
         self.in_section = False
         self.in_group = False
         self.in_group_summary = False
@@ -216,12 +219,12 @@ class _MatrixParser(HTMLParser):
         self.outside_row_header = False
         self.headers: list[tuple[str, ...]] = []
         self.rows: list[FeatureRow] = []
-        self.row_codes: dict[str, tuple[str, ...]] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
         if tag == "h2":
             if attributes.get("id") == "matrix":
+                self.matrix_position = self.getpos()
                 self.section_count += 1
                 if self.section_count > 1:
                     raise MatrixError("duplicate canonical matrix table")
@@ -347,9 +350,9 @@ class _MatrixParser(HTMLParser):
                     raise MatrixError(f"{name!r} cell for {subject} is titled {title!r}")
                 marks.append(text)
             self.rows.append(
-                FeatureRow(name=name, evidence=self.cells[0][2], category=self.category, cells=tuple(marks))
+                FeatureRow(name=name, evidence=self.cells[0][2], category=self.category, cells=tuple(marks),
+                           codes=self.cells[0][3])
             )
-            self.row_codes[name] = self.cells[0][3]
             self.group_rows += 1
         elif tag == "table":
             self.in_table = False
@@ -489,7 +492,7 @@ def _git_ignored(path: str) -> bool:
     return completed.returncode == 0
 
 
-def _single_row(rows: list[FeatureRow], names: set[str], label: str) -> FeatureRow:
+def _single_row(rows: Sequence[FeatureRow], names: set[str], label: str) -> FeatureRow:
     found = [row for row in rows if row.name in names]
     if len(found) != 1:
         raise MatrixError(f"{label} row is missing or duplicated")
@@ -505,23 +508,54 @@ def _who_count(name: str, cells: tuple[str, ...], count: str, label: str) -> Non
     _expect_bar(count, f"{label} {name!r}", len(HARNESS_NAMES), (("s-full", full), ("s-part", have - full)))
 
 
-def check_matrix(path: Path) -> MatrixResult:
-    source = path.read_text(encoding="utf-8")
+@lru_cache(maxsize=2)
+def _parse_rows(html: str) -> tuple[FeatureRow, ...] | str:
+    """Parse the grid and everything after it, including any duplicate or misplaced rows."""
     parser = _MatrixParser()
-    parser.feed(source)
+    try:
+        parser.feed(html)
+    except MatrixError as error:
+        # A malformed grid has the same diagnostic on a second read. Never retain its traceback.
+        return str(error)
     if parser.section_count != 1:
         raise MatrixError(f"expected one canonical matrix table, found {parser.section_count}")
     if not parser.headers or len(set(parser.headers)) != 1 or parser.headers[0] not in (HEADERS, HEADERS_EN):
         raise MatrixError("framework headers are stale")
+    return tuple(parser.rows)
+
+
+def _grid_html(source: str) -> str:
+    """Validate the summary before reusing the rows of an unchanged table.
+
+    Split only if the HTML parser sees the actual heading at this line. A marker in
+    a comment, attribute or script must never be promoted to a table.
+    """
+    marker = '\n<h2 id="matrix">'
+    end = source.find(marker)
+    if end >= 0:
+        prefix = _MatrixParser()
+        before = source[:end + len(marker)]
+        prefix.feed(before)
+        if prefix.matrix_position == (before.count("\n") + 1, 0) and not prefix.outside_row_header:
+            return source[end + 1:]
+    return source
+
+
+@lru_cache(maxsize=1)
+def _read_grid(source: str) -> tuple[tuple[FeatureRow, ...], tuple[Harness, ...], tuple[float, ...]]:
+    """Reuse only the immutable grid from identical HTML. Evidence paths can change independently."""
+    grid = _parse_rows(_grid_html(source))
+    if isinstance(grid, str):
+        raise MatrixError(grid)
     harnesses = _harness_table(source)
-    if len({row.name for row in parser.rows}) != len(parser.rows):
+    if len({row.name for row in grid}) != len(grid):
         raise MatrixError("feature row is duplicated")
-    if len(parser.rows) != FEATURE_COUNT:
-        raise MatrixError(f"feature row count is stale: {len(parser.rows)}")
+    if len(grid) != FEATURE_COUNT:
+        raise MatrixError(f"feature row count is stale: {len(grid)}")
 
     columns = 1 + len(HARNESS_NAMES)
     scores = [0.0] * columns
-    for row in parser.rows:
+    for row in grid:
         for index, cell in enumerate(row.cells):
             scores[index] += SYMBOL_SCORES[cell]
         openprogram, marks = _evidence_marks(row.name, row.evidence)
@@ -533,6 +567,13 @@ def check_matrix(path: Path) -> MatrixResult:
         if openprogram is not None and openprogram != row.cells[0]:
             raise MatrixError(f"evidence for {row.name!r} disagrees with the OpenProgram mark")
 
+    return grid, harnesses, tuple(scores)
+
+
+def check_matrix(path: Path) -> MatrixResult:
+    source = path.read_text(encoding="utf-8")
+    grid, harnesses, scores = _read_grid(source)
+
     def is_gap(row: FeatureRow) -> bool:
         return row.cells[0] == "·" and any(cell != "·" for cell in row.cells[1:])
 
@@ -542,31 +583,31 @@ def check_matrix(path: Path) -> MatrixResult:
     def is_only_full(row: FeatureRow) -> bool:
         return row.cells[0] == "●" and all(cell != "●" for cell in row.cells[1:])
 
-    gaps = sum(map(is_gap, parser.rows))
-    only = sum(map(is_only, parser.rows))
-    only_full = sum(map(is_only_full, parser.rows))
-    full = sum(row.cells[0] == "●" for row in parser.rows)
-    partial = sum(row.cells[0] in "◐○" for row in parser.rows)
-    missing = sum(row.cells[0] == "·" for row in parser.rows)
+    gaps = sum(map(is_gap, grid))
+    only = sum(map(is_only, grid))
+    only_full = sum(map(is_only_full, grid))
+    full = sum(row.cells[0] == "●" for row in grid)
+    partial = sum(row.cells[0] in "◐○" for row in grid)
+    missing = sum(row.cells[0] == "·" for row in grid)
 
     # Rows whose evidence the page pins to specific code.
-    json_row = _single_row(parser.rows, JSON_SCHEMA_ROWS, "JSON Schema")
+    json_row = _single_row(grid, JSON_SCHEMA_ROWS, "JSON Schema")
     if json_row.cells[0] != "●":
         raise MatrixError("JSON Schema status must remain at the user-approved matrix value")
-    if not all(item in parser.row_codes[json_row.name] for item in JSON_SCHEMA_EVIDENCE):
+    if not all(item in json_row.codes for item in JSON_SCHEMA_EVIDENCE):
         raise MatrixError("JSON Schema evidence is stale")
     if (
         "runtime llm(response_format=…) 的 JSON schema 结构化输出" in source
         or "runtime llm(response_format=…) JSON schema structured output" in source
     ):
         raise MatrixError("old snapshot still claims complete JSON Schema support")
-    ssrf_row = _single_row(parser.rows, SSRF_ROWS, "SSRF")
+    ssrf_row = _single_row(grid, SSRF_ROWS, "SSRF")
     if ssrf_row.cells[0] != "◐":
         raise MatrixError("SSRF status must match the Runtime-owned HTTP scope")
-    if not all(item in parser.row_codes[ssrf_row.name] for item in SSRF_EVIDENCE):
+    if not all(item in ssrf_row.codes for item in SSRF_EVIDENCE):
         raise MatrixError("SSRF evidence is stale")
-    for row in parser.rows:
-        for code in parser.row_codes[row.name]:
+    for row in grid:
+        for code in row.codes:
             if _code_path_exists(code) is False:
                 raise MatrixError(f"evidence for {row.name!r} cites a missing path {code!r}")
 
@@ -582,7 +623,7 @@ def check_matrix(path: Path) -> MatrixResult:
         r"(\d+) user-callable|(\d+) 个用户可调用|all (\d+) features|全部 (\d+) 项",
         "feature count",
     )
-    if any(value != len(parser.rows) for value in feature_counts):
+    if any(value != len(grid) for value in feature_counts):
         raise MatrixError("published feature count does not match the canonical table")
     harness_counts = _published_integers(source, r"(\d+) harnesses|(\d+) 个框架", "harness count")
     if any(value != len(HARNESS_NAMES) for value in harness_counts):
@@ -597,7 +638,7 @@ def check_matrix(path: Path) -> MatrixResult:
         if not re.fullmatch(r"\d+\.\d", label):
             raise MatrixError(f"published score for {name} is not numeric")
         published_scores[name] = float(label)
-        _expect_bar(raw_label, f"score {name}", len(parser.rows), (("s-full", float(label)),))
+        _expect_bar(raw_label, f"score {name}", len(grid), (("s-full", float(label)),))
     if len(score_rows) != len(names) or set(published_scores) != set(names):
         raise MatrixError("published framework score rows are stale")
     for name, expected in zip(names, scores):
@@ -608,7 +649,7 @@ def check_matrix(path: Path) -> MatrixResult:
         raise MatrixError("published score rows are not ranked")
 
     # Confirmed share by category.
-    categories = list(dict.fromkeys(row.category for row in parser.rows))
+    categories = list(dict.fromkeys(row.category for row in grid))
     category_rows = _raw_rows(
         _section(source, '<h2 id="bycat"', '<h3 id="cover"'), 4, "category share"
     )
@@ -616,10 +657,10 @@ def check_matrix(path: Path) -> MatrixResult:
         raise MatrixError("published category rows are stale")
     for raw_category, raw_ours, raw_spread, raw_highest in category_rows:
         category, ours, spread, highest = map(_text, (raw_category, raw_ours, raw_spread, raw_highest))
-        rows = [row for row in parser.rows if row.category == category]
+        rows = [row for row in grid if row.category == category]
         shares = [
             sum(SYMBOL_SCORES[row.cells[index]] for row in rows) / len(rows)
-            for index in range(columns)
+            for index in range(len(scores))
         ]
         references = shares[1:]
         best = max(references)
@@ -655,7 +696,7 @@ def check_matrix(path: Path) -> MatrixResult:
     )
     if published_gaps != gaps:
         raise MatrixError("published gaps do not match the canonical table")
-    by_identity = {_identity(row.name): row for row in parser.rows}
+    by_identity = {_identity(row.name): row for row in grid}
     published_gap_rows: Counter[tuple[str, str]] = Counter()
     declared: dict[str, int] = {}
     actual: Counter[str] = Counter()
@@ -695,7 +736,7 @@ def check_matrix(path: Path) -> MatrixResult:
         )
         published_gap_rows[(_identity(name), category)] += 1
     expected_gap_rows = Counter(
-        (_identity(row.name), row.category) for row in parser.rows if is_gap(row)
+        (_identity(row.name), row.category) for row in grid if is_gap(row)
     )
     if published_gap_rows != expected_gap_rows:
         raise MatrixError("published gap detail rows do not match the canonical table")
@@ -718,7 +759,7 @@ def check_matrix(path: Path) -> MatrixResult:
     out_of_scope = gaps - evaluate
     nobody = missing - gaps
     segments = tuple(zip(SUMMARY_SEGMENTS, (full, partial, evaluate, out_of_scope, nobody)))
-    _expect_bar(summary, "summary", len(parser.rows), segments)
+    _expect_bar(summary, "summary", len(grid), segments)
     legend = re.findall(r'<li><span class="sw ([a-z-]+)"></span>[^<]*?(\d+)</li>', summary)
     if [(name, int(value)) for name, value in legend] != list(segments):
         raise MatrixError("published summary legend does not match the canonical table")
@@ -745,11 +786,11 @@ def check_matrix(path: Path) -> MatrixResult:
         if row is None or _harness_cells(name, marks) != row.cells[1:]:
             raise MatrixError("published OpenProgram-only detail rows do not match the canonical table")
         published_only_rows[_identity(name)] += 1
-    if published_only_rows != Counter(_identity(row.name) for row in parser.rows if is_only_full(row)):
+    if published_only_rows != Counter(_identity(row.name) for row in grid if is_only_full(row)):
         raise MatrixError("published OpenProgram-only detail rows do not match the canonical table")
 
     return MatrixResult(
-        feature_count=len(parser.rows),
+        feature_count=len(grid),
         harness_count=len(harnesses),
         openprogram_score=scores[0],
         openprogram_full=full,

@@ -55,12 +55,12 @@ export function liveControlRefusal(code: string | null | undefined): string {
   return known ? translateText(...known) : "";
 }
 
-/** Why it is paused, and how to go on; `talking`: there is no input box to type into. */
+/** Paused sessions accept typed instructions even while listening. */
 export function liveControlPauseText(by: LiveControlSnapshot["paused_by"], talking = false): string {
   if (talking) {
     return by === "voice_command"
-      ? translateText("You said stop. Say what to do next", "你说了停，说出接下来要做的事")
-      : translateText("Paused. Press Resume or say “continue”", "已暂停，点继续或说「继续」");
+      ? translateText("You said stop. Say or type what to do next", "你说了停，说出或输入接下来要做的事")
+      : translateText("Paused. Press Resume, say “continue” or type a new instruction", "已暂停，点继续、说「继续」或输入新指令");
   }
   switch (by) {
     case "user":

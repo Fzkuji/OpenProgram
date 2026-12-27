@@ -182,6 +182,8 @@ def test_a_first_build_seals_a_working_version(layout, repo, log):
     assert Path(lines[4]).is_relative_to(result.path), "tracebacks must name the final path"
 
 
+# The isolated interpreter checks actual free space without our disk_usage fixture.
+@pytest.mark.much_disk
 def test_a_release_builds_a_version_with_a_python_that_has_no_package_installed(layout, repo, log):
     root = Path(builder.__file__).resolve().parents[4]
     program = f"""

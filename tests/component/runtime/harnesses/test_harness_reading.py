@@ -46,9 +46,13 @@ def worker(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.harnesses.codex.client.codex_home", lambda _env=None: str(tmp_path / "home"))
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(kept, "in_worker", lambda: True)
+    monkeypatch.setattr(models, "_seen_options", {})
 
     def start():
         models.forget()
+        # The next process can take up persisted readings, but has not
+        # received the model options of a live session in this process.
+        models._seen_options.clear()
         launch._versions.clear()
         return program
 
@@ -251,12 +255,10 @@ def test_deepseek_is_asked_for_its_models_in_each_worker(worker, tmp_path, monke
     monkeypatch.setattr(client, "dsh_home", lambda: tmp_path / "dsh")
     monkeypatch.setattr(client, "start_acp_server", Server)
     monkeypatch.setattr(client, "read_options", lambda options: ([{"id": name} for name in options], [], None))
-    monkeypatch.setattr(models, "_seen_options", {})
     assert models.read_harness("deepseek-harness")["models"] == [{"id": "own:base"}]
 
     told = _told(monkeypatch)
     worker()
-    models._seen_options.clear()
     offered.append("own:added")
     assert models.read_harness("deepseek-harness")["models"] == [{"id": "own:base"}]
     assert told.wait(10)

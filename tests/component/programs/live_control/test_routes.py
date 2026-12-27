@@ -155,6 +155,8 @@ def test_websocket_realtime_audio_mode_errors_and_overlay_events(live_service, m
         def push_audio(self, pcm: bytes) -> None:
             assert self._loop is not None
             self._loop.call_soon_threadsafe(self._q.put_nowait, LiveEvent(kind="audio", audio_pcm=pcm))
+            self._loop.call_soon_threadsafe(
+                self._q.put_nowait, LiveEvent(kind="transcript", text="Ready", role="assistant", item_id="reply"))
 
         async def connect(self, _sys, _tools):
             self._loop = asyncio.get_running_loop()
@@ -207,10 +209,9 @@ def test_websocket_realtime_audio_mode_errors_and_overlay_events(live_service, m
             first = ws.receive_json()
             assert first["type"] == "snapshot"
             fake_backend.push_audio(b"\x10\x20\x30\x40")
-            audio_msg = ws.receive_json()
-            assert audio_msg["type"] == "audio"
-            assert audio_msg["pcm16_b64"] == base64.b64encode(b"\x10\x20\x30\x40").decode("ascii")
-            assert audio_msg["sample_rate"] == 24000
+            reply = ws.receive_json()
+            assert reply["type"] == "realtime.transcript"
+            assert reply["event"]["data"]["text"] == "Ready"
 
             # JSON audio frame feeds backend
             ws.send_json({"type": "audio", "pcm16_b64": base64.b64encode(b"\xaa\xbb").decode("ascii")})

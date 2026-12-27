@@ -1,4 +1,5 @@
 // Desktop bridge api responsibilities.
+import type { StoredAttachments } from "@/components/chat/composer/attach/attachment-session-cache";
 import "@/lib/net/ws/ws-events";
 import type { DesktopAttentionApi, DesktopBrowserDataApi, DesktopBrowserImportApi, DesktopDownloadsApi, DesktopHistoryApi, DesktopMainMenuApi, DesktopNativeMenuApi, DesktopTerminalApi, DesktopThemeApi, DesktopUpdateApi, DesktopWebTabApi } from "@/lib/desktop/desktop-bridge-types";
 import type { DesktopTabTransferApi } from "@/lib/desktop/desktop-transfer-types";
@@ -164,6 +165,12 @@ export interface FloatingComposerBounds {
   clientBottom?: number;
 }
 
+export interface FloatingComposerFiles {
+  draftKey: string;
+  files: StoredAttachments;
+  pendingOnly?: boolean;
+}
+
 export interface FloatingComposerDraftPayload {
   draftKey?: string;
   draftText?: string;
@@ -180,6 +187,7 @@ export interface FloatingComposerHandoff {
   /** The App window Live Control was started from. */
   windowId?: string;
   minHeight?: number;
+  targetWidth?: number;
   /** Whether the system has already allowed the App the microphone. Absent in older shells. */
   microphoneGranted?: boolean;
 }
@@ -194,13 +202,18 @@ export interface DesktopLiveControlApi {
     composerSettings?: Record<string, unknown> | null;
     windowId?: string;
     composerBounds?: FloatingComposerBounds;
+    reducedMotion?: boolean;
   }): Promise<boolean>;
   exitFloating?(payload?: FloatingComposerDraftPayload): Promise<boolean>;
   getHandoff?(): Promise<FloatingComposerHandoff | null>;
   floatingReady?(): void;
-  syncDraft?(payload: FloatingComposerDraftPayload): void;
+  syncDraft?(payload: FloatingComposerDraftPayload | FloatingComposerFiles): void;
+  takeHandoffFiles?(): Promise<FloatingComposerFiles | null>;
+  onHandoffFiles?(cb: (payload: FloatingComposerFiles) => void): () => void;
   closeBar(): void;
   toggle(options?: { mode?: string; targetApp?: string; sessionId?: string }): Promise<boolean>;
+  /** Screen deltas in DIPs and the grip centre in the composer's CSS pixels. */
+  moveBarBy?(dx: number, dy: number, gripX: number, gripY: number, origin?: { x: number; y: number }): void;
   resizeBar(height: number): void;
   isOpen(): Promise<boolean>;
   openSession?(sessionId: string): Promise<boolean>;
@@ -208,7 +221,16 @@ export interface DesktopLiveControlApi {
   showPage?(): Promise<boolean>;
   onOpenSession?(cb: (payload: { sessionId: string }) => void): () => void;
   onToggleInline?(cb: () => void): () => void;
+  onHandoffDraft?(cb: (payload: { draftKey: string; draftText: string }) => void): () => void;
+  onComposerWidth?(cb: (width: number) => void): () => void;
+  onComposerMotion?(cb: (payload: { draftKey: string | null; paintId?: number }) => void): () => void;
+  composerPainted?(paintId: number): void;
+  /** Acknowledge a visible editor after the prepared native window has been shown. */
+  onFloatingShown?(cb: (paintId: number) => void): () => void;
   onFloatingRevealed?(cb: () => void): () => void;
+  /** Native exit has begun. Stop audio now and hold the visible details. */
+  onFloatingReturning?(cb: () => void): () => void;
+  /** The editor reached its home position. Fold the voice drawers now. */
   onFloatingExiting?(cb: () => void): () => void;
   onFloatingExited?(cb: (payload?: FloatingComposerDraftPayload) => void): () => void;
 }

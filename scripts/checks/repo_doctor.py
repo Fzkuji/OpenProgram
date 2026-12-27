@@ -10,6 +10,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -190,11 +191,23 @@ def check_unit_test_layout(root: Path = ROOT) -> dict[str, Any]:
         mod = _load_module("_doctor_test_layout", layout_path)
         checker = getattr(mod, "_unit_dependency_violations", None)
         if checker is not None:
-            for rel in _git_lines(root, "ls-files", "--", "tests/unit"):
-                p = root / rel
-                if p.suffix == ".py" and p.name.startswith("test_") and p.is_file():
+            # Share the contract's pure analysis. Older checkouts only have
+            # the path-based checker, which must still run on every file.
+            reader = getattr(mod, "_file_violations", None)
+            if reader is not None:
+                from scripts.testing.file_facts import cached_reader
+
+                scan = cached_reader(reader, checker=str(layout_path))
+            else:
+                scan = nullcontext(None)
+            with scan as lookup:
+                for rel in _git_lines(root, "ls-files", "--", "tests/unit"):
+                    p = root / rel
+                    if p.suffix != ".py" or not p.name.startswith("test_") or not p.is_file():
+                        continue
                     try:
-                        violations = checker(p)
+                        violations = (lookup(rel.removeprefix("tests/"), p.read_text(encoding="utf-8"))
+                                      if lookup else checker(p))
                     except SyntaxError:
                         continue
                     if violations:

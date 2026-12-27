@@ -134,6 +134,8 @@
 
 <h2 id="gate">进入 dev 前的测试</h2>
 <p><code translate="no">python -m scripts.testing.gate</code> 只对一次改动运行受影响测试，并记录通过。测试不能在 hook 里运行：<code translate="no">pre-commit</code> 运行期间 Git 一直锁着共享 index。所以 hook 只查记录。</p>
+<p>开发中可运行 <code translate="no">python -m scripts.testing.affected_tests --quick --run &lt;paths&gt;</code>。传测试文件就直接运行，传源码文件就选择相关测试。单个 Python 测试文件由 pytest 主进程直接运行。</p>
+<p>用 <code translate="no">--explain</code> 查看选测原因，加 <code translate="no">--slow</code> 包含关联测试中的慢用例。这种模式不自动追加整套契约，也不运行文档、工作量统计和单独的静态检查。它不能产生 gate 通过记录，提交前仍需运行 gate。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">命令</th><th scope="col">作用</th></tr></thead>
 <tbody>
@@ -151,19 +153,20 @@
 <tr><th scope="row">同时只运行一个</th><td>整台机器一把锁；等待的运行会打印自己的位置。锁随进程结束而释放，下一次运行会先结束被杀掉的那次留下的测试。合并提交在拿到锁之后按当时的 <code translate="no">dev</code> 构建，并一直持有锁到合入为止</td></tr>
 <tr><th scope="row">处理器</th><td>优先级 10；三到八个测试进程：比空闲的处理器数少两个。不用平均负载：它把排队的、让出处理器的也算进去，在 14 个处理器有一半空闲的机器上是 27</td></tr>
 <tr><th scope="row">跟随空闲的处理器</th><td>开始前测量两秒，运行期间继续测量（<code translate="no">scripts/testing/processors.py</code>）：连续十五秒空闲的处理器不到一个，或者达到三个，就结束或启动进程，直到重新空出两个。要结束的进程交回还没开始的测试；每个进程都留着正在运行的和下一个测试，其余的才能交出；新进程能分到的部分比启动它需要的时间还短时，不再启动。<code translate="no">OPENPROGRAM_TEST_PROCESSES</code> 写一个数字时固定用这个数</td></tr>
-<tr><th scope="row">分发测试文件</th><td>使用 <code translate="no">--dist worksteal</code> 且参数都是测试文件时，每个进程一次拿到一个文件，按参数顺序，拿到时才导入（<code translate="no">tests/support/files_on_demand.py</code>）。一个文件为自己准备的东西，在导入下一个文件之前结束；会话级 fixture 保留到最后。参数是目录或单个测试时，仍由 pytest-xdist 让每个进程先导入全部文件</td></tr>
+<tr><th scope="row">分发测试文件</th><td>使用 <code translate="no">--dist worksteal</code> 且参数都是测试文件时，<code translate="no">tests/support/files_on_demand.py</code> 根据下文的历史耗时和优先级分配文件。进程只在收到文件时导入它。文件级 fixture 在导入下一个文件之前结束，会话级 fixture 保留到最后。参数是目录或单个测试 ID 时，pytest-xdist 仍在每个进程收集全部测试。</td></tr>
 <tr><th scope="row">队列分完以后</th><td>空闲进程接过剩余测试最多的进程的一半测试。进程退出后由新进程替换：它正在运行的测试或正在导入的文件按名称记为失败，文件里其余的测试交给别的进程</td></tr>
 <tr><th scope="row">时间上限</th><td>所有运行只有一条规则：一个测试能够运行的时间满 120 秒还没有结束就算卡住（<code translate="no">pyproject.toml</code> 的 <code translate="no">timeout</code>，<a href="#time">按能够运行的时间计算</a>）；需要更久的测试自己写明。如果测试的所有进程在时限的一半、并且至少一分钟里都没有使用、也没有等待处理器，会提前结束。消息写明是哪个测试、属于哪一种情况，以及每个线程在做什么。这样的测试会结束它所在的进程，连同它留下的线程。pytest-xdist 把它记为失败，并在新进程里运行其余测试；第二次运行也一样，所以第二次用一个工作进程</td></tr>
 <tr><th scope="row">Python 测试的选择</th><td>改动选中执行过被改代码的测试文件。改动的语句选中执行过它的文件；插入的语句选中执行过相邻语句的文件。改动的常量、导入、默认值或类选中执行过使用该名称的语句的文件，由它算出的其他名称也一并追踪。数据文件选中读取过它的文件。</td></tr>
-<tr><th scope="row">总是选中</th><td>契约测试、改动过的测试、写明被改文件路径的测试、以被改模块命名的测试，以及改动的 <code translate="no">conftest.py</code> 所在文件夹下的测试</td></tr>
+<tr><th scope="row">总是选中</th><td>合并检查选中全部契约测试、改动过的测试、写明被改文件路径的测试、以被改模块命名的测试，以及改动的 <code translate="no">conftest.py</code> 所在目录下的测试。即使导入关系或同目录的数据文件也指向这些测试，执行记录也不能将其排除。测试文件与共用配置同时改动时，该测试文件仍包含慢用例。</td></tr>
 <tr><th scope="row">导入关系</th><td>测试文件的当前内容没有执行记录、其中有测试被跳过、它启动的任何一层 Python 进程没有记录，或运行时加了 <code translate="no">--slow</code>，仍按导入关系选择。导入关系没有到达、但执行过改动的测试文件只补到每处改动共 25 个，先选执行其他代码最少的；输出写明省去的数量。输出中有一行写明选中的数量，以及只按导入关系会选中的数量</td></tr>
 <tr><th scope="row">旧记录中的同名引用</th><td>记录之后改过的函数可能新增依赖。如果多个旧文件仅因提到同一个改动名称而被选中，就按该名称合并补充选测，避免每个文件各自追加一组测试。直接覆盖和导入关系仍单独判断。判断旧测试结果能否复用时保留全部匹配。</td></tr>
-<tr><th scope="row">预估耗时</th><td>先运行 <code translate="no">python -m scripts.testing.affected_tests &lt;paths&gt;</code> 查看选测范围。根据有记录的 Python 测试文件耗时和进程数估算，按最慢文件校正。输出标明有记录的文件比例。启动、重试、无记录文件和其他检查需要额外时间。根据改动风险和预计耗时决定是否运行。</td></tr>
+<tr><th scope="row">预估耗时</th><td>先运行 <code translate="no">python -m scripts.testing.affected_tests &lt;paths&gt;</code> 查看选测范围。根据有记录的 Python 测试文件耗时和进程数估算，按最慢文件校正。输出标明有记录的文件比例。启动、重试、无记录文件和其他检查需要额外时间。命令会打印选测实际耗时，并在 JSON 报告的 <code translate="no">selection_seconds</code> 字段中记录秒数。</td></tr>
 <tr><th scope="row">测试执行了什么</th><td>每次运行都用 <code translate="no">sys.monitoring</code> 记录，测试启动的 Python 进程和它们再启动的 Python 进程也记录；每个测试文件最近两次完整运行的结果保存在通过记录旁边的 <code translate="no">openprogram-gate/executed.sqlite</code>：每个函数的文本哈希和执行过的行。别处的改动不影响已有记录。一个进程里只执行一次的代码，例如导入时执行的代码，以及把结果保存在缓存、全局变量或模块表里的函数，计入每个使用其结果的测试。Windows 上不记录，由导入关系决定。<code translate="no">tests/conftest.py</code> 的 fixture 为每个测试执行的代码由契约测试负责</td></tr>
 <tr><th scope="row">同时运行</th><td>工作量计数最先单独运行。然后其他命令同时进行：一个 pytest 运行全部选中的 Python 测试，另有网页端和终端的测试、类型检查、代码规范、文档检查和阻塞调用检查。测试进程要等磁盘和它启动的程序，只占用 0.25 到 0.6 个处理器，所以其他命令合计使用的处理器数是当时测试进程数的一半。每个命令的输出完整打印，顺序固定；失败在发生时就打印名称</td></tr>
 <tr><th scope="row">顺序</th><td>先运行契约测试、改动过的测试、这次改动上一次运行时失败的测试和改动最直接触及的 30 个测试文件；然后运行其余部分。每个进程先得到总耗时（<code translate="no">durations.json</code>）大致相同的一组文件，按字母顺序运行；运行完后接手其他进程还在等待的测试，避免最后只剩一个很长的文件（<code translate="no">run_order.py</code>）</td></tr>
 <tr><th scope="row">提前结束</th><td>先运行的部分全部结束、并且有由这次改动引起的失败时，运行停止。类型、代码规范、文档、阻塞调用检查和工作量计数也属于这一部分</td></tr>
-<tr><th scope="row">失败</th><td>失败的测试单独在一个新进程里再运行一次，运行的其余部分同时继续；网页端和终端则重新运行所在的测试文件。代码规范、类型、文档和阻塞调用检查只读文件，所以不运行第二次。没有写明失败名称的命令会阻断，并附上输出的最后几行；终端测试里没有被任何测试等待的错误也算一个有名称的失败</td></tr>
+<tr><th scope="row">失败详情</th><td>Python 测试失败时，gate 立即打印用例名。pytest 提供报错位置时，同时显示文件、行号和第一行错误信息的前 180 个字符。全部测试结束后显示完整堆栈。</td></tr>
+<tr><th scope="row">失败</th><td>失败的测试会在新进程里单独重跑一次，其他测试继续执行。网页端和终端则重新运行所在的测试文件。代码规范、类型、文档和阻塞调用检查只读文件，所以不运行第二次。没有写明失败名称的命令会阻断，并附上输出的最后几行；终端测试里没有被任何测试等待的错误也算一个有名称的失败</td></tr>
 <tr><th scope="row">父提交上也失败</th><td>仍然失败的在父提交上运行，父提交有自己的工作树，位于测试用的工作树旁边。只读文件的检查在父提交上只检查点名的文件。在父提交上也失败的测试只报告，不阻断；在父提交上也超出预算的工作量，改动又增加时仍然阻断。只报告的测试按父提交的 tree 记下，下一个分支不再重跑，也不再到父提交上比较</td></tr>
 <tr><th scope="row">单独运行时通过</th><td>与其他测试一起运行时失败、单独运行时通过，原因是当时太慢，或受到同一进程里先前测试留下的状态影响。只运行这一个测试无法判断后一种，所以把同一进程里在它之前运行的测试（最多 30 秒的量）放在它前面再运行一次；所在文件没有执行过这次改动代码的测试不需要这一步。这时失败、而父提交在同样条件下不失败的才阻断；这次运行中途停止也阻断。其余列为单独运行时通过</td></tr>
 <tr><th scope="row">保留的结果</th><td>运行期间就按所测提交逐个保存通过和失败的测试文件，保留一周；停止、中断或被杀掉的运行也一样</td></tr>
@@ -177,7 +180,7 @@
 <tr><th scope="row"><code translate="no">OPENPROGRAM_SKIP_GATE='&lt;原因&gt;'</code></th><td>放行一次提交，把原因写入记录旁边的 <code translate="no">skipped.jsonl</code></td></tr>
 </tbody>
 </table>
-<p class="note">检查至少需要约 1.5 分钟，多数测试都执行的函数需要几分钟。先在分支收集小改动，再测试合入后的整体结果。桌面端和移动端在这里只运行指名其文件的测试，它们自己的检查要单独运行。终端还要用安装后的客户端连接 Worker 验证。</p>
+<p class="note">检查耗时取决于选中的文件和能复用的历史结果。先在分支收集小改动，再测试合入后的整体结果。桌面端和移动端在这里只运行指名其文件的测试，它们自己的检查要单独运行。终端还要用安装后的客户端连接 Worker 验证。</p>
 
 <h2 id="full-run">全量运行</h2>
 <p>日常改动只跑 <code translate="no">scripts/testing/affected_tests.py</code>，其中标了 <code translate="no">slow</code> 的测试（打真实的包、交叉编译、长时间跑真实进程）不跑，除非它们自己的文件改了；加 <code translate="no">--slow</code> 才一起跑。全量（包括慢测试）就是下面这些任务，在 <code translate="no">CI</code> workflow 里，发布前手动启动。</p>
@@ -189,8 +192,10 @@
 <tr><th scope="row">任何文件</th><td>契约测试和文档检查</td></tr>
 </tbody>
 </table>
-<p>选测脚本和分层契约都从 <code translate="no">scripts/testing/source_facts.py</code> 取得导入和路径，每个文件只解析一次，各项检查和各个 worktree 共用。选测一次用不到一秒的处理器时间。新增的全包规则应从这里取数据，或在解析前先跳过不可能适用的文件。</p>
-<p>本机运行受影响测试时，pytest 最多使用三个工作进程，旁边同时运行一两个其他命令；Node 最多同时运行两个网页端测试文件。用例选择不变。</p>
+<p>选测和分层契约通过 <code translate="no">scripts/testing/source_facts.py</code> 共用导入与路径分析。首次扫描大量文件时，选测最多使用四个进程解析，进程启动失败就改用单进程继续。</p>
+<p>契约检查每次仍列出并读取源码，只有路径、内容、检查代码和 Python 环境一致时才复用单个文件的分析结果。跨文件检查和规则判断每次重做。本地执行记录库按版本保存函数范围和内容摘要，比较历史结果时可省去重复解析。</p>
+<p>阻塞调用静态检查与服务端测试共用每个文件的导入分析。每次扫描都沿当前的导入关系重新确认 Worker 启动时加载了哪些模块。静态检查还会复用各文件中协程的调用和导入清单，再对照本次启动加载的模块和当前基线逐项判断。因此，改动一个启动导入也会影响源码未变的协程。</p>
+<p>直接运行 <code translate="no">affected_tests</code> 时，pytest 默认最多使用三个工作进程。gate 根据处理器空闲情况在三个到八个进程之间调节。可以通过 <code translate="no">OPENPROGRAM_TEST_PROCESSES</code> 指定固定数量或范围。Node 最多同时运行两个网页端测试文件。进程数不改变用例选择。</p>
 <p>交互式 CLI 的源码、测试、构建配置、工作区软件包配置，或它直接、间接导入的 Web 文件发生变化时，选测脚本会运行全部终端测试。脚本使用本地依赖，以两个工作进程运行 Vitest，并检查 TypeScript 类型。</p>
 <p>两条命令都使用临时主目录。缺少 CLI 依赖时，脚本返回状态码 2。网页端独立选择测试。</p>
 <table class="stack fixed">

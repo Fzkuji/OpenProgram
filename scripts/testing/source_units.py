@@ -81,7 +81,7 @@ class Source:
                                                  "class " + " ".join(map(ast.dump, head)), node))
                 self._read(node.body, name)
             elif isinstance(node, (ast.If, ast.Try, ast.With)) and any(
-                    isinstance(inside, _SCOPES) for inside in ast.walk(node)):
+                    isinstance(inside, _SCOPES) for inside in _statements(node)):
                 # A definition under a condition is one all the same; the condition itself is a statement.
                 parts = _parts(node)
                 self.statements.append(Statement(node.lineno, node.body[0].lineno - 1, (), owner, _header(node), node))
@@ -107,7 +107,9 @@ def digest(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:16]
 
 
-@lru_cache(maxsize=4096)
+# A broad change visits thousands of files. Keep only recent syntax trees
+# between comparisons. The active comparison already owns its changed files.
+@lru_cache(maxsize=128)
 def parsed(text: str) -> Source | None:
     try:
         return Source(text)
@@ -150,10 +152,25 @@ def _bound(node: ast.AST) -> Iterator[str]:
         pending.extend(ast.iter_child_nodes(one))
 
 
-@lru_cache(maxsize=65536)
+def _statements(root: ast.AST) -> Iterator[ast.AST]:
+    """Visit statement suites in ast.walk order without walking expressions.
+
+    The relative order of imports matters for Uses.modules. Keep handlers
+    before the else and finally suites, just as they are in a Try node.
+    """
+    pending = [root]
+    for node in pending:
+        yield node
+        for name in ("body", "handlers", "orelse", "finalbody", "cases"):
+            children = getattr(node, name, None)
+            if children:
+                pending.extend(children)
+
+
+@lru_cache(maxsize=4096)
 def _spans(unit: Unit) -> list[tuple[int, int]]:
     found: list[tuple[int, int]] = []
-    for node in ast.walk(unit.node):
+    for node in _statements(unit.node):
         if isinstance(node, ast.ExceptHandler):
             found.append((node.lineno, max(node.lineno, node.body[0].lineno - 1)))
         elif isinstance(node, ast.match_case):
@@ -237,33 +254,55 @@ def _documentation(node: ast.AST) -> str | None:
     return ast.get_docstring(node, clean=False)
 
 
-def _structure(node: ast.AST) -> list[str]:
-    """What an insertion can change for lines that are not next to it."""
-    shape = []
-    for one in ast.walk(node):
+def _same_tree(left, right) -> bool:
+    """Compare parsed ASTs without rendering the two entire functions.
+
+    Source locations are attributes, not fields. Check types before values
+    because equal Python values such as True and 1 have different syntax.
+    """
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, ast.AST):
+        for field in left._fields:
+            if not _same_tree(getattr(left, field), getattr(right, field)):
+                return False
+        return True
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_tree(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def _bindings_and_structure(node: ast.AST) -> tuple[set[str], set[str], set[str]]:
+    """Names stored and loaded, and changes that can affect distant lines."""
+    stored, loaded, shape = set(), set(), set()
+    pending = [node]
+    while pending:
+        one = pending.pop()
+        if isinstance(one, ast.Name):
+            (loaded if isinstance(one.ctx, ast.Load) else stored).add(one.id)
+            continue
+        if isinstance(one, ast.Constant):
+            continue
+        if isinstance(one, (ast.Import, ast.ImportFrom)):
+            for name in one.names:
+                stored.add((name.asname or name.name).partition(".")[0])
+            continue
         if isinstance(one, ast.Try):
-            shape.append(_header(one) + str(bool(one.finalbody)))
+            shape.add(_header(one) + str(bool(one.finalbody)))
         elif isinstance(one, (ast.With, ast.AsyncWith)):
-            shape.append(" ".join(ast.dump(item) for item in one.items))
+            shape.add(" ".join(ast.dump(item) for item in one.items))
         elif isinstance(one, (ast.Global, ast.Nonlocal)):
-            shape.append(ast.dump(one))
+            shape.add(ast.dump(one))
         elif isinstance(one, (ast.Yield, ast.YieldFrom)):
-            shape.append("yield")
-    return sorted(set(shape))
-
-
-def _stored(node: ast.AST) -> set[str]:
-    return {one.id for one in ast.walk(node) if isinstance(one, ast.Name) and not isinstance(one.ctx, ast.Load)} | {
-        (name.asname or name.name).partition(".")[0]
-        for one in ast.walk(node) if isinstance(one, (ast.Import, ast.ImportFrom)) for name in one.names}
-
-
-def _loaded(node: ast.AST) -> set[str]:
-    return {one.id for one in ast.walk(node) if isinstance(one, ast.Name) and isinstance(one.ctx, ast.Load)}
+            shape.add("yield")
+        pending.extend(ast.iter_child_nodes(one))
+    return stored, loaded, shape
 
 
 def _compare(change: Change, old: Source, new: Source, before: Unit, after: Unit) -> None:
-    if ast.dump(before.node) == ast.dump(after.node):
+    if _same_tree(before.node, after.node):
         return  # a comment or the layout
     decorated = before.node.decorator_list or after.node.decorator_list
     # A decorator can make a description from the text; without one nothing here reads it.
@@ -273,9 +312,10 @@ def _compare(change: Change, old: Source, new: Source, before: Unit, after: Unit
         if decorated or before.owner:
             _defined_anew(change, before)
         return
-    was, now = _stored(before.node), _stored(after.node)
+    was, read_before, shape_before = _bindings_and_structure(before.node)
+    now, read_after, shape_after = _bindings_and_structure(after.node)
     # A name that becomes local to the function, or stops being it, means something else in every statement.
-    if _structure(before.node) != _structure(after.node) or (now - was) & _loaded(before.node) or (was - now) & _loaded(after.node):
+    if shape_before != shape_after or (now - was) & read_before or (was - now) & read_after:
         change.units[before.name] = None
         return
     change.units[before.name] = _changed_lines(old, new, before, after)
@@ -493,7 +533,7 @@ def uses(source: Source) -> Uses:
             continue
         if isinstance(node, ast.ClassDef):
             within = [*node.decorator_list, *node.bases, *node.keywords]
-        elif isinstance(node, (ast.If, ast.Try, ast.With)) and any(isinstance(inside, _SCOPES) for inside in ast.walk(node)):
+        elif isinstance(node, (ast.If, ast.Try, ast.With)) and any(isinstance(inside, _SCOPES) for inside in _statements(node)):
             within = [node.test] if isinstance(node, ast.If) else []
         else:
             within = [node]
@@ -509,7 +549,7 @@ def uses(source: Source) -> Uses:
             else:
                 of(word)[2] = True
     modules: dict[str, list[str]] = {}
-    for node in ast.walk(source.tree):
+    for node in _statements(source.tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for name in node.names:
                 called = modules.setdefault(_last(name.name), [])

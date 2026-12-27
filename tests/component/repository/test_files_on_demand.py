@@ -14,6 +14,28 @@ from tests.support.files_on_demand import Files
 
 ROOT = Path(__file__).resolve().parents[3]
 
+
+def test_the_repository_hook_activates_on_demand_collection_on_both_sides(pytestconfig):
+    """The synthetic projects below load the scheduler directly. Check the real hook too."""
+    root = pytestconfig.pluginmanager.get_plugin(str(ROOT / "tests/conftest.py"))
+    assert root is not None
+    name = "openprogram-files-on-demand"
+    manager = pytest.PytestPluginManager()
+    manager.register(object(), "xdist")
+    config = SimpleNamespace(
+        pluginmanager=manager, args=[__file__], invocation_params=SimpleNamespace(dir=ROOT),
+        option=SimpleNamespace(dist="worksteal", tx=["popen"], collectonly=False),
+        getoption=lambda _key, default: default,
+    )
+    root.pytest_configure(config)
+    controller = manager.get_plugin(name)
+    assert controller is not None
+    worker = SimpleNamespace(workerinput={}, option=SimpleNamespace(), pluginmanager=pytest.PytestPluginManager())
+    controller.pytest_configure_node(worker)
+    root.pytest_configure(worker)
+    assert worker.pluginmanager.hasplugin(name)
+
+
 CONFTEST = f"""
 import os, sys, time
 sys.path.insert(0, {str(ROOT)!r})

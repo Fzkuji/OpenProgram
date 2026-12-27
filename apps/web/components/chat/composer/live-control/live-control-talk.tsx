@@ -1,10 +1,6 @@
 "use client";
 
-/**
- * What the user and Live Control say, in place of the input box while the microphone of the floating bar is on.
- * The newest line stands at the bottom and the older ones move up, as the words of a song do;
- * one line below them says what is being done.
- */
+/** The transcript and current action expand above the editable text row while listening. */
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
 
 import { DISCLOSURE_EASING, MotionDrawer, prefersReducedMotion } from "@/components/ui/disclosure-motion";
@@ -12,6 +8,7 @@ import { useTranslation } from "@/lib/i18n";
 import { isLiveControlTalking, useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { liveControlTalk, type LiveControlLine } from "@/lib/live-control/live-control-talk";
 
+import { STRIP_ROOM, VoiceStrip } from "../voice/voice-controls";
 import styles from "./live-control-talk.module.css";
 import { LiveControlStatusLine, useLiveControlStatus, type LiveControlStatus } from "./live-control-status";
 
@@ -67,6 +64,12 @@ function Lines({ lines, hint }: { lines: LiveControlLine[]; hint: string }) {
   );
 }
 
+function LiveMeter() {
+  const levels = useLiveControlStore((s) => s.levels);
+  const micOn = useLiveControlStore((s) => s.micOn);
+  return micOn ? <div className={STRIP_ROOM}><VoiceStrip levels={levels} state="recording" /></div> : null;
+}
+
 // While it fades it keeps what it showed, though the session is over.
 const TalkBody = memo(function TalkBody({ lines, hint, status }: {
   shown: boolean;
@@ -77,8 +80,11 @@ const TalkBody = memo(function TalkBody({ lines, hint, status }: {
   return (
     <>
       <Lines lines={lines} hint={hint} />
-      <div className={styles.doing} data-problem={status.problem ? "" : undefined} data-live-control-doing="">
-        <LiveControlStatusLine status={status} />
+      <div className="flex shrink-0 items-center gap-2">
+        <div className={styles.doing} data-problem={status.problem ? "" : undefined} data-live-control-doing="">
+          <LiveControlStatusLine status={status} />
+        </div>
+        <LiveMeter />
       </div>
     </>
   );
@@ -87,19 +93,19 @@ const TalkBody = memo(function TalkBody({ lines, hint, status }: {
 export function LiveControlTalk() {
   const { text } = useTranslation();
   const shown = useLiveControlStore(isLiveControlTalking);
+  const returning = useLiveControlStore((s) => s.returningDetails);
   const snapshot = useLiveControlStore((s) => s.snapshot);
   const status = useLiveControlStatus();
   // The meter and the state of the microphone redraw this many times a second; the lines only change with what is said.
   const { lines } = useMemo(() => liveControlTalk(snapshot?.talk), [snapshot]);
 
   return (
-    <>
-      <MotionDrawer open={shown} openMs={220} closeMs={160}>
-        <div className="h-[88px]" />
+    <div data-shown={shown ? "" : undefined} data-live-control-talk="" inert={!shown}>
+      <MotionDrawer open={shown || returning === "talk"} paused={returning !== null} openMs={220} closeMs={160}>
+        <div className="flex h-[120px] flex-col px-[14px]">
+          <TalkBody shown={shown} lines={lines} hint={text("Say what you want done", "说出你要做的事")} status={status} />
+        </div>
       </MotionDrawer>
-      <div className={styles.talk} data-shown={shown ? "" : undefined} data-live-control-talk="" inert={!shown}>
-        <TalkBody shown={shown} lines={lines} hint={text("Say what you want done", "说出你要做的事")} status={status} />
-      </div>
-    </>
+    </div>
   );
 }

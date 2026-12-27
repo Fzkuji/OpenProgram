@@ -536,7 +536,7 @@ def test_a_test_ends_when_it_had_its_time_or_when_nothing_of_it_runs():
 
 _HANGS = {
     "a_lock": ("import threading", "lock = threading.Lock()\n    lock.acquire()\n    lock.acquire()", "stuck: "),
-    "a_loop": ("", "while True:\n        pass", "not finished in the 4 s"),
+    "a_loop": ("", "while True:\n        pass", "not finished in the 2 s"),
     "a_dead_child": ("import os, subprocess, sys", (
         "reading, writing = os.pipe()\n"
         "    subprocess.Popen([sys.executable, '-c', ''], stdout=writing).wait()\n"
@@ -550,16 +550,19 @@ def test_a_test_that_hangs_is_ended_and_named(tmp_path, name, workers):
     imports, body, reason = _HANGS[name]
     if not clock.recorded:  # nothing tells a blocked test from a busy one: it has its whole time
         reason = "not finished in the "
+    # Scale the three intervals in the child together. A one-second look
+    # still samples ten ticks of the real clock on an idle machine.
     (tmp_path / "conftest.py").write_text(textwrap.dedent(f"""
         import sys
         sys.path.insert(0, {str(ROOT)!r})
         from tests.support import patient_tests
         patient_tests.install()
-        patient_tests.STUCK = 3.0
+        patient_tests._LOOK = 1.0
+        patient_tests.STUCK = 1.5
         from tests.support.patient_tests import pytest_timeout_cancel_timer, pytest_timeout_set_timer
     """))
     (tmp_path / "test_hangs.py").write_text(f"{imports}\n\ndef test_{name}():\n    {body}\n\ndef test_after():\n    pass\n")
-    (tmp_path / "pytest.ini").write_text(f"[pytest]\ntimeout = {4 if name == 'a_loop' else 6}\ntimeout_method = thread\n")
+    (tmp_path / "pytest.ini").write_text(f"[pytest]\ntimeout = {2 if name == 'a_loop' else 3}\ntimeout_method = thread\n")
     ended = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", str(workers), str(tmp_path)],
         cwd=tmp_path, capture_output=True, text=True, timeout=60)

@@ -20,7 +20,7 @@ from openprogram.host._platform import language
 
 _log = logging.getLogger(__name__)
 
-from . import codex_voice, direct_tools, history, host, jobs, recall, task_control
+from . import codex_voice, direct_tools, history, host, jobs, overlay, recall, task_control, vision
 from .decider import Decider, is_for_me as is_for_me_question, resolve_decider
 from .frames import Frame, FrameRing
 from .programs import ProgramRules
@@ -119,6 +119,7 @@ class LiveControlSession:
         self.target_app = target_app.strip() if isinstance(target_app, str) and target_app.strip() else None
         self.display_id = display_id
         self.planner_model = planner_model.strip()
+        self.vision_model = "local"
         self.decider_model = (decider_model or "local").strip()
         self.drive_consent = drive_consent
         self.realtime_model = realtime_model.strip() if isinstance(realtime_model, str) and realtime_model.strip() else None
@@ -132,7 +133,7 @@ class LiveControlSession:
         self.project_id = project_id
         self.private = private
 
-        self.ring = FrameRing(maxlen=8)
+        self.ring = FrameRing(maxlen=32)
         self.killswitch = KillSwitch()
         self.killswitch.on_trip(self._on_killswitch)
         self.decider = decider or resolve_decider(self.decider_model)
@@ -172,6 +173,8 @@ class LiveControlSession:
         self._took_over = False
         self._reconnect_lock = asyncio.Lock()
         self._overlay_active = False
+        self._overlay = overlay.WindowOverlay(self.id, self._window_moved)
+        self._annotation_places: dict[str, tuple[int, float, float]] = {}
         self._teardown_done = True
         self._stop_in_progress = False
         self._stopped_emitted = False
@@ -296,6 +299,8 @@ class LiveControlSession:
                 a for a in self._annotations
                 if a.get("persistent") or (now - float(a.get("at", 0))) < ANNOTATION_TTL_S
             ]
+            ids = {a["id"] for a in self._annotations}
+            self._annotation_places = {k: v for k, v in self._annotation_places.items() if k in ids}
             return list(self._annotations)
 
     def _display_frame(self) -> list[float] | None:
@@ -305,30 +310,51 @@ class LiveControlSession:
         found = host.display_frame(self.display_id, self.target_app)
         return [float(part) for part in found] if found is not None else None
 
+    def _window_moved(self, info: dict, data: dict) -> None:
+        with self._lock:
+            if self.state != "stopped" and self._overlay.update(info, data):
+                self._broadcast_overlay()
+
     def _broadcast_overlay(self, *, active: bool | None = None) -> None:
+        with self._lock:
+            self._publish_overlay(active)
+
+    def _publish_overlay(self, active: bool | None) -> None:
         anns = self._prune_annotations()
         is_active = self._overlay_active if active is None else active
         is_active = is_active or self._border and self.state != "stopped"
         first_frame = self._first_frame
+        if self.state == "stopped" or not is_active and not anns:
+            self._overlay.follow(None)
+        place = self._overlay.place
         if not is_active and not anns:
             frame = None
+        elif place:
+            frame = place.frame
         elif self.ring.newest() is None and first_frame is not None:
             frame = first_frame
         else:
             newest = self.ring.newest()
             ox, oy, w, h = newest.screen_area if newest is not None else (0.0, 0.0, 1280.0, 800.0)
             frame = [ox, oy, float(round(w)), float(round(h))]
+        wid = place.window_id if place else 0
+        visible = []
+        for ann in anns:
+            target, x, y = self._annotation_places.get(ann["id"], (0, 0, 0))
+            if target != wid or not frame:
+                continue
+            visible.append(overlay.translated(ann, (target, x, y), frame) if target else ann)
         control_data = {
             "session_id": self.id,
-            "window_id": 0,
+            "window_id": wid,
             "active": bool(is_active or anns),
-            "app_name": self.target_app or "Live Control",
+            "app_name": (place.app if place else "") or self.target_app or "Live Control",
             "frame": frame,
             "buttons": None,
-            "occluders": [],
+            "occluders": place.occluders if place else [],
             "glow": self.mode == "drive",
             **({"border": True} if self._border else {}),
-            "annotations": anns,
+            "annotations": visible,
             "companionState": self.state,
             "at": time.time(),
         }
@@ -340,8 +366,16 @@ class LiveControlSession:
             _log.debug("native.control broadcast failed", exc_info=True)
         self._signal("overlay.control", control=control_data)
 
-    def _on_cue(self, app_name: str, point: tuple[float, float], action: str) -> None:
-        self._overlay_active = True
+    def _on_cue(self, app_name: str, point: tuple[float, float], action: str,
+                place: overlay.Placement | None = None) -> None:
+        with self._lock:
+            if self.state in ("paused", "stopped"):
+                return
+            self._overlay.follow(place)
+            self._overlay_active = True
+            self._publish_cue(app_name, point, action, place.window_id if place else 0)
+
+    def _publish_cue(self, app_name: str, point: tuple[float, float], action: str, window_id: int) -> None:
         # Emit native.control (active=True) BEFORE native.action / overlay.cue so
         # agent-control.js clears endedSessions and establishes entry.frame prior
         # to receiving the first cursor cue (especially in realtime transport).
@@ -350,6 +384,7 @@ class LiveControlSession:
         now = time.time()
         cue_data = {
             "session_id": self.id,
+            "window_id": window_id,
             "x": float(point[0]),
             "y": float(point[1]),
             "sequence": seq,
@@ -367,6 +402,8 @@ class LiveControlSession:
     def _should_background_capture(self) -> bool:
         """The live voice sees the screen all the time. For the rest a picture is taken when one is needed."""
         if self.state in ("stopped", "paused"):
+            return False
+        if self._realtime is not None and self._realtime.watching_windows:
             return False
         return self.transport == "realtime" or self.ring.seq == 0
 
@@ -415,9 +452,28 @@ class LiveControlSession:
         persistent = bool(ann.get("persistent", False))
 
         with self._lock:
+            if self.state == "stopped":
+                return
             existing_idx = next((i for i, a in enumerate(self._annotations) if a.get("id") == oid), None)
+            if op != "update" or existing_idx is None:
+                wid = ann.get("window_id")
+                place = overlay.locate((0, 0), wid) if type(wid) is int and wid > 0 else None
+                self._overlay.follow(place)
+                self._annotation_places.pop(oid, None)
+                if place:
+                    x, y = (ann.get("window_origin") or place.frame or [0, 0])[:2]
+                    self._annotation_places[oid] = place.window_id, x, y
             if op == "update" and existing_idx is not None:
                 entry = dict(self._annotations[existing_idx])
+                # New coordinates already use the current window position.
+                # Rebase untouched endpoints first, then apply the edit once.
+                origin = self._annotation_places.get(oid)
+                current = self._overlay.place
+                if origin and current and origin[0] == current.window_id:
+                    basis = ann.get("window_origin") or current.frame
+                    if basis:
+                        entry = overlay.translated(entry, origin, basis)
+                        self._annotation_places[oid] = origin[0], *basis[:2]
                 entry["at"] = now
                 entry["persistent"] = True
                 scale_factor = float(ann["scale"]) if "scale" in ann and ann["scale"] is not None else None
@@ -509,6 +565,9 @@ class LiveControlSession:
         return False
 
     def _on_killswitch(self, reason: str) -> None:
+        if self.capture is not None:
+            self.capture.request_stop()
+        self.ring.clear()
         self.executor.release_all()
         if reason != REPLACED:
             self._stop_before = next(self._sequence)
@@ -553,6 +612,8 @@ class LiveControlSession:
             return
         if kind == "command.executing":
             active = bool(data.get("active"))
+            if active and self.capture and self._start_capture_loop:
+                self.capture.mark_active()
             pending: tuple[InputMode, bool | None] | None = None
             with self._lock:
                 self._executing_cmd = active
@@ -578,7 +639,8 @@ class LiveControlSession:
                 if self.state not in ("paused", "stopped"):
                     self.state = "working"
             skip_picture = data.get("verb") in ("show", "open", "app_action", "annotate", "overlay", "window_steps", "computer_status", "page_read", "type", "page_type")
-            shown = None if skip_picture else self.ring.newest()
+            shown = None if skip_picture else (
+                self.ring.at(data["picture_seq"]) if "picture_seq" in data else self.ring.newest())
             self.talk.step(str(data.get("command") or ""), ok=ok, result=error or str(data.get("result") or ""),
                            jpeg=shown.jpeg if shown is not None else None)
             if self.capture is not None:
@@ -703,6 +765,8 @@ class LiveControlSession:
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        if self.transport == "realtime":
+            self.vision_model = await asyncio.to_thread(vision.selected_model)
         with self._lock:
             self._teardown_done = False
             self._stopped_emitted = False
@@ -748,6 +812,11 @@ class LiveControlSession:
             return GeminiLiveBackend(model, mode_provider=lambda: self.mode)
         return GatewayRealtimeBackend(model)
 
+    def _locator_model(self) -> str:
+        if self.vision_model == "local":
+            return ""
+        return self.planner_model if self.vision_model == "auto" else self.vision_model
+
     def _voice_session(self, backend: RealtimeBackend) -> RealtimeLiveSession:
         from .realtime import RealtimeLiveSession
 
@@ -758,6 +827,8 @@ class LiveControlSession:
             killswitch=self.killswitch,
             on_event=self._on_voice_event,
             on_voice_command=self._on_realtime_voice_command,
+            locator_model=self._locator_model,
+            wake_capture=self.capture.mark_active if self.capture and self._start_capture_loop else None,
             elements=self.elements,
             look=self.look if self.capture is not None else None,
             on_request=self._on_request,
@@ -1295,7 +1366,8 @@ class LiveControlSession:
                 if reason == REPLACED:
                     self._end_work_later(self.id)
                 if self.capture is not None:
-                    self.capture.stop()
+                    # ScreenStream.stop joins the capture thread, which may still be inside a system call.
+                    await asyncio.to_thread(self.capture.stop)
                 self.input_monitor.stop()
                 atexit.unregister(self.executor.release_all)
                 self.elements.close()
@@ -1339,6 +1411,7 @@ class LiveControlSession:
             self._overlay_active = False
             self.state = "stopped"
             self._teardown_done = self._realtime is None
+        self._broadcast_overlay(active=False)
         clear_active(self.id)
 
     def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
@@ -1408,6 +1481,7 @@ class LiveControlSession:
                 "planner_model": self.planner_model,
                 "decider_model": self.decider_model,
                 "realtime_model": self.realtime_model,
+                "vision_model": self._locator_model() or "local",
                 "talk": self.talk.entries(),
                 "conversation": self.conversation,
                 "job": self.job.to_dict() if self.job is not None else None,

@@ -18,7 +18,7 @@ const host = globalThis.__attachDetach = { saved: [], stored: { images: [], docs
 const mocks = {
   "@/lib/session-store": `const host = globalThis.__attachDetach;
     export const useSessionStore = (select) => select({ activeChatKey: host.activeChatKey });`,
-  "@/lib/desktop/desktop-bridge": "export const desktopBridge = () => null;",
+  "@/lib/desktop/desktop-bridge": "export const desktopBridge = () => globalThis.__attachDetach.bridge ?? null;",
   "./attach-idb": `const host = globalThis.__attachDetach;
     export const markAttachmentOwnerClosed = () => {};
     export const attachmentOwnerIsClosed = () => false;
@@ -66,12 +66,12 @@ function image(id, order) {
     attachment: { type: "image", data: "aaa", media_type: "image/png", filename: `${id}.png` } };
 }
 
-async function mount(stored) {
+async function mount(stored, ownsPane = false) {
   host.stored = stored;
   host.saved = [];
   revoked.length = 0;
   let hook;
-  function Probe() { hook = useComposerAttachments(); return null; }
+  function Probe() { hook = useComposerAttachments(undefined, undefined, ownsPane); return null; }
   const root = createRoot(document.getElementById("root"));
   await act(async () => { root.render(createElement(Probe)); });
   await act(async () => { await Promise.resolve(); });
@@ -137,4 +137,98 @@ test("the stored copy keeps a sent file until the send is settled, and another c
   await act(async () => { submitted.release(); await Promise.resolve(); });
   assert.deepEqual(ids(host.saved.at(-1)[1]), ["kept", "new"], "files stored since stay");
   await other.unmount();
+});
+
+test("Live Control keeps unsaved files and applies removals to the same pane without a disk reload", async () => {
+  let receive;
+  const sent = [];
+  const previous = { ...image("local", 0), previewUrl: null };
+  host.bridge = { windowId: "live-control-bar", liveControl: {
+    onHandoffFiles: (handler) => { receive = handler; return () => { receive = null; }; },
+    takeHandoffFiles: async () => ({ draftKey: "A", files: { images: [previous], docs: [doc("private", 1)] } }),
+    syncDraft: (payload) => sent.push(payload),
+  } };
+  const view = await mount({ images: [], docs: [] }, true);
+  try {
+    assert.equal(view.get().pendingImages[0]?.id, "local");
+    assert.ok(view.get().pendingImages[0].previewUrl);
+    assert.equal(view.get().pendingDocs[0].id, "private");
+    assert.equal(host.saved.length, 0, "reading a private snapshot must not persist it");
+    await act(async () => view.get().removeImage("local"));
+    assert.deepEqual(sent.at(-1)?.files.images, []);
+    assert.equal(sent.at(-1)?.draftKey, "A");
+    await act(async () => receive({ draftKey: "other", files: { images: [], docs: [] } }));
+    assert.equal(view.get().pendingDocs.length, 1);
+    await act(async () => receive({ draftKey: "A", files: { images: [], docs: [] } }));
+    assert.equal(view.get().pendingDocs.length, 0);
+    assert.equal(sent.length, 1, "receiving a snapshot must not echo it");
+  } finally {
+    await view.unmount();
+    delete host.bridge;
+  }
+  assert.equal(receive, null);
+});
+
+test("a late file read updates its placeholder without undoing floating additions or removals", async () => {
+  const { filesForHandoff } = await import("../../../../components/chat/composer/attach/attachment-session-cache.ts");
+  const a = image("A", 0);
+  const b = { ...doc("B", 1), loading: true };
+  const first = filesForHandoff([a], [b]);
+  assert.equal(first?.images[0].id, "A");
+  assert.equal(first.images[0].previewUrl, null);
+  let receive;
+  const sent = [];
+  host.bridge = { windowId: "live-control-bar", liveControl: {
+    onHandoffFiles: (handler) => { receive = handler; return () => { receive = null; }; },
+    takeHandoffFiles: async () => ({ draftKey: "A", files: first }),
+    syncDraft: (payload) => sent.push(payload),
+  } };
+  const view = await mount({ images: [], docs: [] }, true);
+  try {
+    await act(async () => view.get().addImagesForOwner("A", [image("C", 2)]));
+    assert.deepEqual(sent.at(-1)?.files.images.map((row) => row.id), ["A", "C"]);
+    const completed = { draftKey: "A", pendingOnly: true, files: { images: [], docs: [doc("B", 1)] } };
+    await act(async () => receive(completed));
+    assert.deepEqual(view.get().pendingImages.map((row) => row.id), ["A", "C"]);
+    assert.equal(view.get().pendingDocs[0].filename, "B.pdf");
+    assert.ok(!view.get().pendingDocs[0].loading);
+    await act(async () => view.get().removeDoc("B"));
+    await act(async () => receive(completed));
+    assert.deepEqual(view.get().pendingDocs, []);
+  } finally {
+    await view.unmount();
+    delete host.bridge;
+  }
+});
+
+test("a file still being read by the closing bar never blocks the original composer", async () => {
+  let receive, end;
+  host.bridge = { windowId: "main", liveControl: {
+    onHandoffFiles: (fn) => { receive = fn; return () => { receive = null; }; },
+    onFloatingExited: (fn) => { end = fn; return () => { end = null; }; },
+  } };
+  const source = { ...doc("source", 0), loading: true };
+  const view = await mount({ images: [], docs: [source] }, true);
+  try {
+    const deliver = (loading) => receive({
+      draftKey: "A", files: { images: [{ ...image("bar", 1), loading }], docs: [source] },
+    });
+    await act(async () => deliver(true));
+    assert.equal(view.get().pendingImages.length, 0);
+    assert.equal(view.get().pendingDocs[0]?.id, "source");
+    await act(async () => deliver(false));
+    await act(async () => end());
+    assert.equal(view.get().pendingImages[0]?.id, "bar");
+    assert.equal(view.get().imageError, null, "the read finished during the return");
+    await act(async () => receive({ draftKey: "A", files: {
+      images: [image("bar", 1)], docs: [source, { ...doc("lost", 2), loading: true }],
+    } }));
+    await act(async () => end());
+    assert.deepEqual(view.get().pendingDocs.map((row) => row.id), ["source"]);
+    assert.match(view.get().imageError, /loading|读取|读完/);
+  } finally {
+    await view.unmount();
+    delete host.bridge;
+  }
+  assert.equal(end, null);
 });

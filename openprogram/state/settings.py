@@ -710,6 +710,16 @@ SETTINGS: list[SettingSpec] = [
         help_zh="翻译文档时默认选中的语言，例如 `德语` 或 `zh-CN`。留空时为界面语言。上次选择的语言会保存在这里。",
     ),
     SettingSpec(
+        key="live_control.vision_model", path=("live_control", "vision_model"),
+        group="Voice", label="Live Control target location", label_zh="实时控制目标定位", widget="text",
+        apply=APPLY_LIVE, default="auto",
+        validate=lambda v: None if v in ("auto", "local") else _validate_model_ref(v),
+        help="After local matching, locate graphics in one image with the working model (auto), "
+             "an image model (provider/model), or local matching alone (local). Applies to the next session.",
+        help_zh="本机匹配后，可用任务模型（auto）或指定图像模型（provider/model）定位单张画面中的目标。"
+                "local 表示只在本机匹配。下次实时控制开始时生效。",
+    ),
+    SettingSpec(
         key="live_control.voice_model", path=("live_control", "voice_model"),
         group="Voice", label="Live Control voice model", widget="enum",
         label_zh="实时控制语音模型",

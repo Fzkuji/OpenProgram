@@ -18,6 +18,7 @@ FAKE = Path(__file__).with_name("fake_dsh_acp.py")
 
 @pytest.fixture
 def dsh(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses import models
     from openprogram.runtime.harnesses.deepseek import client
     from openprogram.runtime.harnesses.codex.client import ProcessPool
     import openprogram.runtime.context.session_database as session_db
@@ -30,6 +31,8 @@ def dsh(tmp_path, monkeypatch):
     monkeypatch.setenv("DSH_BINARY", str(binary))
     monkeypatch.setenv("FAKE_DSH_LOG", str(log))
     monkeypatch.setenv("FAKE_DSH_SCENARIO", str(scenario))
+    monkeypatch.setattr(models, "_seen_options", {})
+    monkeypatch.setattr(models, "_cache", {})
     pool = ProcessPool(starter=client.start_acp_server)
     monkeypatch.setattr(client, "_pool", pool)
     sessions = SessionStore(tmp_path / "sessions")

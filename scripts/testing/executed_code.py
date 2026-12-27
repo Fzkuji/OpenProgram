@@ -20,9 +20,9 @@ the tree under test:
 """
 from __future__ import annotations
 
-from collections import deque
+from contextlib import closing
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 import json
 import os
@@ -36,7 +36,7 @@ from typing import Callable, Iterable
 import zlib
 
 from scripts.testing.record_executed import IMPORT, KEPT, READ
-from scripts.testing import source_units
+from scripts.testing import execution_index
 from scripts.testing.source_facts import module_name
 from scripts.testing.source_units import Change, Source, Uses, difference, parsed, uses
 
@@ -59,6 +59,7 @@ create index if not exists run_owner on run (owner);
 create table if not exists ran (content integer, run integer, primary key (content, run)) without rowid;
 create index if not exists ran_run on ran (run);
 create table if not exists uses (blob text primary key, reader text, data blob);
+create table if not exists line_index (blob text primary key, reader text, data blob);
 """
 
 
@@ -119,7 +120,14 @@ def _collected(folder: Path) -> dict[tuple, _Seen]:
                 for owner, found in part["found"].items():
                     (of(owner) if owner else test).add(found)
     for path in folder.glob("child-*"):
-        lines = path.read_bytes().rstrip(b"\0").decode("utf-8", "replace").split("\n")
+        # The memory map is filled from the start with newline-terminated records.
+        # Its unwritten tail is usually close to two MiB. A signal may interrupt
+        # a write, so preserve gaps before the final record.
+        data = path.read_bytes()
+        end = data.find(b"\0")
+        if end >= 0:
+            data = data[:end] if data.count(b"\0", end) == len(data) - end else data.rstrip(b"\0")
+        lines = data.decode("utf-8", "replace").split("\n")
         kind, _tab, name = lines[0].partition("\t")
         test = of(("test", name))
         test.reported += kind == "first"
@@ -137,11 +145,12 @@ def _collected(folder: Path) -> dict[tuple, _Seen]:
 class _Reader:
     """Files of the tree a run was made in, as records describe them."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, db: sqlite3.Connection) -> None:
         self.root = root
+        self.indices = execution_index.Store(db)
         self.blob = cache(self._blob)
         self.source = cache(self._source)
-        self.content = cache(self._content)
+        self.content_id = cache(self._keep_content)
         self.there = cache(lambda path: (root / path).exists())
 
     def _blob(self, path: str) -> str:
@@ -150,9 +159,9 @@ class _Reader:
         except OSError:
             return ""
 
-    def _source(self, path: str) -> Source | None:
+    def _source(self, path: str) -> execution_index.Index | None:
         try:
-            return parsed((self.root / path).read_text(encoding="utf-8", errors="replace")) if path.endswith(".py") else None
+            return self.indices.index((self.root / path).read_text(encoding="utf-8", errors="replace")) if path.endswith(".py") else None
         except OSError:
             return None
 
@@ -163,7 +172,7 @@ class _Reader:
         if READ in lines:
             units["read"] = ["", "0"]
         for line in lines - {READ} if source else ():
-            unit = source.unit_at(line)
+            unit = source.at.get(line)
             if unit is None:
                 units.setdefault("module", ["", "0"])
                 continue
@@ -180,13 +189,23 @@ class _Reader:
         if source is None:
             return None
         if kind == KEPT:
-            unit = source.unit_at(line[0])
+            unit = source.at.get(line[0])
             return f"{KEPT}\t{path}\t{unit.name}" if unit else None
-        unit = source.unit_at(line[0])
-        found = None if unit else source.statement_at(line[0])
-        names = {unit.owner.partition(".")[0] or unit.plain} if unit else (
-            {found.owner.partition(".")[0]} if found and found.owner else set(found.binds) if found else set())
-        return f"{IMPORT}\t{path}\t{','.join(sorted(names))}"
+        return f"{IMPORT}\t{path}\t{source.imported(line[0])}"
+
+    def _keep_content(self, path: str, lines: frozenset[int]) -> int:
+        db = self.indices.db
+        blob, units = self._content(path, lines)
+        data = json.dumps(units, separators=(",", ":"))
+        key = hashlib.sha1(f"{path}\0{data}".encode(), usedforsecurity=False).hexdigest()
+        found = db.execute("select id, blob from content where key = ?", (key,)).fetchone()
+        if found:
+            if found[1] != blob:
+                db.execute("update content set blob = ? where id = ?", (blob, found[0]))
+            return found[0]
+        db.execute("insert or ignore into path (name) values (?)", (path,))
+        return db.execute("insert into content (path, key, blob, data) select id, ?, ?, ? from path where name = ?",
+                          (key, blob, zlib.compress(data.encode()), path)).lastrowid
 
 
 def keep(folder: Path, root: Path, store: Path) -> int:
@@ -199,7 +218,20 @@ def keep(folder: Path, root: Path, store: Path) -> int:
         outcomes = json.loads((folder / "outcomes.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return 0
-    reader = _Reader(root)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        db = _connect(store)
+    except sqlite3.OperationalError:
+        raise  # in use for too long, or no room
+    except sqlite3.DatabaseError:
+        store.unlink()  # no store any more; the next runs fill a new one
+        db = _connect(store)
+    with closing(db):
+        return _record(folder, root, db, outcomes)
+
+
+def _record(folder: Path, root: Path, db: sqlite3.Connection, outcomes: dict) -> int:
+    reader = _Reader(root, db)
     whole: dict[str, _Seen] = {}
     for owner, seen in _collected(folder).items():
         name = reader.owner(owner)
@@ -215,44 +247,22 @@ def keep(folder: Path, root: Path, store: Path) -> int:
             whole.setdefault(name, _Seen()).add(seen.paths)
     if not whole:
         return 0
-    store.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        db = _connect(store)
-    except sqlite3.OperationalError:
-        raise  # in use for too long, or no room
-    except sqlite3.DatabaseError:
-        store.unlink()  # no store any more; the next runs fill a new one
-        db = _connect(store)
     with db:
         db.execute("begin immediate")
         for name, seen in whole.items():
             blob = reader.blob(name) if "\t" not in name else ""
             run = db.execute("insert into run (owner, blob, time, unrecorded, others) values (?, ?, ?, ?, ?)",
                              (name, blob, time.time(), max(0, seen.started - seen.reported) + seen.skipped, seen.others)).lastrowid
-            for path, lines in seen.paths.items():
-                # A name opened relative to an open folder, which is not said, can be of any folder.
-                if path != name and reader.there(path):
-                    db.execute("insert or ignore into ran values (?, ?)", (_keep_content(db, reader, path, lines), run))
+            # A name opened relative to an open folder, which is not said, can be of any folder.
+            db.executemany("insert or ignore into ran values (?, ?)",
+                           ((reader.content_id(path, frozenset(lines)), run) for path, lines in seen.paths.items()
+                            if path != name and reader.there(path)))
             old = db.execute("select id from run where owner = ? order by id desc limit -1 offset ?", (name, RUNS_KEPT)).fetchall()
             db.executemany("delete from ran where run = ?", old)
             db.executemany("delete from run where id = ?", old)
+        reader.indices.save(USES_KEPT)
         _drop_unused(db, root)
-    db.close()
     return sum("\t" not in name for name in whole)
-
-
-def _keep_content(db: sqlite3.Connection, reader: _Reader, path: str, lines: set[int]) -> int:
-    blob, units = reader.content(path, frozenset(lines))
-    data = json.dumps(units, separators=(",", ":"))
-    key = hashlib.sha1(f"{path}\0{data}".encode(), usedforsecurity=False).hexdigest()
-    found = db.execute("select id, blob from content where key = ?", (key,)).fetchone()
-    if found:
-        if found[1] != blob:
-            db.execute("update content set blob = ? where id = ?", (blob, found[0]))
-        return found[0]
-    db.execute("insert or ignore into path (name) values (?)", (path,))
-    return db.execute("insert into content (path, key, blob, data) select id, ?, ?, ? from path where name = ?",
-                      (key, blob, zlib.compress(data.encode()), path)).lastrowid
 
 
 def _drop_unused(db: sqlite3.Connection, root: Path) -> None:
@@ -308,6 +318,41 @@ class _Parent:
         return self.texts.get(path)
 
 
+def _member_files(root: Path, members: set[str]) -> dict[str, set[str]]:
+    """Find whole words in tracked Python files. Scan once for a large change.
+
+    Git is faster for one or two names. Its cost grows with the number of
+    patterns, so for a larger set intersect each file's words with the names.
+    Keep Git's matching of non-ASCII identifiers in both cases.
+    """
+    paths = ["openprogram/*.py", "tests/*.py", "scripts/*.py"]
+    found: dict[str, set[str]] = {name: set() for name in members}
+    batch = {name.encode(): name for name in members if name.isascii() and name.isidentifier()}
+    if len(batch) > 2:
+        files = subprocess.run(["git", "ls-files", "-z", "--", *paths], cwd=root, capture_output=True, check=True)
+        words = re.compile(rb"\w+")
+        for relative in files.stdout.split(b"\0")[:-1]:
+            path = root / relative.decode()
+            if path.is_symlink():
+                continue
+            try:
+                source = path.read_bytes()
+            except (FileNotFoundError, IsADirectoryError):
+                continue  # deleted in the working tree
+            for word in batch.keys() & words.findall(source):
+                locations = found[batch[word]]
+                if len(locations) <= COMMON_NAME:
+                    locations.add(relative.decode())
+        members = members.difference(batch.values())
+    for member in members:
+        done = subprocess.run(["git", "grep", "-l", "-z", "-w", "-F", "-e", member, "--", *paths],
+                              cwd=root, capture_output=True)
+        if done.returncode not in (0, 1):
+            done.check_returncode()
+        found[member] = set(done.stdout.decode().split("\0")[:-1])
+    return found
+
+
 class Choice:
     """One comparison of a parent and the tree on disk with the records."""
 
@@ -321,9 +366,14 @@ class Choice:
         self.rows = cache(self._rows)
         self.before = cache(self._before)
         self.uses = cache(self._uses)
-        self.reader = hashlib.sha256(Path(source_units.__file__).read_bytes()).hexdigest()[:16]
+        self.indices = execution_index.Store(self.db)
+        self.reader = self.indices.reader
+        self.index = cache(self._index)
+        self._text = cache(self._text)
+        self._now = cache(self._now)
+        self._name = cache(self._name)
+        self._member = cache(self._member)
         self.new_uses: list[tuple[str, str, bytes]] = []
-        self.pending: deque[tuple] = deque()
         self.done: set[tuple] = set()
 
     def _rows(self, path: str) -> list[tuple[str, dict[str, tuple[str, int]]]]:
@@ -341,14 +391,12 @@ class Choice:
 
     def _before(self, path: str) -> Source | None:
         """The parent's version, which is the one on disk for a file that did not change."""
-        if path in self.changed:
-            text = self.parent.read(path)
-        else:
-            try:
-                text = (self.root / path).read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                text = None
+        text = self._text(path)
         return parsed(text) if text is not None else None
+
+    def _index(self, path: str) -> execution_index.Index | None:
+        text = self._text(path)
+        return self.indices.index(text) if text is not None else None
 
     def _uses(self, path: str) -> Uses | None:
         """What a file makes of the names it uses; reading it takes some 20 ms, so it is kept by content."""
@@ -358,7 +406,9 @@ class Choice:
         blob = blob_of(text.encode("utf-8", "surrogatepass"))
         if kept := self.db.execute("select data from uses where blob = ? and reader = ?", (blob, self.reader)).fetchone():
             return Uses(*json.loads(zlib.decompress(kept[0])))
-        source = self.before(path)
+        # Imported neighbours can number in the thousands. Keep their Uses,
+        # not a syntax tree for every file until all comparisons finish.
+        source = self.before(path) if path in self.changed else parsed(text)
         if source is None:
             return None
         found = uses(source)
@@ -367,6 +417,7 @@ class Choice:
 
     def keep_uses(self) -> None:
         with self.db:
+            self.indices.save(USES_KEPT)
             self.db.executemany("insert or replace into uses values (?, ?, ?)", self.new_uses)
             self.db.execute("delete from uses where rowid <= (select max(rowid) from uses) - ?", (USES_KEPT,))
 
@@ -413,7 +464,6 @@ class Choice:
                 owners |= self._of_module(user)
         return owners, names
 
-    @cache
     def _text(self, path: str) -> str | None:
         if path in self.changed:
             return self.parent.read(path)
@@ -422,7 +472,6 @@ class Choice:
         except (OSError, UnicodeDecodeError):
             return None
 
-    @cache
     def _name(self, path: str, word: str) -> frozenset[str]:
         """Everyone a name of a module matters to, followed through what is made from it."""
         owners: set[str] = set()
@@ -443,7 +492,6 @@ class Choice:
                 pending.append(one)
         return frozenset(owners)
 
-    @cache
     def _member(self, path: str, owner: str, member: str) -> frozenset[str]:
         """Everyone that touches a class and executed a statement which uses this member of any class."""
         name = owner.partition(".")[0]
@@ -452,9 +500,7 @@ class Choice:
         special = member.startswith("__") and member.endswith("__")
         if special or node is None or node.decorator_list:
             return touching
-        done = subprocess.run(["git", "grep", "-l", "-w", "-F", "-e", member, "--", "openprogram/*.py", "tests/*.py", "scripts/*.py"],
-                              cwd=self.root, capture_output=True, text=True)
-        files = done.stdout.split("\n")[:-1]
+        files = self.member_files[member]
         if len(files) > COMMON_NAME:
             return touching
         users, _made = self._using(files, lambda _user, its: its.of_member(member))
@@ -469,7 +515,11 @@ class Choice:
 
     def reached(self, tests: Iterable[str]) -> Reached:
         result = Reached()
-        changes: dict[str, Change] = {}
+        changes = {path: difference(self.before(path), self._now(path)) for path in sorted(self.changed)
+                   if path.endswith(".py") and not _is_test(path)}
+        self.member_files = _member_files(self.root, {member for change in changes.values()
+                                                       for _owner, member in change.members
+                                                       if not (member.startswith("__") and member.endswith("__"))})
         for path in sorted(self.changed):
             there, before = (self.root / path).is_file(), path in self.parent.blobs
             readers = {owner for owner, units in self.rows(path) if "read" in units}
@@ -477,8 +527,8 @@ class Choice:
                 folder = path.rpartition("/")[0]
                 readers |= {owner for owner, units in self.rows(f"{folder}/") if "read" in units}
             self._touch(result, readers, f"read {path}")
-            if path.endswith(".py") and not _is_test(path):
-                change = changes[path] = difference(self.before(path) if before else None, self._now(path) if there else None)
+            if path in changes:
+                change = changes[path]
                 for unit, lines in change.units.items():
                     self._touch(result, self._executed(path, unit, lines), f"executed {path}::{unit}")
                 for name in change.names:
@@ -533,6 +583,7 @@ class Choice:
             *(unit.rpartition(".")[2].partition("#")[0] for unit in change.units), *change.names,
             *(member for _owner, member in change.members))}
         since: dict[str, set[str]] = {}
+        lines: dict[str, list[str]] = {}
         # This is only a name match. A common word in hundreds of old files is
         # one possible dependency, not hundreds of different changed functions.
         possible: dict[str, set[str]] = {}
@@ -541,16 +592,21 @@ class Choice:
             if not path.endswith(".py") or self.parent.blobs.get(path, "") == blob:
                 continue
             data, = self.db.execute("select data from content where id = ?", (content,)).fetchone()
-            source = self.before(path)
-            stale = [name[1:] for name, (text, _mask) in json.loads(zlib.decompress(data)).items() if name.startswith(":") and (
-                source is None or name[1:] not in source.units or source.units[name[1:]].digest != text)]
+            recorded = {name[1:]: value[0] for name, value in json.loads(zlib.decompress(data)).items() if name.startswith(":")}
+            if not recorded:
+                continue
+            source = self.index(path)
+            stale = [name for name, text in recorded.items()
+                     if source is None or name not in source.units or source.units[name].digest != text]
             if not stale:
                 continue
             named: set[str] = set()
-            if source is not None:
+            if source is not None and words:
+                if path not in lines:
+                    lines[path] = self._text(path).splitlines()
                 for name in stale:
                     if unit := source.units.get(name):
-                        named.update(words & _words("\n".join(source.lines[unit.first - 1:unit.last])))
+                        named.update(words & _words("\n".join(lines[path][unit.first - 1:unit.last])))
             for run, in self.db.execute("select run from ran where content = ?", (content,)):
                 owner = self.runs[run][0] if run in self.runs else ""
                 since.setdefault(owner, set()).update(f"{path}:{name}" for name in stale)
@@ -563,9 +619,14 @@ class Choice:
 
     def close(self) -> None:
         self.db.close()
+        # Bound method caches form cycles. Release their contents now, before
+        # comparing the next commit or starting the pytest workers.
+        for lookup in (self.rows, self.before, self.uses, self.index, self._text, self._now, self._name, self._member):
+            lookup.cache_clear()
+        self.new_uses.clear()
 
 
-@cache
+@lru_cache(maxsize=4096)
 def _words(text: str) -> frozenset[str]:
     return frozenset(re.findall(r"[A-Za-z_]\w*", text))
 
@@ -604,5 +665,5 @@ def reached_by(changed: Iterable[str], root: Path, base: str, tests: Iterable[st
             return reached
         finally:
             choice.close()
-    except (sqlite3.Error, subprocess.CalledProcessError, zlib.error, ValueError):
+    except (OSError, sqlite3.Error, subprocess.CalledProcessError, zlib.error, ValueError):
         return None  # an unreadable store or a commit Git dropped: the wider rule decides

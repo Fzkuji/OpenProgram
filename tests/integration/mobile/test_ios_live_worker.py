@@ -143,8 +143,10 @@ class Desk:
 
     def __init__(self, worker) -> None:
         self._worker = worker
-        self._socket = open_socket(worker.url.replace("http", "ws", 1) + "/ws", max_size=None, proxy=None, ping_interval=None,
-                                   additional_headers={"Authorization": f"Bearer {worker.token}"})
+        # This scripted peer can stay idle for a whole phone conversation.
+        # Keep accepting the worker's events so the close frame can get through.
+        self._socket = open_socket(worker.url.replace("http", "ws", 1) + "/ws", max_size=None, max_queue=None,
+                                   proxy=None, ping_interval=None, additional_headers={"Authorization": f"Bearer {worker.token}"})
 
     def ask(self, **command) -> None:
         self._socket.send(json.dumps({"request_id": uuid.uuid4().hex, **command}))
@@ -226,9 +228,7 @@ class Setting:
 
 
 @pytest.fixture
-def setting(client_binary, tmp_path, monkeypatch):  # noqa: F811
-    # A title in the background would take the reply meant for the next question.
-    monkeypatch.setattr("openprogram.models.providers.streaming.background_llm.background_model", lambda: None)
+def setting(client_binary, tmp_path):  # noqa: F811
     with live_worker(tmp_path / "worker") as worker:
         made = Setting(worker, client_binary, tmp_path)
         try:
@@ -401,12 +401,29 @@ def test_a_reply_says_which_message_it_answers(setting):
         assert phone.shown(CHAT)["turns"][-1][0]["text"] == f"> {quoted}\n\nIs it?"
 
 
+def finished_reply(phone: Phone, text: str) -> bool:
+    # The final words can reach the phone before the run-complete event.
+    # Editing and closing the app both require the phone to have seen both.
+    shown = phone.shown(CHAT)
+    return not shown["running"] and texts(shown)[-1] == text
+
+
 def sent_with(phone: Phone, setting, file: dict) -> None:
     setting.model.reply(Say("Seen."))
     phone.do("send", chat=CHAT, text="look", files=[file], **{"as": "m"})
     phone.until("sent", taken=True)
     setting.worker.wait_idle(CHAT)
-    assert wait_until(lambda: texts(phone.shown(CHAT))[-1] == "Seen.")
+    assert wait_until(lambda: finished_reply(phone, "Seen."))
+
+
+def test_an_idle_computer_can_close_normally_after_a_turn_on_the_phone(setting):
+    phone, _ = setting.phone()
+    read(phone)
+    sent_with(phone, setting, {"name": "notes.txt", "content": "text"})
+    # The other computer hasn't drained the events of this turn. Its closing
+    # handshake must still finish with a normal response from the Worker.
+    setting.desk.close()
+    assert setting.desk._socket.close_code == 1000
 
 
 def test_a_message_is_said_again_in_other_words_with_its_file(setting):
@@ -434,7 +451,7 @@ def test_the_last_message_is_one_message_after_the_app_was_closed(setting):
     reply = "**Found** it.\n\n" + "It is in the parser. " * 40
     setting.begin(Say(reply))
     setting.worker.wait_idle(CHAT)
-    assert wait_until(lambda: texts(phone.shown(CHAT))[-1] == reply.strip() and not phone.shown(CHAT)["running"])
+    assert wait_until(lambda: finished_reply(phone, reply.strip()))
 
     def last(phone: Phone) -> dict:
         phone.do("messages", chat=CHAT)

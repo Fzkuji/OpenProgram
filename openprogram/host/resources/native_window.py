@@ -241,6 +241,11 @@ def record_action_point(observed: Mapping[str, Any], *, session_id: str) -> None
         return
     data = {"session_id": session_id, "x": x, "y": y, "sequence": sequence, "at": time.time(),
             "action": str(observed.get("action") or "")[:40], "app_name": str(observed.get("app_name") or "")[:120]}
+    if type(observed.get("window_id")) is int:
+        data["window_id"] = observed["window_id"]
+        # The native event and the session event describe the same step.
+        if isinstance(observed.get("at"), (float, int)):
+            data["at"] = observed["at"]
     try:
         from openprogram.host import runtime_facts
         runtime_facts.broadcast({"type": "native.action", "data": data})

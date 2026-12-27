@@ -32,7 +32,10 @@ def wired(tmp_path, monkeypatch):
     monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     from openprogram.models.gateway import address, conversion
-    from openprogram.models.gateway.agents import dsh, engine
+    from openprogram.models.gateway.agents import dsh, engine, lifecycle
+    # A server started by an earlier test can leave a model reader installed.
+    # Connecting this temporary profile must not start a background dsh probe.
+    monkeypatch.delitem(lifecycle.OWN_MODELS, "dsh", raising=False)
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(m) for m in MODELS])
     monkeypatch.setattr(dsh, "desktop_installed", lambda: False)
@@ -108,6 +111,7 @@ def test_a_start_not_known_is_dshs_own(tmp_path, monkeypatch) -> None:
 
 
 def test_a_turn_runs_on_the_overlay_and_never_on_a_gateway_model(wired, tmp_path, monkeypatch) -> None:
+    from openprogram.runtime.harnesses import models
     from openprogram.runtime.harnesses.codex.client import ProcessPool
     from openprogram.runtime.harnesses.deepseek import client
     from openprogram.runtime.harnesses.deepseek.engine import DeepSeekHarnessEngine
@@ -123,6 +127,8 @@ def test_a_turn_runs_on_the_overlay_and_never_on_a_gateway_model(wired, tmp_path
         f"runpy.run_path({str(FAKE)!r}, run_name='__main__')\n"))
     monkeypatch.setenv("DSH_BINARY", str(binary))
     monkeypatch.setenv("FAKE_DSH_LOG", str(log))
+    monkeypatch.setattr(models, "_seen_options", {})
+    monkeypatch.setattr(models, "_cache", {})
     pool = ProcessPool(starter=client.start_acp_server)
     monkeypatch.setattr(client, "_pool", pool)
     sessions = SessionStore(tmp_path / "sessions")

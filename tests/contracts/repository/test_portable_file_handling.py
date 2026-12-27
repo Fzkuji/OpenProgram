@@ -44,6 +44,8 @@ from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
 
+from scripts.testing.file_facts import scan_files
+
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCT = ("openprogram", "scripts")
 _MODE = re.compile(r"[rwaxtb+]+")
@@ -329,27 +331,31 @@ def _text_descriptors(source: str, tree: ast.AST) -> int:
     )
 
 
+def _file_counts(relative: str, source: str) -> dict[str, int]:
+    if not _MENTION.search(source):
+        return {}
+    tree = ast.parse(source, filename=relative)
+    calls = list(_calls(tree))
+    counts = {"open": sum(map(_opens_text_without_encoding, calls)), "descriptor": _text_descriptors(source, tree)}
+    if relative.startswith("openprogram/state/"):
+        counts["subprocess"] = sum(map(_runs_text_without_encoding, calls))
+    if relative.startswith("openprogram/"):
+        counts["replace"] = sum(map(_replaces_a_file, calls))
+        counts["strict"] = sum(map(_decodes_output_strictly, calls))
+        counts["folder mode"] = sum(map(_creates_a_folder_with_0700, calls))
+        counts["folder beside"] = sum(map(_makes_a_temporary_folder_beside, calls))
+    return {rule: count for rule, count in counts.items() if count}
+
+
 @cache
 def _found() -> dict[str, Counter]:
-    """What each rule finds, by file. One pass for all of them: parsing the
-    package once for every rule took most of this file's time."""
+    """Collect the counts once per test process. Each rule checks its current baseline separately."""
     found = {rule: Counter() for rule in ("open", "subprocess", "replace", "descriptor",
                                           "strict", "folder mode", "folder beside")}
-    for relative, source in _sources(*PRODUCT):
-        if not _MENTION.search(source):
-            continue
-        tree = ast.parse(source)
-        calls = list(_calls(tree))
-        found["open"][relative] = sum(map(_opens_text_without_encoding, calls))
-        found["descriptor"][relative] = _text_descriptors(source, tree)
-        if relative.startswith("openprogram/state/"):
-            found["subprocess"][relative] = sum(map(_runs_text_without_encoding, calls))
-        if relative.startswith("openprogram/"):
-            found["replace"][relative] = sum(map(_replaces_a_file, calls))
-            found["strict"][relative] = sum(map(_decodes_output_strictly, calls))
-            found["folder mode"][relative] = sum(map(_creates_a_folder_with_0700, calls))
-            found["folder beside"][relative] = sum(map(_makes_a_temporary_folder_beside, calls))
-    return {rule: +counted for rule, counted in found.items()}
+    for relative, counts in scan_files(_sources(*PRODUCT), _file_counts, checker=__file__):
+        for rule, count in counts.items():
+            found[rule][relative] = count
+    return found
 
 
 def test_every_text_open_names_its_encoding() -> None:

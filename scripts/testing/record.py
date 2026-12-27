@@ -50,8 +50,10 @@ class _Record:
         self._count(ids)
 
     def _count(self, ids) -> None:
-        if not self.left:  # every process collects the same
-            self.left.update(name.partition("::")[0] for name in ids)
+        # A collection may describe one new file, all files again, or only
+        # the part another process is taking over. The first count is whole.
+        for file, count in Counter(name.partition("::")[0] for name in ids).items():
+            self.left.setdefault(file, count)
 
     def pytest_runtest_logreport(self, report) -> None:
         file = report.nodeid.partition("::")[0]
@@ -89,7 +91,13 @@ class _Record:
         self._write({"failing": report.nodeid, "before": before})
         if self.terminal is not None:
             # Not in the form of the summary, which is what the gate reads.
-            self.terminal.write_line(f"\nfailing now: {report.nodeid}")
+            # The full traceback is printed after the suite finishes. Give
+            # the developer the location and first line while it is running.
+            detail = ""
+            if crash := getattr(report.longrepr, "reprcrash", None):
+                first = str(crash.message).partition("\n")[0][:180]
+                detail = f"  {crash.path}:{crash.lineno}  {first}"
+            self.terminal.write_line(f"\nfailing now: {report.nodeid}{detail}")
 
 
 def pytest_configure(config) -> None:

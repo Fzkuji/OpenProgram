@@ -257,7 +257,7 @@ class ScreenStream:
         self,
         ring: FrameRing,
         *,
-        active_fps: float = 2.0,
+        active_fps: float = 8.0,
         idle_fps: float = 0.5,
         display_id: int | None = None,
         target_app: str | None = None,
@@ -281,6 +281,7 @@ class ScreenStream:
         # The window the steps go to; the picture is of it alone while others cover it.
         self._target_window = target_window
         self._capturing = threading.Lock()
+        self._publishing = threading.Lock()
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._busy_until = 0.0
@@ -301,18 +302,23 @@ class ScreenStream:
         self._thread = threading.Thread(target=self._run, name="live-control-capture", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
-        self._stop.set()
+    def request_stop(self) -> None:
+        """Prevent publication now without waiting for screen capture or image comparison."""
+        with self._publishing:
+            self._stop.set()
+            self._prev_jpeg = None
         self._wake.set()
+
+    def stop(self) -> None:
+        self.request_stop()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
         self._thread = None
-        self._prev_jpeg = None
 
     def step_once(self) -> Frame | None:
         """Capture one frame and push it only if changed (or first frame)."""
         with self._capturing:
-            frame = self._capture(only_changed=True)
+            frame = None if self._stop.is_set() else self._capture(only_changed=True)
         return self._told(frame)
 
     def capture_now(self) -> Frame | None:
@@ -343,33 +349,40 @@ class ScreenStream:
         return captured or self._capture_fn(), None, None
 
     def _capture(self, *, only_changed: bool) -> Frame | None:
+        # Queueing and encoding can straddle a click. Only sampling that began after it proves an effect.
+        began = time.monotonic()
         captured, window, display_area = self._picture()
-        if captured is None:
+        if captured is None or self._stop.is_set():
             return None
         jpeg, width, height, did, origin, scale = captured
         # The same picture at another place is a new one: points on it lead elsewhere.
-        place = (did, tuple(origin), scale, window.key if window is not None else None)
+        place = (did, tuple(origin), scale, width, height, window.key if window is not None else None,
+                 (window.bounds, window.group) if window is not None else None)
         frac, rect = diff_box(self._prev_jpeg, jpeg)
+        changed = rect is not None or place != self._prev_place
         if self._prev_jpeg is not None and rect is None:
-            if only_changed and place == self._prev_place:
+            if only_changed and not changed:
                 return None
             rect = (0, 0, width, height)
-        self._prev_jpeg, self._prev_place = jpeg, place
-        return self.ring.push(
-            jpeg=jpeg,
-            width=width,
-            height=height,
-            display_id=did,
-            origin=origin,
-            scale=scale,
-            logical_size=(width / scale, height / scale) if scale > 0 else None,
-            app_name=window.app_name if window is not None else None,
-            changed=True,
-            changed_rect=rect,
-            changed_fraction=frac,
-            window=window,
-            display_area=display_area,
-        )
+        with self._publishing:
+            if self._stop.is_set():
+                return None
+            self._prev_jpeg, self._prev_place = jpeg, place
+            return self.ring.push(
+                jpeg=jpeg, ts=began,
+                width=width,
+                height=height,
+                display_id=did,
+                origin=origin,
+                scale=scale,
+                logical_size=(width / scale, height / scale) if scale > 0 else None,
+                app_name=window.app_name if window is not None else None,
+                changed=changed,
+                changed_rect=rect,
+                changed_fraction=frac,
+                window=window,
+                display_area=display_area,
+            )
 
     def _told(self, frame: Frame | None) -> Frame | None:
         if frame is None:
@@ -391,13 +404,16 @@ class ScreenStream:
                 except Exception:
                     allowed = True
             if allowed:
+                started = time.monotonic()
                 try:
                     self.step_once()
                     self.last_error = None
                 except Exception as exc:
                     self.last_error = f"{type(exc).__name__}: {exc}"[:240]
                 fps = self.active_fps if time.monotonic() < self._busy_until else self.idle_fps
-                wait_s = 1.0 / fps
+                # Include capture cost in the interval, with backpressure on slow displays.
+                elapsed = time.monotonic() - started
+                wait_s = max(1.0 / fps - elapsed, min(0.25, elapsed / 2))
             else:
                 # Idle cascaded / paused sessions sleep quietly (0% WindowServer/OCR overhead)
                 # and wake immediately when mark_active() is called.

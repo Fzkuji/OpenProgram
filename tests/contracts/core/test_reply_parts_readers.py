@@ -14,6 +14,10 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
+from scripts.testing.file_facts import cached_reader
+
 ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "openprogram"
 READER = "state/store/session/reading/parts.py"
@@ -121,15 +125,21 @@ def keys_used(source: str) -> set[str]:
     return found
 
 
+def _file_keys(_name: str, text: str) -> list[str]:
+    return sorted(keys_used(text))
+
+
+@pytest.fixture(scope="module", name="users")
 def _users() -> dict[str, set[str]]:
     users = {}
-    for path in PACKAGE.rglob("*.py"):
-        if "node_modules" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        name = path.relative_to(PACKAGE).as_posix()
-        if name != READER and _MAY_NAME_ONE.search(text) and (used := keys_used(text)):
-            users[name] = used
+    with cached_reader(_file_keys, checker=__file__) as read:
+        for path in PACKAGE.rglob("*.py"):
+            if "node_modules" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            name = path.relative_to(PACKAGE).as_posix()
+            if name != READER and _MAY_NAME_ONE.search(text) and (used := read(name, text)):
+                users[name] = set(used)
     return users
 
 
@@ -137,8 +147,7 @@ def _other(name: str) -> str | None:
     return next((entry for entry in OTHER_MEANING if name == entry or entry.endswith("/") and name.startswith(entry)), None)
 
 
-def test_only_the_writers_still_handle_the_stored_form():
-    users = _users()
+def test_only_the_writers_still_handle_the_stored_form(users):
     unknown = {name: sorted(used) for name, used in users.items() if name not in STILL_STORED and _other(name) is None}
     assert unknown == {}, "read it with openprogram/state/store/session/reading/parts.py"
     assert sorted(set(STILL_STORED) - set(users)) == [], "no longer handles it: take it off the list and lower the count"
@@ -146,10 +155,10 @@ def test_only_the_writers_still_handle_the_stored_form():
     assert len(STILL_STORED) == STILL_STORED_COUNT, "the list may only shrink"
 
 
-def test_no_interface_program_or_operation_handles_the_stored_form():
+def test_no_interface_program_or_operation_handles_the_stored_form(users):
     assert [name for name in STILL_STORED if name.startswith(("interfaces/", "programs/", "operations/"))] == []
     # ``blocks`` and ``tool_calls`` are also what a frame calls them; these are only how a reply is stored.
-    assert {name: used for name, used in _users().items()
+    assert {name: used for name, used in users.items()
             if name.startswith("interfaces/") and used & (STORED_KEYS | WRITERS_ONLY)} == {}
 
 

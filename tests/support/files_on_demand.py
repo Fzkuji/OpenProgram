@@ -5,7 +5,7 @@ first test begins, and then tells each which tests to run: with six processes
 and 1,000 files the same 6,000 imports, half a minute in which nothing is
 tested. Here a process is given one file at a time. It imports the file, says
 which tests it holds and runs them, and then it is given the next one, in the
-order of the command line.
+order of the command line unless ``--run-order`` specifies weighted shares.
 
 What ``--dist worksteal`` does for the balance stays: when no file is left, a
 process without work takes over half of the tests that the busiest one still has
@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 from functools import partial
+import json
 import os
 from pathlib import Path
 import time
@@ -54,10 +55,24 @@ class Files:
     #: pytest-xdist asks these to start when all processes have collected; here each starts by itself.
     collection_is_completed = has_pending = True
 
-    def __init__(self, config: pytest.Config, files: list[str]) -> None:
+    def __init__(self, config: pytest.Config, files: list[str], order: dict | None = None) -> None:
         self.config = config
-        self.waiting: deque[tuple[str, tuple[str, ...]]] = deque((file, ()) for file in dict.fromkeys(files))
-        self.files = len(self.waiting)
+        self.order = order or {}
+        self.initial = len(config.option.tx) if order is not None else 1
+        names = dict.fromkeys(files, 1)
+        self.files = len(names)
+        if order is not None:
+            from scripts.testing import run_order
+            batches = run_order.shares(names, self.initial, order)
+        else:
+            batches = [names]
+        self.queues = [deque(batch) for batch in batches]
+        self.preferred: dict[object, int] = {}
+        self.waiting: deque[tuple[str, tuple[str, ...]]] = deque()  # already collected, handed back
+        self.began = time.monotonic()
+        self.start_took = None
+        self.coming = None
+        self.leaving = None
         self.work: dict[object, _Work | None] = {}
         #: The process that was asked to give tests back and has not answered.
         self.asked: object | None = None
@@ -69,10 +84,15 @@ class Files:
 
     @property
     def tests_finished(self) -> bool:
-        return not self.waiting and self.asked is None and not any(self.work.values())
+        return not self.waiting and not any(self.queues) and self.asked is None and not any(self.work.values())
 
     def add_node(self, node) -> None:
         self.work[node] = None
+        self.preferred[node] = next((i for i in range(self.initial) if i not in self.preferred.values()), -1)
+        if node is self.coming:
+            self.coming = None
+        if self.start_took is None and len(self.work) >= self.initial:
+            self.start_took = time.monotonic() - self.began
         self.schedule()
 
     def add_node_collection(self, node, collection) -> None:
@@ -87,7 +107,7 @@ class Files:
         """Tell pytest how many tests there are, for the progress and because none is an error.
         Until every file was collected, those that wait are taken to have as many as the others."""
         self.tests += tests
-        whole = sum(1 for _file, only in self.waiting if not only)
+        whole = sum(map(len, self.queues))
         whole += sum(1 for work in self.work.values() if work and work.tests is None and not work.only)
         done = max(1, self.files - whole)
         self.config.pluginmanager.getplugin("session").testscollected = self.tests * self.files // done
@@ -115,6 +135,9 @@ class Files:
 
     def remove_node(self, node) -> str | None:
         """A process has ended; what it was doing when it should have gone on."""
+        self.preferred.pop(node, None)
+        if self.leaving is node:
+            self.leaving = None
         work = self.work.pop(node)
         if self.asked is node:
             self.asked = None
@@ -131,16 +154,69 @@ class Files:
         return ended_in
 
     def schedule(self) -> None:
-        idle = deque(node for node, work in self.work.items() if work is None and not node.shutting_down)
-        while idle and self.waiting:
-            node = idle.popleft()
+        if self.start_took is not None and "processes" in self.order:
+            self._resize()
+        for node, work in self.work.items():
+            if work is not None or node.shutting_down or node is self.leaving:
+                continue
+            if self.waiting:
+                given = self.waiting[0]
+            else:
+                # Each process starts with its weighted share. One that has
+                # finished takes a whole file before splitting another.
+                slot = self.preferred[node]
+                queue = self.queues[slot] if slot >= 0 and self.queues[slot] else max(self.queues, key=len)
+                if not queue:
+                    if self.asked is None and self.leaving is None:
+                        self._ask_for_tests()
+                    break
+                given = (queue[0], ())
             try:
-                node.sendcommand("runtests", indices=[self.waiting[0]])
+                node.sendcommand("runtests", indices=[given])
             except OSError:  # it has just ended, which is not yet known here
                 continue
-            self.work[node] = _Work(*self.waiting.popleft())
-        if idle and self.asked is None:
-            self._ask_for_tests()
+            if self.waiting:
+                self.waiting.popleft()
+            else:
+                queue.popleft()
+            self.work[node] = _Work(*given)
+
+    def _resize(self) -> None:
+        """Reclaim work at a safe point, or start a worker if it can help."""
+        from scripts.testing import run_order
+
+        wanted = run_order.room(self.order)
+        if wanted is None:
+            return
+        up = [node for node in self.work if not node.shutting_down]
+        if self.asked is not None:
+            return
+        if self.leaving is None and wanted < len(up):
+            # A collecting process has not said which tests it has yet.
+            ready = [node for node in up if not self.work[node] or self.work[node].tests is not None]
+            if ready:
+                self.leaving = min(ready, key=lambda node: len(self.work[node].pending) if self.work[node] else 0)
+        if self.leaving is not None:
+            node = self.leaving
+            work = self.work[node]
+            if work and len(work.pending) > 2:
+                node.send_steal(list(work.pending)[2:])
+                self.asked = node
+            else:
+                node.shutdown()  # after the current test and the one it has already chosen
+                self.leaving = None
+            return
+        if wanted <= len(up) or self.coming is not None or any(self.work[node] is None for node in up):
+            return
+        # Do not count a test a worker has begun or already chosen.
+        seconds = self.order.get("seconds", {})
+        free = sum(seconds.get(file, run_order.UNKNOWN_SECONDS) for batch in self.queues for file in batch)
+        for node in up:
+            work = self.work[node]
+            if work.tests:
+                free += seconds.get(work.file, run_order.UNKNOWN_SECONDS) * max(0, len(work.pending) - 2) / len(work.tests)
+        if free / (len(up) + 1) > self.start_took:
+            self.coming = run_order.another_process(self.config)
 
     def _ask_for_tests(self) -> None:
         busiest = max((node for node, work in self.work.items() if work and not node.shutting_down),
@@ -157,7 +233,9 @@ class Files:
 
 class _Controller:
     def __init__(self, config: pytest.Config) -> None:
-        self.files = Files(config, list(config.args))
+        order_file = config.getoption("run_order", default=None)
+        order = json.loads(Path(order_file).read_text(encoding="utf-8")) if order_file else None
+        self.files = Files(config, list(config.args), order)
 
     def pytest_configure_node(self, node) -> None:
         node.workerinput[_NAME] = True

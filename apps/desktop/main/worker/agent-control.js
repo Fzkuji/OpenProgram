@@ -6,8 +6,8 @@
 // the window's id), not above every app: a window the user brings in front
 // of the controlled one covers the overlay and its cursor too. Each report
 // orders it again, since the stack changes whenever the user switches
-// apps. Only when the window server will not order it there does it float
-// above all windows, with the glow cut out where others cover the window. The worker
+// apps. Only a desktop overlay floats. If the window server cannot order
+// a window overlay, it stays hidden until a new report arrives. The worker
 // reports the window's place while the Agent holds it (native.control:
 // frame, title-bar buttons, the windows in front of it) and each step's
 // screen point (native.action). The page (menu-overlay/agent-control)
@@ -95,6 +95,9 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
   const overlays = new Map();
   const endedSessions = new Set();
   const seen = [];
+  // Live Control reports the same change through the native and session
+  // channels. Keep the most recent timestamp through the closing fade.
+  const lastControl = new Map();
 
   function markSessionEnded(sessionId) {
     endedSessions.delete(sessionId);
@@ -141,7 +144,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     // The page sets its own title; keep the one the worker looks for.
     win.on?.("page-title-updated", (event) => event.preventDefault());
     const entry = { sessionId, win, ready: false, frame: null, bounds: null, place: null, cursor: null, closing: null,
-      floating: false, ended: false };
+      windowId: null, floating: false, ended: false };
     win.on("closed", () => {
       if (overlays.get(sessionId) === entry) overlays.delete(sessionId);
     });
@@ -186,30 +189,41 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
 
   /** Put the overlay right above the controlled window in the stack. */
   function orderAbove(entry, windowId) {
-    const canOrder = Number.isInteger(windowId) && windowId > 0 && typeof entry.win.moveAbove === "function";
-    if (entry.floating && canOrder) {
-      try { entry.win.setAlwaysOnTop(false); } catch { /* gone */ }
-      entry.floating = false;
-    }
-    let placed = false;
-    if (canOrder) {
+    if (windowId > 0) {
+      // A hidden, closed or unorderable target must never promote its cursor
+      // to a desktop overlay. The next report can put it back in the stack.
       try {
+        if (entry.floating) {
+          entry.win.setAlwaysOnTop(false);
+          entry.win.setVisibleOnAllWorkspaces?.(false, { skipTransformProcessType: true });
+          entry.floating = false;
+        }
         entry.win.moveAbove(`window:${windowId}:0`);
-        placed = true;
-      } catch { /* not a window the server can order against */ }
-    }
-    if (!placed && !entry.floating) {
-      entry.floating = true;
-      try { entry.win.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
-      if (typeof entry.win.setVisibleOnAllWorkspaces === "function") {
-        try { entry.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* gone */ }
+        return true;
+      } catch {
+        entry.win.hide();
+        return false;
       }
     }
+    if (!entry.floating) {
+      entry.floating = true;
+      try { entry.win.setAlwaysOnTop(true, "floating"); } catch { /* gone */ }
+      try {
+        entry.win.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      } catch { /* gone */ }
+    }
+    return true;
   }
 
   /** A report of the controlled window's place, or of the end of control. */
   function showControl(data) {
     if (!data || typeof data !== "object" || typeof data.session_id !== "string" || !data.session_id) return false;
+    if (finite(data.at)) {
+      if ((lastControl.get(data.session_id) ?? -Infinity) >= data.at) return false;
+      lastControl.delete(data.session_id);
+      lastControl.set(data.session_id, data.at);
+      if (lastControl.size > MAX_ENDED_SESSIONS) lastControl.delete(lastControl.keys().next().value);
+    }
     let entry = overlays.get(data.session_id);
     if (data.active !== true) {
       markSessionEnded(data.session_id);
@@ -220,6 +234,12 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
       return true;
     }
     endedSessions.delete(data.session_id);
+    const windowId = Number.isSafeInteger(data.window_id) && data.window_id > 0 ? data.window_id : 0;
+    if (entry && entry.windowId !== null && entry.windowId !== windowId) {
+      entry.cursor = null;
+      entry.win.hide();
+    }
+    if (entry) entry.windowId = windowId;
     const frame = rect(data.frame);
     if (!frame || frame[2] < 1 || frame[3] < 1) {
       // Minimized or on another Space: nothing to draw over until it is back.
@@ -231,6 +251,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
       return true;
     }
     entry = entry ? reopen(entry) : create(data.session_id);
+    entry.windowId = windowId;
     entry.ended = false;
     const [x, y, w, h] = frame;
     const bounds = { x: Math.round(x - MARGIN), y: Math.round(y - MARGIN), width: Math.round(w + 2 * MARGIN), height: Math.round(h + 2 * MARGIN) };
@@ -247,6 +268,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
       ? data.companionState
       : undefined;
     entry.place = {
+      windowId,
       margin: MARGIN,
       width: bounds.width,
       height: bounds.height,
@@ -265,7 +287,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
       if (typeof entry.win.showInactive === "function") entry.win.showInactive();
       else entry.win.show();
     }
-    orderAbove(entry, data.window_id);
+    orderAbove(entry, windowId);
     return true;
   }
 
@@ -276,6 +298,8 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
     if (![x, y, sequence, at].every(finite)) return false;
     let entry = overlays.get(cue.session_id);
     if (endedSessions.has(cue.session_id) || (entry && (entry.closing || entry.ended))) return false;
+    if (Number.isSafeInteger(cue.window_id) && cue.window_id !== (entry?.windowId ?? 0)) return false;
+    if (cue.window_id > 0 && !entry?.frame) return false;
     const key = `${cue.session_id}:${sequence}:${at}`;
     if (seen.includes(key)) return false;
     seen.push(key);
@@ -292,6 +316,7 @@ function createAgentControl({ BrowserWindow, nativeTheme, overlayUiOrigin, path,
 
   function closeAll() {
     endedSessions.clear();
+    lastControl.clear();
     for (const entry of [...overlays.values()]) {
       if (entry.closing) clearTimeout(entry.closing);
       overlays.delete(entry.sessionId);

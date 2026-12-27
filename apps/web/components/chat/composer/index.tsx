@@ -57,7 +57,7 @@ import { SolarIcon } from "@/components/solar-icons";
 import { type SlashCommand } from "./slash/slash-commands";
 import { SlashMenu } from "./slash/slash-menu";
 import { AttachmentStrip } from "./attach/strip/attachment-strip";
-import { attachmentsBlockSend } from "./attach/attachment-session-cache";
+import { attachmentsBlockSend, filesForHandoff } from "./attach/attachment-session-cache";
 import { forgetRefill, setRewindUploading } from "@/lib/chat/rewind/rewind-store";
 import { DROP_PANE, useComposerAttachments } from "./attach/use-composer-attachments";
 import { useFileMention } from "./attach/mention/use-file-mention";
@@ -108,7 +108,7 @@ import { ComposerCards } from "./composer-cards";
 import { ChatShortcuts } from "./chat-shortcuts";
 import { shellPart } from "@/components/shell-part";
 import { asResearch } from "@/lib/research/command";
-import { isLiveControlClosing, isLiveControlTalking, useLiveControlStore } from "@/lib/live-control/live-control-store";
+import { isLiveControlClosing, useLiveControlStore } from "@/lib/live-control/live-control-store";
 import { liveControlPlaceholder } from "@/lib/live-control/live-control-text";
 import styles from "./composer.module.css";
 import { RecordingTile } from "../recording/recording-card";
@@ -548,6 +548,25 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   // recording, waits for the final phrase to land, and submits in one step.
   // While the session is in the floating bar, this composer writes to its chat as ever.
   const liveControlActive = useLiveControlStore((s) => s.active && !s.floatingRemote);
+  const handingOff = useLiveControlStore((s) => s.floatingRemote);
+  const moving = useLiveControlStore((s) => s.movingComposerKey === (draftOwner ?? "__new__"));
+  // The original editor remains interactive until the floating window is painted.
+  useEffect(() => {
+    if (!handingOff || !draftOwner || !document.hasFocus()) return;
+    desktopBridge()?.liveControl?.syncDraft?.({ draftKey: draftOwner, draftText: input });
+  }, [handingOff, draftOwner, input]);
+  const readingAtHandoff = useRef<string | null>(null);
+  useEffect(() => {
+    if (!handingOff || !draftOwner) {
+      readingAtHandoff.current = null;
+      return;
+    }
+    if (!document.hasFocus() && readingAtHandoff.current !== draftOwner) return;
+    const files = filesForHandoff(pendingImages, pendingDocs);
+    readingAtHandoff.current = pendingImages.some((i) => i.loading) || pendingDocs.some((d) => d.loading)
+      ? draftOwner : null;
+    desktopBridge()?.liveControl?.syncDraft?.({ draftKey: draftOwner, files });
+  }, [handingOff, draftOwner, pendingImages, pendingDocs]);
   // Its card and its bar stay mounted once it was used, to go as they came.
   const liveControlOn = useLiveControlStore((s) => s.active);
   const [liveControlUsed, setLiveControlUsed] = useState(false);
@@ -555,14 +574,8 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const liveControlPaused = useLiveControlStore((s) => s.snapshot?.state === "paused");
   const liveControlClosing = useLiveControlStore(isLiveControlClosing);
   const liveControlMicOn = useLiveControlStore((s) => s.micOn);
-  // The floating bar shows the conversation in place of the text while it listens. The keyboard comes back with the text.
-  const liveControlTalking = useLiveControlStore(isLiveControlTalking);
-  const liveControlTalked = useRef(false);
-  useEffect(() => {
-    if (liveControlTalked.current && !liveControlTalking && liveControlActive && document.hasFocus()) textareaRef.current?.focus();
-    liveControlTalked.current = liveControlTalking;
-  }, [liveControlTalking, liveControlActive]);
-  const liveControlLevels = useLiveControlStore((s) => s.levels);
+  const liveControlPresented = useLiveControlStore((s) => s.active && !s.floatingRemote && (!s.floatingSurface || s.floatingRevealed));
+  const liveControlLevels = useLiveControlStore((s) => s.floatingSurface ? null : s.levels);
   const liveControlSendUtterance = useLiveControlStore((s) => s.sendUtterance);
   const liveControlToggleMic = useLiveControlStore((s) => s.toggleMic);
 
@@ -717,7 +730,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   const voiceActive = voice.state !== "idle";
   const sideQuestionShown = (isRunning || sideQuestionsAsked) && !!currentSessionId && !fnFormActive && !touchPhone && !voiceActive && !liveControlActive;
   const sendEmpty = !input.trim() && !hasAttachments;
-  const conversationShown = !!draftOwner && sendEmpty && !(sideQuestionShown && isRunning) && !talking && !fnFormActive && !voiceActive && !liveControlActive;
+  const conversationShown = !!draftOwner && sendEmpty && !(sideQuestionShown && isRunning) && !talking && !fnFormActive && !voiceActive && (!liveControlActive || liveControlFloatingSurface);
   const sendDisabled = fnFormActive
     ? false
     : voice.sending
@@ -756,7 +769,6 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
       chat={draftOwner}
       plusMenuOpen={plusMenuOpen}
       setPlusMenuOpen={setPlusMenuOpen}
-      takesText={!liveControlTalking}
       onPickImages={onPickImages}
       onRecord={canRecord && recordingOn ? openRecordDialog : undefined}
       onScreenshot={desktopBridge()?.screenshot ? () => { void desktopBridge()?.screenshot?.start(); } : undefined}
@@ -793,8 +805,10 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
   return (
     <div
       ref={inputAreaRef}
-      className={styles.inputArea}
+      className={moving ? `${styles.inputArea} opacity-0` : styles.inputArea}
+      inert={moving}
       data-composer-input-area
+      data-composer-key={draftOwner ?? undefined}
       onPointerDown={tuck.onAreaPointerDown}
       onPointerMove={tuck.onAreaPointerMove}
       onPointerLeave={tuck.onAreaPointerLeave}
@@ -864,7 +878,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         className={`${styles.inputWrapper} ${morphed ? styles.morphed : ""}`}
         data-tuckable={tuck.enabled ? "" : undefined}
         data-voice={voice.state !== "idle" ? voice.state : undefined}
-        data-live-control-talking={liveControlFloatingSurface ? liveControlTalking : undefined}
+        data-composer-box=""
         data-side-question-shown={sideQuestionShown ? "" : undefined}
         data-conversation-shown={conversationShown ? "" : undefined}
         data-phone-layout={touchPhone && !fnFormActive ? "" : undefined}
@@ -913,7 +927,7 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             "Add to this turn",
             "补充到这一轮",
           ) : text(runningHint(true), runningHint(false))}
-          idlePlaceholder={liveControlActive
+          idlePlaceholder={liveControlPresented
             ? liveControlPlaceholder({ paused: liveControlPaused, micOn: liveControlMicOn })
             : disconnected ? text(
             "Not connected. Messages wait and send once the connection is back.",
@@ -961,12 +975,12 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
             before send in the bottom-right. */}
         {!fnFormActive && !talking ? (
           <MicButton
-            state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
+            state={liveControlPresented ? (liveControlMicOn ? "recording" : "idle") : voice.state}
             onToggle={liveControlActive ? () => { void liveControlToggleMic(); } : voice.toggle}
             sending={liveControlActive ? false : voice.sending}
           />
         ) : null}
-        {!fnFormActive ? (
+        {!fnFormActive && liveControlLevels ? (
           <VoiceStrip
             state={liveControlActive ? (liveControlMicOn ? "recording" : "idle") : voice.state}
             levels={liveControlActive ? liveControlLevels : voice.levels}
@@ -976,7 +990,12 @@ export function Composer({ sessionId: boundSessionId, placeholder }: {
         ) : null}
 
         {sideQuestionShown ? <SideQuestionButton sessionId={currentSessionId} /> : null}
-        {conversationShown ? <VoiceConversationButton chat={draftOwner!} /> : null}
+        {conversationShown ? (
+          <VoiceConversationButton
+            chat={draftOwner!}
+            live={liveControlActive ? { listening: liveControlMicOn, toggle: () => { void liveControlToggleMic(); } } : undefined}
+          />
+        ) : null}
 
         {/* Chat and function-form actions stay independent of decision cards. */}
         <button

@@ -20,11 +20,6 @@
   padding: 12px 24px;
 }
 
-.content {
-  width: 100%;
-  max-width: 100%;
-}
-
 /* Strip the docked chat-mask backdrop so the desktop shines through cleanly
    around the native raised pills and inputWrapper. */
 .stage :global([data-composer-input-area]) {

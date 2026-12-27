@@ -19,9 +19,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSessionStore } from "@/lib/session-store";
 import { refillItemIds, takeRefillFiles, takeRetractRefills, useRewindStore } from "@/lib/chat/rewind/rewind-store";
 import { desktopBridge } from "@/lib/desktop/desktop-bridge";
+import type { FloatingComposerFiles } from "@/lib/desktop/bridge/bridge-api";
 import { localSourcePath } from "@/lib/chat/send/attachment-marker";
 import {
   type PendingImage,
+  imagePreviewDataUrl,
   readDroppedTextFile,
   readFileAsBase64,
   readImageFile,
@@ -39,6 +41,8 @@ import {
 import {
   addDocsForChat,
   addImagesForChat,
+  filesForHandoff,
+  handoffItems,
   mergeAttachments,
   nextAttachmentOrder,
   removeDocForChat,
@@ -250,6 +254,11 @@ export function useComposerAttachments(
       publishData = releaseAttachmentPreviews(data);
     }
     attachmentsByChatRef.current.set(chatKey, publishData);
+    const bridge = ownsPane ? desktopBridge() : null;
+    if (bridge?.windowId === "live-control-bar") {
+      const files = filesForHandoff(publishData.images, publishData.docs);
+      bridge.liveControl?.syncDraft?.({ draftKey: chatKey, files });
+    }
     if (mountedRef.current && activeChatKeyRef.current === chatKey) {
       setPendingImages(publishData.images);
       setPendingDocs(publishData.docs);
@@ -259,7 +268,58 @@ export function useComposerAttachments(
     } else {
       dirtyAttachmentKeysRef.current.add(chatKey);
     }
-  }, [persistAttachments]);
+  }, [ownsPane, persistAttachments]);
+
+  // A floating composer shares the draft, including files not saved to disk.
+  // Apply a replacement (including an empty one) without re-publishing it.
+  useEffect(() => {
+    const bridge = ownsPane && activeChatKey ? desktopBridge() : null;
+    const live = bridge?.liveControl;
+    if (!live?.onHandoffFiles) return;
+    const inBar = bridge?.windowId === "live-control-bar";
+    let cancelled = false;
+    let readsInBar = false;
+    const receive = ({ draftKey, files, pendingOnly = false }: FloatingComposerFiles) => {
+      if (cancelled || draftKey !== activeChatKey || attachmentOwnerIsClosed(draftKey)) return;
+      const previous = attachmentsByChatRef.current.get(draftKey);
+      if (!inBar) {
+        // Home survives the transition. Keep its own reads, but only adopt
+        // files added in the bar once their bytes can outlive that window.
+        const known = new Set([...(previous?.images ?? []), ...(previous?.docs ?? [])].map((item) => item.id));
+        const keep = (item: { id: string; loading?: boolean }) => !item.loading || known.has(item.id);
+        const images = files.images.filter(keep);
+        const docs = files.docs.filter(keep);
+        readsInBar = images.length !== files.images.length || docs.length !== files.docs.length;
+        files = { images, docs };
+      }
+      if (previous) revokeAttachmentPreviews(previous);
+      const images = handoffItems(previous?.images ?? [], files.images, pendingOnly)
+        .map((item) => ({ ...item, previewUrl: imagePreviewDataUrl(item.attachment) }));
+      const docs = handoffItems(previous?.docs ?? [], files.docs, pendingOnly);
+      // A pending IndexedDB read must not restore files removed in the other window.
+      if (!loadedAttachmentKeysRef.current.has(draftKey)) {
+        attachmentMergeChangesRef.current.set(draftKey, { cleared: true });
+      }
+      setAttachmentsForChat(attachmentsByChatRef.current, draftKey, { images, docs });
+      setPendingImagesNext(images);
+      setPendingDocsNext(docs);
+    };
+    const off = live.onHandoffFiles(receive);
+    const offExit = inBar ? undefined : live.onFloatingExited?.(() => {
+      if (!readsInBar) return;
+      readsInBar = false;
+      setImageError(translateText(
+        "Live Control closed before a file finished loading. Attach it again.",
+        "实时控制关闭时文件尚未读完，请重新添加。",
+      ));
+    });
+    if (inBar) {
+      void live.takeHandoffFiles?.().then((payload) => {
+        if (payload) receive(payload);
+      }).catch(() => { /* The window closed during startup. */ });
+    }
+    return () => { cancelled = true; off(); offExit?.(); };
+  }, [activeChatKey, ownsPane, setPendingDocsNext, setPendingImagesNext]);
 
   const noteAttachmentRemoval = useCallback((
     chatKey: string,

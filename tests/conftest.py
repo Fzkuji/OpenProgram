@@ -1,7 +1,7 @@
 """Shared pytest configuration, fixtures, and markers for the test suite."""
 
 from _thread import allocate_lock as _allocate_lock
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from functools import cache
 import os
 from pathlib import Path
@@ -75,7 +75,7 @@ from tests.support import around_tests as _around_tests  # noqa: E402
 _around_tests.install()
 
 # Each process of a run imports only the test files it runs.
-from tests.support.files_on_demand import pytest_configure  # noqa: E402,F401
+from tests.support import files_on_demand as _files_on_demand  # noqa: E402
 
 # The tests start commands the way the Worker and the CLI do.
 from openprogram.host._platform import process_launcher as _process_launcher  # noqa: E402
@@ -590,9 +590,23 @@ _host_guard.install(_HOST_GUARD)
 
 def pytest_configure(config):
     """The folders the person named for this run on its command line are its own."""
+    _files_on_demand.pytest_configure(config)
+    if getattr(config.option, "capture", None) in ("sys", "tee-sys"):
+        # Global Python-only capture is in effect even during collection.
+        with redirect_stderr(sys.__stderr__):
+            import mcp.client.stdio  # noqa: F401
     for _option in ("basetemp", "xmlpath"):
         if _path := getattr(config.option, _option, None):
             _HOST_GUARD.allow(_path)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_fixture_setup(fixturedef):
+    # The MCP SDK binds stderr as the default for every child it starts.
+    # Import it before a capture fixture replaces stderr with a buffer or a
+    # file that will close at teardown. Other workers need no extra imports.
+    if fixturedef.argname in ("capsys", "capteesys", "capsysbinary", "capfd", "capfdbinary") and "mcp.client.stdio" not in sys.modules:
+        import mcp.client.stdio  # noqa: F401
 
 
 @pytest.fixture
@@ -707,6 +721,10 @@ def _restore_shipped_tools():
     for name in (channels.keys() - shipped_channels.keys()) & shipped.keys():
         del channels[name]
     yield
+    # REPL commands can shadow the callable handlers used by the Web and SDK
+    # in the same worker. Let the next host load its own command registry.
+    if commands := sys.modules.get("openprogram.runtime.commands.registry"):
+        commands.clear_all()
 
 
 @pytest.fixture(autouse=True)
@@ -789,6 +807,28 @@ def _forget_learned_provider_limits():
     default_hold.clear()
     compaction_fork.forget()
     forget_bindings()
+    # Agent loops without a session share "_default" within a process.
+    # Keep read reuse inside a test, never across independent conversations.
+    if tool_cache := sys.modules.get("openprogram.runtime.agent.loop.tool_cache"):
+        tool_cache.reset_session_tool_cache()
+    _forget_request_placeholders()
+
+
+def _forget_request_placeholders() -> None:
+    """Previously hidden values change how a later stream restores serialized events.
+
+    One test can use the whole lifetime of a conversation. The next test
+    must not inherit its placeholders or allowances, even in the same worker.
+    """
+    if redaction := sys.modules.get("openprogram.models.providers.request_hygiene.redaction"):
+        with redaction._lock:
+            for cache in (redaction._seen, redaction._found, redaction._messages,
+                          redaction._unknown, redaction._literal, redaction._recalled):
+                cache.clear()
+    if hidden := sys.modules.get("openprogram.state.secrets.hidden"):
+        with hidden._lock:
+            for cache in (hidden._private, hidden._once, hidden._missed):
+                cache.clear()
 
 
 @pytest.fixture(autouse=True)

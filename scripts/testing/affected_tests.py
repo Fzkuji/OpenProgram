@@ -7,6 +7,7 @@ Usage (from the repository root):
     python -m scripts.testing.affected_tests path/a.py ...   # explicit paths
     python -m scripts.testing.affected_tests --explain       # why each test was picked
     python -m scripts.testing.affected_tests --run           # run the selection
+    python -m scripts.testing.affected_tests --run --quick   # test feedback while editing, never a gate result
     python -m scripts.testing.affected_tests --run --slow    # include slow tests
     python -m scripts.testing.affected_tests --run --report FILE  # results as JSON
 
@@ -129,6 +130,9 @@ WEB_HUB_FAN_IN = 25
 WEB_MAX_DEPTH = 3
 
 CHANGED_TEST = "changed test file"
+# Only a dependency inferred from imports or a nearby data file may be
+# discarded when execution records show the test did not use the change.
+_BY_IMPORT = ("imports ", "beside ")
 
 # Module names too generic to identify a test by file name.
 GENERIC_STEMS = {
@@ -246,7 +250,7 @@ def _imported_names(facts: Facts) -> set[str]:
     return {name for found in facts.imports for name in found.modules()} | set(facts.dotted)
 
 
-def build_python_graph(root: Path, files: Iterable[str]) -> PythonGraph:
+def build_python_graph(root: Path, files: Iterable[str], *, workers: int = 1) -> PythonGraph:
     python_files = {
         path for path in files
         if path.endswith(".py") and PurePosixPath(path).parts[0] in PYTHON_ROOTS
@@ -264,7 +268,7 @@ def build_python_graph(root: Path, files: Iterable[str]) -> PythonGraph:
             name = name.rpartition(".")[0]
         return None
 
-    for path, facts in facts_of(root, sorted(python_files)).items():
+    for path, facts in facts_of(root, sorted(python_files), workers=workers).items():
         names = _imported_names(facts)
         # Exact module first: "from pkg import sub" names pkg.sub; when that is
         # not a module, the longest module prefix is the target.
@@ -418,8 +422,14 @@ class Selection:
     untouched: list[str] = field(default_factory=list)
 
     def add_python(self, path: str, reason: str) -> None:
-        if not is_live_test(path):
-            self.python_tests.setdefault(path, reason)
+        if is_live_test(path):
+            return
+        # The same file can be reached first by an import and later by a
+        # mandatory rule. A changed test always runs whole, including slow cases.
+        previous = self.python_tests.get(path)
+        if (previous is None or reason == CHANGED_TEST
+                or (previous.startswith(_BY_IMPORT) and not reason.startswith(_BY_IMPORT))):
+            self.python_tests[path] = reason
 
     def add_web(self, path: str, reason: str) -> None:
         self.web_tests.setdefault(path, reason)
@@ -489,8 +499,8 @@ class Graphs:
     web: WebGraph
 
     @classmethod
-    def of(cls, root: Path, files: list[str]) -> Graphs:
-        return cls(build_python_graph(root, files), build_web_graph(root, files))
+    def of(cls, root: Path, files: list[str], *, workers: int = 1) -> Graphs:
+        return cls(build_python_graph(root, files, workers=workers), build_web_graph(root, files))
 
 
 def _conftests_of(path: str, graph: PythonGraph) -> list[str]:
@@ -565,7 +575,7 @@ def select(
                 name = module_name(path)
                 for test, facts in facts_of(root, test_files).items():
                     if any(text.startswith(name) for text in _imported_names(facts)):
-                        selection.add_python(test, f"imports deleted {name}")
+                        selection.add_python(test, f"references deleted module {name}")
                 continue
             starts[path] = path
             for test in _tests_named_after(path, test_files):
@@ -635,10 +645,6 @@ def select(
     covered = {*selection.cli_changes, *named} if changed else set()
     selection.uncovered = [path for path in selection.uncovered if path not in covered]
     return selection
-
-
-# Reasons of the wider rule that a record of what the test executed replaces.
-_BY_IMPORT = ("imports ", "beside ")
 
 
 def by_execution(wider: Selection, changed: Iterable[str], base: str, root: Path, files: list[str],
@@ -807,7 +813,8 @@ def _select_web(
 _DECIDE_EVERY_NAME = {"conftest.py", "pyproject.toml", "setup.py", "uv.lock",
                       "package.json", "package-lock.json", ".npmrc"}
 _DECIDE_EVERY_PATH = {f"scripts/testing/{name}.py" for name in (
-    "affected_tests", "run_order", "source_facts", "source_units", "executed_code", "record", "record_executed",
+    "affected_tests", "run_order", "file_facts", "source_facts", "source_units", "executed_code",
+    "execution_index", "record", "record_executed",
     "in_child/sitecustomize", "gate", "memory_disk", "processors")}
 
 
@@ -835,11 +842,45 @@ def _typechecked(path: str, graph: WebGraph) -> bool:
                if not user.startswith(f"{WEB_TESTS}/") for reference in outside)
 
 
-def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs) -> Proven:
+def _covers(scope: list[str], wanted: list[str] | bool) -> bool:
+    return "--all" in scope or not isinstance(wanted, list) or set(wanted) <= set(scope)
+
+
+def _could_add_python(passed: dict, wanted: Selection, proven: Proven, slow: bool) -> bool:
+    """Only Python proofs need a comparison with recorded calls and lines."""
+    for path in wanted.python_tests.keys() & passed["python"].keys():
+        if path.startswith(f"{CONTRACTS}/"):
+            continue
+        have = proven.python.get(path, ("",))[0]
+        if have != "whole" and passed["python"][path] == "whole":
+            return True
+        if not have and not slow and wanted.python_tests[path] != CHANGED_TEST:
+            return True
+    return False
+
+
+def _could_add_other(passed: dict, wanted: Selection, proven: Proven) -> bool:
+    if (wanted.web_tests.keys() & set(passed["web"])) - proven.web.keys():
+        return True
+    commands = set(passed["commands"]) - proven.commands.keys()
+    if (wanted.typecheck and "tsc" in commands) or (wanted.cli_changes and commands & {"CLI tsc", "CLI Vitest"}):
+        return True
+    for label, scope in passed.get("scopes", {}).items():
+        asked = getattr(wanted, SCOPED_COMMANDS[label])
+        if asked and _covers(scope, asked) and not any(_covers(old, asked) for old in proven.scopes.get(label, [])):
+            return True
+    return False
+
+
+def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs, *,
+              wanted: Selection | None = None, slow: bool = False) -> Proven:
     """A file that passed on an earlier tree is proven when what changed since does
     not reach it, by the same rules that select tests for a change."""
     proven = Proven()
     for run in runs:
+        python = wanted is None or _could_add_python(run["passed"], wanted, proven, slow)
+        if not python and not _could_add_other(run["passed"], wanted, proven):
+            continue
         commit = run["commit"]
         try:
             since = changed_files(root, commit)
@@ -847,12 +888,13 @@ def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs) ->
             continue  # Git dropped the unnamed commit
         if any(decides_every_result(path, graphs.python) for path in since):
             continue
-        # All that executed what changed since: a sample of them proves nothing for the others.
-        reached = by_execution(select(since, root, files, graphs, include_contracts=False), since, commit, root, files, graphs,
-                               enough=math.inf)
-        for path, how in run["passed"]["python"].items():
-            if path not in reached.python_tests and proven.python.get(path, ("",))[0] != "whole":
-                proven.python[path] = (how, commit)
+        reached = select(since, root, files, graphs, include_contracts=False)
+        if python:
+            # All that executed what changed since: a sample of them proves nothing for the others.
+            reached = by_execution(reached, since, commit, root, files, graphs, enough=math.inf)
+            for path, how in run["passed"]["python"].items():
+                if path not in reached.python_tests and proven.python.get(path, ("",))[0] != "whole":
+                    proven.python[path] = (how, commit)
         for path in run["passed"]["web"]:
             if path not in reached.web_tests:
                 proven.web.setdefault(path, commit)
@@ -887,9 +929,8 @@ def without_proven(selection: Selection, proven: Proven, *, slow: bool = False) 
     scopes = {}
     for label, name in SCOPED_COMMANDS.items():
         if wanted := getattr(selection, name):
-            asked = wanted if isinstance(wanted, list) else []
-            if any("--all" in scope or set(asked) <= set(scope) for scope in proven.scopes.get(label, [])):
-                scopes[label] = asked
+            if any(_covers(scope, wanted) for scope in proven.scopes.get(label, [])):
+                scopes[label] = wanted if isinstance(wanted, list) else []
     left = replace(
         selection,
         python_tests={path: reason for path, reason in selection.python_tests.items() if path not in python},
@@ -948,7 +989,7 @@ def _processes_asked() -> str:
 
 
 def commands(
-    selection: Selection, root: Path = ROOT, *, slow: bool = False, base: str | None = None,
+    selection: Selection, root: Path = ROOT, *, slow: bool = False, base: str | None = None, quick: bool = False,
 ) -> list[tuple[str, list[str]]]:
     """(working directory relative to root, argv) for each command to run.
 
@@ -968,7 +1009,8 @@ def commands(
         changed = sorted(path for path, reason in selection.python_tests.items() if reason == CHANGED_TEST)
         planned.append((".", [
             python_executable(root), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", RUN_ORDER,
-            "-n", "auto", f"--maxprocesses={processors.spread(_processes_asked())[1]}", "--dist", "worksteal",
+            "-n", "0" if quick and len(selection.python_tests) == 1 else "auto",
+            f"--maxprocesses={processors.spread(_processes_asked())[1]}", "--dist", "worksteal",
             f"--max-worker-restart={WORKER_RESTARTS}", "--continue-on-collection-errors",
             "-m", "not live and not browser", *([] if slow else [f"{SLOW_ONLY_IN}{','.join(changed)}"]),
             *sorted(selection.python_tests)]))
@@ -1221,11 +1263,12 @@ def _keep_executed(folder: Path, root: Path, ended: dict[str, dict]) -> None:
         outcomes.write_text(json.dumps({file: {"tests": line["started"], "failed": line["failed"], "skipped": line["skipped"]}
                                         for file, line in ended.items()}), encoding="utf-8")
     try:
+        began = time.monotonic()
         kept = executed_code.keep(folder, root, store)
     except Exception as error:  # noqa: BLE001 - see above
         print(f"what the tests executed could not be kept: {error!r}", file=sys.stderr)
     else:
-        print(f"recorded what {kept} test files execute")
+        print(f"recorded what {kept} test files execute in {time.monotonic() - began:.1f} s")
 
 
 def proved_by(directory: str, command: list[str], failure: FailedCommand | None) -> dict:
@@ -1630,7 +1673,7 @@ def run_planned(planned: list[tuple[str, list[str]]], root: Path = ROOT, *, docs
                          (job.command for job in jobs if job.label == "pytest"), []), "first": (order or {}).get("first", []),
                      "unavailable": unavailable or cli_unavailable,
                      **{name: (report or {}).get(name, empty) for name, empty in (
-                         ("uncovered", []), ("untouched", []),
+                         ("uncovered", []), ("untouched", []), ("selection_seconds", 0),
                          ("passed", {"python": {}, "web": [], "commands": [], "scopes": {}}))}})
     failed: list[str] = []
     ended: list[_Job] = []
@@ -1713,6 +1756,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base", help="compare against this revision instead of HEAD")
     parser.add_argument("--run", action="store_true", help="run the selected commands")
     parser.add_argument("--explain", action="store_true", help="show why each test was picked")
+    parser.add_argument("--quick", action="store_true",
+                        help="test feedback only, without the full contract suite, docs, work counts or gate records")
     parser.add_argument("--slow", action="store_true",
                         help="also run the slow tests of files that did not change")
     parser.add_argument("--report", metavar="FILE", type=Path,
@@ -1726,11 +1771,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", choices=("first", "rest"),
                         help="only the contracts, the changed tests, what failed before and the short checks; or only the rest")
     arguments = parser.parse_args(argv)
+    if arguments.quick and any((arguments.progress, arguments.report, arguments.earlier, arguments.stage, arguments.plan)):
+        parser.error("--quick cannot read or write gate results, progress or plans")
     if bool(arguments.stage) != bool(arguments.plan):
         parser.error("--stage and --plan belong together")
     if arguments.stage == "rest":
         return _run_rest(arguments)
 
+    began = time.monotonic()
     files = repository_files(ROOT)
     base = arguments.base
     changed = arguments.paths or changed_files(ROOT, base)
@@ -1741,10 +1789,30 @@ def main(argv: list[str] | None = None) -> int:
         if base:
             changed = changed_files(ROOT, base)
             print(f"no uncommitted changes: checking this branch against dev ({base[:10]})")
-    graphs = Graphs.of(ROOT, files) if changed else None
-    selection = select(changed, ROOT, files, graphs)
-    if graphs is not None and not arguments.slow:  # the records are of runs without the slow tests
-        selection = by_execution(selection, changed, base or "HEAD", ROOT, files, graphs)
+    if arguments.quick and arguments.paths:
+        try:
+            changed = [Path(os.path.abspath(ROOT / path)).relative_to(ROOT).as_posix() for path in changed]
+        except ValueError:
+            parser.error("--quick expects files in the repository")
+        if "." in changed:
+            parser.error("--quick expects file paths")
+    direct = arguments.quick and changed and set(changed) <= set(files) and all(
+        (is_python_test(path) and not is_live_test(path)) or is_web_test(path) for path in changed)
+    if direct:
+        # A developer running named tests needs no graph or execution history.
+        graphs = None
+        selection = Selection(python_tests={path: CHANGED_TEST for path in changed if is_python_test(path)},
+                              web_tests={path: CHANGED_TEST for path in changed if is_web_test(path)})
+    else:
+        workers, _ = processors.spread(_processes_asked())
+        graphs = Graphs.of(ROOT, files, workers=workers) if changed else None
+        selection = select(changed, ROOT, files, graphs, include_contracts=not arguments.quick)
+        if graphs is not None and not arguments.slow:  # records are of runs without the slow tests
+            selection = by_execution(selection, changed, base or "HEAD", ROOT, files, graphs)
+    if arguments.quick:
+        print("Quick check only. The full gate is still required before commit.")
+        selection = Selection(python_tests=selection.python_tests, web_tests=selection.web_tests,
+                              cli_changes=selection.cli_changes, uncovered=selection.uncovered, notes=selection.notes)
     if not arguments.paths:
         # Without named paths the docs check works out the scope itself, and
         # only it knows a shared checkout's dirty tree is not this session's.
@@ -1755,8 +1823,8 @@ def main(argv: list[str] | None = None) -> int:
         # It failed on this change once, whatever the rules say of it now.
         (selection.add_web if is_web_test(path) else selection.add_python)(path, "failed in the last run of this change")
     selected = selection
-    selection, reused = without_proven(selection, proven_by(earlier, ROOT, files, graphs) if earlier else Proven(),
-                                       slow=arguments.slow)
+    proven = proven_by(earlier, ROOT, files, graphs, wanted=selection, slow=arguments.slow)
+    selection, reused = without_proven(selection, proven, slow=arguments.slow)
     parts = stages(selection, failed_before)
     order = {"soon": sorted(failed_before), "first": sorted(parts[0].python_tests), "seconds": _measured_seconds(ROOT)}
     if arguments.stage:
@@ -1766,10 +1834,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         # In one run: what most likely fails goes first in the one pytest that holds every Python test.
         parts = (replace(parts[0], python_tests=selection.python_tests), replace(parts[1], python_tests={}))
-    planned = [commands(part, ROOT, slow=arguments.slow, base=base) for part in parts]
+    planned = [commands(part, ROOT, slow=arguments.slow, base=base, quick=arguments.quick) for part in parts]
     python_total, web_total = suite_sizes(ROOT, files)
+    selection_seconds = round(time.monotonic() - began, 2)
 
     print(f"changed files: {len(changed)}")
+    print(f"selection took {selection_seconds:.2f} s", flush=True)
     print(f"python test files: {len(selection.python_tests)} of {python_total}")
     scheduled = {test for part in parts for test in part.python_tests}
     if scheduled:
@@ -1805,10 +1875,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"proven by earlier runs and not reached since: {len(reused['python'])} python and "
               f"{len(reused['web'])} web test files" + "".join(f", {label}" for label in [*reused["commands"], *reused["scopes"]]))
     if not selected.python_tests and not selected.web_tests and not selected.cli_changes:
-        print(f"\nno test covers these {len(changed)} changes; the selector is wrong", file=sys.stderr)
+        if arguments.quick:
+            print("No focused test found. Run the full selection without --quick.", file=sys.stderr)
+        else:
+            print(f"\nno test covers these {len(changed)} changes; the selector is wrong", file=sys.stderr)
         return 1
     # What is proven holds for this tree too: the next run may start from it.
-    report = {"uncovered": sorted(set(selection.uncovered)), "untouched": selection.untouched, "passed": reused}
+    report = {"uncovered": sorted(set(selection.uncovered)), "untouched": selection.untouched, "passed": reused,
+              "selection_seconds": selection_seconds}
     return _run_commands(arguments, planned, report, order, docs_tool_blocks=bool(arguments.paths) or linked)
 
 
@@ -1857,7 +1931,8 @@ def _run_commands(arguments: argparse.Namespace, parts: list[list[tuple[str, lis
     signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
     with TemporaryDirectory(prefix="openprogram-test-progress-") as folder:
         status = run_planned(planned, ROOT, docs_tool_blocks=docs_tool_blocks, report=report, order=order,
-                             progress=arguments.progress or Path(folder) / "progress", second_part=len(parts[0]))
+                             progress=None if arguments.quick else arguments.progress or Path(folder) / "progress",
+                             second_part=len(parts[0]))
     if arguments.report:
         arguments.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return status

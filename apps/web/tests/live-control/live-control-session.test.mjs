@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
 import { installLoader } from "../_support/load.mjs";
-import { installDom, render } from "../_support/dom.mjs";
+import { installDom, render, setRect } from "../_support/dom.mjs";
 
 installLoader({ replace: {
   "/lib/net/auth/owner-auth-bootstrap.ts": `
@@ -11,7 +11,9 @@ installLoader({ replace: {
     export const adoptOwnerAuthToken = async () => {};
     export const ownerAuthJustBootstrapped = () => false;`,
 }, stubs: {
-  "@/components/chat/composer": "export const Composer = () => null;",
+  "@/components/chat/composer": `
+    import { createElement } from "react";
+    export const Composer = () => createElement("div", { "data-composer-box": "" });`,
   "@/lib/voice/recorder": `export class VoiceRecorder {
     constructor(callbacks) { if (globalThis.__microphone) globalThis.__microphone.unplug = callbacks.onEnded; }
     async start() {
@@ -242,6 +244,7 @@ test("what paused it is said, with how to go on", async () => {
     await view.act(() => useLiveControlStore.setState({ snapshot: snapshot({ state: "paused", paused_by: by }) }));
     assert.match(view.container.textContent, said);
     assert.match(liveControlPauseText(by), said);
+    assert.match(liveControlPauseText(by, true), /type/);
   }
   await view.unmount();
 });
@@ -534,6 +537,254 @@ test("what was heard and answered stands in the bar, and a refused step is not s
   assert.notEqual(liveControlNoticeText({ code: "busy", app: "", at: 1 }), liveControlNoticeText({ code: "covered", app: "", at: 1 }));
 });
 
+test("the six-dot button holds feedback and moves only while grabbed", async () => {
+  const moves = [];
+  const desktop = window.openprogramDesktop;
+  const previous = desktop.liveControl;
+  desktop.liveControl = { moveBarBy: (...args) => moves.push(args) };
+  answer = serve();
+  await live().start(undefined, { inFloatingSurface: true, listen: false });
+  useLiveControlStore.setState({ floatingRevealed: true });
+  const view = await render(createElement(LiveControlStrip));
+  try {
+    const grip = view.container.querySelector("button[data-live-control-grip]");
+    assert.ok(grip?.getAttribute("aria-label"), "a named button, not a decorative icon");
+    setRect(grip, { left: 30, top: 130, width: 24, height: 24 });
+    let captured;
+    grip.setPointerCapture = (id) => { captured = id; };
+    grip.hasPointerCapture = (id) => captured === id;
+    grip.releasePointerCapture = () => { captured = null; };
+    const dispatch = (type, over = {}) => view.act(() => {
+      grip.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, screenX: 850, screenY: 210, ...over,
+      }));
+    });
+    const held = () => grip.getAttribute("data-dragging") === "true";
+    await dispatch("pointerdown", { button: 2 });
+    assert.equal(held(), false);
+    await dispatch("pointerdown");
+    assert.equal(captured, 1);
+    assert.ok(held());
+    await dispatch("pointermove", { screenX: 882, screenY: 188 });
+    await dispatch("pointermove", { pointerId: 9, screenX: 850 });
+    await dispatch("pointerup", { screenX: 884, screenY: 186, buttons: 0 });
+    const origin = { x: window.screenX, y: window.screenY };
+    assert.deepEqual(moves, [[32, -22, 42, 142, origin], [34, -24, 42, 142, origin]]);
+    assert.equal(held(), false);
+    for (const end of ["pointercancel", "lostpointercapture", "blur", "pointerup"]) {
+      await dispatch("pointerdown");
+      if (end === "blur") await view.act(() => { window.dispatchEvent(new Event("blur")); });
+      else await dispatch(end);
+      assert.equal(held(), false, end);
+      await dispatch("pointermove", { screenX: 870 });
+    }
+    assert.equal(moves.length, 2, "no move on click or after release");
+    await dispatch("keydown", { key: "ArrowLeft" });
+    assert.deepEqual(moves.at(-1), [-8, 0, 42, 142]);
+    assert.ok(live().active && !live().micOn);
+  } finally {
+    await view.unmount();
+    live().syncFloatingClosed();
+    desktop.liveControl = previous;
+  }
+});
+
+test("the home window keeps the draft until the floating editor has been visible across frames", async () => {
+  const { default: Page } = await import("../../app/menu-overlay/live-composer/page.tsx");
+  const { useSessionStore } = await import("../../lib/session-store/index.ts");
+  let receive, setWidth, shown, arrived, home;
+  const visiblePaints = [];
+  let ready = 0;
+  let checks = 0;
+  let visible = false;
+  answer = serve();
+  window.openprogramDesktop.liveControl = {
+    getHandoff: async () => ({ draftText: "before", targetWidth: 900 }),
+    onHandoffDraft: (handler) => { receive = handler; return () => { receive = null; }; },
+    onFloatingShown: (cb) => { shown = cb; return () => { shown = null; }; },
+    composerPainted: (id) => visiblePaints.push(id),
+    onFloatingRevealed: (cb) => { arrived = cb; return () => { arrived = null; }; },
+    onFloatingExiting: (cb) => { home = cb; return () => { home = null; }; },
+    exitFloating: async () => true,
+    onComposerWidth: (cb) => { setWidth = cb; return () => { setWidth = null; }; },
+    floatingReady: () => { ready += 1; },
+  };
+  const view = await render(createElement(Page));
+  try {
+    const box = view.container.querySelector("[data-composer-box]");
+    setRect(box, { width: 620, height: 46 });
+    box.checkVisibility = () => { checks += 1; return visible; };
+    await settle(() => checks >= 2);
+    assert.equal(ready, 0);
+    await view.act(() => receive({ draftKey: "__new__", draftText: "typed during loading" }));
+    visible = true;
+    const previous = checks;
+    await settle(() => ready > 0);
+    assert.ok(checks >= previous + 2);
+    assert.equal(ready, 1);
+    assert.equal(typeof shown, "function", "wait for a second paint once the window is shown");
+    visible = false;
+    const count = checks;
+    shown(7);
+    await settle(() => checks > count + 1);
+    assert.deepEqual(visiblePaints, []);
+    visible = true;
+    const beforeCover = checks;
+    await settle(() => visiblePaints.length);
+    assert.ok(checks >= beforeCover + 2);
+    assert.deepEqual(visiblePaints, [7]);
+    assert.equal(live().floatingRevealed, false, "no strip during movement");
+    await view.act(() => arrived());
+    assert.equal(live().floatingRevealed, true);
+    const content = view.container.querySelector("[data-floating-live-composer]").firstElementChild;
+    for (const px of [620, 770, 713, 620]) {
+      setWidth(px);
+      assert.equal(content.style.getPropertyValue("--live-composer-width"), px + "px");
+    }
+    assert.equal(useSessionStore.getState().composerDrafts.__new__, "typed during loading");
+    await view.act(() => useLiveControlStore.setState({ micOn: true }));
+    await view.act(() => live().stop());
+    assert.equal(live().micOn, false, "audio stops immediately");
+    assert.equal(live().returningDetails, "talk", "keep the existing height during the return");
+    await view.act(() => home());
+    assert.equal(live().returningDetails, null);
+  } finally {
+    await view.unmount();
+    delete window.openprogramDesktop.liveControl;
+    useSessionStore.getState().setComposerInputFor("__new__", "");
+    live().syncFloatingClosed();
+  }
+  assert.equal(receive, null);
+  assert.equal(setWidth, null);
+  assert.equal(shown, null);
+});
+
+test("a return from the home menu stops the floating microphone before travel, without a second exit", async () => {
+  const { default: Page } = await import("../../app/menu-overlay/live-composer/page.tsx");
+  answer = serve();
+  let returning, arrived, home;
+  const exits = [];
+  window.openprogramDesktop.liveControl = {
+    getHandoff: async () => ({ microphoneGranted: false }),
+    onFloatingRevealed(cb) { arrived = cb; return () => {}; },
+    onFloatingReturning(cb) { returning = cb; return () => { returning = null; }; },
+    onFloatingExiting(cb) { home = cb; return () => {}; },
+    exitFloating: async (payload) => { exits.push(payload); return true; },
+  };
+  const view = await render(createElement(Page));
+  try {
+    await settle(() => live().snapshot);
+    await view.act(() => { arrived(); useLiveControlStore.setState({ micOn: true }); });
+    assert.equal(typeof returning, "function");
+    await view.act(() => returning());
+    assert.equal(live().micOn, false);
+    assert.equal(live().active, false);
+    assert.equal(live().returningDetails, "talk");
+    assert.deepEqual(exits, []);
+    assert.equal(requests.filter(([, path]) => path.endsWith("/stop")).length, 0);
+    await view.act(() => home());
+    assert.equal(live().returningDetails, null);
+  } finally {
+    await view.unmount();
+    delete window.openprogramDesktop.liveControl;
+    live().syncFloatingClosed();
+  }
+  assert.equal(returning, null);
+});
+
+test("the return holds a permission notice and a transcript already folding until arrival", async (t) => {
+  const proto = window.HTMLElement.prototype;
+  const animate = proto.animate;
+  const tracks = new Map();
+  proto.animate = function () {
+    const track = {
+      paused: false,
+      addEventListener() {}, cancel() {},
+      pause() { this.paused = true; },
+      play() { this.paused = false; },
+    };
+    tracks.set(this, track);
+    return track;
+  };
+  window.openprogramDesktop.liveControl = { onFloatingExiting() {}, exitFloating: async () => true };
+  try {
+    for (const notice of [true, false]) await t.test(notice ? "permission" : "folding", async () => {
+      answer = serve(notice ? { status: { available: false, capability: "accessibility", reason: "Access needed" } } : {});
+      await live().start(undefined, { inFloatingSurface: true, listen: false });
+      useLiveControlStore.setState({ micOn: !notice, floatingRevealed: true });
+      const view = await render(createElement(notice ? LiveControlStrip : LiveControlTalk));
+      try {
+        const node = view.container.querySelector(notice ? '[role="alert"]' : '[data-live-control-doing]');
+        const drawer = node.closest('[data-slot="motion-drawer"]');
+        if (!notice) await view.act(() => useLiveControlStore.setState({ micOn: false }));
+        await view.act(() => live().stop());
+        assert.equal(tracks.get(drawer)?.paused, true);
+        await view.act(() => live().setFloatingRevealed(false));
+        assert.equal(tracks.get(drawer)?.paused, false);
+      } finally {
+        await view.unmount();
+        live().syncFloatingClosed();
+      }
+    });
+  } finally {
+    delete window.openprogramDesktop.liveControl;
+    if (animate) proto.animate = animate;
+    else delete proto.animate;
+  }
+});
+
+test("floating starts at the painted editor in the active pane, including its unsent draft", async () => {
+  let options;
+  const host = document.createElement("div");
+  host.innerHTML = '<section data-composer-input-area data-composer-key="other"><textarea>other</textarea></section>'
+    + '<section data-composer-input-area data-composer-key="chat_1" style="padding-bottom:12px">'
+    + '<div data-composer-session="chat_1"><div data-composer-box><textarea>unsent</textarea></div></div></section>';
+  document.body.append(host);
+  const computedStyle = window.getComputedStyle;
+  window.getComputedStyle = (node) => node.style;
+  for (const area of host.children) setRect(area, { left: 288, top: 660, width: 1000, height: 146 });
+  setRect(host.querySelector("[data-composer-session]"), { left: 312, width: 952 });
+  setRect(host.querySelector("[data-composer-box]"), { left: 356, width: 864 });
+  let motion, exited;
+  const frames = [], paints = [];
+  const originalFrame = window.requestAnimationFrame;
+  window.requestAnimationFrame = (fn) => frames.push(fn);
+  window.openprogramDesktop.liveControl = {
+    enterFloating: async (args) => { options = args; return true; },
+    onFloatingExited: (fn) => { exited = fn; return () => {}; },
+    onComposerMotion: (fn) => { motion = fn; return () => {}; },
+    composerPainted: (id) => paints.push(id),
+  };
+  try {
+    await live().start("chat_1");
+    assert.equal(options.draftText, "unsent");
+    const { clientLeft, clientBottom, width } = options.composerBounds;
+    assert.deepEqual([clientLeft, clientBottom, width], [356, 794, 864]);
+    assert.equal(live().movingComposerKey, null, "the initial editor stays visible while the bar loads");
+    motion({ draftKey: "chat_1", paintId: 11 });
+    assert.equal(live().movingComposerKey, "chat_1");
+    frames.shift()();
+    assert.deepEqual(paints, [], "wait for the editor to be hidden before moving");
+    frames.shift()();
+    assert.deepEqual(paints.splice(0), [11]);
+    motion({ draftKey: null, paintId: 12 });
+    assert.equal(live().movingComposerKey, null);
+    frames.shift()();
+    assert.deepEqual(paints, [], "keep the bar for the first paint of the original");
+    frames.shift()();
+    assert.deepEqual(paints, [12]);
+    motion({ draftKey: "chat_1" });
+    exited();
+    assert.equal(live().movingComposerKey, null, "a closed floating window cannot leave a missing editor");
+  } finally {
+    window.requestAnimationFrame = originalFrame;
+    host.remove();
+    window.getComputedStyle = computedStyle;
+    delete window.openprogramDesktop.liveControl;
+    live().syncFloatingClosed();
+  }
+});
+
 test("while the floating bar listens it shows the conversation, and one line for what is being done", async () => {
   answer = serve();
   await live().start(undefined, { inFloatingSurface: true });
@@ -555,7 +806,7 @@ test("while the floating bar listens it shows the conversation, and one line for
   assert.match(doing(), /^Starting/);
   await view.act(() => useLiveControlStore.setState({ micOn: false }));
   assert.equal(talk().hasAttribute("data-shown"), false);
-  assert.deepEqual(lines().length, 2, "it keeps its lines while it fades");
+  assert.equal(talk().hasAttribute("inert"), true, "the folded transcript cannot intercept the editor");
   await view.unmount();
 });
 

@@ -36,7 +36,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.delenv("DS_BOT_HOME", raising=False)
     monkeypatch.delenv("DS_BOT_SHELL_DATA", raising=False)
     from openprogram.models.gateway import address, agents, conversion
-    from openprogram.models.gateway.agents import dsh, ds_bot
+    from openprogram.models.gateway.agents import dsh, ds_bot, lifecycle
+    monkeypatch.delitem(lifecycle.OWN_MODELS, "dsh", raising=False)
     monkeypatch.setattr(address, "worker_base_url", lambda stable=False: "http://127.0.0.1:18100")
     monkeypatch.setattr(conversion, "enabled_model_refs", lambda: [dict(m) for m in MODELS])
     monkeypatch.setattr(dsh, "desktop_installed", lambda: False)

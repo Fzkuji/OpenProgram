@@ -68,7 +68,7 @@ const PLATFORM_GLOBALS = new Set([
   "queueMicrotask", "structuredClone",
   "localStorage", "sessionStorage", "indexedDB", "caches",
   "innerWidth", "innerHeight", "outerWidth", "outerHeight",
-  "scrollX", "scrollY", "pageXOffset", "pageYOffset",
+  "screenX", "screenY", "scrollX", "scrollY", "pageXOffset", "pageYOffset",
   "devicePixelRatio", "visualViewport", "isSecureContext",
   "matchMedia", "getComputedStyle", "getSelection",
   "scroll", "scrollTo", "scrollBy", "resizeTo", "moveTo", "focus", "blur",
@@ -178,6 +178,7 @@ function runScannerSelfChecks() {
   );
 
   const missing = accesses([
+    "window.screenX; window.screenY;",
     "window.missingPlain;",
     "const alias = window as unknown as { missingAlias?: string };",
     "alias.missingAlias;",

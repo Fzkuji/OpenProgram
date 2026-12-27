@@ -101,13 +101,15 @@ def test_the_menu_s_status_does_not_ask_github(repo: Path, commands) -> None:
 
 def test_the_pull_request_is_a_request_of_its_own(repo: Path, monkeypatch) -> None:
     asked = []
-    monkeypatch.setattr(folder_git, "_open_pr", lambda root, branch: asked.append(branch) or {"number": 7, "url": "u"})
+    # The repair lookup parses the URL when another test has opened the forge store.
+    url = "https://example.test/o/r/pull/7"
+    monkeypatch.setattr(folder_git, "_open_pr", lambda root, branch: asked.append(branch) or {"number": 7, "url": url})
     ws = _WS()
     request = {"action": "git_folder_pull_request", "request_id": "r1", "path": str(repo), "asked": True}
     asyncio.run(actions.handle_git_folder_pull_request(ws, {**request, "branch": "other"}))
     assert ws.frames[-1] == {"type": "git_folder_pull_request", "data": {
         "request_id": "r1", "action": "git_folder_pull_request", "path": str(repo), "branch": "other",
-        "pr": {"number": 7, "url": "u"},
+        "pr": {"number": 7, "url": url},
     }}
     # gh would read these as an option, and as a pull request of another
     # repository the owner can see or another number of this one.

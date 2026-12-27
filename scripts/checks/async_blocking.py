@@ -36,14 +36,19 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import Counter
+from contextlib import nullcontext
 import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.testing.file_facts import cached_reader  # noqa: E402
+
 PACKAGE = "openprogram"
 BASELINE = ROOT / "scripts" / "checks" / "async_blocking_baseline.json"
 BASELINE_FROM_ROOT = BASELINE.relative_to(ROOT).as_posix()
@@ -239,12 +244,13 @@ def _runs_at_import(body: Iterable[ast.AST]) -> Iterable[ast.Import | ast.Import
             stack.extend(ast.iter_child_nodes(node))
 
 
-def startup_modules(root: Path = ROOT, read: dict[str, list] | None = None) -> frozenset[str]:
-    """The modules the Worker has loaded when it listens, read from the import statements.
+def startup_modules(root: Path = ROOT) -> frozenset[str]:
+    """Follow the Worker's startup imports anew, reusing each unchanged file's own imports."""
+    with cached_reader(_imports_of, checker=__file__) as lookup:
+        return _startup_modules(root, lookup)
 
-    ``read`` is what an earlier call read, ``{file: [time of its change, size, its imports]}``:
-    a file that is still the same is not parsed again, and what this call reads is added."""
-    read = {} if read is None else read
+
+def _startup_modules(root: Path, lookup: Callable[[str, str], list[str]]) -> frozenset[str]:
     loaded: set[str] = set()
     missing: set[str] = set()
     waiting = list(_START)
@@ -264,15 +270,14 @@ def startup_modules(root: Path = ROOT, read: dict[str, list] | None = None) -> f
                 missing.add(module)
                 continue
             loaded.add(module)
-            found, known = file.stat(), read.get(str(file))
-            if known is None or known[:2] != [found.st_mtime_ns, found.st_size]:
-                known = read[str(file)] = [found.st_mtime_ns, found.st_size, _imports_of(file, module, package)]
-            waiting.extend(known[2])
+            # Relative imports in a package and a module of the same name differ.
+            waiting.extend(lookup(module + "/" if package else module, file.read_text(encoding="utf-8")))
     return frozenset(loaded)
 
 
-def _imports_of(file: Path, module: str, package: bool) -> list[str]:
-    tree = ast.parse(file.read_text(encoding="utf-8"))
+def _imports_of(name: str, source: str) -> list[str]:
+    module, package = name.removesuffix("/"), name.endswith("/")
+    tree = ast.parse(source)
     bodies = [tree.body]
     if module in _START:
         bodies += [node.body for node in tree.body
@@ -281,18 +286,30 @@ def _imports_of(file: Path, module: str, package: bool) -> list[str]:
                    for name in _imported(node, module, package)})
 
 
-def counts_for(paths: Iterable[str], root: Path = ROOT) -> tuple[Baseline, dict[str, list[tuple[int, str]]]]:
+def _all_hits(path: str, source: str) -> list[tuple[int, str]]:
+    # What the worker preloads can change without any edit to this file.
+    return hits(source, path, frozenset())
+
+
+def counts_for(paths: Iterable[str], root: Path = ROOT, *, partial: bool = False) -> tuple[Baseline, dict[str, list[tuple[int, str]]]]:
     counts: Baseline = {}
     detail: dict[str, list[tuple[int, str]]] = {}
     started = startup_modules(root)
-    for path in paths:
-        file = root / path
-        if not file.is_file():
-            continue
-        found = hits(file.read_text(encoding="utf-8"), path, started)
-        if found:
-            detail[path] = found
-            counts[path] = dict(Counter(name for _line, name in found))
+    # A check of named paths must not evict the rest of the package.
+    scan = nullcontext(_all_hits) if partial else cached_reader(_all_hits, checker=__file__)
+    with scan as lookup:
+        for path in paths:
+            file = root / path
+            if not file.is_file():
+                continue
+            source = file.read_text(encoding="utf-8")
+            if "async def" not in source:
+                continue
+            found = [(line, name) for line, name in lookup(path, source)
+                     if not (name.startswith(IMPORT) and name[len(IMPORT):] in started)]
+            if found:
+                detail[path] = found
+                counts[path] = dict(Counter(name for _line, name in found))
     return counts, detail
 
 
@@ -397,7 +414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scope = sorted({Path(path).as_posix().removeprefix("./") for path in arguments.paths if in_package(path)})
     else:
         scope = sorted(set(package_files()) | set(baseline))
-    counts, detail = counts_for(scope)
+    counts, detail = counts_for(scope, ROOT, partial=bool(arguments.paths))
     raised, lowered = compare(counts, baseline, scope)
     for path, call, count, allowed in raised:
         print(f"{path}: {call} {count}, the baseline allows {allowed}", file=sys.stderr)

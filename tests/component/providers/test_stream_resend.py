@@ -47,6 +47,7 @@ from openprogram.models.providers.failures.errors import ExecInterrupt
 from openprogram.models.providers.failures.recovery import RecoveryState, current_recovery
 from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
 from openprogram.models.providers.streams.stream_retry import ProviderStreamError
+from tests.support.provider_waits import set_stream_idle_limit
 
 IDLE_S = 0.2
 _API = "resend-test-api"
@@ -54,7 +55,7 @@ _API = "resend-test-api"
 
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", str(IDLE_S))
+    set_stream_idle_limit(monkeypatch, IDLE_S)
     monkeypatch.setattr(stream_retry, "_BACKOFF_BASE_S", 0.01)
 
 

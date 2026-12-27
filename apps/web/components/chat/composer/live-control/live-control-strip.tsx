@@ -1,16 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { Eraser, GripVertical, MousePointer2, Pause, Play, X } from "lucide-react";
+import { Eraser, MousePointer2, Pause, Play, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { HoverTip } from "@/components/ui/tooltip";
 import { MorphLabel, MotionDrawer } from "@/components/ui/disclosure-motion";
 import { useTranslation } from "@/lib/i18n";
 import { liveControlJobRuns } from "@/lib/live-control/live-control-application";
 import { isLiveControlTalking, useLiveControlStore } from "@/lib/live-control/live-control-store";
 
 import styles from "./live-control-strip.module.css";
+import { LiveControlGrip } from "./live-control-grip";
 import { LiveControlStatusLine, useLiveControlStatus } from "./live-control-status";
 
 /**
@@ -25,6 +25,7 @@ export function LiveControlStrip() {
   const floatingSurface = useLiveControlStore((s) => s.floatingSurface);
   const floatingRemote = useLiveControlStore((s) => s.floatingRemote);
   const floatingRevealed = useLiveControlStore((s) => s.floatingRevealed);
+  const returning = useLiveControlStore((s) => s.returningDetails !== null);
   const snapshot = useLiveControlStore((s) => s.snapshot);
   const micOn = useLiveControlStore((s) => s.micOn);
   const micConnecting = useLiveControlStore((s) => s.micConnecting);
@@ -55,14 +56,8 @@ export function LiveControlStrip() {
     (working || starting || sending || micConnecting || micOn || transcribing || snapshot?.state === "connecting");
 
   const stripBody = (
-    <div className={styles.strip} data-live-control-strip="" data-floating={floatingSurface ? "true" : undefined}>
-      {floatingSurface ? (
-        <HoverTip label={text("Drag to move", "按住拖动位置")}>
-          <span className={styles.dragGrip} aria-hidden="true">
-            <GripVertical size={14} />
-          </span>
-        </HoverTip>
-      ) : null}
+    <div className={styles.strip} inert={returning} data-live-control-strip="" data-floating={floatingSurface ? "true" : undefined}>
+      {floatingSurface ? <LiveControlGrip returning={returning} /> : null}
       <span
         className={styles.dot}
         data-paused={paused ? "true" : "false"}
@@ -132,25 +127,23 @@ export function LiveControlStrip() {
     </div>
   );
 
-  // On the main window while handing off to the floating window (`floatingRemote`),
-  // keep the strip closed so the main Composer stays 100% motionless at 1:1 height.
-  // On the floating surface, wait for `floatingRevealed` so the strip expands
-  // smoothly into pre-allocated transparent headroom (0 window resizes) after
-  // overlaying the main Composer, and collapses smoothly during the glide back.
+  // The home pane never opens a second strip. During return the existing
+  // strip remains inert and holds its space until the editor arrives.
   const stripOpen = floatingSurface
-    ? (active && floatingRevealed)
+    ? (active && floatingRevealed) || returning
     : (active && !floatingRemote);
 
   return (
     <MotionDrawer
       open={stripOpen}
+      paused={returning}
       slidePx={4}
       openMs={floatingSurface ? 220 : undefined}
       closeMs={floatingSurface ? 160 : undefined}
       fadeOutMs={floatingSurface ? 120 : undefined}
     >
       {stripBody}
-      <MotionDrawer open={problem !== null} slidePx={4}>
+      <MotionDrawer open={problem !== null} paused={returning} slidePx={4}>
         {lastProblem ? <div role="alert"><LiveControlStatusLine status={lastProblem} className={styles.problem} /></div> : null}
       </MotionDrawer>
     </MotionDrawer>

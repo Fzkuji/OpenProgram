@@ -12,6 +12,7 @@ from __future__ import annotations
 from itertools import zip_longest
 from operator import attrgetter
 import sys
+from types import FunctionType
 from typing import Any
 
 from _pytest.monkeypatch import MonkeyPatch, notset
@@ -93,6 +94,12 @@ def _undo_everywhere(patch: MonkeyPatch) -> None:
         for key, value in list(values.items()):
             stand_in, original = found.get(id(value), (None, None))
             if stand_in is not None and value is stand_in:
+                # Selecting an existing implementation as a factory also
+                # leaves the class or function under its own name. Only
+                # the bindings copied from the patch should be undone.
+                if (isinstance(value, (type, FunctionType))
+                        and value.__module__ == name and value.__name__ == key):
+                    continue
                 values[key] = original
 
 

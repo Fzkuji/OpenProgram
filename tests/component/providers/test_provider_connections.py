@@ -128,8 +128,8 @@ def test_a_program_of_ten_calls_opens_one_connection(serve):
     assert _counts(server) == (10, 1, 1)
 
 
-def test_three_turns_one_of_them_with_ten_tool_steps_use_one_connection(serve, monkeypatch, tmp_path):
-    from openprogram.programs._host.runtime import function
+def test_three_turns_one_of_them_with_ten_tool_steps_use_one_connection(serve, monkeypatch, tmp_path, request):
+    from openprogram.programs._host.runtime import function, unregister
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.context.session_database import SessionDB
     from openprogram.runtime.conversation import turn_runtime
@@ -140,8 +140,10 @@ def test_three_turns_one_of_them_with_ten_tool_steps_use_one_connection(serve, m
         ticks.append(1)
         return f"tick {len(ticks)}"
 
+    request.addfinalizer(lambda: unregister("provider_connection_clock"))
     ticks: list[int] = []
     database = SessionDB(tmp_path / "sessions")
+    request.addfinalizer(database.close)
     for name in ("openprogram.runtime.context.session_database.default_db",
                  "openprogram.state.store.session.session_store.default_store",
                  "openprogram.state.store.default_store"):

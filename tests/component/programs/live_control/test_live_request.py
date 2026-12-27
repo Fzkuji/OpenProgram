@@ -421,6 +421,8 @@ def test_voice_screen_action_delivers_post_input_pixels_before_answer(tmp_path, 
         monkeypatch.setattr(live.executor, "execute", execute)
         monkeypatch.setattr(live._realtime, "_look", capture)
         monkeypatch.setattr(live.elements, "aget_prompt_elements", _empty_elements)
+        recorded = []
+        monkeypatch.setattr(live.talk, "on_settled", recorded.extend)
         live.ring.push(jpeg=b"before", width=800, height=480)
         try:
             voice.say(LiveEvent("barge_in", item_id="one"), LiveEvent("speech_stopped"),
@@ -433,6 +435,12 @@ def test_voice_screen_action_delivers_post_input_pixels_before_answer(tmp_path, 
                 assert out.get("ok") and out.get("view_sent"), out
                 assert len(sent) == index and sent[-1][0] == line
                 assert seen and seen[-1] > sent[-1][1]
+                if index > 1:
+                    assert out["effect"] == "unchanged"
+            live.talk.settle(final=True)
+            steps = [entry for entry in recorded if entry["role"] == "step"]
+            assert [step.get("jpeg") for step in steps] == [b"after"] * 3
+            assert "unchanged" in steps[-1]["result"]
             assert not turns and "app_action" in voice.tools
         finally:
             await LiveControlService.stop(live.id)
@@ -549,6 +557,100 @@ def test_spoken_restart_waits_for_exit_and_a_new_instance(tmp_path, monkeypatch)
             new.terminate.assert_not_called()
             assert not turns
         finally:
+            await LiveControlService.stop(live.id)
+            sessions._SESSIONS.clear()
+            await asyncio.to_thread(history.flush, 5)
+
+    with live_chat(tmp_path) as chat:
+        asyncio.run(scenario(chat))
+
+
+def test_spoken_target_uses_local_label_then_independent_vision_and_discards_late_input(tmp_path, monkeypatch):
+    from openprogram.models.providers.catalog import models
+    from openprogram.models.providers.streaming import stream
+    from openprogram.programs.applications.live_control import pointing
+    from openprogram.programs.applications.live_control.executor import ExecResult
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+    from openprogram.state import settings
+
+    async def scenario(chat):
+        voice = Voice()
+        seen, sent, calls = [], [], []
+        interrupted, release = asyncio.Event(), asyncio.Event()
+        original = settings.setting_value
+        monkeypatch.setattr(settings, "setting_value", lambda key, *a, **kw:
+                            "images/locator" if key == "live_control.vision_model" else original(key, *a, **kw))
+        image_model = SimpleNamespace(input=["image", "text"], id="locator", provider="images")
+        old_find = models.find_model_ref
+        monkeypatch.setattr(models, "find_model_ref", lambda ref, *a, **kw:
+                            image_model if ref == "images/locator" else old_find(ref, *a, **kw))
+
+        async def complete(model, context, options):
+            assert model is image_model
+            assert len(context.messages) == 1 and not context.tools
+            blocks = context.messages[0].content
+            assert [b.type for b in blocks] == ["text", "image"] and "private-chat-history" not in blocks[0].text
+            calls.append(blocks[0].text)
+            if len(calls) > 1:
+                interrupted.set()
+                await release.wait()
+            data = {"points": [[130, 160], [500, 160]] if len(calls) == 1 else [[20, 30]]}
+            return SimpleNamespace(stop_reason="stop", content=[SimpleNamespace(type="text", text=json.dumps(data))])
+
+        async def recording(frame, **_):
+            seen.append(frame.seq)
+
+        async def no_elements(*a, **kw):
+            return ""
+
+        monkeypatch.setattr(stream, "complete_simple", complete)
+        monkeypatch.setattr(pointing, "_read", lambda _: [ocr.TextBox("Install.dmg", 60, 50, 100, 20)])
+        voice.send_frame = recording
+        live = await LiveControlService.start(
+            mode="background", planner_model="chat/base", conversation=chat.session_id, realtime_backend=voice,
+            require_access=False, start_capture=False, start_input_tap=False)
+        active = live._realtime
+
+        async def execute(cmd, frame):
+            sent.append((cmd.verb, cmd.args))
+            return ExecResult(ok=True, via="test")
+
+        def capture():
+            return live.ring.push(jpeg=b"installer", width=800, height=480)
+
+        monkeypatch.setattr(live.executor, "execute", execute)
+        monkeypatch.setattr(active, "_look", capture)
+        monkeypatch.setattr(live.elements, "aget_prompt_elements", no_elements)
+
+        def action(name, **args):
+            voice.say(LiveEvent("tool_call", call_id=name, name="quick_step", arguments=args))
+
+        async def result(name):
+            await _until(lambda: any(k == name for k, *_ in voice.told), 2)
+            return next(o for k, o, _ in voice.told if k == name)
+
+        try:
+            capture()
+            voice.say(LiveEvent("barge_in", item_id="u"), LiveEvent("speech_stopped"),
+                      LiveEvent("transcript", role="user", text="private-chat-history", item_id="u"))
+            await _until(lambda: bool(seen), 2)
+            action("local", line="double", target="Install.dmg")
+            one = await result("local")
+            assert one.get("ok") and len(sent) == 1 and not calls, one
+            assert sent[0] == ("double", {"x": 110, "y": 60})
+            action("graphic", line="drag", target="round icon at left", destination="folder at right")
+            two = await result("graphic")
+            assert two.get("ok") and two.get("effect") == "unchanged" and len(calls) == 1, two
+            assert sent[-1] == ("drag", {"x1": 130, "y1": 160, "x2": 500, "y2": 160})
+            assert two["locator"] == "images/locator" and "folder at right" in calls[0]
+            action("slow", line="click", target="the top star")
+            await asyncio.wait_for(interrupted.wait(), 2)
+            voice.say(LiveEvent("barge_in", item_id="v"))
+            await _until(lambda: active._speech_item == "v", 1)
+            rejected = await result("slow")
+            assert not rejected["ok"] and len(sent) == 2
+        finally:
+            release.set()
             await LiveControlService.stop(live.id)
             sessions._SESSIONS.clear()
             await asyncio.to_thread(history.flush, 5)

@@ -97,7 +97,7 @@ class Scratch:
     def __init__(self, folder: Path) -> None:
         self.path = folder / "a repository"
         self.control = folder / "control"
-        self.control.mkdir()
+        self.control.mkdir(exist_ok=True)
 
     def git(self, *arguments: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["git", *arguments], cwd=cwd or self.path, capture_output=True, text=True)
@@ -116,9 +116,13 @@ class Scratch:
 
     def commit(self, name: str, text: str, message: str = "Change") -> None:
         """Another session's commit; hooks have no say in it."""
-        _write(self.path / name, text)
-        assert self.git("add", "--", name).returncode == 0
-        done = self.git("commit", "--no-verify", "--quiet", "-m", message, "--", name)
+        self.commit_files({name: text}, message)
+
+    def commit_files(self, files: dict[str, str], message: str) -> None:
+        for name, text in files.items():
+            _write(self.path / name, text)
+        assert self.git("add", "--", *files).returncode == 0
+        done = self.git("commit", "--no-verify", "--quiet", "-m", message, "--", *files)
         assert done.returncode == 0, done.stderr
 
     def branch(self, name: str, files: dict[str, str]) -> Path:
@@ -904,9 +908,10 @@ def failed_once(tmp_path_factory: pytest.TempPathFactory, first_commit: Path, co
     with pytest.MonkeyPatch.context() as patch:
         _surroundings(patch, folder / "used", first_commit)
         scratch = _copy_of(first_commit, folder / "used", compiled_packages)
-        for name, text in {**PARTS, **{path: text.replace("== 2", ">= 1") for path, text in PART_TESTS.items()},
-                           "tests/conftest.py": "", "uv.lock": "one\n"}.items():
-            scratch.commit(name, text)
+        scratch.commit_files({
+            **PARTS, **{path: text.replace("== 2", ">= 1") for path, text in PART_TESTS.items()},
+            "tests/conftest.py": "", "uv.lock": "one\n",
+        }, "Three passing parts")
         scratch.branch("side", {
             **{path: text.replace("= 1", "= 2") for path, text in PARTS.items() if "three" not in path},
             "openprogram/three.py": "THREE = 0\n"})
@@ -918,14 +923,13 @@ def failed_once(tmp_path_factory: pytest.TempPathFactory, first_commit: Path, co
 
 
 @pytest.fixture
-def broken(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, first_commit: Path, failed_once: Path) -> Path:
-    """``scratch`` is where the gate of a branch has failed once; the worktree of that branch."""
+def broken(monkeypatch: pytest.MonkeyPatch, first_commit: Path, failed_once: Path) -> tuple[Scratch, Path]:
+    """Restore both worktrees and the first gate's records at their original paths."""
     used = failed_once / "used"
     remove_folder(used)
     copy_folder(failed_once / "kept", used)
     _surroundings(monkeypatch, used, first_commit)
-    scratch.path, scratch.control = used / scratch.path.name, used / "control"
-    return used / "side"
+    return Scratch(used), used / "side"
 
 
 def _ended(scratch: Scratch) -> list[str]:
@@ -948,9 +952,10 @@ def _correct(scratch: Scratch, linked: Path, files: dict[str, str]) -> None:
     assert scratch.git("commit", "--quiet", "-m", "Correct", cwd=linked).returncode == 0
 
 
-def test_a_correction_runs_only_what_failed_and_what_it_reaches(scratch: Scratch, broken: Path) -> None:
+def test_a_correction_runs_only_what_failed_and_what_it_reaches(broken: tuple[Scratch, Path]) -> None:
+    scratch, linked = broken
     contracts = len(scratch.runs())
-    _correct(scratch, broken, {"openprogram/three.py": "THREE = 2\n"})
+    _correct(scratch, linked, {"openprogram/three.py": "THREE = 2\n"})
 
     status, output = scratch.gate("--merge", "side")
 
@@ -961,33 +966,37 @@ def test_a_correction_runs_only_what_failed_and_what_it_reaches(scratch: Scratch
     assert _ended(scratch) == ["tests/unit/test_three.py", "tests/contracts/repository/test_tree.py"], "what failed runs first"
 
 
-def test_a_correction_reaches_further_than_the_failure(scratch: Scratch, broken: Path) -> None:
-    _correct(scratch, broken, {"openprogram/three.py": "THREE = 2\n", "openprogram/one.py": "ONE = 3\n"})
+def test_a_correction_reaches_further_than_the_failure(broken: tuple[Scratch, Path]) -> None:
+    scratch, linked = broken
+    _correct(scratch, linked, {"openprogram/three.py": "THREE = 2\n", "openprogram/one.py": "ONE = 3\n"})
     assert scratch.gate("--merge", "side")[0] == 0
     assert sorted(_ran(scratch)) == ["one", "three"]
 
 
 @pytest.mark.parametrize("name", ["uv.lock", "tests/conftest.py"])
-def test_a_change_that_can_turn_any_result_runs_everything_again(scratch: Scratch, broken: Path, name: str) -> None:
-    _correct(scratch, broken, {"openprogram/three.py": "THREE = 2\n", name: "# another\n"})
+def test_a_change_that_can_turn_any_result_runs_everything_again(broken: tuple[Scratch, Path], name: str) -> None:
+    scratch, linked = broken
+    _correct(scratch, linked, {"openprogram/three.py": "THREE = 2\n", name: "# another\n"})
     assert scratch.gate("--merge", "side")[0] == 0
     assert sorted(_ran(scratch)) == ["one", "three", "two"]
 
 
-def test_another_environment_runs_everything_again(scratch: Scratch, broken: Path) -> None:
+def test_another_environment_runs_everything_again(broken: tuple[Scratch, Path]) -> None:
+    scratch, linked = broken
     for path in (scratch.path / ".git/openprogram-gate/runs").glob("*.json"):
         path.write_text(json.dumps({**json.loads(path.read_text()), "environment": "another Python"}))
-    _correct(scratch, broken, {"openprogram/three.py": "THREE = 2\n"})
+    _correct(scratch, linked, {"openprogram/three.py": "THREE = 2\n"})
     assert scratch.gate("--merge", "side")[0] == 0
     assert sorted(_ran(scratch)) == ["one", "three", "two"]
 
 
-def test_another_node_runs_everything_again(scratch: Scratch, broken: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_another_node_runs_everything_again(broken: tuple[Scratch, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    scratch, linked = broken
     node = scratch.path.parent / "node/node"
     _write(node, "#!/bin/sh\necho v0.0.1\n")
     node.chmod(0o755)
     monkeypatch.setenv("PATH", f"{node.parent}{os.pathsep}{os.environ['PATH']}")
-    _correct(scratch, broken, {"openprogram/three.py": "THREE = 2\n"})
+    _correct(scratch, linked, {"openprogram/three.py": "THREE = 2\n"})
     assert scratch.gate("--merge", "side")[0] == 0
     assert sorted(_ran(scratch)) == ["one", "three", "two"]
 

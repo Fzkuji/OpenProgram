@@ -6,10 +6,21 @@ looks at the clock of the loop until it is over, and turned round without rest.
 from __future__ import annotations
 
 import asyncio
+from importlib import import_module
 
 import pytest
 
 from openprogram.models.providers.streams import stream_retry
+
+
+def set_stream_idle_limit(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Shorten the streaming layer's per-request timeout for this test only.
+
+    The HTTP transport reads the same variable once, at import. Load its
+    defaults first so a later Codex request cannot inherit this test's limit.
+    """
+    import_module("openprogram.models.providers.http_transport.timeouts")
+    monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", str(seconds))
 
 
 def no_provider_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:

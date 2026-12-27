@@ -51,6 +51,7 @@ interface OverlayAnnotation {
 }
 
 interface ControlUpdate {
+  windowId?: number;
   margin: number;
   width: number;
   height: number;
@@ -99,6 +100,7 @@ function AgentControlPage() {
   const cursorRef = useRef<HTMLDivElement>(null);
   // Where the cursor's tip is now, in overlay coordinates.
   const at = useRef<{ x: number; y: number } | null>(null);
+  const windowId = useRef<number | undefined>(undefined);
   const shownSeq = useRef<number | null>(null);
   const frame = useRef(0);
 
@@ -119,6 +121,14 @@ function AgentControlPage() {
     const node = cursorRef.current;
     if (!update || !node) return;
     const { margin, cursor, reducedMotion, occluders } = update;
+    // The previous local point belongs to the previous window, even if
+    // React batches the target change and the next step in a single paint.
+    if (windowId.current !== update.windowId) {
+      windowId.current = update.windowId;
+      shownSeq.current = null;
+      at.current = null;
+      setPress(0);
+    }
     if (!cursor) {
       cancelAnimationFrame(frame.current);
       node.style.opacity = "0";

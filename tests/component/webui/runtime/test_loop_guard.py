@@ -178,7 +178,10 @@ def test_nested_watches_and_other_threads_do_not_disturb_each_other(tmp_path):
 
 
 def test_the_imports_kept_for_the_next_process_follow_the_files(tmp_path, monkeypatch):
-    package, kept = tmp_path / "openprogram", tmp_path / "cache" / "start.json"
+    from scripts.testing import file_facts
+
+    package, cache = tmp_path / "openprogram", tmp_path / "cache"
+    monkeypatch.setattr(file_facts, "cache_folder", lambda: cache)
     server = package / "interfaces" / "server"
     server.mkdir(parents=True)
     for folder in (package, server.parent, server):
@@ -187,16 +190,22 @@ def test_the_imports_kept_for_the_next_process_follow_the_files(tmp_path, monkey
     (package / "first.py").write_text("import httpx\n", encoding="utf-8")
     parsed, parse, modules = [], async_blocking.ast.parse, async_blocking.startup_modules
     monkeypatch.setattr(async_blocking.ast, "parse", lambda text: parsed.append(text) or parse(text))
-    monkeypatch.setattr(async_blocking, "startup_modules", lambda read: modules(tmp_path, read))
-    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(async_blocking, "startup_modules", lambda: modules(tmp_path))
 
-    assert "httpx" in loop_guard._start_loads(kept) and "import httpx\n" in parsed
+    def start():
+        monkeypatch.setattr(loop_guard, "_started", None)
+        loop_guard._not_at_start({})
+        return loop_guard._started
+
+    assert "httpx" in start() and "import httpx\n" in parsed
     parsed.clear()
-    assert "httpx" in loop_guard._start_loads(kept) and parsed == []
+    assert "httpx" in start() and parsed == []
     (package / "first.py").write_text("import openprogram.second\n", encoding="utf-8")
     (package / "second.py").write_text("import anyio\n", encoding="utf-8")
-    loaded = loop_guard._start_loads(kept)
+    loaded = start()
     assert "anyio" in loaded and "httpx" not in loaded
     assert parsed == ["import openprogram.second\n", "import anyio\n"]
+    kept, = cache.glob("*.facts")
     kept.write_text("half a fi", encoding="utf-8")
-    assert loop_guard._start_loads(kept) == loaded
+    parsed.clear()
+    assert start() == loaded and "import anyio\n" in parsed

@@ -3,7 +3,7 @@ import asyncio
 from dataclasses import replace
 import threading
 import time
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -294,6 +294,8 @@ def test_parallel_watches_have_their_own_delivered_pixels_and_refresh_after_inpu
         direct["window"] = 16
         out = await voice._handle_tool("window_steps", {"steps": [direct]})
         assert out["ok"] and out["results"][0]["view_sent"] and sent.count(16) == 2
+        assert out["results"][0]["effect"] == "unchanged"
+        assert out["results"][0]["input_pixels"] == [(200, 120)]
         comp.click_point.assert_called_once_with(17, 16, (220, 110), button="right", count=1)
         comp._frame.return_value = (1, 2, 320, 160)
         assert not (await voice._handle_tool("window_steps", {"steps": [direct]}))["ok"]
@@ -302,7 +304,8 @@ def test_parallel_watches_have_their_own_delivered_pixels_and_refresh_after_inpu
     asyncio.run(run())
 
 
-def test_press_by_label_requires_one_current_match_and_reads_back_state(voice, monkeypatch):
+@pytest.fixture
+def buttons_window(monkeypatch):
     from contextlib import nullcontext
 
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer, frameworks
@@ -331,6 +334,11 @@ def test_press_by_label_requires_one_current_match_and_reads_back_state(voice, m
     comp._walk.side_effect = walk
     comp._perform.return_value = 0
     comp.inspect_element.side_effect = [(button, None), (replace(button, label="Done"), None)]
+    return comp, buttons
+
+
+def test_press_by_label_requires_one_current_match_and_reads_back_state(voice, buttons_window):
+    comp, buttons = buttons_window
     steps = [{"op": "press", "app": "Notes", "label": "Go"}]
     ambiguous = asyncio.run(voice._handle_tool("window_steps", {"steps": steps}))
     assert not ambiguous["ok"] and len(ambiguous["results"][0]["controls"]) == 2
@@ -339,3 +347,176 @@ def test_press_by_label_requires_one_current_match_and_reads_back_state(voice, m
     finished = asyncio.run(voice._handle_tool("window_steps", {"steps": steps}))
     assert finished["ok"] and "Done" in finished["results"][0]["control_after"]
     comp._perform.assert_called_once_with(0, "AXPress")
+
+
+def test_continuous_watches_send_fast_window_while_another_is_busy(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    slow = threading.Event()
+    fast = asyncio.Event()
+    seen = []
+
+    def operate(step, target, check):
+        if target.window == 17:
+            slow.wait(1)
+        check()
+        return {"_frame": Frame(b"new", 160, 120, 1, 1)}
+
+    async def send_frame(frame, **_):
+        seen.append(frame.meta["background_window"])
+        fast.set()
+
+    async def run():
+        voice.backend = Mock(send_frame=send_frame)
+        monkeypatch.setattr(voice._windows, "_operate", operate)
+        for i in [18, 17]:
+            watch = Watch(i, i, f"app{i}", f"org.app{i}")
+            watch.delivered = Frame(b"old", 160, 120, 0, 0)
+            watch.previous = b"old"
+            voice._windows.watches.add(watch)
+        task = asyncio.create_task(voice._window_picture())
+        try:
+            await asyncio.wait_for(fast.wait(), 0.45)
+            assert seen == [18]
+            voice._windows.interrupt()
+        finally:
+            slow.set()
+            await task
+        assert seen == [18] and voice.ring.seq == 0
+
+    asyncio.run(run())
+
+
+def test_watched_control_readback_takes_precedence_over_static_pixels(voice, buttons_window, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    comp, buttons = buttons_window
+    original = Frame(b"static", 640, 300, 0, 1)
+    watch = Watch(12, 8, "Notes", "org.demo", delivered=original)
+    voice._windows.watches.add(watch)
+    voice.backend = Mock(send_frame=AsyncMock())
+    monkeypatch.setattr(watch, "capture", Mock(return_value=original))
+    locator = AsyncMock(side_effect=AssertionError("no retry by picture"))
+    monkeypatch.setattr(voice._windows.locator, "locate", locator)
+    args = {"steps": [{"app": "Notes", "op": "input", "window": 8, "line": "click", "target": "Go"}]}
+
+    async def run():
+        duplicate = await voice._handle_tool("window_steps", args)
+        assert not duplicate["ok"] and "unique" in duplicate["error"]
+        comp._perform.assert_not_called()
+        buttons.pop()
+        result = await voice._handle_tool("window_steps", args)
+        row = result["results"][0]
+        assert result["ok"] and row["locator"] == "accessibility"
+        assert row["effect"] == "control_changed" and "Done" in row["control_after"]
+        comp._perform.assert_called_once_with(0, "AXPress")
+        locator.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_repainted_window_rejects_a_pixel_input_before_dispatch(voice, buttons_window, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    comp, _ = buttons_window
+    frame = Frame(b"old", 640, 300, 0, 1)
+    watch = Watch(12, 8, "Notes", "org.demo", delivered=frame)
+    voice._windows.watches.add(watch)
+    voice.backend = Mock(send_frame=AsyncMock())
+    monkeypatch.setattr(watch, "capture", Mock(return_value=replace(frame, jpeg=b"new")))
+    args = {"steps": [{"app": "Notes", "op": "input", "window": 8, "line": "double 5 10"}]}
+    result = asyncio.run(voice._handle_tool("window_steps", args))
+    assert not result["ok"] and "window target changed" in result["error"]
+    comp.click_point.assert_not_called()
+    assert watch.delivered.jpeg == b"new"
+
+
+def test_failed_initial_delivery_is_retried_and_a_late_read_never_overwrites_input(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    watch = Watch(1, 9, "App", "org.demo")
+    voice._windows.watches.add(watch)
+    frame = Frame(b"fresh", 640, 300, 0, 1)
+    held, released = threading.Event(), threading.Event()
+
+    def observe(*args):
+        if held.is_set():
+            released.wait(1)
+        return {"_frame": frame}
+
+    monkeypatch.setattr(voice._windows, "_operate", observe)
+    send = AsyncMock(side_effect=[OSError("unavailable"), None])
+    voice.backend = Mock(send_frame=send)
+
+    async def run():
+        await voice._window_picture()
+        assert watch.delivered is None
+        await voice._window_picture(periodic=True)
+        await asyncio.gather(*voice._window_reads.values())
+        assert watch.delivered.jpeg == frame.jpeg
+        held.set()
+        await voice._window_picture(periodic=True)
+        await asyncio.sleep(0)
+        watch.revision += 1
+        watch.delivered = replace(frame, jpeg=b"post-action")
+        released.set()
+        await asyncio.gather(*voice._window_reads.values())
+        assert send.await_count == 2 and watch.delivered.jpeg == b"post-action"
+
+    asyncio.run(run())
+
+
+def test_expired_watch_after_ocr_sends_no_image_or_input(voice, monkeypatch):
+    from openprogram.programs.applications.live_control import pointing, vision
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    watch = Watch(42, 8, "Demo", "org.demo", delivered=Frame(b"demo", 800, 400, 0, 7))
+    voice._windows.watches.add(watch)
+    voice._windows.locator.model = lambda: "example/test"
+
+    def expire(_):
+        watch.expires = 0
+        return []
+
+    infer = AsyncMock(return_value=[[30, 20]])
+    operate = Mock(side_effect=lambda step, target, check: check())
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+    monkeypatch.setattr(pointing, "_read", expire)
+    monkeypatch.setattr(vision, "_infer", infer)
+    args = {"steps": [{"app": "Demo", "op": "input", "window": 8, "line": "double", "target": "star"}]}
+    result = asyncio.run(voice._handle_tool("window_steps", args))
+    assert not result["ok"]
+    infer.assert_not_awaited()
+    operate.assert_not_called()
+
+
+def test_watch_removed_while_resolving_provider_sends_no_image(voice, monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.models.providers.catalog import models
+    from openprogram.models.providers.streaming import stream
+    from openprogram.programs.applications.live_control import pointing
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    watch = Watch(42, 8, "Demo", "org.demo", delivered=Frame(b"demo", 800, 400, 0, 7))
+    voice._windows.watches.add(watch)
+    voice._windows.locator.model = lambda: "example/test"
+
+    def find_model(_):
+        voice._windows.watches.remove(watch.app, watch.window)
+        return SimpleNamespace(input=["image"])
+
+    send = AsyncMock(side_effect=ValueError("no network in test"))
+    monkeypatch.setattr(pointing, "_read", lambda _: [])
+    monkeypatch.setattr(models, "find_model_ref", find_model)
+    monkeypatch.setattr(stream, "complete_simple", send)
+    args = {"steps": [{"app": "Demo", "op": "input", "window": 8, "line": "double", "target": "star"}]}
+    result = asyncio.run(voice._handle_tool("window_steps", args))
+    assert not result["ok"]
+    send.assert_not_awaited()

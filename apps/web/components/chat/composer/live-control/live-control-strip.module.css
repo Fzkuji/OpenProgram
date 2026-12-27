@@ -20,23 +20,6 @@
   -webkit-app-region: no-drag;
 }
 
-.dragGrip {
-  width: 22px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  cursor: grab;
-  -webkit-app-region: drag;
-}
-
-.dragGrip:active {
-  cursor: grabbing;
-}
-
 .dot {
   width: 7px;
   height: 7px;

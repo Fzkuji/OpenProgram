@@ -73,6 +73,35 @@ def test_a_module_first_loaded_under_a_patch_gets_the_original_back():
         sys.modules.pop(name, None)
 
 
+def test_a_patch_can_choose_a_class_from_a_newly_loaded_module_without_replacing_its_definition():
+    name = "openprogram_loaded_with_a_factory"
+    consumer = name + "_consumer"
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(sys, "_test_import_marker", True, raising=False)
+            sys.modules[name] = source = ModuleType(name)
+            source.Provider = provider = type("Provider", (), {"__module__": name})
+            source.factory = original = object()
+            patch.setattr(source, "factory", source.Provider)
+            sys.modules[consumer] = client = ModuleType(consumer)
+            client.alias = source.factory
+        assert source.factory is original and client.alias is original
+        assert source.Provider is provider
+    finally:
+        sys.modules.pop(name, None)
+        sys.modules.pop(consumer, None)
+
+
+@pytest.mark.parametrize("call", ["first", "next"])
+def test_tool_results_are_reusable_only_within_the_same_test(call):
+    from openprogram.runtime.agent.loop.tool_cache import get_session_tool_cache
+
+    cache = get_session_tool_cache()
+    assert cache.get("_default", "read", {}) is None
+    cache.put("_default", "read", {}, call)
+    assert cache.get("_default", "read", {}) == call
+
+
 def test_a_test_loses_shipped_tools():
     """Leaves them broken on purpose for the test below."""
     from openprogram.programs._host import runtime
@@ -98,3 +127,39 @@ def test_the_next_one_has_them_again():
     assert runtime._registry.pop("of_a_test", None) is None
     runtime._unexposed.discard("of_a_test")
     runtime._toolset_membership["bash"].discard("mine")
+
+
+@pytest.mark.parametrize("agent", ["gateway", "worker"])
+def test_a_new_test_has_no_request_placeholders_from_a_previous_call(agent):
+    """Either call may run first. In one process both need an empty starting state."""
+    from openprogram.models.providers.request_hygiene import redaction
+
+    empty = redaction.Vault()
+    assert redaction.nothing_to_restore(empty)
+    redaction._keep_seen("[[SECRET_EXAMPLE]]", "test value", agent)
+    assert not redaction.nothing_to_restore(empty)
+
+
+@pytest.mark.parametrize("host", ["first", "second"])
+def test_commands_registered_by_a_repl_are_local_to_one_test(host):
+    from openprogram.interfaces.cli.repl.handlers import register_repl_builtins
+    from openprogram.runtime.commands import registry
+
+    registry.register_shared_builtins()
+    assert callable(registry.get("goal").builtin_handler)
+    register_repl_builtins()
+    assert registry.get("goal").builtin_handler == "goal"
+
+
+def test_mcp_does_not_keep_a_tests_output_buffer_as_subprocess_stderr(capsys):
+    from inspect import signature
+    import sys
+
+    from mcp.client.stdio import stdio_client
+
+    print("captured", file=sys.stderr)
+    assert capsys.readouterr().err == "captured\n"
+    # The SDK stores the stream as the default for future child processes.
+    stream = signature(stdio_client).parameters["errlog"].default
+    assert stream is not sys.stderr
+    assert stream.fileno() >= 0

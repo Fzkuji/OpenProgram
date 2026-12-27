@@ -4,7 +4,7 @@ The test selector (``scripts/testing/affected_tests.py``) and the layer
 contracts (``tests/contracts/repository``) all start from this. Parsing the
 package takes about ten seconds of processor time and eight contracts each did
 it for themselves, in every gate. Here a file is parsed once: its facts are
-kept in the temporary folder under a hash of its path and content, so they are
+kept by path and content beside the gate's bytecode, so they are
 shared by processes and worktrees and never outlive the content they describe.
 """
 from __future__ import annotations
@@ -12,13 +12,12 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 import hashlib
-import json
-import os
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
-import tempfile
 from typing import Iterable, Iterator
+
+from scripts.testing.file_facts import cache_folder, read_snapshot, reader_version, write_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -226,17 +225,7 @@ _known: dict[str, Facts] = {}
 
 
 def _store() -> Path:
-    # Another reader of files needs another file: its answers differ.
-    reader = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"openprogram-source-facts-{reader}.json"
-
-
-def _loaded(store: Path) -> dict[str, list]:
-    try:
-        kept = json.loads(store.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return kept if isinstance(kept, dict) else {}
+    return cache_folder() / "imports.facts"
 
 
 def _unpacked(kept: list) -> Facts:
@@ -250,7 +239,36 @@ def _packed(facts: Facts) -> list:
             facts.dotted, facts.paths]
 
 
-def facts_of(root: Path, paths: Iterable[str]) -> dict[str, Facts]:
+def _read(item: tuple[str, bytes]) -> Facts | None:
+    path, data = item
+    try:
+        return read_facts(path, data.decode("utf-8"))
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def _parse(missing: list[tuple[str, bytes]], workers: int) -> Iterator[Facts | None]:
+    """Pay process startup only on a large, cold scan by the selector."""
+    if workers <= 1 or len(missing) < 256:
+        yield from map(_read, missing)
+        return
+
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+    from multiprocessing import get_context
+
+    done = 0
+    try:
+        with ProcessPoolExecutor(max_workers=min(workers, 4), mp_context=get_context("spawn")) as pool:
+            for value in pool.map(_read, missing, chunksize=24):
+                done += 1
+                yield value
+    except (OSError, BrokenProcessPool):
+        # A machine that cannot start children still checks every source.
+        yield from map(_read, missing[done:])
+
+
+def facts_of(root: Path, paths: Iterable[str], *, workers: int = 1) -> dict[str, Facts]:
     """The facts of every file of ``paths`` (relative to ``root``) that can be read and parsed."""
     hashes: dict[str, str] = {}
     sources: dict[str, bytes] = {}
@@ -262,34 +280,33 @@ def facts_of(root: Path, paths: Iterable[str]) -> dict[str, Facts]:
         hashes[path] = hashlib.sha1(path.encode() + b"\0" + sources[path], usedforsecurity=False).hexdigest()
     if any(key not in _known for key in hashes.values()):
         store = _store()
-        kept = _loaded(store)
-        read = 0
+        version = reader_version(__file__)
+        kept = read_snapshot(store, version)
+        missing = []
         for path, key in hashes.items():
             if key in _known:
                 continue
             if key in kept:
-                _known[key] = _unpacked(kept[key])
+                try:
+                    _known[key] = _unpacked(kept[key])
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            missing.append((path, sources[path]))
+        read = 0
+        for (path, _), facts in zip(missing, _parse(missing, workers), strict=True):
+            if facts is None:
                 continue
-            try:
-                facts = read_facts(path, sources[path].decode("utf-8"))
-            except (SyntaxError, UnicodeDecodeError, ValueError):
-                continue
+            key = hashes[path]
             _known[key] = facts
             kept[key] = _packed(facts)
             read += 1
         # A few files are read again as fast as the store is written.
         if read > 20:
-            _write(store, kept if len(kept) < 3 * len(hashes) + 10_000 else {key: kept[key] for key in hashes.values() if key in kept})
+            if len(kept) >= 3 * len(hashes) + 10_000:
+                kept = {key: kept[key] for key in hashes.values() if key in kept}
+            write_snapshot(store, version, kept)
     return {path: _known[key] for path, key in hashes.items() if key in _known}
-
-
-def _write(store: Path, kept: dict[str, list]) -> None:
-    partial = store.with_name(f"{store.name}.{os.getpid()}")
-    try:
-        partial.write_text(json.dumps(kept, separators=(",", ":")), encoding="utf-8")
-        partial.replace(store)
-    except OSError:
-        partial.unlink(missing_ok=True)
 
 
 def package_modules(root: Path = ROOT, package: str = "openprogram") -> dict[str, Facts]:

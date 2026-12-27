@@ -20,6 +20,7 @@ from openprogram.models.providers.catalog.register import _load_builtin_provider
 from openprogram.models.providers.streaming.stream import stream_simple_with_provider
 from openprogram.models.providers.types import Context, Model, SimpleStreamOptions, UserMessage
 from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
+from tests.support.provider_waits import set_stream_idle_limit
 
 gmod = importlib.import_module(
     "openprogram.models.providers.adapters.google_gemini_cli.google_gemini_cli")
@@ -30,7 +31,7 @@ _ANSWER = 'data: {"candidates": [{"content": {"parts": [{"text": "answer"}]}, "f
 
 @pytest.fixture(autouse=True)
 def _short_bound(monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", str(IDLE_S))
+    set_stream_idle_limit(monkeypatch, IDLE_S)
 
 
 def _model() -> Model:

@@ -70,22 +70,30 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "_registered_tool_names", {})
     monkeypatch.setattr(registry, "_loaded", False)
     monkeypatch.setattr(_Server, "accepted", "good")
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Server)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     opened: list[str] = []
 
     def open_page(url, new=0):
         opened.append(url)
-        query = dict(part.split("=", 1) for part in url.partition("?")[2].split("&"))
-        threading.Thread(target=urllib.request.urlopen, daemon=True, args=(
-            f"{urllib.request.unquote(query['redirect_uri'])}?code=c&state={query['state']}",)).start()
         return True
+
+    def sign_in(url):
+        query = dict(part.split("=", 1) for part in url.partition("?")[2].split("&"))
+        address = f"{urllib.request.unquote(query['redirect_uri'])}?code=c&state={query['state']}"
+        with urllib.request.urlopen(address, timeout=10) as response:
+            assert response.status == 200
+
+    wait = oauth_flow.LocalhostCallback.wait
+
+    async def answer(callback):
+        # The SDK opens the page before starting its listener. Submit the
+        # simulated person's answer once listening, using the real HTTP route.
+        assert len(opened) == 1
+        await asyncio.to_thread(sign_in, opened[0])
+        return await wait(callback)
 
     monkeypatch.setattr(oauth_flow, "_can_open_browser", lambda: True)
     monkeypatch.setattr(oauth_flow.webbrowser, "open", open_page)
-    config = parse_entry("svc", {"type": "http", "url": f"http://127.0.0.1:{httpd.server_port}/mcp",
-                                 "timeout_seconds": 20, "auth": {"kind": "oauth"}})
-    save_configs([config])
+    monkeypatch.setattr(oauth_flow.LocalhostCallback, "wait", answer)
 
     async def signed_in():
         storage = FileTokenStorage("svc")
@@ -94,10 +102,18 @@ def service(tmp_path, monkeypatch):
             redirect_uris=[f"http://127.0.0.1:{oauth_flow._pick_free_port('127.0.0.1')}/callback"]))
         await storage.set_tokens(OAuthToken(access_token="good", refresh_token="spent", expires_in=3600))
 
-    asyncio.run(signed_in())
-    yield config, opened
-    httpd.shutdown()
-    httpd.server_close()
+    with ThreadingHTTPServer(("127.0.0.1", 0), _Server) as httpd:
+        config = parse_entry("svc", {"type": "http", "url": f"http://127.0.0.1:{httpd.server_port}/mcp",
+                                     "timeout_seconds": 20, "auth": {"kind": "oauth"}})
+        save_configs([config])
+        asyncio.run(signed_in())
+        listener = threading.Thread(target=httpd.serve_forever, daemon=True)
+        listener.start()
+        try:
+            yield config, opened
+        finally:
+            httpd.shutdown()
+            listener.join()
 
 
 def _status():

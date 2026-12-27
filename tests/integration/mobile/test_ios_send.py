@@ -1969,7 +1969,11 @@ def test_a_linked_computer_is_reached_through_the_paired_one(again):
         before = [chat for chat in rows(phone)[0]["chats"] if chat["computer"] == "via-h2"]
 
         phone.do("computer", id="via-h2", origin=omen.origin)
-        assert wait_until(lambda: omen.requests["/ws"] == 1)
+        assert wait_until(lambda: omen.requests["/ws"] == 1), {
+            "direct_websockets": omen.requests["/ws"],
+            "direct_sign_ins": omen.requests["/api/auth/session"],
+            "forwarded_websockets": studio.requests["/via/omen-pc/ws"],
+        }
         phone.do("send", on="via-h2", chat="c", text="directly", **{"as": "n"})
         phone.until("sent", **{"as": "n"}, taken=True)
         phone.do("reached", on="via-h2")

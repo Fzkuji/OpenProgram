@@ -69,14 +69,11 @@ def test_gateway_realtime_backend_connect_ga_events_and_barge_in(monkeypatch):
         ring.push(jpeg=_dummy_jpeg(), width=640, height=400, scale=2.0)
         executor = LiveExecutor(mode="dry-run")
         events: list[tuple[str, dict]] = []
-        audio_ready = asyncio.Event()
         barge_ready = asyncio.Event()
 
         def on_ev(kind: str, data: dict) -> None:
             events.append((kind, data))
-            if kind == "audio":
-                audio_ready.set()
-            elif kind == "realtime.barge_in":
+            if kind == "realtime.barge_in":
                 barge_ready.set()
 
         rt = RealtimeLiveSession(
@@ -99,11 +96,11 @@ def test_gateway_realtime_backend_connect_ga_events_and_barge_in(monkeypatch):
         }
         assert sess_cfg["audio"]["input"]["transcription"] == {"model": "gpt-transcribe"}
 
-        # GA output_audio + output_audio_transcript deltas + speech_started barge-in
+        # Unexpected audio from a relay cannot start playback. Text and interruption still arrive.
         pcm_b64 = base64.b64encode(b"\x01\x02\x03\x04").decode("ascii")
         await incoming.put(json.dumps({"type": "response.created", "response": {"id": "resp_1"}}))
         await incoming.put(json.dumps({
-            "type": "response.output_audio_transcript.delta",
+            "type": "response.output_text.delta",
             "item_id": "item_1",
             "content_index": 0,
             "delta": "Hello",
@@ -114,14 +111,13 @@ def test_gateway_realtime_backend_connect_ga_events_and_barge_in(monkeypatch):
             "content_index": 0,
             "delta": pcm_b64,
         }))
-        await asyncio.wait_for(audio_ready.wait(), timeout=1.0)
 
         await incoming.put(json.dumps({"type": "input_audio_buffer.speech_started"}))
         await asyncio.wait_for(barge_ready.wait(), timeout=1.0)
         await rt.close()
 
         assert any(k == "realtime.transcript" and d["text"] == "Hello" and d["role"] == "assistant" for k, d in events)
-        assert any(k == "audio" and d["pcm16_b64"] == pcm_b64 for k, d in events)
+        assert not any(k == "audio" for k, d in events)
         assert any(f.get("type") == "response.cancel" for f in sent_frames)
 
     asyncio.run(scenario())
@@ -522,3 +518,23 @@ def test_late_stop_drops_a_correction_queued_before_the_stop(work):
         await session.stop()
 
     asyncio.run(scenario())
+
+
+def test_stop_clears_frames_before_join_and_discards_a_capture_already_in_progress(monkeypatch):
+    from openprogram.programs.applications.live_control import macos_capture
+
+    def interrupt_during_comparison(*_args):
+        session.killswitch.trip("double_escape")
+        assert session.ring.newest() is None
+        return 1.0, (0, 0, 64, 40)
+
+    monkeypatch.setattr(macos_capture, "diff_box", interrupt_during_comparison)
+    session = LiveControlSession(
+        mode="dry-run", planner_model="t/m", capture_fn=lambda: (b"next", 64, 40, 1, (0, 0), 1.0),
+        start_capture=False, start_input_tap=False)
+    first = session.ring.push(jpeg=b"before", width=64, height=40)
+    try:
+        assert session.capture.step_once() is None
+        assert session.ring.newest() is None and session.ring.seq == first.seq
+    finally:
+        asyncio.run(session.stop())

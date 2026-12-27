@@ -23,7 +23,7 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import _DOCK_LAYER, MacScreen, Owner
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
-from . import own_page
+from . import host, overlay, own_page
 from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
 from .elements import ElementTracker, ResolvedTarget, WindowTarget, _default_active_window, mac_window
 from .frames import Frame, crop_jpeg
@@ -187,7 +187,7 @@ class LiveExecutor:
         target_app: str | None = None,
         drive_consent: bool = False,
         space: CoordinateSpace = "pixels",
-        on_cue: Callable[[str, tuple[float, float], str], None] | None = None,
+        on_cue: Callable[[str, tuple[float, float], str, overlay.Placement | None], None] | None = None,
         on_annotation: Callable[[dict[str, Any]], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
         refused: frozenset[str] | None = None,
@@ -677,14 +677,28 @@ class LiveExecutor:
             return to_frame_pixels(dx, dy, frame.width, frame.height, self.space)
         return dx, dy
 
-    def _emit_cue(self, app_name: str, point: tuple[float, float], action: str) -> None:
+    def _emit_cue(self, app_name: str, point: tuple[float, float], action: str,
+                  window_id: int | None = None, rows: list[dict] | None = None) -> None:
         if self.on_cue is not None:
-            self.on_cue(app_name, point, action)
+            self.on_cue(app_name, point, action, overlay.locate(point, window_id, rows))
 
     def _resolve_ref_target(self, ref: str, frame: Frame | None) -> ResolvedTarget:
         if self.elements is None:
             return ResolvedTarget(ok=False, ref=str(ref), error="target_changed")
         return self.elements.resolve_ref(ref, frame)
+
+    def _publish_annotation(self, ann: dict[str, Any], frame: Frame | None = None,
+                            resolved: ResolvedTarget | None = None) -> None:
+        if self.on_annotation is None:
+            return
+        window = resolved.window if resolved else frame.window if frame else None
+        if window:
+            # Coordinates came from this picture or the freshly resolved
+            # control, even if the window moved before the overlay was drawn.
+            ann = {**ann, "window_id": window.window_id, "window_origin": window.bounds[:2]}
+        elif resolved and resolved.window_id:
+            ann = {**ann, "window_id": resolved.window_id}
+        self.on_annotation(ann)
 
     def _make_ref_annotation(self, cmd: Command, resolved: ResolvedTarget) -> dict[str, Any]:
         assert resolved.screen_point is not None
@@ -703,8 +717,7 @@ class LiveExecutor:
             "at": time.time(),
             "ref": resolved.ref,
         }
-        if self.on_annotation is not None:
-            self.on_annotation(ann)
+        self._publish_annotation(ann, resolved=resolved)
         return ann
 
     def _scale_dims(self, w: float, h: float, frame: Frame | None) -> tuple[float, float]:
@@ -781,8 +794,7 @@ class LiveExecutor:
             if key in args and args[key] is not None:
                 payload[key] = args[key]
 
-        if self.on_annotation is not None:
-            self.on_annotation(payload)
+        self._publish_annotation(payload, frame, resolved)
         return payload
 
     def _make_annotation(self, cmd: Command, frame: Frame | None) -> dict[str, Any]:
@@ -802,8 +814,7 @@ class LiveExecutor:
             "kind": "box" if w > 0 and h > 0 else "pin",
             "at": time.time(),
         }
-        if self.on_annotation is not None:
-            self.on_annotation(ann)
+        self._publish_annotation(ann, frame)
         return ann
 
     def interrupt_pending(self) -> None:
@@ -935,7 +946,9 @@ class LiveExecutor:
 
         if cursor is not None:
             self._last_cursor = cursor
-            self._emit_cue(self.target_app or "Desktop", cursor, verb)
+            if self.mode == "dry-run" or host.windows():
+                self._emit_cue(self.target_app or "Desktop", cursor, verb,
+                               frame.window.window_id if frame and frame.window else 0)
 
         if self.mode == "dry-run":
             if "ref" in cmd.args:
@@ -944,7 +957,7 @@ class LiveExecutor:
                     return ExecResult(ok=False, via="dry-run", error=resolved.error or "target_changed")
                 cursor = resolved.screen_point
                 self._last_cursor = cursor
-                self._emit_cue(self.target_app or "Desktop", cursor, verb)
+                self._emit_cue(self.target_app or "Desktop", cursor, verb, resolved.window_id)
                 return ExecResult(
                     ok=True,
                     via="dry-run",
@@ -1269,7 +1282,6 @@ class LiveExecutor:
                         return ExecResult(ok=False, via="hid", error=resolved.error or "target_changed")
                     cursor = resolved.screen_point
                     self._last_cursor = cursor
-                    self._emit_cue(self.target_app or "Desktop", cursor, verb)
                 elif cursor is not None and (shown := self._shown_window(frame)) is not None and shown.covered:
                     # A picture from before the real mouse: what it shows is not what lies there.
                     return ExecResult(ok=False, via="hid", error="target_changed", cursor=cursor)
@@ -1288,6 +1300,8 @@ class LiveExecutor:
                 driver = self._drive_screen(probe)
                 if verb != "release" and (self._should_stop() or self._epoch != start_epoch or self.mode != "drive"):
                     raise _Stopped()
+                if cursor is not None and verb in ("click", "double", "move", "scroll", "drag"):
+                    self._emit_cue(self.target_app or "Desktop", cursor, verb)
                 if verb == "move":
                     assert cursor is not None
                     driver.move(cursor)
@@ -1452,7 +1466,6 @@ class LiveExecutor:
                         return ExecResult(ok=False, via="ax+pid", error="target_changed")
                     cursor = resolved_ref.screen_point
                     self._last_cursor = cursor
-                    self._emit_cue(self.target_app or target_name or "Desktop", cursor, verb)
                     shown = resolved_ref.window
                 if err := self._check_safe_target(screen, None if shown else cursor, keys=keys):
                     return ExecResult(ok=False, via="ax+pid", error=err, cursor=cursor)
@@ -1569,6 +1582,8 @@ class LiveExecutor:
                     before_send()
                     pressed = (comp.press(element, menu=menu) if element is not None
                                else comp.press_at(pid, cursor, menu=menu))
+                    if pressed and cursor is not None:
+                        self._emit_cue(target_name or "Desktop", cursor, verb, 0)
                     return ExecResult(
                         ok=pressed, via="ax+pid", cursor=cursor, needs_drive=not pressed,
                         observed={"pid": pid} if pressed else {},
@@ -1592,6 +1607,8 @@ class LiveExecutor:
                     )
                 before_send()
                 self._last_window_id = wid
+                assert cursor is not None
+                self._emit_cue(target_name or "Desktop", cursor, verb, wid, rows)
                 if verb == "move":
                     assert cursor is not None
                     comp.move_point(pid, wid, cursor)

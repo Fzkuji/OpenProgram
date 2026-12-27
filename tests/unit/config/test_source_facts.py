@@ -117,3 +117,26 @@ def test_the_layer_contracts_do_not_read_the_package_themselves() -> None:
     assert len(names) == 8
     own = [path.name for path in names if "ast.parse" in path.read_text(encoding="utf-8")]
     assert not own, f"take the imports from scripts.testing.source_facts.package_modules: {own}"
+
+
+def test_a_cold_scan_finishes_the_unparsed_files_if_the_pool_fails(monkeypatch):
+    from concurrent import futures
+    from concurrent.futures.process import BrokenProcessPool
+
+    class Failed:
+        def __init__(self, **kwargs):
+            assert kwargs["max_workers"] == 2
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def map(self, read, items, **kwargs):
+            yield read(items[0])
+            raise BrokenProcessPool
+
+    monkeypatch.setattr(futures, "ProcessPoolExecutor", Failed)
+    sources = [(f"test_{index}.py", f"import mod_{index}".encode()) for index in range(300)]
+    assert list(source_facts._parse(sources, 2)) == list(source_facts._parse(sources, 1))

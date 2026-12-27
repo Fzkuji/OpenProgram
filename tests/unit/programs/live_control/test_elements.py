@@ -1240,3 +1240,41 @@ def test_the_list_of_a_picture_of_one_window_says_what_it_shows():
         assert prompt.startswith('The picture shows only the window "Mail – Inbox"') and '#1 button "Send"' in prompt
     finally:
         tracker.close()
+
+
+def test_quick_step_finds_labels_by_current_native_ref_before_reading_pixels(monkeypatch):
+    from openprogram.programs.applications.live_control.executor import ExecResult
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr
+
+    windows = _Stepped(_window(window_id=1))
+    tracker = _following({1: [("Document", 10.0), ("Folder", 100.0), ("#1", 210.0), ("T1", 300.0)]}, windows)
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background", elements=tracker))
+    tracker.follow(windows)
+    sent = []
+    monkeypatch.setattr(ocr, "recognize", lambda *_: pytest.fail("the native elements were enough"))
+
+    async def execute(cmd, frame):
+        sent.append(cmd.args)
+        return ExecResult(ok=True, via="test")
+
+    async def run():
+        rt.executor.execute = execute
+        frame = rt.ring.push(jpeg=b"files", width=800, height=600, window=windows.target)
+        assert "#2" in tracker.get_prompt_elements(frame)
+        for line in ('double "Document"', 'drag "Document" "Folder"', "drag #1 #2"):
+            assert (await rt._handle_tool("quick_step", {"line": line}))["ok"]
+        drag = {"x1": 30, "y1": 20, "x2": 120, "y2": 20}
+        assert sent == [{"ref": "#1"}, drag, drag]
+        windows.shown.clear()
+        assert not (await rt._handle_tool("quick_step", {"line": "drag #1 #2"}))["ok"]
+        assert len(sent) == 3
+        windows.shown[windows.target.key] = windows.target
+        for line in ('double "#1"', 'click "T1" right', 'drag "#1" #2', 'double #1'):
+            assert (await rt._handle_tool("quick_step", {"line": line}))["ok"]
+        assert sent[3:] == [{"ref": "#3"}, {"ref": "#4", "button": "right", "count": 1},
+                            {**drag, "x1": 230}, {"ref": "#1"}]
+
+    try:
+        asyncio.run(run())
+    finally:
+        tracker.close()

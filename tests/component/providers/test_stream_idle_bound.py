@@ -35,6 +35,7 @@ from openprogram.models.providers.types import (
 )
 from openprogram.models.providers.failures.errors import ErrorReason, classify_error
 from openprogram.models.providers.streams.stream_idle import StreamIdleTimeout
+from tests.support.provider_waits import set_stream_idle_limit
 
 IDLE_S = 0.3
 _API = "idle-bound-test-api"
@@ -42,7 +43,7 @@ _API = "idle-bound-test-api"
 
 @pytest.fixture(autouse=True)
 def _short_bound(monkeypatch):
-    monkeypatch.setenv("OPENPROGRAM_STREAM_IDLE_TIMEOUT_S", str(IDLE_S))
+    set_stream_idle_limit(monkeypatch, IDLE_S)
 
 
 def _model() -> Model:

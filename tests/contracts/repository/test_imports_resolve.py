@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.testing.file_facts import scan_files
+
 ROOT = Path(__file__).resolve().parents[3]
 
 # (file, what it imports) -> why it may stay dead for now.
@@ -92,18 +94,29 @@ def _imports(package: str, tree: ast.Module, source: str) -> Iterator[tuple[int,
                     yield node.lineno, node.args[0].value, "", False
 
 
+def _module_facts(file: str, source: str) -> dict:
+    path = Path(file)
+    package = ".".join(path.parent.parts)
+    tree = ast.parse(source, filename=file)
+    loaded, checked = _bindings(tree)
+    return {
+        "module": package if path.name == "__init__.py" else f"{package}.{path.stem}",
+        "loaded": sorted(loaded),
+        "checked": sorted(checked),
+        "imports": [list(entry) for entry in _imports(package, tree, source)],
+    }
+
+
 def dead_imports(root: Path) -> list[tuple[str, int, str]]:
     """``(file, line, what it imports)`` for every import of the package below
     ``root`` that names nothing."""
     bindings: dict[str, tuple[set[str], set[str]]] = {}
-    imports: dict[str, list[tuple[int, str, str, bool]]] = {}
-    for path in sorted((root / "openprogram").rglob("*.py")):
-        file = path.relative_to(root)
-        package = ".".join(file.parent.parts)
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-        bindings[package if file.name == "__init__.py" else f"{package}.{file.stem}"] = _bindings(tree)
-        imports[file.as_posix()] = list(_imports(package, tree, source))
+    imports = {}
+    sources = ((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+               for path in sorted((root / "openprogram").rglob("*.py")))
+    for name, facts in scan_files(sources, _module_facts, checker=__file__):
+        bindings[facts["module"]] = set(facts["loaded"]), set(facts["checked"])
+        imports[name] = facts["imports"]
     folders = {name.rsplit(".", level)[0] for name in bindings for level in range(1, name.count(".") + 1)}
     importable = bindings.keys() | folders
 
@@ -167,7 +180,9 @@ def made():
 
 
 @pytest.fixture
-def package(tmp_path: Path) -> Path:
+def package(tmp_path: Path, monkeypatch) -> Path:
+    # A small synthetic package must not replace the snapshot of the real package.
+    monkeypatch.setattr("scripts.testing.file_facts.cache_folder", lambda: tmp_path / "facts")
     for file, source in {
         "__init__.py": "",
         "part/__init__.py": "from .impl import shown\n",
@@ -222,3 +237,16 @@ importlib.import_module("openprogram.part")
 importlib.import_module(json.name)
 """, encoding="utf-8")
     assert dead_imports(package) == []
+
+
+def test_unchanged_import_is_rechecked_when_the_target_changes(package):
+    folder = package / "openprogram"
+    (folder / "user.py").write_text("\nfrom .added import answer\n", encoding="utf-8")
+    target = folder / "added.py"
+    assert dead_imports(package) == [("openprogram/user.py", 2, "openprogram.added")]
+    target.write_text("answer = 1\n", encoding="utf-8")
+    assert dead_imports(package) == []
+    target.write_text("other = 1\n", encoding="utf-8")
+    assert dead_imports(package) == [("openprogram/user.py", 2, "openprogram.added.answer")]
+    target.unlink()
+    assert dead_imports(package) == [("openprogram/user.py", 2, "openprogram.added")]

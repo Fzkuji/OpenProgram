@@ -68,8 +68,6 @@ export interface ControlsClusterProps {
   chat: string | null;
   plusMenuOpen: boolean;
   setPlusMenuOpen(open: boolean): void;
-  /** Whether there is a text to attach to: not while Live Control shows its conversation in place of the box. */
-  takesText: boolean;
   onPickImages(): void;
   /** Present where a demonstration can be recorded (desktop App on macOS). */
   onRecord?(): void;
@@ -115,7 +113,6 @@ export const ControlsCluster = memo(function ControlsCluster({
   chat: compareChat,
   plusMenuOpen,
   setPlusMenuOpen,
-  takesText,
   onPickImages,
   onRecord,
   onResearch,
@@ -217,15 +214,13 @@ export const ControlsCluster = memo(function ControlsCluster({
               >
                 {/* Attach file — a plain action; selecting it closes the
                     menu. No shortcut hint — the app registers none. */}
-                {takesText ? (
-                  <PlusMenuRow
-                    active={pendingImagesCount > 0 || pendingDocsCount > 0}
-                    icon={<AttachIcon size={16} />}
-                    label={text("Add files or photos", "添加文件或照片")}
-                    onSelect={() => onPickImages()}
-                  />
-                ) : null}
-                {takesText && onScreenshot ? (
+                <PlusMenuRow
+                  active={pendingImagesCount > 0 || pendingDocsCount > 0}
+                  icon={<AttachIcon size={16} />}
+                  label={text("Add files or photos", "添加文件或照片")}
+                  onSelect={() => onPickImages()}
+                />
+                {onScreenshot ? (
                   <PlusMenuRow
                     active={false}
                     icon={<ScreenshotIcon size={16} />}
@@ -234,7 +229,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => onScreenshot()}
                   />
                 ) : null}
-                {takesText && onRecord ? (
+                {onRecord ? (
                   <PlusMenuRow
                     active={recordingActive}
                     icon={<RecordIcon size={16} />}
@@ -242,7 +237,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => onRecord()}
                   />
                 ) : null}
-                {takesText && compareChat ? (
+                {compareChat ? (
                   <PlusMenuRow
                     active={comparing}
                     icon={<Columns2 size={16} aria-hidden="true" />}
@@ -251,14 +246,12 @@ export const ControlsCluster = memo(function ControlsCluster({
                     onSelect={() => toggleCompare(compareChat)}
                   />
                 ) : null}
-                {takesText ? (
-                  <PlusMenuRow
-                    active={false}
-                    icon={<Telescope size={16} aria-hidden="true" />}
-                    label={text("In-depth research", "深度研究")}
-                    onSelect={onResearch}
-                  />
-                ) : null}
+                <PlusMenuRow
+                  active={false}
+                  icon={<Telescope size={16} aria-hidden="true" />}
+                  label={text("In-depth research", "深度研究")}
+                  onSelect={onResearch}
+                />
                 {/* Opens and closes the floating bar; checked while it is open. */}
                 {liveControl.available ? (
                   <PlusMenuRow
