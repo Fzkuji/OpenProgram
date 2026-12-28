@@ -6,18 +6,19 @@
 <p>An Agent records one pane to a video of exactly that pane's rectangle, with actions of <code translate="no">computer_use</code>. There is no menu, button or shortcut for a person. The App captures its own pages, so macOS never asks for Screen Recording and no approval is added.</p>
 
 <h2 id="actions">What the Agent calls</h2>
-<p>Three actions on <code translate="no">type="browser"</code>, the target that already reaches the App and owns <code translate="no">get_state</code>, which takes its screenshots. Names and limits follow <code translate="no">start_audio_recording</code> and <code translate="no">stop_audio_recording</code> of <code translate="no">type="window"</code>.</p>
+<p>Four actions on <code translate="no">type="browser"</code>, the target that already reaches the App and owns <code translate="no">get_state</code>, which takes its screenshots. Names and limits follow <code translate="no">start_audio_recording</code> and <code translate="no">stop_audio_recording</code> of <code translate="no">type="window"</code>.</p>
 <pre translate="no" tabindex="0">computer_use(type="browser", action="start_video_recording", args={"pane": "conversation"})
 …
-computer_use(type="browser", action="stop_video_recording")
+computer_use(type="browser", action="stop_video_recording", args={"include_frames": true})
 
 Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 ~/.openprogram/computer-use/video/20261110-101500-conversation.mp4.</pre>
 <table class="stack">
 <thead><tr><th scope="col">Action</th><th scope="col">Arguments</th><th scope="col">Returns</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">start_video_recording</code></th><td><code translate="no">pane</code>: what to record, below. <code translate="no">max_duration</code>: seconds, 60 by default, at most 600.</td><td>At once: the pane, its size in pixels and the limit. Recording goes on while the Agent acts.</td></tr>
-<tr><th scope="row"><code translate="no">stop_video_recording</code></th><td><code translate="no">discard</code>: delete instead of saving</td><td><code translate="no">path</code>, <code translate="no">seconds</code>, <code translate="no">width</code>, <code translate="no">height</code>, <code translate="no">fps</code>, <code translate="no">bytes</code>, and <code translate="no">ended</code>: why it ended when not by this call</td></tr>
+<tr><th scope="row"><code translate="no">start_video_recording</code></th><td><code translate="no">pane</code>: what to record, below. <code translate="no">max_duration</code>: seconds, 60 by default, at most 600. <code translate="no">path</code>: optional workspace <code translate="no">.mp4</code> destination validated by <code translate="no">validate_write_path</code>.</td><td>At once: the pane, its size in pixels, the limit, and the event sidecar path. Recording goes on while the Agent acts.</td></tr>
+<tr><th scope="row"><code translate="no">stop_video_recording</code></th><td><code translate="no">discard</code>: delete instead of saving. <code translate="no">path</code>: optional workspace <code translate="no">.mp4</code> destination. <code translate="no">include_frames</code>: attach first and last frame PNG previews.</td><td><code translate="no">path</code>, <code translate="no">seconds</code>, <code translate="no">width</code>, <code translate="no">height</code>, <code translate="no">fps</code>, <code translate="no">bytes</code>, <code translate="no">events_path</code>, optional <code translate="no">raw_path</code> and frame snapshot paths/images, and <code translate="no">ended</code>: why it ended when not by this call</td></tr>
+<tr><th scope="row"><code translate="no">export_video_recording</code></th><td><code translate="no">source</code>: raw MP4 path. Optional <code translate="no">path</code>, <code translate="no">events_path</code>, <code translate="no">pointer</code>, <code translate="no">zoom</code>, <code translate="no">zoom_scale</code>, <code translate="no">padding</code>, <code translate="no">corner_radius</code>, <code translate="no">background</code>, <code translate="no">include_frames</code>.</td><td>A new exported MP4 with pointer cursor/click ripples, smooth click zoom, and rounded padded backdrop; the raw file stays unchanged</td></tr>
 <tr><th scope="row"><code translate="no">list_panes</code></th><td>None</td><td>The panes on screen in the answering window: id, kind, title, size</td></tr>
 </tbody>
 </table>
@@ -25,9 +26,9 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <thead><tr><th scope="col"><code translate="no">pane</code></th><th scope="col">Records</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">conversation</code></th><td>This conversation's own pane, when it is on screen</td></tr>
-<tr><th scope="row">An id from <code translate="no">list_panes</code></th><td>Any center tab or canvas pane on screen: conversation, file, application, built-in page such as Settings</td></tr>
+<tr><th scope="row">An id from <code translate="no">list_panes</code></th><td>Any center tab, canvas pane, left sidebar (<code translate="no">sidebar-left</code>), secondary rail (<code translate="no">secondary-rail</code>), right sidebar (<code translate="no">sidebar-right</code>), or visible right-sidebar panel (<code translate="no">sidebar-right:&lt;view&gt;</code>) on screen</td></tr>
 <tr><th scope="row"><code translate="no">window</code></th><td>The whole window. Web views show as empty areas.</td></tr>
-<tr><th scope="row">A web tab</th><td>Refused for now</td></tr>
+<tr><th scope="row">A web tab</th><td>The web tab's own main frame, answered by the desktop App without triggering macOS Screen Recording; refused cleanly with <code translate="no">web_tab_unavailable</code> when its frame is unavailable</td></tr>
 </tbody>
 </table>
 
@@ -41,6 +42,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">Who may stop</th><td>The conversation that started it</td></tr>
 <tr><th scope="row">At the limit</th><td>Stops by itself and keeps the file; the next stop returns it with the reason</td></tr>
 <tr><th scope="row">Pane closed or hidden</th><td>The same: it stops and the file is kept</td></tr>
+<tr><th scope="row">Run ended</th><td>Automatically stops with <code translate="no">ended: "run_ended"</code>, writes the events sidecar, copies to any requested workspace <code translate="no">path</code>, and clears the outline</td></tr>
 <tr><th scope="row">Pane resized</th><td>The video keeps the size it started with; the picture scales to fit</td></tr>
 </tbody>
 </table>
@@ -58,7 +60,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">File not on the worker's computer</th><td>Names the path the App reported</td></tr>
 </tbody>
 </table>
-<p class="note">The worker sends <code translate="no">record_panes</code>, <code translate="no">record_start</code> and <code translate="no">record_stop</code> over the desktop link; the App records and writes the file. Code: <code translate="no">openprogram/programs/applications/browser/video.py</code>, <code translate="no">apps/web/lib/desktop/recording/pane-recorder.ts</code>, <code translate="no">apps/desktop/main/windows/pane-recording.js</code>.</p>
+<p class="note">The worker sends <code translate="no">record_panes</code>, <code translate="no">record_start</code> and <code translate="no">record_stop</code> over the desktop link; the App records and writes the file. Code: <code translate="no">openprogram/programs/applications/browser/video.py</code>, <code translate="no">openprogram/programs/applications/browser/video_export.py</code>, <code translate="no">apps/web/lib/desktop/recording/pane-recorder.ts</code>, <code translate="no">apps/desktop/main/windows/pane-recording.js</code>.</p>
 
 <h2 id="recording">What the person sees</h2>
 <figure>
@@ -87,7 +89,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">Canvas pane</th><td>The window's page</td><td>The same; the crop follows the pane</td></tr>
 <tr><th scope="row">Right sidebar: Files, Activity, Resources, detail panel</th><td>The window's page</td><td>The same</td></tr>
 <tr><th scope="row">Left sidebar, secondary rail, one Settings column</th><td>The window's page</td><td>The same</td></tr>
-<tr><th scope="row">Web tab</th><td>Toolbar by the window's page, the site by its own native view</td><td>Later: the site's own frame as one stream</td></tr>
+<tr><th scope="row">Web tab</th><td>Toolbar by the window's page, the site by its own native view</td><td>The site's own main frame as one stream (no cropping, outline around the tab container)</td></tr>
 <tr><th scope="row">Floating preview</th><td>As a web tab</td><td>As a web tab</td></tr>
 <tr><th scope="row">Whole window</th><td>All of the above</td><td>The uncropped stream with visible web views laid in</td></tr>
 <tr><th scope="row">Menus that open above a web page; native context menus</th><td>Their own top-layer views; the system</td><td>Left out at first</td></tr>
@@ -170,7 +172,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">Padding, background, rounded frame</th><td>The export places the video on a backdrop</td></tr>
 </tbody>
 </table>
-<p class="note">None of these is built. The export writes a second file; the plain recording is never altered.</p>
+<p class="note">Recorded pointer and click events are stored in a <code translate="no">.events.json</code> sidecar beside the raw MP4. <code translate="no">export_video_recording</code> renders a second MP4 with optional pointer cursor/click ripples, smooth click zoom, and rounded padded framing via <code translate="no">ffmpeg</code> and Pillow; the raw recording is never altered.</p>
 
 <h2 id="browser">Without the desktop App</h2>
 <table class="stack">
@@ -186,8 +188,8 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">State</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td>The three actions; center tabs, canvas panes and the whole window; the outline; the limit and the pane watch; refusal of every display capture the App did not ask for</td></tr>
-<tr><th scope="row">Not implemented</th><td>Web tabs; sidebars as panes; stopping when the run ends; first and last frame returned as images; a <code translate="no" data-claim="example">path</code> argument inside the working folder; the pointer drawn in the frame; the export step and its effects; the user's own Chrome or Edge</td></tr>
+<tr><th scope="row">Implemented</th><td>The four actions (<code translate="no">list_panes</code>, <code translate="no">start_video_recording</code>, <code translate="no">stop_video_recording</code>, <code translate="no">export_video_recording</code>); center tabs, canvas panes, sidebars, right-sidebar panels, secondary rails, web tabs (via the tab's own main frame), and the whole window; the outline; the limit, pane watch, and auto-stop on run end; validated workspace <code translate="no">path</code> copy; optional first and last frame PNG previews; pointer/click <code translate="no">.events.json</code> sidecar; post-recording effect export (pointer cursor/click ripples, smooth click zoom, rounded padded backdrop); refusal of every display capture the App did not ask for</td></tr>
+<tr><th scope="row">Not implemented</th><td>The user's own Chrome or Edge through the extension (future CDP screencast)</td></tr>
 <tr><th scope="row">Still to check</th><td>That QuickTime, X and WeChat accept the recorder's MP4 as written; frame rate on a long chat</td></tr>
 </tbody>
 </table>

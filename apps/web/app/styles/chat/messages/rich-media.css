@@ -1,0 +1,233 @@
+/* Rich media embedded in chat replies (markdown.ts, prose-file-links.tsx),
+   Antigravity carousel blocks (lib/chat/markdown/carousel.ts), and standalone
+   Codex directive status chips (lib/chat/markdown/directives.ts). */
+
+/* ── Inline video & audio figures ───────────────────────────── */
+.md-rendered figure.md-file-media {
+  margin: 6px 0 12px;
+  max-width: 100%;
+  border: 1px solid light-dark(var(--border), var(--border-light));
+  border-radius: var(--radius-lg);
+  background: light-dark(
+    color-mix(in srgb, var(--text-bright) 2%, var(--bg-primary)),
+    color-mix(in oklab, var(--bg-tertiary) 35%, var(--bg-primary))
+  );
+  overflow: hidden;
+}
+.md-rendered figure.md-file-media:last-child {
+  margin-bottom: 0;
+}
+.md-rendered .md-file-video-player {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 460px;
+  background: var(--bg-tertiary);
+}
+.md-rendered .md-file-audio-player {
+  display: block;
+  width: 100%;
+  padding: 10px 12px 6px;
+}
+.md-rendered .md-file-media-caption {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 10px;
+  border-top: 1px solid light-dark(var(--border), var(--border-light));
+}
+.md-rendered .md-file-media-open {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ease-standard);
+}
+.md-rendered .md-file-media-open:hover {
+  color: var(--text-bright);
+}
+.md-rendered .md-file-media-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+.md-rendered .md-file-media-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-rendered .md-file-media-action {
+  flex: none;
+  color: var(--text-muted);
+}
+.md-rendered .md-file-media-open:hover .md-file-media-action {
+  color: var(--text-secondary);
+}
+
+/* ── Carousel blocks ────────────────────────────────────────── */
+.md-rendered .md-carousel {
+  margin: 6px 0 14px;
+  border: 1px solid light-dark(var(--border), var(--border-light));
+  border-radius: var(--radius-xl);
+  background: light-dark(
+    color-mix(in srgb, var(--text-bright) 2%, var(--bg-primary)),
+    color-mix(in oklab, var(--bg-tertiary) 30%, var(--bg-primary))
+  );
+  overflow: hidden;
+}
+.md-rendered .md-carousel:last-child {
+  margin-bottom: 0;
+}
+.md-rendered .md-carousel-viewport {
+  padding: 12px 14px;
+}
+.md-rendered .md-carousel-slide > :first-child {
+  margin-top: 0;
+}
+.md-rendered .md-carousel-slide > :last-child {
+  margin-bottom: 0;
+}
+.md-rendered .md-carousel-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid light-dark(var(--border), var(--border-light));
+}
+.md-rendered .md-carousel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ui-button-h-xs);
+  height: var(--ui-button-h-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard), color var(--motion-fast) var(--ease-standard);
+}
+.md-rendered .md-carousel-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-bright);
+}
+.md-rendered .md-carousel-btn:disabled {
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: default;
+}
+.md-rendered .md-carousel-btn:focus-visible,
+.md-rendered .md-carousel-dot:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.md-rendered .md-carousel-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+.md-rendered .md-carousel-dot {
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: light-dark(var(--border), var(--border-light));
+  cursor: pointer;
+  transition: background var(--motion-fast) var(--ease-standard), width var(--motion-fast) var(--ease-standard);
+}
+.md-rendered .md-carousel-dot[aria-selected="true"] {
+  width: 16px;
+  background: var(--text-secondary);
+}
+.md-rendered .md-carousel-counter {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.md-rendered .md-carousel-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+}
+.md-rendered .md-carousel-skeleton {
+  display: block;
+  height: 10px;
+  border-radius: var(--radius-xs);
+  background: light-dark(var(--border), var(--border-light));
+  animation: md-rich-pulse 1.4s ease-in-out infinite;
+}
+.md-rendered .md-carousel-skeleton:nth-child(1) { width: 55%; height: 12px; }
+.md-rendered .md-carousel-skeleton:nth-child(2) { width: 85%; }
+@keyframes md-rich-pulse { 50% { opacity: 0.45; } }
+@media (prefers-reduced-motion: reduce) {
+  .md-rendered .md-carousel-skeleton { animation: none; }
+}
+
+/* ── Codex standalone directive status chips ────────────────── */
+.md-rendered .md-directive-row {
+  margin: 4px 0;
+}
+.md-rendered .md-directive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border: 1px solid light-dark(var(--border), var(--border-light));
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  vertical-align: middle;
+}
+.md-rendered .md-directive-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+}
+.md-rendered .md-directive[data-tone="success"] .md-directive-icon {
+  color: var(--accent-green);
+}
+.md-rendered .md-directive[data-tone="info"] .md-directive-icon {
+  color: var(--accent-blue);
+}
+.md-rendered .md-directive-label {
+  min-width: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-rendered .md-directive-detail {
+  min-width: 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

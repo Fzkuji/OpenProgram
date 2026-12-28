@@ -77,6 +77,8 @@ export function ProjectConfigSection({ projectId }: { projectId: string }) {
         { v: "high", label: text("High", "高") },
         { v: "xhigh", label: text("Extra high", "极高") },
         { v: "max", label: text("Max", "最大") },
+        { v: "ultra", label: text("Ultra", "Ultra") },
+        { v: "persistent", label: text("Persistent", "持久") },
       ],
     },
   ];

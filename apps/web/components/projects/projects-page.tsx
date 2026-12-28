@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ChevronRight, FolderSearch, Sparkles } from "lucide-react";
+import { ChevronRight, FolderSearch, Sparkles, Table2 } from "lucide-react";
 
 import shell from "./projects-shell.module.css";
 import { SearchInput } from "@/components/ui/search-input";
@@ -60,6 +60,7 @@ import { MemoryPage } from "@/components/memory";
 import { useSessionStore, type ConvSummary } from "@/lib/session-store";
 import { conversationRows } from "@/lib/session-store/conversation-table";
 import { activityTs } from "@/lib/session-store/conversation-views";
+import { openNewChat } from "@/lib/tabs/navigation/open-session";
 import { SettingsRow, SettingsSection } from "@/components/settings/settings-ui";
 import {
   buildHistoryUrl,
@@ -71,6 +72,7 @@ import { cn } from "@/lib/utils";
 // Read when their tab is opened, not with the list of projects and chats.
 const ProjectBoard = shellPart(() => import("./board/project-board").then((m) => m.ProjectBoard));
 const ProjectSettingsTab = shellPart(() => import("./project-settings-tab").then((m) => m.ProjectSettingsTab));
+const ProjectListTable = shellPart(() => import("./project-list-table").then((m) => m.ProjectListTable));
 
 export type { ProjectTab };
 
@@ -86,6 +88,7 @@ interface Project extends EditableProject {
   location_revision?: number;
   custom_name?: boolean;
   status: string;
+  updated_at?: number;
 }
 
 /** The History page's project rail; its header shows the toggle. */
@@ -144,6 +147,7 @@ export function ProjectsPage({
   const [localQuery, setLocalQuery] = useState("");
   const [railSearch, setRailSearch] = useState("");
   const [hiddenOpen, setHiddenOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"detail" | "table">("detail");
   const { pickFolder, openOn, dialogs } = useOpenFolderOn();
   const machines = useMachines((s) => s.items);
   const { capabilities: logoCaps } = useProjectLogoCapabilities();
@@ -545,11 +549,26 @@ export function ProjectsPage({
             {count > 0 && <RailCount>{count}</RailCount>}
           </>
         ) : undefined}
-        active={p.id === selectedId}
-        onClick={() => setSelectedId(p.id)}
+        active={viewMode === "detail" && p.id === selectedId}
+        onClick={() => {
+          setViewMode("detail");
+          setSelectedId(p.id);
+        }}
       />
     );
   }
+
+  const handleNewSessionForProject = useCallback((projectId: string) => {
+    const draftId = openNewChat({ fresh: true });
+    useSessionStore.getState().setPendingProject(draftId, projectId);
+    window.dispatchEvent(new Event("project-changed"));
+  }, []);
+
+  const handleOpenProjectFromTable = useCallback((projectId: string, nextTab: ProjectTab = "chats") => {
+    setSelectedId(projectId);
+    setTab(nextTab);
+    setViewMode("detail");
+  }, []);
 
   const hiddenDrawerOpen = Boolean(activeProjectQuery) || hiddenOpen;
   const railHasMatches = pinnedProjects.length > 0 || activeProjects.length > 0 || hiddenProjects.length > 0;
@@ -611,6 +630,15 @@ export function ProjectsPage({
               <DelayedLoading loading rows={6} compact className="px-2 py-1" />
             ) : (
               <>
+                <RailItem
+                  quiet
+                  icon={<Table2 size={16} aria-hidden="true" className="text-text-muted" />}
+                  label={text("All projects (table)", "全部项目（表格）")}
+                  trailing={<RailCount>{projects.filter((p) => !p.hidden).length}</RailCount>}
+                  active={viewMode === "table"}
+                  onClick={() => setViewMode((mode) => (mode === "table" ? "detail" : "table"))}
+                />
+                <RailSeparator />
                 {pinnedProjects.length > 0 && (
                   <>
                     <RailGroupLabel>{text("Pinned", "置顶")}</RailGroupLabel>
@@ -694,9 +722,26 @@ export function ProjectsPage({
             )}
           </SecondaryRail>
 
-          {/* 右栏：选中项目的内容 */}
-          <div className={cls(shell.content, styles.content, selected ? styles.contentFill : undefined)}>
-            {!selected && !loaded ? (
+          {/* 右栏：选中项目的内容或全部项目表格 */}
+          <div className={cls(shell.content, styles.content, (selected || viewMode === "table") ? styles.contentFill : undefined)}>
+            {viewMode === "table" ? (
+              <ProjectListTable
+                projects={projects}
+                chatCounts={chatCounts}
+                latestByProject={latestByProject}
+                query={activeProjectQuery || query}
+                onOpenProject={(id) => handleOpenProjectFromTable(id, "chats")}
+                onOpenSettings={(id) => handleOpenProjectFromTable(id, "settings")}
+                onNewSession={handleNewSessionForProject}
+                onAddProject={addProject}
+                onProjectChanged={(updated) => {
+                  if (updated) {
+                    setProjects((items) => items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+                  }
+                  void refresh();
+                }}
+              />
+            ) : !selected && !loaded ? (
               <DelayedLoading loading rows={5} className="max-w-2xl py-6" />
             ) : !selected ? (
               <ManageEmptyState

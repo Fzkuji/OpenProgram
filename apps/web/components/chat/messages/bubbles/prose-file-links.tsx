@@ -23,12 +23,14 @@ import { absRawFileUrl, useCurrentProject } from "@/lib/files/files-shared";
 import { lookupFilePaths } from "@/lib/files/file-path-lookup";
 import { placeEnd } from "@/lib/files/file-place";
 import { openLocalFile } from "@/lib/files/open-local-file";
-import { codeSpanPath, imageSrcPath, linkHrefPath, localPathHref, locationLine } from "@/lib/files/prose-file-paths";
+import { codeSpanPath, fileName, imageSrcPath, linkHrefPath, localPathHref, locationLine, mediaKindForPath, type MediaKind } from "@/lib/files/prose-file-paths";
 import { showToast } from "@/lib/format-utils/toast";
 import { useTranslation } from "@/lib/i18n";
 
 const LINK = "md-file-link";
 const IMAGE = "md-file-image";
+const MEDIA = "md-file-media";
+const MEDIA_OPEN = "md-file-media-open";
 const CHECKED = "fileChecked";
 /** Path-shaped strings asked about per scan; a reply rarely names more. */
 const MAX_CANDIDATES = 64;
@@ -96,8 +98,62 @@ export function markFileImage(img: HTMLImageElement, absolutePath: string, sessi
   img.tabIndex = 0;
 }
 
+/** Replace a confirmed local video/audio markdown `<img>` with a native
+ *  `<video>` / `<audio>` player inside a `.md-file-media` figure, with a
+ *  caption button that opens the file in the preview pane. */
+export function markFileMedia(
+  img: HTMLImageElement,
+  absolutePath: string,
+  sessionId: string,
+  kind: MediaKind,
+  openLabel?: string,
+): HTMLElement {
+  const doc = img.ownerDocument;
+  const alt = (img.getAttribute("alt") ?? "").trim();
+  const figure = doc.createElement("figure");
+  figure.className = `${MEDIA} md-file-${kind}`;
+  figure.dataset.filePath = absolutePath;
+
+  const player = doc.createElement(kind);
+  player.className = `md-file-${kind}-player`;
+  player.setAttribute("controls", "");
+  player.setAttribute("preload", "metadata");
+  if (kind === "video") player.setAttribute("playsinline", "");
+  player.setAttribute("src", absRawFileUrl(absolutePath, sessionId));
+  if (alt) player.setAttribute("aria-label", alt);
+
+  const caption = doc.createElement("figcaption");
+  caption.className = "md-file-media-caption";
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = MEDIA_OPEN;
+  button.dataset.filePath = absolutePath;
+  const title = doc.createElement("span");
+  title.className = "md-file-media-title";
+  title.textContent = alt || fileName(absolutePath);
+  button.append(title);
+  if (openLabel) {
+    const action = doc.createElement("span");
+    action.className = "md-file-media-action";
+    action.textContent = openLabel;
+    button.append(action);
+  }
+  caption.append(button);
+  figure.append(player, caption);
+  img.replaceWith(figure);
+  return figure;
+}
+
 function fileLinkAt(target: EventTarget | null): HTMLElement | null {
-  return target instanceof Element ? target.closest<HTMLElement>(`.${LINK}[data-file-path], .${IMAGE}[data-file-path]`) : null;
+  return target instanceof Element
+    ? target.closest<HTMLElement>(`.${LINK}[data-file-path], .${IMAGE}[data-file-path], .${MEDIA_OPEN}[data-file-path]`)
+    : null;
+}
+
+function fileMenuTargetAt(target: EventTarget | null): HTMLElement | null {
+  return target instanceof Element
+    ? target.closest<HTMLElement>(`.${LINK}[data-file-path], .${IMAGE}[data-file-path], .${MEDIA_OPEN}[data-file-path], .${MEDIA}[data-file-path]`)
+    : null;
 }
 
 export function ProseFileLinks({ sessionId, settled, children }: {
@@ -129,10 +185,15 @@ export function ProseFileLinks({ sessionId, settled, children }: {
           if (!element.isConnected) continue;
           if (element.tagName === "IMG") {
             const img = element as HTMLImageElement;
-            if (file) markFileImage(img, file, sessionId);
-            else if (img.hasAttribute("data-local-src")) {
+            if (file) {
+              const kind = mediaKindForPath(file);
+              if (kind) markFileMedia(img, file, sessionId, kind, text("Preview", "预览"));
+              else markFileImage(img, file, sessionId);
+            } else if (img.hasAttribute("data-local-src") || mediaKindForPath(path)) {
               const fallback = element.ownerDocument.createElement("span");
               fallback.className = "md-local-img-missing";
+              const kind = mediaKindForPath(path);
+              if (kind) fallback.dataset.mediaKind = kind;
               fallback.textContent = img.getAttribute("alt") || path;
               img.replaceWith(fallback);
             }
@@ -148,7 +209,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
     const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(scan); });
     observer.observe(root, { childList: true, subtree: true });
     return () => { live = false; observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
-  }, [settled, sessionId]);
+  }, [settled, sessionId, text]);
 
   const open = (path: string, section?: string) => { if (sessionId) openLocalFile(path, sessionId, project, false, section); };
 
@@ -183,7 +244,7 @@ export function ProseFileLinks({ sessionId, settled, children }: {
   // file link, so everywhere else the reply keeps the browser's own menu
   // and a file card inside it keeps its own.
   const showMenuFor = (target: EventTarget | null) => {
-    const link = fileLinkAt(target);
+    const link = fileMenuTargetAt(target);
     setMenuPath(link?.dataset.filePath ?? null);
     setMenuLine(Number(link?.dataset.fileLine) || undefined);
     setMenuSection(link?.dataset.fileSection);

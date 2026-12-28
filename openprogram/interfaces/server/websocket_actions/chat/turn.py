@@ -672,9 +672,10 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
     # Persist EVERY attachment to the session workdir so the agent's file
     # tools can read them and the chat can render them back, and embed the
     # saved ABSOLUTE PATH into the message text (every file is referenced
-    # by path, never inlined). Images additionally continue to the
-    # dispatcher as ImageContent blocks; documents are NOT passed as
-    # content blocks (providers have no document-block support here).
+    # by path, never inlined). Images additionally continue as ImageContent
+    # blocks; eligible PDFs continue as DocumentContent blocks when
+    # ``models.document_delivery`` is ``"auto"`` and are filtered per model
+    # (and API size/MIME rules) once the turn's model is resolved.
     attachments = req.attachments
     if attachments:
         # Attachment decoding, hashing, and filesystem access are all
@@ -684,7 +685,9 @@ async def _persist_turn_attachments(_s, req: _ChatRequest, msg_id: str) -> None:
         req.text = await _persist_attachments_async(
             req.session_id, attachments, req.text, named_here=req.from_owner,
         )
-        attachments = await asyncio.to_thread(_attachments_for_dispatch, attachments)
+        attachments = await asyncio.to_thread(
+            _attachments_for_dispatch, attachments, include_documents=True,
+        )
     elif req.from_owner and "@json" in req.text:
         req.text = await asyncio.to_thread(files_of_this_computer, req.session_id, req.text)
     req.user_attachments = attachments

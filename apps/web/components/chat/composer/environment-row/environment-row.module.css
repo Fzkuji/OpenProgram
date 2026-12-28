@@ -112,7 +112,7 @@ button.surfaceChip {
 
 .envChips[data-compact="true"] :global(.git-seg-dot) {
   width: 8px;
-  margin-left: 0;
+  margin-left: 5px;
   opacity: 1;
 }
 
@@ -126,6 +126,15 @@ button.surfaceChip {
   padding-left: 0;
   padding-right: 0;
   gap: 0;
+  justify-content: center;
+}
+
+.envChips[data-compact="true"] :global(.folder-pill-seg) {
+  /* 6px each side makes a 16px icon-only segment exactly 28px wide (matching
+     the adjacent icon pills) and keeps icon + dot / hover-remove symmetric. */
+  min-width: 28px;
+  padding-left: 6px;
+  padding-right: 6px;
   justify-content: center;
 }
 
@@ -164,8 +173,16 @@ button.surfaceChip {
   width: 16px;
   height: 16px;
 }
-.envChips :is(button, [role="button"], :global(.folder-pill-seg), :global(.folder-pill-name)) {
+.envChips :is(button, [role="button"]):not(:global(.folder-pill-seg)) {
   gap: 5px;
+}
+.envChips :global(.folder-pill-seg) {
+  --folder-pill-gap: 5px;
+  gap: 0;
+  transition: color 120ms ease, padding 170ms ease;
+}
+.envChips :global(.folder-pill-name) {
+  gap: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {

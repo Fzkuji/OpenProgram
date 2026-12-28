@@ -75,3 +75,69 @@ def test_explicit_default_project_name_survives_legacy_backfill(tmp_path, monkey
     project = store.get_default_project()
     store.update_project(project.id, {"name": "Default"})
     assert store.get_default_project().name == "Default"
+
+
+def test_rename_project_ws_validation_and_http(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.routes import projects as project_routes
+
+    use_state(monkeypatch, tmp_path / "state")
+    folder = tmp_path / "repo"
+    folder.mkdir()
+    project = store.resolve_project(folder)
+
+    ws = WS()
+    asyncio.run(actions.ACTIONS["rename_project"](ws, {"project_id": project.id, "name": "  New Name  "}))
+    data = ws.sent[0]["data"]
+    assert data["ok"] is True
+    assert data["project"]["name"] == "New Name"
+    assert store.get_project(project.id).custom_name is True
+
+    for bad_name in ("", "   ", "x" * 201, None, 123):
+        ws = WS()
+        asyncio.run(actions.ACTIONS["rename_project"](ws, {"project_id": project.id, "name": bad_name}))
+        assert ws.sent[0]["data"]["ok"] is False
+
+    monkeypatch.setattr(project_routes, "_require_project_owner", lambda *a, **kw: ({"id": "owner"}, None))
+    app = FastAPI()
+    project_routes.register(app)
+    client = TestClient(app)
+
+    resp = client.post(f"/api/projects/{project.id}/rename", json={"name": "HTTP Name"})
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert resp.json()["project"]["name"] == "HTTP Name"
+
+    bad = client.post(f"/api/projects/{project.id}/rename", json={"name": "   "})
+    assert bad.status_code == 400
+    assert bad.json()["ok"] is False
+
+    missing = client.post("/api/projects/does-not-exist/rename", json={"name": "Nope"})
+    assert missing.status_code == 404
+
+
+def test_list_projects_includes_updated_at_with_ctime_fallback(tmp_path, monkeypatch):
+    import types
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.permissions.authority import owner_authority
+
+    p_with_sessions = types.SimpleNamespace(id="p1", name="Active", path="/tmp/a", is_default=False, status="active", created_at=100.0)
+    p_empty = types.SimpleNamespace(id="p2", name="Fresh", path="/tmp/b", is_default=False, status="active", created_at=250.0)
+    default = types.SimpleNamespace(id="default", name="Default", path="/home/u", is_default=True, status="active", created_at=50.0)
+    monkeypatch.setattr(store, "get_default_project", lambda: default)
+    monkeypatch.setattr(store, "list_projects", lambda: [default, p_with_sessions, p_empty])
+    monkeypatch.setattr(store, "conversations_by_project", lambda _projects=None: {"default": [], "p1": ["s1"], "p2": []})
+    monkeypatch.setattr(session_database, "default_db", lambda: types.SimpleNamespace(catalog=types.SimpleNamespace(
+        shown=lambda: {"s1"},
+        shown_by_project=lambda: [("p1", False, 1)],
+        latest_by_project=lambda: {"p1": 500_000, None: 300_000},
+    )))
+
+    ws = WS()
+    ws.scope = {"state": {"authority": owner_authority("owner/install/0123456789abcdef")}}
+    asyncio.run(actions.handle_list_projects(ws, {}))
+    by_id = {p["id"]: p for p in ws.sent[0]["data"]["projects"]}
+    assert by_id["p1"]["updated_at"] == 500.0
+    assert by_id["p2"]["updated_at"] == 250.0
+    assert by_id["default"]["updated_at"] == 300.0

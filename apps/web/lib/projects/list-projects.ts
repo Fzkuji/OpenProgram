@@ -20,7 +20,7 @@ interface Entry {
 /** What the page reads of a project. A chat's row names its project, and the
  *  counts come with the list of chats, so neither is asked for here. */
 const PROJECT_FIELDS = ["name", "path", "is_default", "machine_id", "machine_name", "path_missing", "path_replaced", "location_state",
-  "location_revision", "status", "hidden", "icon", "logo_url", "logo_version", "description", "source_folders"];
+  "location_revision", "status", "hidden", "icon", "logo_url", "logo_version", "description", "source_folders", "updated_at"];
 
 const answers = new Map<string, Entry>();
 

@@ -84,6 +84,19 @@ def test_translate_google_budget():
 def test_translate_openai_codex_direct_pass():
     assert translate_reasoning("openai-codex", "gpt-5.5", "xhigh") == "xhigh"
     assert translate_reasoning("openai-codex", "gpt-5.5", "max") == "xhigh"
+    assert translate_reasoning("openai-codex", "gpt-5.5", "ultra") == "xhigh"
+    assert translate_reasoning("openai-codex", "gpt-5.5", "persistent") == "xhigh"
+    assert translate_reasoning("openai-codex", "gpt-6-luna", "max") == "max"
+    assert translate_reasoning("openai-codex", "gpt-6-luna", "ultra") == "max"
+    assert translate_reasoning("openai-codex", "gpt-6-luna", "persistent") == "max"
+    for ultra_only in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol"):
+        assert translate_reasoning("openai-codex", ultra_only, "ultra") == "ultra"
+        assert translate_reasoning("openai-codex", ultra_only, "persistent") == "ultra"
+    assert translate_reasoning("openai-codex", "gpt-6.3-astra", "max") == "max"
+    assert translate_reasoning("openai-codex", "gpt-6.3-astra", "ultra") == "ultra"
+    assert translate_reasoning("openai-codex", "gpt-6.3-astra", "persistent") == "persistent"
+    assert translate_reasoning("openai-responses", "gpt-6.3-astra", "persistent") == "xhigh"
+    assert translate_reasoning("google", "gemini-3-flash", "persistent") == "high"
 
 
 def test_translate_openai_completions_clamp():
@@ -110,6 +123,19 @@ def test_an_effort_the_model_lacks_becomes_the_nearest_it_has():
     assert normalize_reasoning_level(model, "minimal") == "low"
     assert normalize_reasoning_level(model, "low") == "low"
     assert normalize_reasoning_level(model, "max") == "high"
+    assert normalize_reasoning_level(model, "ultra") == "high"
+    assert normalize_reasoning_level(model, "persistent") == "high"
+    max_only = type("M", (), {
+        "thinking_levels": ["low", "medium", "high", "xhigh", "max"],
+        "default_thinking_level": "medium",
+    })()
+    assert normalize_reasoning_level(max_only, "ultra") == "max"
+    assert normalize_reasoning_level(max_only, "persistent") == "max"
+    ultra_only = type("M", (), {
+        "thinking_levels": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "default_thinking_level": "medium",
+    })()
+    assert normalize_reasoning_level(ultra_only, "persistent") == "ultra"
     gap = type("M", (), {"thinking_levels": ["low", "high"],
                          "default_thinking_level": "low"})()
     assert normalize_reasoning_level(gap, "medium") == "high"
@@ -200,6 +226,7 @@ def test_openai_uses_openai_responses_thinking_spec(model_id):
     assert derive_thinking_fields("openai", model_id, True) == (expected, "xhigh", None)
     assert translate_reasoning("openai", model_id, "xhigh") == "xhigh"
     assert translate_reasoning("openai", model_id, "max") == "xhigh"
+    assert translate_reasoning("openai", model_id, "ultra") == "xhigh"
 
 
 def test_openai_off_wire_values_match_responses_contract():
@@ -236,6 +263,7 @@ def test_gemini_3_providers_share_levels_and_valid_pro_default(pid):
     assert derive_thinking_fields(pid, "gemini-3-flash-preview", True) == (
         ["minimal", "low", "medium", "high"], "medium", None,
     )
+    assert translate_reasoning(pid, "gemini-3-flash-preview", "ultra") == "high"
     assert translate_reasoning(pid, "gemini-3.1-pro-preview", "high") == "high"
     assert translate_reasoning(pid, "gemini-3.1-pro-preview", "off") is None
 
@@ -285,8 +313,21 @@ def test_supports_xhigh_covers_newer_gpt_and_opus_models():
 
 
 def test_openai_codex_off_wire_values():
-    for mid in ("gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"):
+    assert off_wire_value("openai-codex", "gpt-6-luna", "openai-codex") == "none"
+    assert derive_thinking_levels("openai-codex", "gpt-6-luna", True) == [
+        "low", "medium", "high", "xhigh", "max",
+    ]
+    for mid in ("gpt-6-sol", "gpt-6.1-terra"):
         assert off_wire_value("openai-codex", mid, "openai-codex") == "none"
-        assert derive_thinking_levels("openai-codex", mid, True) == ["low", "medium", "high", "xhigh", "max"]
-    for mid in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"):
+        assert derive_thinking_levels("openai-codex", mid, True) == [
+            "low", "medium", "high", "xhigh", "max", "ultra",
+        ]
+    for mid in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"):
         assert off_wire_value("openai-codex", mid, "openai-codex") is None
+        assert derive_thinking_levels("openai-codex", mid, True) == [
+            "low", "medium", "high", "xhigh", "max", "ultra",
+        ]
+    assert off_wire_value("openai-codex", "gpt-6.3-astra", "openai-codex") is None
+    assert derive_thinking_levels("openai-codex", "gpt-6.3-astra", True) == [
+        "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+    ]

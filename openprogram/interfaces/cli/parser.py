@@ -259,9 +259,9 @@ def _create_root_parser() -> argparse.ArgumentParser:
              "e.g. anthropic/claude-sonnet-4-6; the provider needs a saved key "
              "(`openprogram providers login <provider> --api-key-stdin`)")
     parser.add_argument("--effort", dest="print_effort", metavar="LEVEL",
-        choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
+        choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         help="Reasoning effort for a one-shot --print call (off, minimal, low, "
-             "medium, high, xhigh, max; none is off); without it the Agent's own "
+             "medium, high, xhigh, max, ultra, persistent; none is off); without it the Agent's own "
              "effort applies. Not saved to the conversation")
     parser.add_argument("--usage-file", dest="usage_file", metavar="PATH",
         help="After a one-shot --print call, write its token usage, cost, "
@@ -419,7 +419,7 @@ def _add_chat_command(sub):
         default=argparse.SUPPRESS,
         help="Model for a one-shot --print call in a new conversation")
     p_tui.add_argument("--effort", dest="print_effort", metavar="LEVEL",
-        choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"),
+        choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         default=argparse.SUPPRESS,
         help="Reasoning effort for a one-shot --print call")
     p_tui.add_argument("--usage-file", dest="usage_file", metavar="PATH",
@@ -1144,7 +1144,7 @@ def _add_sessions_command(sub):
     p_ss_send.add_argument("--timeout", type=int, default=300,
         help="Maximum seconds to wait for a reply with --wait, including stream-json (positive integer, default 300, capped at 3600)")
     p_ss_send.add_argument("--model", default=None, help="Model override as PROVIDER/MODEL for standalone turns")
-    p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Reasoning effort override for standalone turns")
+    p_ss_send.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"), default=None, help="Reasoning effort override for standalone turns")
     p_ss_send.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Permission mode override for standalone turns")
     p_ss_send.add_argument("--output-format", dest="send_output_format", choices=OUTPUT_FORMATS, default=None, help="Stdout output format (text, json, stream-json)")
     p_ss_send.add_argument("--standalone", dest="send_standalone", action="store_true",
@@ -1248,7 +1248,7 @@ def _add_sessions_command(sub):
     p_ss_settings.add_argument("--harness-agent", default=None, help="Set nested harness agent id")
     p_ss_settings.add_argument("--model", default=None, help="Set session model as PROVIDER/MODEL")
     p_ss_settings.add_argument("--permission-mode", choices=("ask", "acceptEdits", "plan", "auto", "bypass"), default=None, help="Set permission mode")
-    p_ss_settings.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max"), default=None, help="Set thinking effort")
+    p_ss_settings.add_argument("--effort", choices=("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"), default=None, help="Set thinking effort")
     p_ss_settings.add_argument("--sandbox", choices=("on", "off"), default=None, help="Enable or disable sandbox override")
     p_ss_settings.add_argument("--web-search", choices=("on", "off"), default=None, help="Enable or disable web search override")
     p_ss_settings.add_argument("--fast", choices=("on", "off"), default=None, help="Enable or disable fast service tier")
@@ -2092,7 +2092,7 @@ def _add_agents_command(sub):
     p_ag_add.add_argument("--model", default="",
         help="Model id within that provider")
     p_ag_add.add_argument("--effort", default="medium",
-        choices=["low", "medium", "high", "xhigh"],
+        choices=["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
         help="Default reasoning effort")
     p_ag_add.add_argument("--default", action="store_true",
         help="Mark this agent as the default")
@@ -2103,7 +2103,7 @@ def _add_agents_command(sub):
     p_ag_upd.add_argument("--description", default=None, help="Updated description")
     p_ag_upd.add_argument("--provider", default=None, help="Updated provider id")
     p_ag_upd.add_argument("--model", default=None, help="Updated model id")
-    p_ag_upd.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], default=None, help="Updated reasoning effort")
+    p_ag_upd.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], default=None, help="Updated reasoning effort")
     p_ag_upd.add_argument("--system-prompt", default=None, help="Inline system prompt text")
     p_ag_upd.add_argument("--system-prompt-file", default=None, help="Read system prompt text from file")
     p_ag_upd.add_argument("--always-on", choices=["on", "off"], default=None, help="Enable or disable always-on mode")

@@ -328,14 +328,25 @@ function startArrivals(mount: HTMLElement): () => void {
   let nap = 0;
   function wake() {
     window.clearTimeout(nap);
-    if (running) return;
+    if (running || document.hidden) return;
     running = true;
     raf = requestAnimationFrame(frame);
   }
+  const onVisibility = () => {
+    if (document.hidden) {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(nap);
+      running = false;
+    } else if (trackers.length) {
+      wake();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisibility);
   /** A label that has stopped being one (its row finished running). */
   const retired = (tr: Tracker) =>
     tr.role === "label" && !tr.el.matches(".code-rain-text") && !tr.el.querySelector(".code-rain-text");
   function frame() {
+    if (document.hidden) { running = false; return; }
     const t = now();
     for (const tr of trackers) {
       if (tr.role === "user" && tr.chars.size) follow(tr);
@@ -498,6 +509,7 @@ function startArrivals(mount: HTMLElement): () => void {
   }
 
   return () => {
+    document.removeEventListener("visibilitychange", onVisibility);
     cancelAnimationFrame(raf);
     window.clearTimeout(nap);
     rows.disconnect();

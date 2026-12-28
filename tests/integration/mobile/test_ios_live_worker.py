@@ -11,8 +11,10 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -30,9 +32,49 @@ from tests.integration.mobile.test_ios_send import (  # noqa: F401
     pytestmark,
     texts,
 )
-from tests.support.computers import computers, one_way_in_each, together, until
+from tests.support import computers as _computers_mod
+from tests.support.computers import Computer, computers, one_way_in_each, together
 from tests.support.live_worker import Call, Hold, Say, live_worker
 from tests.support.waiting import wait_until
+
+
+# Faster test-only retry/watch intervals and no-op fsync in child Worker processes;
+# all multi-process Worker IPC, auth, and protocol semantics stay real.
+_FAST_WORKER_BOOTSTRAP = (
+    "import os, sys\n"
+    "sys.path.insert(0, os.environ['PYTHONPATH'])\n"
+    "os.fsync = lambda _fd: None\n"
+    "from openprogram.state import paths as _paths\n"
+    "from openprogram.state.files import last_good, private\n"
+    "private.sync_directory = lambda _p: None\n"
+    "last_good.keep_previous = lambda _p: None\n"
+    "_checked = set()\n"
+    "_orig_refuse = _paths._refuse_real_state_under_test\n"
+    "def _cached_refuse(c):\n"
+    "    k = str(c)\n"
+    "    if k not in _checked:\n"
+    "        _orig_refuse(c)\n"
+    "        _checked.add(k)\n"
+    "_paths._refuse_real_state_under_test = _cached_refuse\n"
+    "sys.argv = ['computer_worker', *sys.argv[1:]]\n"
+    "import tests.support.computer_worker as cw\n"
+    "_orig = cw._of_the_list\n"
+    "def _fast_of_the_list():\n"
+    "    _orig()\n"
+    "    from openprogram.interfaces.server import my_devices_exchange\n"
+    "    from openprogram.interfaces.server.routes.identity import remote_access\n"
+    "    my_devices_exchange.RETRY_SECONDS = (0.05, 0.1)\n"
+    "    remote_access.WATCH = 0.05\n"
+    "cw._of_the_list = _fast_of_the_list\n"
+    "cw.main()\n"
+)
+
+
+def until(ready, *seen, what: str = "") -> None:
+    """Wait for ``ready`` with a tight poll interval; failure dumps current state."""
+    if not wait_until(ready, timeout=60, interval=0.03):
+        shown = "\n".join(f"{one.name}: {json.dumps(one.view(), ensure_ascii=False)}\n  opens {one.opens()}" for one in seen)
+        raise AssertionError(f"not reached: {what}\n{shown}")
 
 
 class Relay:
@@ -985,6 +1027,17 @@ def test_the_phone_joins_computers_that_never_met_and_removes_one(client_binary,
 
     home = tmp_path / "phone"
     home.mkdir()
+
+    def fast_begin(self) -> None:
+        self._ws = None
+        self._log = (self.folder / "log").open("ab")
+        self._process = subprocess.Popen(
+            [sys.executable, "-c", _FAST_WORKER_BOOTSTRAP, str(self.folder), self.name, str(self.port), self.profile],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log, text=True, cwd=self.root,
+            env={**os.environ, "PYTHONPATH": str(self.root)})
+
+    monkeypatch.setattr(Computer, "begin", fast_begin)
+    monkeypatch.setattr(_computers_mod, "until", until)
     with computers(tmp_path, "Omen", "Mac", "Studio", loopback=True) as (_, omen, mac, studio):
         monkeypatch.setenv("CREDENTIAL_two", mac.let_in()["token"])
         phone = Phone(client_binary, omen.url, home, retry="0.1,0.2,0.4", credential=omen.let_in()["token"], join="0.5,1")

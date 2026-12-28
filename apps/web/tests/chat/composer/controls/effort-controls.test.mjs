@@ -57,11 +57,13 @@ describe("thinking effort control", () => {
     await view.unmount();
   });
 
-  test("max effort is purple on the label and the fire", async () => {
-    const { view, trigger, fire } = await mount({ thinking: "max" });
-    assert.equal(fire.style.getPropertyValue("--effort-color"), "var(--accent-purple)");
-    assert.match(trigger.getAttribute("style") ?? "", /var\(--accent-purple\)/);
-    await view.unmount();
+  test("max, ultra, and persistent efforts are purple on the label and the fire", async () => {
+    for (const level of ["max", "ultra", "persistent"]) {
+      const { view, trigger, fire } = await mount({ thinking: level });
+      assert.equal(fire.style.getPropertyValue("--effort-color"), "var(--accent-purple)", level);
+      assert.match(trigger.getAttribute("style") ?? "", /var\(--accent-purple\)/, level);
+      await view.unmount();
+    }
   });
 
   test("Fast turns the fire red", async () => {

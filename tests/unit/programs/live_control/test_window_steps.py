@@ -757,3 +757,181 @@ def test_watch_and_other_app_steps_still_run_in_parallel(voice, monkeypatch):
         assert out["results"][1] == {"ok": True, "app": "Notes"}
 
     asyncio.run(run())
+
+
+def test_window_input_macro_runs_sequence_and_hides_typed_text(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    props = ws.TOOL["parameters"]["properties"]["steps"]["items"]["properties"]
+    assert props["lines"]["type"] == "array"
+    assert props["lines"]["maxItems"] == ws.MAX_MACRO_STEPS
+
+    comp = Mock()
+    comp.background_blocker.return_value = None
+    comp._frame.return_value = (120, 50, 320, 160)
+    comp._ax_window_id.side_effect = lambda window: window
+    events = []
+
+    comp.click_point.side_effect = lambda *a, **kw: events.append(("click", a, kw))
+    comp.press_in.side_effect = lambda *a, **kw: events.append(("press", a, kw))
+    comp.type_into.side_effect = lambda *a, **kw: events.append(("type", a, kw))
+
+    def operate(step, target, check):
+        check()
+        if target is None:
+            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
+        if step.get("op") == "input":
+            assert step["_skip_target_changed"] in (True, False)
+            return ws.WindowSteps._input(comp, target.window, target, step["_picture"], step["_input"], check)
+        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
+
+    async def send(_frame, **_kw):
+        return None
+
+    voice.backend = Mock(send_frame=send)
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+
+    async def run():
+        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
+        out = await voice._handle_tool("window_steps", {"steps": [{
+            "app": "Notes",
+            "window": 16,
+            "op": "input",
+            "lines": ["click 200 120", "wait 10", "press cmd+a", 'type "secret-token"', "press return"],
+        }]})
+        assert out["ok"], out
+        row = out["results"][0]
+        assert row["completed_steps"] == 5
+        assert row["dispatched_steps"] == 4
+        assert row["total_steps"] == 5
+        assert [s["verb"] for s in row["step_results"]] == ["click", "wait", "press", "type", "press"]
+        assert all(s["ok"] for s in row["step_results"])
+        assert row["input_pixels"] == [(200, 120)]
+        assert "secret-token" not in str(out)
+        assert [e[0] for e in events] == ["click", "press", "type", "press"]
+        assert events[2][1][1] == "secret-token"
+
+    asyncio.run(run())
+
+
+def test_window_input_macro_prevalidates_before_dispatch(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    dispatched = []
+
+    def operate(step, target, check):
+        check()
+        if target is None:
+            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
+        if step.get("op") == "input":
+            dispatched.append(step["_input"].verb)
+            return {"ok": True, "app": "Notes", "window": 16}
+        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
+
+    async def send(_frame, **_kw):
+        return None
+
+    voice.backend = Mock(send_frame=send)
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+
+    async def run():
+        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
+        invalid_steps = [
+            {"app": "Notes", "window": 16, "op": "input", "line": "click 10 10", "lines": ["click 10 10"]},
+            {"app": "Notes", "window": 16, "op": "input", "lines": []},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10"] * (ws.MAX_MACRO_STEPS + 1)},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10", "drag 1 1 2 2"]},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ["click #1"]},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ["click 10 10", 'open "Mail"']},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ['type "a\nb"']},
+            {"app": "Notes", "window": 16, "op": "input", "lines": ["wait 600", "wait 500"]},
+        ]
+        for bad in invalid_steps:
+            out = await voice._handle_tool("window_steps", {"steps": [bad]})
+            assert not out["ok"], bad
+        assert dispatched == []
+
+    asyncio.run(run())
+
+
+def test_window_input_macro_fail_fast_on_interrupt_and_window_change(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    comp = Mock()
+    comp.background_blocker.return_value = None
+    comp._frame.return_value = (120, 50, 320, 160)
+    comp._ax_window_id.side_effect = lambda window: window
+    dispatched = []
+    skip_flags = []
+    scenario = {"mode": "interrupt"}
+
+    def operate(step, target, check):
+        check()
+        if target is None:
+            watch = Watch(17, 16, "Notes", "org.test", time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": 16, "_watch": watch, "status": "watch requested"}
+        if step.get("op") == "input":
+            cmd = step["_input"]
+            skip_flags.append(bool(step.get("_skip_target_changed")))
+            if scenario["mode"] == "interrupt" and len(dispatched) == 1:
+                voice._windows.interrupt(keep_windows=True)
+                check()
+            elif scenario["mode"] == "window_move" and len(dispatched) == 1:
+                comp._frame.return_value = (999, 50, 320, 160)
+            res = ws.WindowSteps._input(comp, target.window, target, step["_picture"], cmd, check)
+            dispatched.append(cmd.verb)
+            return res
+        return {"_frame": Frame(b"isolated", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
+
+    async def send(_frame, **_kw):
+        return None
+
+    voice.backend = Mock(send_frame=send)
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+
+    async def run():
+        assert (await voice._handle_tool("window_steps", {"steps": [{"app": "Notes", "op": "watch"}]}))["ok"]
+        # Interrupt after step 0: steps 1 and 2 are skipped, never dispatched.
+        out = await voice._handle_tool("window_steps", {"steps": [{
+            "app": "Notes",
+            "window": 16,
+            "op": "input",
+            "lines": ["click 100 80", 'type "hello"', "press return"],
+        }]})
+        assert not out["ok"]
+        row = out["results"][0]
+        assert row["failed_step"] == 1
+        assert row["dispatched_steps"] == 1
+        assert row["completed_steps"] == 1
+        assert row["step_results"][0]["ok"] is True
+        assert row["step_results"][1]["ok"] is False and "interrupted" in row["step_results"][1]["error"]
+        assert row["step_results"][2].get("skipped") is True
+        assert dispatched == ["click"]
+        assert "inspect" in row["status"]
+
+        # Refresh frame, test window move before step 2 (click): skips pixel diff after mutation
+        # but STILL rejects because window geometry changed.
+        dispatched.clear()
+        skip_flags.clear()
+        scenario["mode"] = "window_move"
+        await voice._window_picture()
+        out2 = await voice._handle_tool("window_steps", {"steps": [{
+            "app": "Notes",
+            "window": 16,
+            "op": "input",
+            "lines": ["click 100 80", "click 120 90", "press return"],
+        }]})
+        assert not out2["ok"]
+        row2 = out2["results"][0]
+        assert row2["failed_step"] == 1
+        assert row2["dispatched_steps"] == 1
+        assert row2["step_results"][2].get("skipped") is True
+        assert skip_flags == [False, True]
+        assert comp.click_point.call_count == 2  # only step 0 of each macro dispatched
+
+    asyncio.run(run())

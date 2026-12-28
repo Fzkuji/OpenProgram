@@ -966,7 +966,142 @@ def reconcile_interrupted_runs(*, left_before: float | None = None) -> int:
 
 # Session-level DAG (dag/overview.md step 8)
 
-def build_session_dag(session_id: str) -> Optional[dict]:
+RUN_DAG_MAX_TEXT_CHARS = 65536
+RUN_DAG_MAX_RUNS = 50
+
+
+def _clip_text(value: str, limit: int) -> tuple[str, bool]:
+    if len(value) <= limit:
+        return value, False
+    return value[:limit] + f"\n… [truncated {len(value) - limit} chars]", True
+
+
+def _clip_value(value, limit: int):
+    """Bound strings inside a JSON-like payload without mutating the source."""
+    if isinstance(value, str):
+        return _clip_text(value, limit)
+    if isinstance(value, dict):
+        clipped: dict = {}
+        any_truncated = False
+        for k, v in value.items():
+            cv, tr = _clip_value(v, limit)
+            clipped[k] = cv
+            any_truncated = any_truncated or tr
+        return clipped, any_truncated
+    if isinstance(value, list):
+        items = []
+        any_truncated = False
+        for item in value:
+            ci, tr = _clip_value(item, limit)
+            items.append(ci)
+            any_truncated = any_truncated or tr
+        return items, any_truncated
+    return value, False
+
+
+def _bound_tnode(node: Optional[dict], limit: int) -> tuple[Optional[dict], bool]:
+    if node is None:
+        return None, False
+    out = dict(node)
+    truncated = False
+    for field in ("output", "raw_reply", "error", "stream_preview", "stream_reasoning"):
+        if field in out and out[field] is not None:
+            val = out[field] if isinstance(out[field], str) else json.dumps(out[field], default=str, ensure_ascii=False)
+            out[field], tr = _clip_text(val, limit)
+            truncated = truncated or tr
+    if "params" in out and out["params"] is not None:
+        out["params"], tr = _clip_value(out["params"], limit)
+        truncated = truncated or tr
+    if isinstance(out.get("children"), list):
+        children = []
+        for child in out["children"]:
+            bounded, tr = _bound_tnode(child, limit)
+            if bounded is not None:
+                children.append(bounded)
+            truncated = truncated or tr
+        out["children"] = children
+    return out, truncated
+
+
+def _summarize_tnode(tree: Optional[dict]) -> dict:
+    counts = {
+        "total": 0,
+        "running": 0,
+        "completed": 0,
+        "error": 0,
+        "interrupted": 0,
+        "paused": 0,
+        "duration_ms": 0,
+    }
+    if not isinstance(tree, dict):
+        return counts
+
+    def _walk(node: dict) -> None:
+        counts["total"] += 1
+        status = str(node.get("status") or "").lower()
+        if status in ("running", "queued", "pending", "cancelling"):
+            counts["running"] += 1
+        elif status in ("error", "failed"):
+            counts["error"] += 1
+        elif status == "interrupted":
+            counts["interrupted"] += 1
+        elif status == "paused":
+            counts["paused"] += 1
+        else:
+            counts["completed"] += 1
+        dur = node.get("duration_ms")
+        if isinstance(dur, (int, float)) and dur >= 0:
+            counts["duration_ms"] = max(counts["duration_ms"], int(dur))
+        for child in node.get("children") or ():
+            if isinstance(child, dict):
+                _walk(child)
+
+    _walk(tree)
+    return counts
+
+
+def _list_run_roots(nodes: list) -> list[dict]:
+    """Return top-level program/workflow code nodes, newest first."""
+    by_id = {n.id: n for n in nodes}
+    root_ids = {n.id for n in nodes if (n.metadata or {}).get("display") == "root"}
+    runs: list[dict] = []
+    for n in reversed(nodes):
+        if not n.is_code():
+            continue
+        meta = n.metadata or {}
+        if meta.get("execution_control") or str(meta.get("expose") or "full") == "hidden":
+            continue
+        caller = n.caller or ""
+        caller_node = by_id.get(caller)
+        is_top_level = (
+            not caller
+            or caller == "ROOT"
+            or caller in root_ids
+            or (caller_node is not None and caller_node.is_user())
+        )
+        if not is_top_level:
+            continue
+        entry: dict = {
+            "id": n.id,
+            "name": n.name or "run",
+            "status": str(meta.get("status") or "completed"),
+        }
+        dur = meta.get("duration_seconds")
+        if dur is not None:
+            try:
+                entry["duration_ms"] = int(float(dur) * 1000)
+            except (TypeError, ValueError):
+                pass
+        started = meta.get("started_at") or n.created_at
+        if started:
+            entry["start_time"] = started
+        runs.append(entry)
+        if len(runs) >= RUN_DAG_MAX_RUNS:
+            break
+    return runs
+
+
+def build_session_dag(session_id: str, *, include_full_io: bool = False) -> Optional[dict]:
     """Build a TNode tree of the entire session's session DAG.
 
     ROOT
@@ -989,22 +1124,41 @@ def build_session_dag(session_id: str) -> Optional[dict]:
     if not nodes_list:
         return None
 
-    nodes = sorted(nodes_list, key=lambda n: n.seq)
+    nodes = _without_control_subtrees(sorted(nodes_list, key=lambda n: n.seq))
     by_id = {n.id: n for n in nodes}
 
     def _to_tnode(n) -> dict:
         meta = n.metadata or {}
         status = meta.get("status") or "completed"
+        expose = str(meta.get("expose") or "full")
         tn: dict = {
             "path": n.id,
             "name": n.name or n.role or "node",
             "status": status,
             "node_type": n.role,
+            "expose": expose,
         }
         if n.is_user():
-            tn["output"] = str(n.output or "")[:200]
+            raw = str(n.output or "")
+            tn["output"] = raw if include_full_io else raw[:200]
         elif n.is_llm():
-            tn["output"] = str(n.output or "")[:200]
+            if include_full_io:
+                inp = n.input
+                params = dict(inp) if isinstance(inp, dict) else {}
+                content = meta.get("prompt_text")
+                if content is None:
+                    content = (
+                        json.dumps(inp, default=str, ensure_ascii=False)
+                        if isinstance(inp, (list, dict)) else str(inp or "")
+                    )
+                if content:
+                    params["_content"] = content
+                if params:
+                    tn["params"] = params
+            raw = str(n.output or "")
+            tn["output"] = raw if include_full_io else raw[:200]
+            if include_full_io:
+                tn["raw_reply"] = tn["output"]
             usage = meta.get("usage")
             if usage:
                 tn["usage"] = usage
@@ -1013,10 +1167,10 @@ def build_session_dag(session_id: str) -> Optional[dict]:
                 tn["params"] = {k: v for k, v in n.input.items()
                                 if k not in ("runtime", "callback")}
             out = n.output
-            tn["output"] = (out if isinstance(out, str)
-                            else json.dumps(out, default=str,
-                                            ensure_ascii=False)
-                            if out is not None else "")[:200]
+            raw = (out if isinstance(out, str)
+                   else json.dumps(out, default=str, ensure_ascii=False)
+                   if out is not None else "")
+            tn["output"] = raw if include_full_io else raw[:200]
         dur = meta.get("duration_seconds")
         if dur is not None:
             try:
@@ -1029,8 +1183,9 @@ def build_session_dag(session_id: str) -> Optional[dict]:
         et = meta.get("completed_at") or meta.get("ended_at")
         if et:
             tn["end_time"] = et
-        if status == "error":
-            tn["error"] = str(n.output or meta.get("error") or "")[:300]
+        if status in ("error", "interrupted"):
+            err = str(n.output or meta.get("error") or "")
+            tn["error"] = err if include_full_io else err[:300]
         return tn
 
     # Group code nodes under their parent llm node
@@ -1043,8 +1198,12 @@ def build_session_dag(session_id: str) -> Optional[dict]:
     for n in nodes:
         if n.is_code() and n.caller and n.caller in by_id:
             continue  # nested under parent
+        meta = n.metadata or {}
+        if str(meta.get("expose") or "full") == "hidden":
+            continue
         tn = _to_tnode(n)
-        sub = code_by_caller.get(n.id, [])
+        sub = [c for c in code_by_caller.get(n.id, [])
+               if str((c.metadata or {}).get("expose") or "full") != "hidden"]
         if sub:
             tn["children"] = [_to_tnode(c) for c in
                               sorted(sub, key=lambda x: x.seq)]
@@ -1056,4 +1215,72 @@ def build_session_dag(session_id: str) -> Optional[dict]:
         "status": "completed",
         "node_type": "root",
         "children": children,
+    }
+
+
+_GRAPH_STRUCTURAL_KEYS = (
+    "id", "predecessor", "caller", "role", "name", "display",
+    "status", "is_error", "_tier", "_depth", "_lane", "branch_name", "created_at",
+)
+
+
+def build_run_dag_payload(
+    session_id: str,
+    root_node_id: Optional[str] = None,
+    *,
+    head_id: Optional[str] = None,
+    max_text_chars: int = RUN_DAG_MAX_TEXT_CHARS,
+) -> dict:
+    """Read-only projection for the center ``run`` tab.
+
+    Combines ``build_exec_dag_by_id`` / ``build_session_dag`` (full node I/O
+    and nested call tree) with lightweight structural layout metadata from
+    ``build_session_graph``. Keeps Python workflows pure: zero DSL, zero
+    instrumentation — derived strictly from recorded SessionDB DAG nodes.
+    """
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.graph.builder import build_session_graph
+
+    clean_root = (root_node_id or "").strip() or None
+    runs: list[dict] = []
+    nodes: list = []
+    try:
+        nodes = sorted(default_db().get_nodes(session_id) or [], key=lambda n: n.seq)
+        runs = _list_run_roots(nodes)
+    except Exception:
+        _log.debug("run roots unavailable for session %s", session_id, exc_info=True)
+
+    raw_tree = (
+        build_exec_dag_by_id(session_id, clean_root)
+        if clean_root
+        else build_session_dag(session_id, include_full_io=True)
+    )
+    tree, truncated = _bound_tnode(raw_tree, max_text_chars)
+
+    graph_rows: list[dict] = []
+    try:
+        raw_graph = build_session_graph(
+            session_id,
+            head_id=head_id,
+            nodes=nodes or None,
+            include_layout=True,
+            include_texts=False,
+        )
+        for row in raw_graph:
+            if not isinstance(row, dict):
+                continue
+            graph_rows.append({k: row[k] for k in _GRAPH_STRUCTURAL_KEYS if k in row})
+    except Exception:
+        _log.debug("session graph metadata unavailable for %s", session_id, exc_info=True)
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "root_node_id": clean_root,
+        "mode": "run" if clean_root else "session",
+        "tree": tree,
+        "graph": graph_rows,
+        "runs": runs,
+        "summary": _summarize_tnode(tree),
+        "truncated": truncated,
     }

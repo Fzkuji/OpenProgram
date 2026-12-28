@@ -360,6 +360,7 @@ class _Bringing:
         self.store, self.conversation, self.w, self.item, self.news = store, conversation, w, item, news
         self.session_id = conversation.session_id
         self.entry = {name: value for name, value in entry.items() if name != "session_id"}
+        self._before = dict(self.entry)
         self.running = running
         self.write = TurnWriter(store, conversation, w, item.agent, item.id)
         #: How many turns were added, and whether anything else changed.
@@ -545,19 +546,24 @@ class _Bringing:
                 found[-1] = (number, user, n if reply is None else reply, facts, id)
         return found
 
-    def note(self, stamp: Optional[list], open_now: bool) -> None:
+    def note(self, stamp: Optional[list], open_now: bool, *, write_if_same: bool = True) -> None:
         """Keep how far the source is here."""
         news, item = self.news, self.item
         # One waiting for its answer is read again until it has one or stops waiting, one here in part until
         # the rest is.
         behind = news.waiting or news.more
-        self.entry.update(path=news.path, title=news.title, imported_at=time.time(),
+        self.entry.update(path=news.path, title=news.title,
                           last_message_at=item.updated_at - 1 if behind else item.updated_at)
         for name, value in (("file_stamp", None if news.more else stamp), ("open", open_now or None)):
             if value is None:
                 self.entry.pop(name, None)
             else:
                 self.entry[name] = value
+        # Skip a no-op record commit (which would bump the record stamp and trigger index.refresh)
+        # when no conversation content or bookmark field changed besides imported_at.
+        if not write_if_same and not self.added and not self.changed and self.entry == self._before:
+            return
+        self.entry["imported_at"] = time.time()
         self.w.put(SPACE, source_key(item.agent, item.id), self.entry)
 
 
@@ -580,7 +586,7 @@ def _write(store: Any, item: Item, news: News, reading: Reading, *, open_now: bo
                 raise Wanted()      # another process wrote it meanwhile
             bringing = _Bringing(store, conversation, w, item, news, now, running=open_now)
             into(bringing)
-            bringing.note(reading.stamp, open_now)
+            bringing.note(reading.stamp, open_now, write_if_same=create)
         if bringing.write.took_out:
             record_removal.clean(conversation.record)
             removal.follow(conversation.record)

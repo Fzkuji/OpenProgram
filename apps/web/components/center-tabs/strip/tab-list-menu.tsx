@@ -82,6 +82,7 @@ function tabMenuGlyph(tab: CenterTab): MenuGlyph {
   if (tab.kind === "session") return "chat-round-line";
   if (tab.kind === "application") return "widget-2";
   if (tab.kind === "window") return "window-frame";
+  if (tab.kind === "run") return "git-graph";
   if (tab.kind === "file") return "file-text";
   if (tab.kind === "web") return "global";
   if (tab.kind === "builtin") {

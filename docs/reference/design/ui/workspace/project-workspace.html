@@ -82,8 +82,8 @@
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Status</th></tr></thead>
 <tbody>
 <tr><th scope="row">File API, tree, viewers, file tabs, write path</th><td>Implemented</td></tr>
-<tr><th scope="row">Session Overview panel</th><td>Planned. Right sidebar view from <code translate="no">session_artifacts</code> plus live events: Outputs (files touched by <code translate="no">write</code>/<code translate="no">edit</code>, deduped, newest first, click to open), Subagents (label, status, click to focus branch), Sources (files read, URLs from <code translate="no">web_search</code>/<code translate="no">fetch</code>, deduped). Derived from persisted tool calls, no new storage.</td></tr>
-<tr><th scope="row">Projects list as a table</th><td>Planned. Name, Sources, Updated; a row expands to its sessions; actions open, new session, ⋯ (rename, settings, remove). Needs <code translate="no">updated_at</code> (max of session timestamps, else registry ctime) and <code translate="no">rename_project</code>. Pinning later.</td></tr>
-<tr><th scope="row"><code translate="no">run</code> tabs</th><td>Planned</td></tr>
+<tr><th scope="row">Session Overview panel</th><td>Implemented. Right sidebar view (<code translate="no">get_session_artifacts</code>) plus live transcript/branch updates: Outputs (files touched by <code translate="no">write</code>/<code translate="no">edit</code>/<code translate="no">apply_patch</code>, deduped, newest first, click to open), Subagents (label, status, click to focus branch), Sources (files read, URLs from <code translate="no">web_search</code>/<code translate="no">fetch</code>, deduped). Derived from persisted tool calls, no new storage.</td></tr>
+<tr><th scope="row">Projects list as a table</th><td>Implemented. Toggleable table view (Name, Sources, Updated; a row expands to its sessions; actions open, new session, ⋯ with rename, settings, remove), backed by <code translate="no">updated_at</code> (max of session timestamps, else registry ctime) and <code translate="no">rename_project</code> (WS and HTTP). Pinning later.</td></tr>
+<tr><th scope="row"><code translate="no">run</code> tabs</th><td>Implemented</td></tr>
 </tbody>
 </table>

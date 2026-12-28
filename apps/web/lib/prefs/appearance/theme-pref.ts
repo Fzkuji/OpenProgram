@@ -150,24 +150,71 @@ export function packageAccent(style?: ThemeStyle, mode?: ThemeMode): string {
   return THEME_DEFAULT_ACCENTS[resolvedThemeId(style, mode)];
 }
 
+function setRootAttr(el: HTMLElement, name: string, value: string): boolean {
+  if (el.getAttribute(name) === value) return false;
+  el.setAttribute(name, value);
+  return true;
+}
+
+function removeRootAttr(el: HTMLElement, name: string): boolean {
+  if (el.getAttribute(name) === null) return false;
+  el.removeAttribute(name);
+  return true;
+}
+
+function setRootProp(root: CSSStyleDeclaration, name: string, value: string): void {
+  if (typeof root.getPropertyValue === "function" && root.getPropertyValue(name) === value) return;
+  root.setProperty(name, value);
+}
+
+function removeRootProp(root: CSSStyleDeclaration, name: string): void {
+  if (typeof root.getPropertyValue === "function" && !root.getPropertyValue(name)) return;
+  root.removeProperty(name);
+}
+
+function suppressThemeTransitions(): void {
+  if (typeof requestAnimationFrame !== "function" || typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (root.getAttribute("data-theme-switching") === "") return;
+  root.setAttribute("data-theme-switching", "");
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      root.removeAttribute("data-theme-switching");
+    });
+  });
+}
+
+let lastNotifiedChromeKey = "";
+
 /** 把偏好解析成实际要打在 <html> 上的主题 id。 */
 export function applyTheme(style: ThemeStyle, mode: ThemeMode, source = "apply"): void {
   if (typeof document === "undefined") return;
-  const previousTheme = document.documentElement.getAttribute("data-theme");
+  const root = document.documentElement;
+  const previousTheme = root.getAttribute("data-theme");
   const resolved = resolveThemePreference(style, mode, currentSystemDark());
-  document.documentElement.setAttribute("data-theme", resolved.theme);
-  document.documentElement.setAttribute("data-theme-style", style);
-  document.documentElement.setAttribute("data-theme-mode", resolved.resolvedMode);
-  if (currentCssEnabled && getCustomCss().trim()) {
-    document.documentElement.setAttribute("data-custom-css", "on");
-  } else {
-    document.documentElement.removeAttribute("data-custom-css");
+  const nextCustomCss = currentCssEnabled && getCustomCss().trim();
+  const themeChanged = previousTheme !== resolved.theme
+    || root.getAttribute("data-theme-style") !== style
+    || root.getAttribute("data-theme-mode") !== resolved.resolvedMode;
+  if (previousTheme !== null && previousTheme !== resolved.theme) {
+    suppressThemeTransitions();
   }
-  storageSet(LEGACY_THEME_STORAGE_KEY, resolved.theme);
+  if (themeChanged) {
+    setRootAttr(root, "data-theme", resolved.theme);
+    setRootAttr(root, "data-theme-style", style);
+    setRootAttr(root, "data-theme-mode", resolved.resolvedMode);
+  }
+  if (nextCustomCss) setRootAttr(root, "data-custom-css", "on");
+  else removeRootAttr(root, "data-custom-css");
+  if (storageGet(LEGACY_THEME_STORAGE_KEY) !== resolved.theme) {
+    storageSet(LEGACY_THEME_STORAGE_KEY, resolved.theme);
+  }
   applyAccentColor(currentAccent);
   applyTabrowColor(currentTabrowColor);
   notifyDesktopChrome(resolved.theme, style, mode);
-  traceThemeEvent(source, previousTheme);
+  if (themeChanged || source !== "system") {
+    traceThemeEvent(source, previousTheme);
+  }
 }
 
 /** Diagnostic snapshot only; never writes an appearance preference. */
@@ -186,24 +233,24 @@ function applyAccentColor(hex: string | null): void {
   const tokens = hex ? accentOverrideTokens(hex) : null;
   const root = document.documentElement.style;
   if (!tokens) {
-    root.removeProperty("--accent-orange");
-    root.removeProperty("--accent-fill");
-    root.removeProperty("--accent-orange-hover");
-    root.removeProperty("--md-link");
+    removeRootProp(root, "--accent-orange");
+    removeRootProp(root, "--accent-fill");
+    removeRootProp(root, "--accent-orange-hover");
+    removeRootProp(root, "--md-link");
     return;
   }
-  root.setProperty("--accent-orange", tokens["--accent-orange"]);
-  root.setProperty("--accent-fill", tokens["--accent-fill"]);
-  root.setProperty("--accent-orange-hover", tokens["--accent-orange-hover"]);
-  root.setProperty("--md-link", tokens["--accent-orange"]);
+  setRootProp(root, "--accent-orange", tokens["--accent-orange"]);
+  setRootProp(root, "--accent-fill", tokens["--accent-fill"]);
+  setRootProp(root, "--accent-orange-hover", tokens["--accent-orange-hover"]);
+  setRootProp(root, "--md-link", tokens["--accent-orange"]);
 }
 
 /** Vivid's tab-strip colour: an inline --tabrow-seed on <html>; none = base/desktop-chrome.css default. */
 function applyTabrowColor(hex: string | null): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement.style;
-  if (hex) root.setProperty("--tabrow-seed", hex);
-  else root.removeProperty("--tabrow-seed");
+  if (hex) setRootProp(root, "--tabrow-seed", hex);
+  else removeRootProp(root, "--tabrow-seed");
 }
 
 function notifyDesktopChrome(
@@ -213,6 +260,17 @@ function notifyDesktopChrome(
 ): void {
   const desktop = window.openprogramDesktop;
   if (!desktop?.theme?.setChrome) return;
+  const chromeKey = [
+    theme,
+    style,
+    mode,
+    currentAccent ?? "",
+    currentTabrowColor ?? "",
+    currentCssEnabled ? "1" : "0",
+    currentCustomCss,
+  ].join("|");
+  if (chromeKey === lastNotifiedChromeKey) return;
+  lastNotifiedChromeKey = chromeKey;
   let backgroundColor: string | undefined;
   try {
     backgroundColor = getComputedStyle(document.documentElement)
@@ -308,17 +366,18 @@ export function applyCustomCss(css: string, enabled = currentCssEnabled): void {
   let el = document.getElementById(id) as HTMLStyleElement | null;
   if (!enabled || !css.trim()) {
     el?.remove();
-    document.documentElement.removeAttribute("data-custom-css");
+    removeRootAttr(document.documentElement, "data-custom-css");
     return;
   }
-  document.documentElement.setAttribute("data-custom-css", "on");
+  setRootAttr(document.documentElement, "data-custom-css", "on");
   if (!el) {
     el = document.createElement("style");
     el.id = id;
     // 挂在 </head> 末尾：排在所有主题 import 之后，同优先级下后来者胜。
     document.head.appendChild(el);
   }
-  el.textContent = rewriteCustomCssForOverlay(css);
+  const rewritten = rewriteCustomCssForOverlay(css);
+  if (el.textContent !== rewritten) el.textContent = rewritten;
 }
 
 export function getCustomCss(): string {
@@ -376,10 +435,13 @@ export function useThemePref() {
     setCustomCssState(currentCustomCss);
     setCustomCssEnabledState(currentCssEnabled);
 
+    let lastResolvedMode = resolveThemePreference(currentStyle, currentMode, currentSystemDark()).resolvedMode;
     const sub = (preferences: ThemePreferences) => {
+      const nextResolved = resolveThemePreference(preferences.style, preferences.mode, currentSystemDark()).resolvedMode;
+      lastResolvedMode = nextResolved;
       setStyleState(preferences.style);
       setModeState(preferences.mode);
-      setResolvedMode(resolveThemePreference(preferences.style, preferences.mode, currentSystemDark()).resolvedMode);
+      setResolvedMode(nextResolved);
       setAccentState(preferences.accent);
       setTabrowColorState(preferences.tabrowColor);
       setCustomCssState(preferences.customCss);
@@ -392,10 +454,13 @@ export function useThemePref() {
     const onSystemChange = () => {
       if (currentMode !== "auto") return;
       const resolved = currentSystemDark() ? "dark" : "light";
+      const domMode = document.documentElement.getAttribute("data-theme-mode");
       // The pre-paint script hears the same change and may have applied it already.
-      if (document.documentElement.getAttribute("data-theme-mode") !== resolved) {
+      if (domMode !== resolved) {
         applyTheme(currentStyle, currentMode, "system");
       }
+      if (lastResolvedMode === resolved) return;
+      lastResolvedMode = resolved;
       setResolvedMode(resolved);
       notify();
     };

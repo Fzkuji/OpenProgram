@@ -353,6 +353,8 @@ def _workspace_digest(memory_dir: Path | str) -> str:
 
 def _expire_stops(state: dict[str, Any]) -> bool:
     """Drop the stops whose cause may be gone. True when any went."""
+    if not state["workspaces"] and not state["credentials"]:
+        return False
     config = _config_digest()
     changed = False
     for key, stop in list(state["workspaces"].items()):
@@ -634,7 +636,15 @@ def _collect_eligible_messages(db: Any, session_id: str) -> list[dict[str, Any]]
     return collected
 
 
-def _nothing_waits(db: Any, session_id: str) -> bool:
+def _nothing_waits(
+    db: Any,
+    session_id: str,
+    *,
+    pre_facts: dict[str, Any] | None = None,
+    has_pre_facts: bool = False,
+    workspace_id_cache: dict[Path, str] | None = None,
+    backend_is_local: bool | None = None,
+) -> bool:
     """Whether the facts stored beside the conversation show that a write
     would find no turn. False when they do not hold now or do not tell: the
     conversation is then read.
@@ -648,10 +658,14 @@ def _nothing_waits(db: Any, session_id: str) -> bool:
     from .project_layer import write_target, written_elsewhere
     from .waiting_turns import waiting_counts
 
-    if not hasattr(db, "facts_for") or not isinstance(get_backend(), LocalMemoryBackend):
+    if not hasattr(db, "facts_for"):
         return False  # Another memory system does not go by the markers.
+    if backend_is_local is None:
+        backend_is_local = isinstance(get_backend(), LocalMemoryBackend)
+    if not backend_is_local:
+        return False
     try:
-        facts = db.facts_for([session_id], wait=0).get(session_id)
+        facts = pre_facts if has_pre_facts else db.facts_for([session_id], wait=0).get(session_id)
         groups = facts["memory"] if facts else None
         if groups is None or any(turns is None for *_, turns in groups):
             return False
@@ -661,8 +675,18 @@ def _nothing_waits(db: Any, session_id: str) -> bool:
             if raw is not None and not eligible({"memory_policy": raw}):
                 continue
             with scope(None if raw is None else from_snapshot(raw)), write_target(session_id):
-                written = {store.workspace_id(), *written_elsewhere()}
+                # Only workspace_id() is root-scoped; written_elsewhere() is session-specific.
+                root_key = store.root() if workspace_id_cache is not None else None
+                if root_key is not None and root_key in workspace_id_cache:
+                    own_id = workspace_id_cache[root_key]
+                else:
+                    own_id = store.workspace_id()
+                    if root_key is not None:
+                        workspace_id_cache[root_key] = own_id
+                written = {own_id, *written_elsewhere()}
                 unwritten = [group for group in groups if group[0] not in written]
+                if not unwritten:
+                    continue
                 if waiting_counts({session_id: unwritten}, None)[session_id] != 0:
                     return False
     except Exception as exc:  # noqa: BLE001 - reading the conversation decides
@@ -704,6 +728,7 @@ def _scan_locked(
         dirty = True
     if dirty:
         _save_state_safely(state)
+    candidates: list[tuple[str, float, dict[str, Any] | None, Path]] = []
     for s in sessions:
         if state["credentials"]:
             # The writer cannot sign in: no conversation can be written
@@ -730,7 +755,37 @@ def _scan_locked(
         if str(target) in state["workspaces"]:
             # Its memory is stopped; so is every conversation writing there.
             continue
-        if _nothing_waits(db, sid):
+        candidates.append((sid, updated_at, entry, target))
+
+    facts_by_id: dict[str, Any] = {}
+    has_batch_facts = False
+    backend_is_local: bool | None = None
+    workspace_id_cache: dict[Path, str] = {}
+    if candidates and hasattr(db, "facts_for"):
+        from . import get_backend
+        from .local_backend import LocalMemoryBackend
+
+        backend_is_local = isinstance(get_backend(), LocalMemoryBackend)
+        if backend_is_local:
+            try:
+                facts_by_id = db.facts_for([sid for sid, *_ in candidates], wait=0)
+                has_batch_facts = True
+            except Exception as exc:  # noqa: BLE001 - fall back to reading conversations
+                logger.debug("memory: batch facts_for failed: %s", exc)
+                backend_is_local = False
+
+    for sid, updated_at, entry, target in candidates:
+        if state["credentials"]:
+            break
+        if str(target) in state["workspaces"]:
+            continue
+        if _nothing_waits(
+            db, sid,
+            pre_facts=facts_by_id.get(sid) if has_batch_facts else None,
+            has_pre_facts=has_batch_facts,
+            workspace_id_cache=workspace_id_cache,
+            backend_is_local=backend_is_local,
+        ):
             # As after a write that found nothing. Saved once after the loop:
             # no model call would be repeated if this were lost.
             retries.pop(sid, None)

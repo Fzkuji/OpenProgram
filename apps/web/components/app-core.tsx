@@ -104,6 +104,7 @@ export const PENDING_PANE = <div className="h-full" data-pane-pending="" />;
 
 export const FileTabPane = shellPart(() => import("./center-tabs/files/file-tab-pane").then((m) => m.FileTabPane), PENDING_PANE);
 export const ReviewTabPane = shellPart(() => import("./center-tabs/review/review-tab-pane").then((m) => m.ReviewTabPane), PENDING_PANE);
+export const RunTabPane = shellPart(() => import("./center-tabs/run/run-tab-pane").then((m) => m.RunTabPane), PENDING_PANE);
 // Opened by a click: read ahead with the panes.
 const RewindDialog = shellPart(() => import("./chat/rewind/rewind-dialog").then((m) => m.RewindDialog));
 const ContinueElsewhere = shellPart(() => import("./own-computers/continue-dialog").then((m) => m.ContinueElsewhere));

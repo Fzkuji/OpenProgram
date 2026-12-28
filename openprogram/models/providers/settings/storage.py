@@ -110,10 +110,9 @@ def _update_providers_cfg(mutator: Callable[[dict[str, Any]], Any]) -> Any:
 # existing configs (read-side compat).
 # ---------------------------------------------------------------------------
 
-# Model-schema Literal for input modalities — anything outside this set (e.g.
-# models.dev's "pdf") is not a real ``Model.input`` value and would fail schema
-# validation, so it's filtered out when normalizing.
-_MODEL_INPUT_MODALITIES = frozenset({"text", "image", "video", "audio"})
+# Model-schema Literal for input modalities — upstream "pdf" maps to "document";
+# anything outside this set is filtered out when normalizing.
+_MODEL_INPUT_MODALITIES = frozenset({"text", "image", "video", "audio", "document"})
 
 
 def _normalize_spec_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -129,12 +128,15 @@ def _normalize_spec_row(row: dict[str, Any]) -> dict[str, Any]:
     (Pydantic ignores them). Idempotent — an already-``input`` row is untouched.
     Returns a shallow copy; never mutates the input.
     """
+    from openprogram.models.providers.shared.document_delivery import normalize_input_modalities
+
     out = dict(row)
     if "input" not in out and out.get("vision") and "input_modalities" not in out:
         out["input"] = ["text", "image"]
     if "input" not in out and "input_modalities" in out:
-        mods = [m for m in (out.get("input_modalities") or []) if m in _MODEL_INPUT_MODALITIES]
-        out["input"] = mods or ["text"]
+        out["input"] = normalize_input_modalities(out.get("input_modalities"))
+    elif "input" in out and isinstance(out.get("input"), list):
+        out["input"] = normalize_input_modalities(out.get("input"))
     if "cost" not in out and any(
         k in out for k in ("input_cost", "output_cost", "cache_read_cost", "cache_write_cost")
     ):
@@ -306,7 +308,8 @@ def _repair_modality_cost_specs(providers: dict[str, dict[str, Any]]) -> bool:
     but no ``input`` (so the runtime saw text-only → image chats failed the
     modality validator) and flat ``input_cost``/``output_cost``/… but no nested
     ``cost`` (so cost read as zero). This converts each such row to the schema
-    shape, filtering ``input`` to the allowed Literal values (drops "pdf"), and
+    shape, normalizing ``input`` to the allowed Literal values (maps "pdf" →
+    "document"), and
     DROPS the now-redundant flat keys so the persisted row is clean.
 
     Runs once per machine, guarded by the persisted ``spec_migration_version``

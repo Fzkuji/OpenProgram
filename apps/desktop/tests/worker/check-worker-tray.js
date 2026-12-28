@@ -70,6 +70,10 @@ async function stopsAndRefreshes() {
   });
   await tray.refresh();
   assert.equal(menus.at(-1)[0].label, "Background: running");
+  const countBeforeIdlePoll = menus.length;
+  await tray.refresh();
+  await tray.refresh();
+  assert.equal(menus.length, countBeforeIdlePoll, "unchanged worker state must not rebuild native tray menu");
   await menus.at(-1)[3].click();
   assert.equal(stopped, 1);
   assert.equal(menus.at(-1)[0].label, "Background: not running");

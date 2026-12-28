@@ -107,12 +107,19 @@ function onMessage(event: MessageEvent): void {
   }
 }
 
+let lastBroadcastKey = "";
 function broadcastTheme(): void {
-  const css = themeCss();
-  const scheme = themeScheme();
   for (const [win, frame] of frames) {
     if (!frame.iframe.isConnected) frames.delete(win);
-    else if (frame.ready) post(frame, { type: "theme", css, scheme });
+  }
+  if (frames.size === 0) return;
+  const css = themeCss();
+  const scheme = themeScheme();
+  const key = `${scheme}|${css}`;
+  if (key === lastBroadcastKey) return;
+  lastBroadcastKey = key;
+  for (const frame of frames.values()) {
+    if (frame.ready) post(frame, { type: "theme", css, scheme });
   }
 }
 

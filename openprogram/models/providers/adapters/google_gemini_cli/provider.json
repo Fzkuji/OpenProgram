@@ -11,5 +11,19 @@
    "max": 65536
   },
   "default_effort": "medium"
+ },
+ "documents": {
+  "google-generative-ai": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 20971520
+  },
+  "gemini-subscription": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 20971520
+  }
  }
 }

@@ -9,7 +9,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from openprogram.models.providers.types import AudioContent, ImageContent, TextContent, VideoContent
+from openprogram.models.providers.types import (
+    AudioContent,
+    DocumentContent,
+    ImageContent,
+    TextContent,
+    VideoContent,
+)
 from openprogram.state.store.session.files.media import kept_path, load
 
 #: What a message of media alone says once none of their files is there.
@@ -23,6 +29,14 @@ def block(record: dict, data: str) -> Any:
         return AudioContent(data=data, mime_type=mime)
     if mime.startswith("video/"):
         return VideoContent(data=data, mime_type=mime)
+    if mime == "application/pdf":
+        fname = record.get("filename")
+        return DocumentContent(
+            data=data,
+            mime_type=mime,
+            filename=fname if isinstance(fname, str) and fname else None,
+            title=fname if isinstance(fname, str) and fname else None,
+        )
     return ImageContent(data=data, mime_type=mime)
 
 
@@ -42,8 +56,10 @@ def as_references(text_blocks: list[Any], records: Any, session_dir: Any = None)
         names.append(f"{mime or 'file'} {path}")
     if not names:
         return text_blocks
+    has_pdf = any(isinstance(r, dict) and str(r.get("mime") or "") == "application/pdf" for r in records)
+    hint = "read/pdf or image_analyze" if has_pdf else "image_analyze"
     note = ("[Attachments of this earlier message, no longer attached to save context; "
-            "open them with image_analyze if they are needed again: " + "; ".join(names) + "]")
+            f"open them with {hint} if they are needed again: " + "; ".join(names) + "]")
     return [*text_blocks, TextContent(type="text", text=note)]
 
 

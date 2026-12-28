@@ -104,5 +104,99 @@ def test_only_the_newest_recordings_are_kept(app, tmp_path):
     folder.mkdir()
     for number in range(25):
         (folder / f"old-{number:02d}.mp4").write_bytes(b"x")
+        (folder / f"old-{number:02d}.events.json").write_text("{}", encoding="utf-8")
     video.new_path("window")
     assert len(list(folder.glob("*.mp4"))) == video.KEEP_RECORDINGS - 1
+    assert len(list(folder.glob("*.events.json"))) == video.KEEP_RECORDINGS - 1
+
+
+def test_workspace_path_is_validated_and_copied_on_stop(app, tmp_path, monkeypatch):
+    sent, replies = app
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    dest = workspace / "demo.mp4"
+
+    import openprogram.host.sandbox as sandbox
+
+    def fake_validate(path):
+        return None if str(path).startswith(str(workspace)) else "outside workspace"
+
+    monkeypatch.setattr(sandbox, "validate_write_path", fake_validate)
+
+    bad = video.run("start_video_recording", {"pane": "conversation", "path": str(tmp_path / "outside.mp4")}, "s-ws")
+    assert bad["reason_code"] == "invalid_argument" and "outside workspace" in bad["error"]
+    assert sent == []
+
+    bad_ext = video.run("start_video_recording", {"pane": "conversation", "path": str(workspace / "demo.mov")}, "s-ws")
+    assert bad_ext["reason_code"] == "invalid_argument" and ".mp4" in bad_ext["error"]
+
+    replies.append({"ok": True, "recording": {"pane": "t1", "width": 800, "height": 600, "fps": 60}})
+    started = video.run("start_video_recording", {"pane": "conversation", "path": str(dest)}, "s-ws")
+    assert started["ok"] and started["path"] == str(dest)
+    raw_path = sent[0]["path"]
+    assert raw_path != str(dest)
+
+    # Record a pointer click event during the active recording.
+    assert video.record_event("s-ws", "click", x=200, y=150, viewport_width=800, viewport_height=600, tab_id="t1", button="left")
+
+    open(raw_path, "wb").write(b"raw-mp4-bytes")
+    replies.append({"ok": True, "recording": {"pane": "t1", "path": raw_path, "seconds": 3.5, "width": 800,
+                                              "height": 600, "fps": 60, "bytes": 13, "ended": "stopped"}})
+    stopped = video.run("stop_video_recording", {}, "s-ws")
+    assert stopped["ok"] and stopped["path"] == str(dest) and stopped["raw_path"] == raw_path
+    assert dest.read_bytes() == b"raw-mp4-bytes"
+
+    import json
+    from pathlib import Path
+    events_path = Path(stopped["events_path"])
+    assert events_path.is_file()
+    payload = json.loads(events_path.read_text(encoding="utf-8"))
+    kinds = [ev["kind"] for ev in payload["events"]]
+    assert kinds == ["start", "click", "stop"]
+    click = payload["events"][1]
+    assert click["nx"] == 0.25 and click["ny"] == 0.25
+
+
+def test_stop_if_active_auto_stops_on_run_end(app, tmp_path, monkeypatch):
+    sent, replies = app
+    assert video.stop_if_active("s-none") is None
+    assert sent == []
+
+    monkeypatch.setattr(video, "_current_execution_id", lambda: "exec-1")
+    replies.append({"ok": True, "recording": {"pane": "t1", "width": 640, "height": 480, "fps": 60}})
+    video.run("start_video_recording", {"pane": "conversation"}, "s-auto")
+    raw_path = sent[0]["path"]
+    open(raw_path, "wb").write(b"auto-mp4")
+
+    # Different execution does not stop when only_if_execution=True.
+    assert video.stop_if_active("s-auto", "exec-other", only_if_execution=True) is None
+    assert len(sent) == 1
+
+    replies.append({"ok": True, "recording": {"pane": "t1", "path": raw_path, "seconds": 2.0, "width": 640,
+                                              "height": 480, "fps": 60, "bytes": 8, "ended": "run_ended"}})
+    stopped = video.stop_if_active("s-auto", "exec-1", reason="run_ended", only_if_execution=True)
+    assert stopped is not None and stopped["ok"] and stopped["ended"] == "run_ended"
+    assert sent[-1]["reason"] == "run_ended"
+    assert "s-auto" not in video.active_session_ids()
+
+
+def test_zoom_and_pointer_curves_ease_and_interpolate():
+    from openprogram.programs.applications.browser import video_export
+
+    clicks = [{"t": 1.0, "kind": "click", "nx": 0.8, "ny": 0.2}]
+    scale_idle, _, _ = video_export.compute_zoom_state(0.1, clicks, max_scale=1.6)
+    assert scale_idle == 1.0
+    scale_mid, fx, fy = video_export.compute_zoom_state(1.2, clicks, max_scale=1.6)
+    assert scale_mid == pytest.approx(1.6)
+    assert (fx, fy) == (0.8, 0.2)
+    scale_in, _, _ = video_export.compute_zoom_state(0.86, clicks, max_scale=1.6)
+    assert 1.0 < scale_in < 1.6
+
+    events = [
+        {"t": 0.5, "kind": "hover", "nx": 0.1, "ny": 0.1},
+        {"t": 1.0, "kind": "click", "nx": 0.5, "ny": 0.5},
+    ]
+    mid = video_export.compute_pointer_state(0.825, events)
+    assert mid is not None and 0.1 < mid["nx"] < 0.5 and mid["ripple"] is None
+    rippling = video_export.compute_pointer_state(1.1, events)
+    assert rippling is not None and rippling["ripple"] is not None and 0.0 < rippling["ripple"] < 1.0

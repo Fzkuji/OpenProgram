@@ -52,7 +52,7 @@ KnownProvider = Literal[
 ]
 Provider = str  # KnownProvider or arbitrary string
 
-ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+ThinkingLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 CacheRetention = Literal["none", "short", "long"]
 Transport = Literal["sse", "websocket", "auto"]
 StopReason = Literal["stop", "length", "toolUse", "error", "aborted"]
@@ -275,6 +275,18 @@ class AudioContent(BaseModel):
     mime_type: str  # e.g. "audio/mp3"
 
 
+class DocumentContent(BaseModel):
+    type: Literal["document"] = "document"
+    data: str  # base64 encoded
+    mime_type: str = "application/pdf"  # e.g. "application/pdf"
+    title: str | None = None
+    filename: str | None = None
+    # Optional caller-supplied prompt-cache breakpoint, passed through to
+    # providers that support explicit caching (Anthropic). ``None`` means the
+    # provider's default behaviour is unchanged.
+    cache_control: dict | None = None
+
+
 class UnreadableArguments(BaseModel):
     """Arguments a model wrote that are not one JSON object (``streams/tool_arguments.py``).
 
@@ -360,7 +372,7 @@ class Usage(BaseModel):
 
 class UserMessage(BaseModel):
     role: Literal["user"] = "user"
-    content: str | list[TextContent | ImageContent | VideoContent | AudioContent]
+    content: str | list[TextContent | ImageContent | VideoContent | AudioContent | DocumentContent]
     # On a compaction summary rendered as user input: the deferred tools it
     # carries (see ``AssistantMessage.carried_tools``). Never stored.
     carried_tools: list[dict[str, Any]] | None = Field(default=None, exclude=True)
@@ -553,7 +565,7 @@ class Model(BaseModel):
     # Native tool search: False opts this model out of the form its provider
     # declares for the API (settings/tool_search_spec.py); None follows it.
     tool_search: bool | None = None
-    input: list[Literal["text", "image", "video", "audio"]] = Field(default_factory=lambda: ["text"])
+    input: list[Literal["text", "image", "video", "audio", "document"]] = Field(default_factory=lambda: ["text"])
     cost: ModelCost = Field(default_factory=ModelCost)
     context_window: int = 128000
     max_tokens: int = 8192

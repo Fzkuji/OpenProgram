@@ -350,27 +350,63 @@ async def _persist_attachments_async(session_id: str, incoming: list,
         raise
 
 
-def _attachments_for_dispatch(incoming: list) -> list | None:
-    """The images as the turn sends them and history keeps them, each in the
-    size the model sees (``image_scaling``), without the web-only source_path.
+def _attachments_for_dispatch(incoming: list, *, include_documents: bool = False) -> list | None:
+    """The images (and, when ``include_documents`` is True and native delivery
+    is enabled, eligible PDF documents) as the turn sends them and history
+    keeps them, each in the size the model sees (``image_scaling`` /
+    ``document_delivery``), without the web-only source_path.
 
     The path remains in the user-message marker and is intentionally visible
     to the model; only the duplicate attachment-object metadata is removed.
     Scaling takes a core for up to a second or two: call it off the event loop.
     """
+    from openprogram.models.providers.shared.document_delivery import (
+        DELIVERY_PATH_ONLY,
+        document_delivery_mode,
+        max_inline_document_bytes,
+        normalize_document_mime,
+        base64_decoded_size,
+    )
     from openprogram.models.providers.shared.image_scaling import Unreadable, fit_attachment
-    images = []
+
+    dispatched = []
+    doc_mode = document_delivery_mode() if include_documents else DELIVERY_PATH_ONLY
+    doc_cap = max_inline_document_bytes() if doc_mode != DELIVERY_PATH_ONLY else 0
     for index, item in enumerate(incoming, start=1):
-        if item.get("type") != "image":
-            continue  # A file of any other type is read by tools, from its path in the text.
-        try:
-            fitted, _ = fit_attachment({key: value for key, value in item.items() if key != "source_path"})
-        except Unreadable as exc:
+        kind = item.get("type")
+        if kind == "image":
+            try:
+                fitted, _ = fit_attachment({key: value for key, value in item.items() if key != "source_path"})
+            except Unreadable as exc:
+                name = _attachment_name(item, index)
+                raise MessageRefused("attachment_refused", Both(f"Cannot read image {name}: {exc}",
+                                                                f"无法读取图片 {name}：{chinese_of(exc) or exc}")) from exc
+            dispatched.append(fitted)
+        elif include_documents and kind == "document" and doc_mode != DELIVERY_PATH_ONLY:
+            data = item.get("data")
+            if not isinstance(data, str) or not data:
+                continue
             name = _attachment_name(item, index)
-            raise MessageRefused("attachment_refused", Both(f"Cannot read image {name}: {exc}",
-                                                            f"无法读取图片 {name}：{chinese_of(exc) or exc}")) from exc
-        images.append(fitted)
-    return images or None
+            mime = normalize_document_mime(item.get("media_type"), filename=name)
+            if mime != "application/pdf":
+                continue
+            decoded_size = base64_decoded_size(data)
+            if decoded_size is None or decoded_size <= 0 or decoded_size > doc_cap:
+                continue
+            # Check PDF magic prefix without retaining decoded bytes.
+            import base64
+            compact = "".join(data.split())
+            head = base64.b64decode(compact[:16]) if len(compact) >= 16 else base64.b64decode(compact)
+            if not head.startswith(b"%PDF-"):
+                continue
+            dispatched.append({
+                "type": "document",
+                "data": compact,
+                "media_type": mime,
+                "filename": name,
+            })
+        # Any other file type stays path-only in the message text for tools.
+    return dispatched or None
 
 
 def _save_steer_images(session_id: str, images: list) -> list[dict]:

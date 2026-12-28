@@ -79,9 +79,9 @@ export interface DesktopBridge {
   zoom?: DesktopZoomApi;
   /** A small JPEG of a region of this page (CSS px), for overview thumbnails. */
   captureRegion?(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
-  /** Video of one pane of this page. Absent in shells older than this build. */
+  /** Video of one pane of this page (or an owned web tab's own frame). Absent in shells older than this build. */
   paneRecording?: {
-    arm(): Promise<boolean>;
+    arm(tabId?: string): Promise<boolean>;
     open(id: string, filePath: string): Promise<boolean>;
     write(id: string, chunk: ArrayBuffer): Promise<boolean>;
     close(id: string, discard?: boolean): Promise<{ path: string; bytes: number } | null>;

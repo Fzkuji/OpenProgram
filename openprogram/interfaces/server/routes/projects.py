@@ -68,6 +68,10 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return parsed
 
 
+class ProjectRenameRequest(BaseModel):
+    name: str
+
+
 class WorkBoardItemCreateRequest(BaseModel):
     title: str
     description: str = ""
@@ -262,6 +266,51 @@ def register(app) -> None:
             payload["project"] = await project_row(updated)
         return JSONResponse(payload)
 
+    @router.post("/api/projects/{project_id}/rename", openapi_extra=_openapi_body(ProjectRenameRequest))
+    async def rename_project_route(project_id: str, request: Request):
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+
+        try:
+            body = await _json_body(request)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+        def _do_rename() -> tuple[int, dict[str, Any]]:
+            from openprogram.interfaces.server.websocket_actions.project import (
+                _projects_changed,
+                _project_dict,
+                _latest_session_times,
+                _project_updated_at,
+            )
+            from openprogram.interfaces.server.websocket_actions.session.listing import list_counts
+            from openprogram.runtime.context.session_database import default_db
+
+            try:
+                updated = project_store.rename_project(project_id, body.get("name"))
+            except ValueError as exc:
+                msg = str(exc)
+                status_code = 404 if msg == tr("unknown project", "没有这个项目") else 400
+                return status_code, {"ok": False, "error": msg}
+
+            _projects_changed(project_id)
+            try:
+                latest = _latest_session_times(default_db().catalog)
+            except Exception:
+                latest = {}
+            row = _project_dict(
+                updated,
+                project_store.conversation_ids(updated.id),
+                project_store.same_as_by_project(),
+                list_counts()["projects"],
+                updated_at=_project_updated_at(updated, latest),
+            )
+            return 200, {"ok": True, "project": row}
+
+        status_code, payload = await asyncio.to_thread(_do_rename)
+        return JSONResponse(payload, status_code=status_code)
+
     @router.delete("/api/projects/{project_id}/logo")
     async def delete_project_logo(project_id: str, request: Request):
         _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
@@ -337,24 +386,253 @@ def register(app) -> None:
             raise ValueError(f"{field_name} must be a finite positive number")
         return num
 
+    def _wb_deps() -> dict[str, Any]:
+        import os
+        import posixpath
+        from openprogram.host.resources import workbench_files
+        from openprogram.interfaces.server.websocket_actions.files import remote as _remote
+        from openprogram.interfaces.server.websocket_actions.files.mutations import (
+            _copy_entry,
+            _delete_entry,
+            _rename_entry,
+        )
+        from openprogram.interfaces.server.websocket_actions.files.query import _project_info
+        return {
+            "os": os,
+            "posixpath": posixpath,
+            "wf": workbench_files,
+            "remote": _remote,
+            "rename_entry": _rename_entry,
+            "copy_entry": _copy_entry,
+            "delete_entry": _delete_entry,
+            "project_info": _project_info,
+        }
+
     @router.get("/api/projects/{project_id}/workbenches")
     async def get_project_workbenches(project_id: str, request: Request):
         """The project's workbenches (.canvas files), newest first."""
         _, auth_err = _require_project_owner(request, scope="projects:read", project_id=project_id)
         if auth_err is not None:
             return auth_err
-        from openprogram.interfaces.server.websocket_actions.files import remote as _remote
-        from openprogram.interfaces.server.websocket_actions.files.query import _project_info
-        from openprogram.host.resources.workbench_files import find_workbenches
-
-        if _remote.target(project_id) is not None:
+        deps = await asyncio.to_thread(_wb_deps)
+        if deps["remote"].target(project_id) is not None:
             return JSONResponse({"project_id": project_id, "items": [], "truncated": False, "remote": True},
                                 headers={"Cache-Control": "no-store"})
-        root, _name, error = await asyncio.to_thread(_project_info, project_id)
+        root, _name, error = await asyncio.to_thread(deps["project_info"], project_id)
         if error or not root:
             return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
-        result = await asyncio.to_thread(find_workbenches, root)
+        result = await asyncio.to_thread(deps["wf"].find_workbenches, root)
         return JSONResponse({"project_id": project_id, **result}, headers={"Cache-Control": "no-store"})
+
+    def _refusal_response(error: Any) -> JSONResponse:
+        code = getattr(error, "code", None) or "INVALID_REQUEST"
+        message = str(error)
+        status = 404 if code == "NOT_FOUND" else 409 if code == "CONFLICT" else 400
+        return JSONResponse({"ok": False, "error": message, "code": code}, status_code=status)
+
+    def _notify_workbench_paths(root: str | None, *rel_paths: str) -> None:
+        if not root:
+            return
+        try:
+            import os
+            from openprogram.host import file_changes
+            abs_paths = [os.path.join(root, *p.split("/")) for p in rel_paths if p]
+            if abs_paths:
+                file_changes.written(*abs_paths, new_folders=True)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).debug("failed to notify workbench paths %s", rel_paths, exc_info=True)
+
+    @router.post("/api/projects/{project_id}/workbenches/rename")
+    async def rename_project_workbench(project_id: str, request: Request):
+        """Rename a `.canvas` workbench within its folder."""
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        deps = await asyncio.to_thread(_wb_deps)
+        posixpath = deps["posixpath"]
+        wf = deps["wf"]
+
+        try:
+            body = await _json_body(request)
+            src_rel = wf.validate_workbench_rel_path(str(body.get("path") or ""))
+            typed_name = str(body.get("name") or "").strip()
+            if not typed_name:
+                raise ValueError("new workbench name is required")
+            folder = posixpath.dirname(src_rel)
+            filename = wf.workbench_file_name(typed_name)
+            dst_rel = f"{folder}/{filename}" if folder else filename
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "INVALID_REQUEST"}, status_code=400)
+
+        if src_rel == dst_rel:
+            return JSONResponse({"ok": True, "path": dst_rel, "name": dst_rel.rsplit("/", 1)[-1][:-len(".canvas")]})
+
+        result = await asyncio.to_thread(deps["rename_entry"], project_id, src_rel, dst_rel)
+        if result.get("error"):
+            return _refusal_response(result["error"])
+        if deps["remote"].target(project_id) is None:
+            root, _name, _err = await asyncio.to_thread(deps["project_info"], project_id)
+            _notify_workbench_paths(root, src_rel, dst_rel)
+        return JSONResponse({"ok": True, "old_path": src_rel, "path": dst_rel,
+                             "name": dst_rel.rsplit("/", 1)[-1][:-len(".canvas")]})
+
+    @router.post("/api/projects/{project_id}/workbenches/duplicate")
+    async def duplicate_project_workbench(project_id: str, request: Request):
+        """Duplicate a `.canvas` workbench into a free sibling file."""
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        deps = await asyncio.to_thread(_wb_deps)
+        posixpath = deps["posixpath"]
+        wf = deps["wf"]
+
+        try:
+            body = await _json_body(request)
+            src_rel = wf.validate_workbench_rel_path(str(body.get("path") or ""))
+            requested_name = str(body.get("name") or "").strip()
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "INVALID_REQUEST"}, status_code=400)
+
+        folder, src_name = posixpath.split(src_rel)
+        stem = src_name[:-len(".canvas")]
+        target_name = wf.workbench_file_name(requested_name) if requested_name else wf.workbench_file_name(f"{stem} copy")
+        desired_rel = f"{folder}/{target_name}" if folder else target_name
+
+        if deps["remote"].target(project_id) is None:
+            root, _name, error = await asyncio.to_thread(deps["project_info"], project_id)
+            if error or not root:
+                return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+            try:
+                dst_rel = await asyncio.to_thread(wf.free_workbench_rel_path, root, desired_rel)
+            except (ValueError, FileExistsError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc), "code": "CONFLICT"}, status_code=409)
+        else:
+            root = None
+            dst_rel = desired_rel
+
+        result = await asyncio.to_thread(deps["copy_entry"], project_id, src_rel, dst_rel)
+        if result.get("error"):
+            return _refusal_response(result["error"])
+        _notify_workbench_paths(root, dst_rel)
+        return JSONResponse({"ok": True, "source_path": src_rel, "path": dst_rel,
+                             "name": dst_rel.rsplit("/", 1)[-1][:-len(".canvas")]})
+
+    @router.post("/api/projects/{project_id}/workbenches/delete")
+    async def delete_project_workbench(project_id: str, request: Request):
+        """Move a `.canvas` workbench to OpenProgram's recoverable trash."""
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        deps = await asyncio.to_thread(_wb_deps)
+        wf = deps["wf"]
+
+        try:
+            body = await _json_body(request)
+            src_rel = wf.validate_workbench_rel_path(str(body.get("path") or ""))
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "INVALID_REQUEST"}, status_code=400)
+
+        result = await asyncio.to_thread(deps["delete_entry"], project_id, src_rel)
+        if result.get("error"):
+            return _refusal_response(result["error"])
+        if deps["remote"].target(project_id) is None:
+            root, _name, _err = await asyncio.to_thread(deps["project_info"], project_id)
+            _notify_workbench_paths(root, src_rel)
+        return JSONResponse({"ok": True, "path": src_rel, "trash_entry_id": result.get("trash_entry_id")})
+
+    @router.post("/api/projects/{project_id}/workbenches/pin")
+    async def pin_to_project_workbench(project_id: str, request: Request):
+        """Pin a text note or project file card directly into a project workbench."""
+        _, auth_err = _require_project_owner(request, scope="projects:write", project_id=project_id)
+        if auth_err is not None:
+            return auth_err
+        deps = await asyncio.to_thread(_wb_deps)
+        os_mod = deps["os"]
+        wf = deps["wf"]
+
+        if deps["remote"].target(project_id) is not None:
+            return JSONResponse(
+                {"ok": False, "error": "Pinning to workbenches on remote machines is not supported yet.", "code": "REMOTE_UNSUPPORTED"},
+                status_code=400,
+            )
+        root, _name, error = await asyncio.to_thread(deps["project_info"], project_id)
+        if error or not root:
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+
+        try:
+            body = await _json_body(request)
+            kind = str(body.get("kind") or "").strip().lower()
+            if kind not in ("text", "file"):
+                raise ValueError("kind must be 'text' or 'file'")
+            color = body.get("color")
+            node: dict[str, Any] = {"type": kind}
+            if isinstance(color, str) and color.strip():
+                node["color"] = color.strip()
+            raw_file = ""
+            if kind == "text":
+                note_text = str(body.get("text") or "").strip()
+                if not note_text:
+                    raise ValueError("text is required when kind is 'text'")
+                node["text"] = note_text
+            else:
+                raw_file = str(body.get("file") or "").strip()
+                if not raw_file:
+                    raise ValueError("file is required when kind is 'file'")
+
+            requested_wb = str(body.get("workbench_path") or "").strip()
+            create_new = bool(body.get("create_new"))
+
+            def _pin_sync() -> tuple[int, dict[str, Any]]:
+                real_root = os_mod.path.realpath(root)
+                if kind == "file":
+                    candidate = os_mod.path.realpath(
+                        raw_file if os_mod.path.isabs(raw_file) else os_mod.path.join(real_root, raw_file)
+                    )
+                    if os_mod.path.commonpath([real_root, candidate]) != real_root or candidate == real_root:
+                        return 400, {
+                            "ok": False,
+                            "error": "This file is outside the project folder and cannot be linked directly in a workbench.",
+                            "code": "OUTSIDE_PROJECT",
+                        }
+                    rel_file = os_mod.path.relpath(candidate, real_root).replace(os_mod.sep, "/")
+                    if os_mod.path.isdir(candidate):
+                        rel_file = rel_file.rstrip("/") + "/"
+                    node["file"] = rel_file
+                created = False
+                if requested_wb and not create_new:
+                    wb_rel = wf.validate_workbench_rel_path(requested_wb)
+                elif create_new:
+                    wb_rel = wf.free_workbench_rel_path(real_root, f"{wf.WORKBENCH_FOLDER}/{wf.DEFAULT_WORKBENCH_NAME}")
+                    created = True
+                else:
+                    existing = wf.find_workbenches(real_root).get("items") or []
+                    if existing:
+                        wb_rel = existing[0]["path"]
+                    else:
+                        wb_rel = wf.free_workbench_rel_path(real_root, f"{wf.WORKBENCH_FOLDER}/{wf.DEFAULT_WORKBENCH_NAME}")
+                        created = True
+                wb_abs = os_mod.path.realpath(os_mod.path.join(real_root, *wb_rel.split("/")))
+                if os_mod.path.commonpath([real_root, wb_abs]) != real_root:
+                    raise ValueError("workbench path escapes the project root")
+                doc = wf.read_canvas_file(wb_abs) if os_mod.path.isfile(wb_abs) else wf.empty_canvas()
+                if not os_mod.path.isfile(wb_abs):
+                    created = True
+                next_doc, added_ids = wf.add_canvas_nodes(doc, [node])
+                wf.write_canvas_atomic(wb_abs, next_doc, notify=True)
+                if created:
+                    _notify_workbench_paths(real_root, wb_rel)
+                return 200, {"ok": True, "path": wb_rel, "node_id": added_ids[0], "created": created}
+
+            status, payload = await asyncio.to_thread(_pin_sync)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "INVALID_REQUEST"}, status_code=400)
+        except FileExistsError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "CONFLICT"}, status_code=409)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": str(exc), "code": "IO_ERROR"}, status_code=500)
+
+        return JSONResponse(payload, status_code=status)
 
     def rule_files(project_id: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         from pathlib import Path

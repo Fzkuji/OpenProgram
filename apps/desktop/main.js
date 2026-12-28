@@ -999,6 +999,9 @@ function resolveStartupChrome(source = "startup") {
   return resolved;
 }
 
+let lastAppliedPrefsKey = "";
+const lastWindowBg = new WeakMap();
+
 function applyWindowChrome(payload = {}) {
   const theme = themeChrome.isThemeId(payload.theme) ? payload.theme : null;
   const accentColor = themeChrome.normalizeHex(payload.accentColor);
@@ -1011,8 +1014,11 @@ function applyWindowChrome(payload = {}) {
   for (const { win } of windows.values()) {
     try {
       if (win.isDestroyed()) continue;
-      win.setBackgroundColor(currentChrome.bg);
-      applyNativeTitleBarChrome(win, process.platform, currentChrome);
+      if (lastWindowBg.get(win) !== currentChrome.bg) {
+        win.setBackgroundColor(currentChrome.bg);
+        lastWindowBg.set(win, currentChrome.bg);
+      }
+      applyNativeTitleBarChrome(win, process.platform, currentChrome, { onlyIfChanged: true });
       if (isErrorPageUrl(win.webContents.getURL?.())) {
         void win.loadURL(errorPageUrl()).catch(() => {});
       }
@@ -1026,10 +1032,14 @@ function applyWindowChrome(payload = {}) {
     : null;
   const mode = themeChrome.THEME_MODES.includes(payload.mode) ? payload.mode : null;
   if (theme && style && mode) {
-    try {
-      themeChrome.writePrefsFile(themePrefsPath(), { style, mode, theme, accent: accentColor });
-    } catch (_error) {
-      /* Cache write is best-effort; Chromium localStorage remains the store. */
+    const prefsKey = `${style}|${mode}|${theme}|${accentColor || ""}`;
+    if (prefsKey !== lastAppliedPrefsKey) {
+      try {
+        themeChrome.writePrefsFile(themePrefsPath(), { style, mode, theme, accent: accentColor });
+        lastAppliedPrefsKey = prefsKey;
+      } catch (_error) {
+        /* Cache write is best-effort; Chromium localStorage remains the store. */
+      }
     }
   }
 }
@@ -3667,6 +3677,14 @@ function initDeferredDesktopServices() {
       const ctx = contextForSender(event);
       return Boolean(ctx && event.sender === ctx.win.webContents);
     },
+    // Allow capturing the main frame of a web tab owned by the requesting window.
+    resolveWebTabFrame: (event, tabId) => {
+      const ctx = contextForSender(event);
+      const record = recordFor(ctx, tabId);
+      const wc = record?.view?.webContents;
+      if (!wc || wc.isDestroyed?.() || !wc.mainFrame || wc.mainFrame.isDestroyed?.()) return null;
+      return wc.mainFrame;
+    },
   });
   // The development App moves with each deploy, never by release updates.
   if (!INSTANCE.development) {
@@ -3770,15 +3788,14 @@ const registerMainWindow = () => registerSingleMainWindow({
       let announcedDark = systemPrefersDark();
       require("electron").nativeTheme.on("updated", () => {
         const dark = systemPrefersDark();
-        if (dark !== announcedDark) {
-          announcedDark = dark;
-          // Windows, menus and overlays each resolve "auto" themselves.
-          for (const contents of require("electron").webContents.getAllWebContents()) {
-            try {
-              if (!contents.isDestroyed()) contents.send("theme:system-changed", dark);
-            } catch (_error) {
-              /* A page being torn down reads the value on its next load. */
-            }
+        if (dark === announcedDark) return;
+        announcedDark = dark;
+        // Windows, menus and overlays each resolve "auto" themselves.
+        for (const contents of require("electron").webContents.getAllWebContents()) {
+          try {
+            if (!contents.isDestroyed()) contents.send("theme:system-changed", dark);
+          } catch (_error) {
+            /* A page being torn down reads the value on its next load. */
           }
         }
         const resolved = resolveStartupChrome("native-system");

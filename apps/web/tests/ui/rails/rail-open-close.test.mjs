@@ -61,9 +61,10 @@ const rightStubs = {
   '@/lib/i18n': 'const tr={t:x=>x,text:(en)=>en}; export const useTranslation=()=>tr; export const translateText=(en)=>en; export const getLocale=()=>"en";',
   '@/lib/net/ws/ws-request': 'export const wsRequest=()=>new Promise(()=>{});',
   '../session-resources/session-resources-panel': 'import React from "react"; export const SessionResourcesPanel=({active})=>React.createElement("output",{"data-resources":"","data-active":String(active)});',
+  './overview/session-overview-panel': 'import React from "react"; export const SessionOverviewPanel=({active})=>React.createElement("output",{"data-overview":"","data-active":String(active)});',
   '../../net/fetch-client.ts': 'export const jsonFetch=async()=>({items:[]});',
   './context-commit-timeline': 'export const ContextCommitTimeline=()=>null;',
-  '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const ActivityIcon=Icon,BoxIcon=Icon,FolderOpenIcon=Icon,PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon;',
+  '../animated-icons': 'import React,{forwardRef} from "react"; const Icon=forwardRef(({className},ref)=>React.createElement("i",{className})); export const ActivityIcon=Icon,BoxIcon=Icon,CompassIcon=Icon,FolderOpenIcon=Icon,PanelLeftCloseIcon=Icon,PanelLeftOpenIcon=Icon;',
   '../files/tree/file-tree': 'export const FileTree=()=>null;',
   './running/running-panel': 'import React from "react"; export const RunningPanel=({active})=>React.createElement("output",{"data-running-active":String(active)});',
   './detail-panel': 'export const DetailPanel=()=>null,SessionViewSwitch=()=>null,VIEW_CONTEXT="context",VIEW_DETAIL="detail";',
@@ -420,7 +421,7 @@ test('the right panel keeps its rows, toggle, views and Resources mounted; only 
     assert.ok(host.classList.contains('rail-open-only'));
     assert.equal(shell().querySelector('[data-resources]').dataset.active, 'true');
     const rows = [...shell().querySelectorAll('.right-nav-item')];
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
     for (const row of rows) assert.ok(row.classList.contains('rail-row'), 'each view button rides the card as one row');
     await act(async () => useSessionStore.getState().setRightDockOpen(false));
     assert.equal(shell().style.width, '62px');

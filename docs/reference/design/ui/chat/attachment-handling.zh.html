@@ -8,7 +8,7 @@
 <tr id="case-1"><th scope="row">粘贴截图</th><td>图片，随聊天保存</td><td>图片内容，加上路径</td><td>同一张截图</td></tr>
 <tr id="case-2"><th scope="row">拖入图片</th><td>图片，已存聊天副本</td><td>立即收到图片内容</td><td>发送时的版本，原文件改动或消失也不受影响</td></tr>
 <tr id="case-3"><th scope="row">文本、代码、数据</th><td>原文件引用</td><td>路径，按任务读取。不上传、不复制、不把文本放入请求</td><td>原文件当前内容；文件不存在时明确报告</td></tr>
-<tr id="case-4"><th scope="row">PDF、Word、Excel</th><td>原文件引用</td><td>路径。助手选择按页读取、段落提取或表格分析。加入时不解析；缺工具或扫描件不可读时说明原因</td><td>默认无副本</td></tr>
+<tr id="case-4"><th scope="row">PDF、Word、Excel</th><td>原文件引用</td><td>当模型声明 <code translate="no">document</code> 输入、文件未超过接口字节上限且 <code translate="no">models.document_delivery</code> 为 <code translate="no">auto</code> 时，PDF 以原生文档块发送（Anthropic <code translate="no">type: "document"</code>、Bedrock Converse <code translate="no">document</code>、Google <code translate="no">inlineData</code>、OpenAI Responses <code translate="no">input_file</code>）并附路径。其余情况（以及 Word、Excel）仅传路径，助手按需读取页面或提取内容</td><td>本机路径默认无副本；浏览器上传随聊天保存</td></tr>
 <tr id="case-5"><th scope="row">文件夹</th><td><code translate="no">project/</code> · 文件夹</td><td>第一层清单（最多 200 项、8 KB），再按需打开文件</td><td>清单文本，不是文件夹副本</td></tr>
 </tbody>
 </table>

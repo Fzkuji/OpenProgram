@@ -19,7 +19,7 @@
 </table>
 
 <h2 id="unified-levels">档位</h2>
-<pre translate="no"><code>ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max"</code></pre>
+<pre translate="no"><code>ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"</code></pre>
 <p class="note">另有 <code translate="no">off</code>。这是框架自己的名字，与任何 API 无关。选择器只显示模型支持的档位。</p>
 
 <h2 id="data-flow">从选择器到请求</h2>
@@ -107,7 +107,8 @@
 <tr><th scope="row">anthropic</th><td>claude-sonnet-4-6</td><td>low、medium、high、max</td><td>覆盖项</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-opus-4-5</td><td>low、medium、high</td><td>覆盖项</td></tr>
 <tr><th scope="row">deepseek</th><td>v4-flash、v4-pro</td><td>minimal、low、medium、high、max</td><td>服务商映射</td></tr>
-<tr><th scope="row">openai、openai-codex</th><td>gpt-5.5、gpt-6.x</td><td>low 到 max（Responses 另含 minimal；max 发为 xhigh；按模型配置 off）</td><td>别名 / 服务商映射</td></tr>
+<tr><th scope="row">openai</th><td>gpt-5.5、gpt-6.x</td><td>minimal 到 max（max、ultra 和 persistent 发为 xhigh；按模型配置 off）</td><td>别名 / 服务商映射</td></tr>
+<tr><th scope="row">openai-codex</th><td>gpt-5.5 / gpt-6-luna / gpt-6.x / gpt-6.3-astra</td><td>low 到 max（gpt-5.5 max 发为 xhigh）/ low 到 max / low 到 ultra / low 到 persistent（按模型配置 off）</td><td>服务商映射 / 覆盖项</td></tr>
 <tr><th scope="row">google、gemini-subscription、google-gemini-cli</th><td>gemini-3 Pro / Flash</td><td>low、high（默认 high）/ minimal 到 high</td><td>Gemini 3 规则</td></tr>
 <tr><th scope="row">xai、xai-subscription</th><td>grok-4.6 / grok-4.5</td><td>low 到 xhigh / low 到 high</td><td>别名 / 覆盖项</td></tr>
 <tr><th scope="row">minimax、minimax-cn 及其编程套餐</th><td>全部</td><td>无：自己决定思考量</td><td>服务商配置</td></tr>

@@ -14,7 +14,7 @@ import { sessionsActions } from "./store/sessions";
 import { splitActions } from "./store/layout/split";
 import { bindTransfers } from "./store/transfers";
 import type { CenterTabsState } from "./store/types";
-export { builtinTabId, fileTabId, normalizeWebUrl, reviewTabId, sessionTabId, webTabId } from "./center-tab-ids";
+export { builtinTabId, fileTabId, normalizeWebUrl, reviewTabId, runTabId, sessionTabId, webTabId } from "./center-tab-ids";
 export type { BuiltinPage } from "./center-tab-ids";
 export { DRAFT_SESSION_TAB_ID, rebaseCenterTabsPayload } from "./center-tabs-persistence";
 export type { CenterTabsPersistedPayload } from "./center-tabs-persistence";

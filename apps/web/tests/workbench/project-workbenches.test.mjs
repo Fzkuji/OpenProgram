@@ -23,6 +23,28 @@ test("History lists each project's workbenches in a tab of their own", () => {
   assert.match(page, /PROJECT_TABS: ProjectTab\[\] = \["chats", "board", "workbenches",/);
   assert.match(page, /<ProjectWorkbenches key=\{selected\.id\} projectId=\{selected\.id\} query=\{query\} \/>/);
   const tab = read("components/workbench/project-workbenches.tsx");
-  assert.match(tab, /\/api\/projects\/\$\{encodeURIComponent\(projectId\)\}\/workbenches/);
+  const actions = read("lib/workbench/workbench-actions.ts");
+  assert.match(actions, /\/api\/projects\/\$\{encodeURIComponent\(projectId\)\}\/workbenches/);
+  assert.match(tab, /listProjectWorkbenches/);
+  assert.match(tab, /renameWorkbenchFile/);
+  assert.match(tab, /duplicateWorkbenchFile/);
+  assert.match(tab, /deleteWorkbenchFile/);
   assert.match(tab, /openFileTab\(projectId, path\)/);
+});
+
+test("Open workbench tabs auto-reload on clean external disk changes", () => {
+  const docWindow = read("components/files/surfaces/document-window.tsx");
+  assert.match(docWindow, /isWorkbench\s*=\s*format\.richFormat === "workbench"/);
+  assert.match(docWindow, /controller\.hasLocalChanges\(\)/);
+  assert.match(docWindow, /controller\.refresh\(\)/);
+});
+
+test("Chat replies and file context menus offer Pin to workbench", () => {
+  const msgActions = read("components/chat/messages/bubbles/message-actions.tsx");
+  assert.match(msgActions, /PinReplyToWorkbenchButton/);
+  const fileMenu = read("components/files/file-path-menu.tsx");
+  assert.match(fileMenu, /PinToWorkbenchMenuItems/);
+  const pinUi = read("components/workbench/pin-to-workbench.tsx");
+  assert.match(pinUi, /pinToWorkbench/);
+  assert.doesNotMatch(pinUi, /@radix-ui\//);
 });

@@ -130,13 +130,15 @@ def _build_model_from_row(
     _hydrate_missing_limits(data, provider_id, is_custom=hydrate_custom_limits)
     # Reader tolerance for configs that never pass through the webui spec
     # migration (pure-CLI users): map the legacy models.dev flat keys onto the
-    # Model schema. ``input_modalities`` → ``input`` (filtered to the schema's
-    # allowed values — drops "pdf" etc.); flat ``*_cost`` → nested ``cost``.
-    # A row that already carries ``input``/``cost`` (webui-normalized) wins.
+    # Model schema. ``input_modalities`` → ``input`` (maps "pdf" → "document"
+    # and filters to the schema's allowed values); flat ``*_cost`` → nested
+    # ``cost``. A row that already carries ``input``/``cost`` wins.
     if "input" not in data and "input_modalities" in data:
-        _allowed = {"text", "image", "video", "audio"}
-        mods = [m for m in (data.get("input_modalities") or []) if m in _allowed]
-        data["input"] = mods or ["text"]
+        from ..shared.document_delivery import normalize_input_modalities
+        data["input"] = normalize_input_modalities(data.get("input_modalities"))
+    elif "input" in data and isinstance(data.get("input"), list):
+        from ..shared.document_delivery import normalize_input_modalities
+        data["input"] = normalize_input_modalities(data.get("input"))
     if "cost" not in data and any(
         k in data for k in ("input_cost", "output_cost", "cache_read_cost", "cache_write_cost")
     ):
@@ -327,8 +329,9 @@ def register_model_from_config(provider: str, model_id: str) -> bool:
     if not raw:
         return False
 
+    from ..shared.document_delivery import normalize_input_modalities
     api = raw.get("api") or default_api_for(provider) or "openai-completions"
-    inputs: list[str] = list(raw.get("input_modalities") or ["text"])
+    inputs: list[str] = normalize_input_modalities(raw.get("input_modalities") or ["text"])
     # Cost is optional — only stamp the fields the row actually has,
     # default 0.0 for missing keys so ModelCost validates.
     cost = ModelCost(

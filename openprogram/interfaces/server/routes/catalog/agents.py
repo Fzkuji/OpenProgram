@@ -18,7 +18,7 @@ _SESSION_SCOPES = {
     "per-channel-peer",
     "per-account-channel-peer",
 }
-_THINKING_EFFORTS = {"", "minimal", "low", "medium", "high", "xhigh", "max"}
+_THINKING_EFFORTS = {"", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 _DAILY_RESET = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _PATCH_FIELDS = {
     "always_on",

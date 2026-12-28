@@ -173,6 +173,7 @@ function ensureThemeObserver(): void {
     queueMicrotask(() => {
       themeRefreshScheduled = false;
       if (typeof document === "undefined") return;
+      if (!document.querySelector(".md-code[data-mermaid='diagram'], .md-code[data-mermaid='code']")) return;
       const sig = themeSignature(themeVariables());
       if (sig === configuredFor) return;
       void refreshMermaidThemes(document);

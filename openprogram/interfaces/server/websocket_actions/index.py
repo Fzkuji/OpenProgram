@@ -17,13 +17,13 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "delete_branch_name", "list_branches", "rename_branch", "resolve_workspace_alignment",
     ),
     "dag_nodes": (
-        "delete_nodes", "restore_deleted_nodes",
+        "delete_nodes", "get_run_dag", "restore_deleted_nodes",
     ),
     "session": (
         "add_permission_rule", "apply_permission_preset", "archive_stale_sessions",
         "batch_delete_sessions", "batch_update_sessions", "close_view",
         "computer_use_apps", "delete_session", "follow_up_answer", "get_full_tool_output",
-        "get_run_state", "get_running_sessions", "get_security_posture", "get_session_glance",
+        "get_run_state", "get_running_sessions", "get_security_posture", "get_session_artifacts", "get_session_glance",
         "list_permission_presets", "list_permission_rules", "list_security_audit_events", "list_sessions", "load_session",
         "mark_session_read", "mark_sessions_read", "predict_next_prompt", "private_chats_open", "remove_permission_rule",
         "rename_session", "search_messages", "search_session", "set_message_chapter", "set_sandbox",
@@ -107,7 +107,7 @@ ACTIONS_OF: dict[str, tuple[str, ...]] = {
         "create_project_worktree", "get_project_config", "list_machine_folder",
         "list_project_sessions", "list_projects", "list_session_workdirs",
         "move_session_to_project", "relocate_project", "remove_project", "remove_session_workdir",
-        "restore_project", "set_project_config", "set_session_project", "update_project",
+        "rename_project", "restore_project", "set_project_config", "set_session_project", "update_project",
     ),
     "settings": (
         "get_settings", "set_setting",

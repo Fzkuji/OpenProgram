@@ -641,6 +641,16 @@ def run_ended(session: str, execution: str) -> None:
         if _loaded("desktop.macos.locked_use") is not None:
             from .desktop.macos import locked_use
             locked_use.release(execution)
+    # Stop any pane video recording owned by this finishing run/turn so recordings
+    # save cleanly and their active border clears even if the Agent forgot to stop.
+    browser_video = sys.modules.get("openprogram.programs.applications.browser.video")
+    if browser_video is not None:
+        store = _execution_store()
+        is_job = released_job > 0 or _is_child_job_execution(execution, store)
+        if is_job:
+            browser_video.stop_if_active(session, execution, reason="run_ended", only_if_execution=True)
+        elif not _has_active_conversation_turn(session, execution, store):
+            browser_video.stop_if_active(session, execution, reason="run_ended")
 
 
 def _released(*, machine: str | None = None, conversation: str | None = None) -> None:

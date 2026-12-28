@@ -1279,6 +1279,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
                 logger.debug("kept agent readings not taken up", exc_info=True)
             from openprogram.interfaces.server.optional_features import update_outdated_later
             update_outdated_later()
+            # Freeze long-lived modules imported by background loops, listeners, and deferred warm-up
+            # so periodic Gen-2 collections do not keep rescanning them.
+            if full_collections is not None:
+                full_collections.set_aside()
 
         mesh_task = asyncio.create_task(_run_mesh_transport())
         rewire_task = asyncio.create_task(_timed_hook(_rewire_gateway_agents))

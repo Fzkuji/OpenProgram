@@ -1301,3 +1301,170 @@ def test_quick_step_finds_labels_by_current_native_ref_before_reading_pixels(mon
         asyncio.run(run())
     finally:
         tracker.close()
+
+
+# ---------------------------------------------------------------------------
+# 10. Weak-AX app fast-path (Steam / Electron / GPU-rendered windows)
+# ---------------------------------------------------------------------------
+
+
+def test_weak_ax_empty_app_caches_with_ttl_and_routes_directly_to_ocr():
+    now = [100.0]
+    win = _window(pid=8080, window_id=501, app_name="Steam", bundle="com.valvesoftware.steam",
+                  window_title="Store", bounds=(0.0, 0.0, 1280.0, 800.0))
+    cur_win = [win]
+    ax_calls = 0
+    ocr_calls = 0
+    ax_rows: list[tuple[Node, tuple[float, float, float, float], Any]] = []
+
+    def fake_read(_p, _w):
+        nonlocal ax_calls
+        ax_calls += 1
+        return list(ax_rows)
+
+    def fake_ocr(_img, _w, _h):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        return [TextBox("Play", 200, 150, 80, 32), TextBox("Library", 320, 150, 90, 32)]
+
+    tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: cur_win[0],
+        read_elements_fn=fake_read,
+        ocr_fn=fake_ocr,
+        weak_ax_ttl_s=30.0,
+        clock=lambda: now[0],
+    )
+    try:
+        # Frame 1: empty AX tree -> probed once, falls back to OCR, enters weak-AX fast-path.
+        p1 = tracker.get_prompt_elements(_frame(seq=1, width=1280, height=800))
+        assert p1 is not None and 'T1 text "Play"' in p1
+        assert ax_calls == 1 and ocr_calls == 1
+
+        # Frame 2 within TTL (small resize <= 40pt): skips AX walk, routes straight to OCR, preserves T1/T2.
+        now[0] = 110.0
+        cur_win[0] = replace(win, bounds=(10.0, 10.0, 1290.0, 805.0))
+        p2 = tracker.get_prompt_elements(_frame(seq=2, width=1280, height=800))
+        assert p2 is not None and 'T1 text "Play"' in p2 and 'T2 text "Library"' in p2
+        assert ax_calls == 1 and ocr_calls == 2
+
+        # Major window size change (> 40pt) invalidates cache and re-probes AX.
+        now[0] = 115.0
+        cur_win[0] = replace(win, bounds=(0.0, 0.0, 900.0, 600.0))
+        p3 = tracker.get_prompt_elements(_frame(seq=3, width=1280, height=800))
+        assert p3 is not None
+        assert ax_calls == 2
+
+        # Title change invalidates cache and re-probes AX.
+        now[0] = 120.0
+        cur_win[0] = replace(cur_win[0], window_title="Settings")
+        p4 = tracker.get_prompt_elements(_frame(seq=4, width=1280, height=800))
+        assert p4 is not None
+        assert ax_calls == 3
+
+        # TTL expiry re-probes AX; rich AX response (>= 5 controls) evicts weak-AX entry.
+        ax_rows.extend(
+            (_node("AXButton", f"Opt {i}"), (20.0 + i * 90.0, 40.0, 70.0, 28.0), object())
+            for i in range(5)
+        )
+        now[0] = 151.0
+        p5 = tracker.get_prompt_elements(_frame(seq=5, width=1280, height=800))
+        assert p5 is not None and '#1 button "Opt 0"' in p5 and "T1" not in p5
+        assert ax_calls == 4
+
+        # Next frame stays on AX since weak-AX cache was evicted.
+        now[0] = 152.0
+        p6 = tracker.get_prompt_elements(_frame(seq=6, width=1280, height=800))
+        assert p6 is not None and '#1 button "Opt 0"' in p6
+        assert ax_calls == 5
+    finally:
+        tracker.close()
+
+
+def test_weak_ax_sparse_slow_and_repeated_strikes_and_protected_guard():
+    now = [200.0]
+    win = _window(pid=9191, window_id=601, app_name="ElectronApp", bundle="",
+                  window_title="Canvas", bounds=(0.0, 0.0, 1000.0, 700.0))
+    ax_calls = 0
+    ocr_calls = 0
+
+    def fake_read(_p, _w):
+        nonlocal ax_calls
+        ax_calls += 1
+        return [(_node("AXButton", "Menu"), (10.0, 10.0, 40.0, 24.0), object())]
+
+    def fake_ocr(_img, _w, _h):
+        nonlocal ocr_calls
+        ocr_calls += 1
+        return [TextBox("Open", 300, 300, 80, 30)]
+
+    # Fast sparse read: strike 1 stays on AX, strike 2 activates weak-AX fast-path keyed by pid:<pid>.
+    tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: win,
+        read_elements_fn=fake_read,
+        ocr_fn=fake_ocr,
+        weak_ax_ttl_s=20.0,
+        weak_ax_slow_s=0.05,
+        weak_ax_strikes=2,
+        clock=lambda: now[0],
+    )
+    try:
+        assert tracker.get_prompt_elements(_frame(seq=1, width=1000, height=700)) is not None
+        assert ax_calls == 1 and ocr_calls == 1
+        assert tracker.get_prompt_elements(_frame(seq=2, width=1000, height=700)) is not None
+        assert ax_calls == 2 and ocr_calls == 2
+        # Now cached: skips AX walk!
+        assert tracker.get_prompt_elements(_frame(seq=3, width=1000, height=700)) is not None
+        assert ax_calls == 2 and ocr_calls == 3
+    finally:
+        tracker.close()
+
+    # Slow sparse read activates immediately on first observation.
+    slow_ax = 0
+    slow_ocr = 0
+
+    def slow_read(_p, _w):
+        nonlocal slow_ax
+        slow_ax += 1
+        now[0] += 0.06  # >= weak_ax_slow_s (0.05)
+        return [(_node("AXButton", "Menu"), (10.0, 10.0, 40.0, 24.0), object())]
+
+    def count_ocr(_img, _w, _h):
+        nonlocal slow_ocr
+        slow_ocr += 1
+        return [TextBox("Start", 400, 300, 80, 30)]
+
+    slow_tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: win,
+        read_elements_fn=slow_read,
+        ocr_fn=count_ocr,
+        weak_ax_ttl_s=20.0,
+        weak_ax_slow_s=0.05,
+        weak_ax_strikes=3,
+        clock=lambda: now[0],
+    )
+    try:
+        assert slow_tracker.get_prompt_elements(_frame(seq=1, width=1000, height=700)) is not None
+        assert slow_ax == 1 and slow_ocr == 1
+        # Immediately skips slow AX walk on frame 2.
+        assert slow_tracker.get_prompt_elements(_frame(seq=2, width=1000, height=700)) is not None
+        assert slow_ax == 1 and slow_ocr == 2
+    finally:
+        slow_tracker.close()
+
+    # Refused/protected app never enters weak-AX fast-path and never runs AX or OCR.
+    refused_win = _window(pid=9999, window_id=777, app_name="SecretApp", bundle="com.example.secret")
+    ref_ax = 0
+    ref_ocr = 0
+    ref_tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: refused_win,
+        read_elements_fn=lambda _p, _w: (_ for _ in ()).throw(AssertionError("AX must not run")),
+        ocr_fn=lambda _b, _w, _h: (_ for _ in ()).throw(AssertionError("OCR must not run")),
+        refused=frozenset({"com.example.secret"}),
+        clock=lambda: now[0],
+    )
+    try:
+        assert ref_tracker.get_prompt_elements(_frame(seq=1)) is None
+        assert ref_tracker.get_prompt_elements(_frame(seq=2)) is None
+        assert ref_ax == 0 and ref_ocr == 0
+    finally:
+        ref_tracker.close()

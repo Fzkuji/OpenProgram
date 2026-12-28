@@ -12,7 +12,7 @@
 <thead><tr><th scope="col">来源</th><th scope="col">字节</th><th scope="col">模型输入</th><th scope="col">聊天显示</th></tr></thead>
 <tbody>
 <tr><th scope="row">网页图片：粘贴、拖入、选择</th><td>会话工作目录 <code translate="no">attachments/</code>，会话内 SHA-256 去重，单文件 32 MB，单轮 64 MB</td><td>图片内容和路径</td><td>缩略图 chip，点击看原图</td></tr>
-<tr><th scope="row">网页文档：PDF、代码、二进制</th><td>同一存储；本地文件可留在原路径</td><td>路径；工具按需读取</td><td>可点击 chip，覆盖层查看</td></tr>
+<tr><th scope="row">网页文档：PDF、代码、二进制</th><td>同一存储；本地文件可留在原路径</td><td>当模型和接口声明 <code translate="no">document</code> 输入、未超过字节上限且 <code translate="no">models.document_delivery</code> 为 <code translate="no">auto</code> 时，PDF 作为原生文档块发送（并附路径）；否则仅路径，工具按需读取</td><td>可点击 chip，覆盖层查看</td></tr>
 <tr><th scope="row"><code translate="no">@</code> 提及、输入路径</th><td>位置不变，零复制</td><td>路径</td><td>可点击 chip</td></tr>
 <tr><th scope="row">Telegram、Discord、Slack、微信</th><td><code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>，20 MB，不去重</td><td>图片作为图片内容，其余为路径</td><td>缩略图 chip，隐藏标记</td></tr>
 </tbody>
@@ -324,10 +324,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">标记语法、根目录策略、入站路径、chip、覆盖层、回复卡片、文件路由、免审查的 <code translate="no">send_file</code>、本轮产出文件、回复里的路径链接、文件菜单、四个平台的频道投递、canvas 内容规则</th><td>已实现</td></tr>
+<tr><th scope="row">标记语法、根目录策略、入站路径、chip、覆盖层、回复卡片、文件路由、免审查的 <code translate="no">send_file</code>、本轮产出文件、回复里的路径链接、文件菜单、四个平台的频道投递、canvas 内容规则、<code translate="no">document</code> 模态（<code translate="no">openprogram/models/providers/types.py</code>）和 <code translate="no">models.document_delivery</code> 投递能力开关</th><td>已实现</td></tr>
 <tr><th scope="row">用户附件中央标签页、说明文字、出站允许列表、签名令牌、高亮、多分辨率缩略图</th><td>未实现</td></tr>
 <tr><th scope="row">附件记录、TUI 内联图片、实时 canvas 面板</th><td>未实现</td></tr>
-<tr><th scope="row"><code translate="no">document</code> 模态（<code translate="no">openprogram/models/providers/types.py</code> 中模型的 <code translate="no">input</code>）和投递方式能力开关</th><td>未实现</td></tr>
 </tbody>
 </table>
 

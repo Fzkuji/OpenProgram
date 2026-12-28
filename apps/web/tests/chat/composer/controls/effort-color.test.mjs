@@ -23,3 +23,17 @@ test("the hottest level is the last option and a lone level is fully hot", () =>
   assert.equal(effortLevelColor([{ value: "on" }], "on"), "hsl(0, 100%, 68%)");
   assert.equal(effortLevelColor(options, "low"), "hsl(48, 96%, 56%)");
 });
+
+test("codex astra 6-level ladder ramps through max to ultra", () => {
+  const astra = ["low", "medium", "high", "xhigh", "max", "ultra"].map((value) => ({ value }));
+  const colors = astra.map((option) => effortLevelColor(astra, option.value));
+  assert.equal(new Set(colors).size, astra.length);
+  assert.equal(effortLevelColor(astra, "ultra"), "hsl(0, 100%, 68%)");
+});
+
+test("codex gpt-6.3-astra 7-level ladder ramps through ultra to persistent", () => {
+  const astra = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((value) => ({ value }));
+  const colors = astra.map((option) => effortLevelColor(astra, option.value));
+  assert.equal(new Set(colors).size, astra.length);
+  assert.equal(effortLevelColor(astra, "persistent"), "hsl(0, 100%, 68%)");
+});

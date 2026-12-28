@@ -114,6 +114,8 @@ export function AlwaysOnIntro() {
     let raf = 0;
     const start = performance.now();
     const draw = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
       const t = (now - start) / 1000;
       ctx.clearRect(0, 0, width, height);
       if (t >= OUT_END) {
@@ -149,10 +151,21 @@ export function AlwaysOnIntro() {
         ctx.fillText(glyph.ch, x, y);
       }
       ctx.globalAlpha = 1;
-      raf = requestAnimationFrame(draw);
+      if (!document.hidden) raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      } else if (!raf) {
+        raf = requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!document.hidden) raf = requestAnimationFrame(draw);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancelAnimationFrame(raf);
+    };
   }, []);
 
   if (done) return null;

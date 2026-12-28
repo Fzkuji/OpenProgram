@@ -877,6 +877,8 @@ async def _session(machine_id: str, socket) -> None:
                 reconcile = asyncio.create_task(reconcile_lists())
                 setup = asyncio.create_task(while_connected(machine_id))
                 if machine is not None:
+                    from openprogram.interfaces.server.remote_machines import passage
+                    passage.clear_unreachable(machine_id)
                     _note(machine, True, route_of(machine_id))
                     run_in_background(asyncio.to_thread(_note_host, machine, (frame.get("server") or {}).get("host")),
                                       what="keeping a remote machine's name")

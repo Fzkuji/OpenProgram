@@ -38,7 +38,7 @@ test("the panes on screen are the tabs shown, once each", () => {
   ]);
 });
 
-test("a pane is named by id, as this conversation's own, or as the whole window", () => {
+test("a pane is named by id, as this conversation's own, as a web tab, or as the whole window", () => {
   const panes = visiblePanes(tabs, root);
   assert.equal(choosePane("t-file", "s1", panes, size).pane.id, "t-file");
   assert.equal(choosePane("conversation", "s1", panes, size).pane.id, "t-chat");
@@ -46,7 +46,63 @@ test("a pane is named by id, as this conversation's own, or as the whole window"
   assert.equal(choosePane("conversation", "s9", panes, size).reason_code, "conversation_not_shown");
   assert.equal(choosePane("nope", "s1", panes, size).reason_code, "unknown_pane");
   assert.equal(choosePane(undefined, "s1", panes, size).reason_code, "unknown_pane");
-  assert.equal(choosePane("t-web", "s1", panes, size).reason_code, "web_tab_not_recordable");
+  assert.equal(choosePane("t-web", "s1", panes, size).pane.id, "t-web");
+  assert.equal(choosePane("t-web", "s1", panes, size).pane.kind, "web");
+});
+
+test("sidebars, right-sidebar panels, and secondary rails are listed as recordable panes", () => {
+  const sidebarRoot = {
+    querySelectorAll: () => [
+      { id: "sidebar", classList: { contains: () => false }, dataset: {}, offsetWidth: 240, offsetHeight: 848, getAttribute: () => "Navigation" },
+      { id: "", classList: { contains: (c) => c === "right-sidebar" }, dataset: {}, offsetWidth: 320, offsetHeight: 848, getAttribute: () => null },
+      { id: "", classList: { contains: (c) => c === "right-view" }, dataset: { view: "files" }, offsetWidth: 320, offsetHeight: 700, getAttribute: () => null },
+      { id: "", classList: { contains: (c) => c === "right-view" }, dataset: { view: "running" }, offsetWidth: 0, offsetHeight: 0, getAttribute: () => null },
+      { id: "", classList: { contains: () => false }, className: "secondary-rail_rail__abc", dataset: {}, offsetWidth: 220, offsetHeight: 848, getAttribute: () => "Settings" },
+    ],
+  };
+  const panes = visiblePanes([], sidebarRoot);
+  assert.deepEqual(panes.map(({ id, kind, title, width, height }) => ({ id, kind, title, width, height })), [
+    { id: "sidebar-left", kind: "sidebar", title: "Navigation", width: 240, height: 848 },
+    { id: "sidebar-right", kind: "sidebar", title: "Right sidebar", width: 320, height: 848 },
+    { id: "sidebar-right:files", kind: "panel", title: "Files", width: 320, height: 700 },
+    { id: "secondary-rail", kind: "sidebar", title: "Settings", width: 220, height: 848 },
+  ]);
+  assert.equal(choosePane("sidebar-left", "s1", panes, size).pane.id, "sidebar-left");
+  assert.equal(choosePane("sidebar-right:files", "s1", panes, size).pane.id, "sidebar-right:files");
+  assert.equal(choosePane("secondary-rail", "s1", panes, size).pane.id, "secondary-rail");
+});
+
+test("a web tab whose native frame is unavailable fails cleanly with web_tab_unavailable", async () => {
+  globalThis.document = root;
+  const origMediaRecorder = globalThis.MediaRecorder;
+  globalThis.MediaRecorder = { isTypeSupported: () => true };
+  try {
+    const replies = [];
+    const bridge = {
+      windowId: "main",
+      paneRecording: {
+        arm: async (tabId) => {
+          assert.equal(tabId, "t-web");
+          return false;
+        },
+        open: async () => false,
+        write: async () => false,
+        close: async () => null,
+      },
+    };
+    timers.length = 0;
+    handleRecordCommand(
+      bridge,
+      { op: "record_start", session_id: "s1", pane: "t-web", path: "/x.mp4", max_duration: 5 },
+      tabs,
+      r => replies.push(r),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(replies[0].ok, false);
+    assert.equal(replies[0].reason_code, "web_tab_unavailable");
+  } finally {
+    globalThis.MediaRecorder = origMediaRecorder;
+  }
 });
 
 test("the window that shows the conversation answers at once, the main window after it, others never", async () => {

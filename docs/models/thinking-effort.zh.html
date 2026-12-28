@@ -2,7 +2,7 @@
 <meta name="description" content="统一的推理深度档位、各 Provider 的默认值和修改位置。">
 <h1>思考强度</h1>
 <p>用一个滑块覆盖各厂商自己的参数；Provider 在每次请求前翻译档位。</p>
-<pre translate="no"><code>minimal · low · medium · high · xhigh · max</code></pre>
+<pre translate="no"><code>minimal · low · medium · high · xhigh · max · ultra · persistent</code></pre>
 <p class="note"><code translate="no">off</code> 是设置值，不是选择器里的档位：Provider 有办法时它关闭推理，例如 OpenAI Responses 上发送 <code translate="no">effort: "none"</code>。</p>
 <p>界面只显示模型支持的档位。Opus 4.8 有 low 到 max 五档；DeepSeek reasoner 不可调；GitHub Copilot 没有。档位来自 <code translate="no">provider.json</code> 的 <code translate="no">thinking</code> 块及按模型的覆盖；端点报告能力时（Anthropic <code translate="no">/v1/models</code>、Codex 订阅模型）Fetch 会刷新。没有声明时：low、medium、high。</p>
 <table class="stack">

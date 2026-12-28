@@ -124,6 +124,10 @@ export function normalizeCenterTabsPayload(
       /^[a-z][a-z0-9._-]{0,95}$/.test(tab.applicationId ?? "") &&
       /^[a-f0-9]{64}$/.test(tab.applicationInstanceId ?? "") && (tab.id === `app:${tab.applicationInstanceId}` || new RegExp(`^app:${tab.applicationInstanceId}:tab:[a-f0-9-]{36}$`).test(tab.id))
     ))
+    .filter((tab) => tab.kind !== "run" || (
+      typeof tab.runSessionId === "string" && tab.runSessionId.trim().length > 0
+      && typeof tab.id === "string" && tab.id.startsWith("run:")
+    ))
     .map((tab) => {
       if (tab.id === DRAFT_SESSION_TAB_ID) return draftTab();
       const next = clearDirty && tab.dirty ? { ...tab, dirty: false } : tab;

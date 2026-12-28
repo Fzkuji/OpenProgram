@@ -209,6 +209,11 @@ def first_commit(tmp_path_factory: pytest.TempPathFactory) -> Path:
         text = selector.read_text(encoding="utf-8")
         assert marker in text
         selector.write_text(text.replace(marker, patch + marker, 1), encoding="utf-8")
+        # Tighten polling sleeps inside the scratch copy of gate.py only.
+        scratch_gate = scratch.path / "scripts/testing/gate.py"
+        gate_text = scratch_gate.read_text(encoding="utf-8")
+        gate_text = gate_text.replace("time.sleep(0.5)", "time.sleep(0.02)").replace("time.sleep(0.1)", "time.sleep(0.01)")
+        scratch_gate.write_text(gate_text, encoding="utf-8")
         assert scratch.git("add", ".").returncode == 0
         assert scratch.git("commit", "--quiet", "-m", "First").returncode == 0
         asked = subprocess.run([sys.executable, "-I", "-c", gate._ASK_INTERPRETER], check=True, capture_output=True, text=True).stdout

@@ -7,14 +7,25 @@
 // encoded chunks to the file.
 //
 // A page may capture only while it has asked to (`pane-recording:arm`), and
-// only its own main frame. Every other request for a display stream is
-// refused, as it was before this module existed.
+// only its own main frame or an owned web tab's main frame inside the same
+// window. Every other request for a display stream is refused, as it was
+// before this module existed.
 
 const ARM_MS = 5000;
 const ID = /^[0-9a-f]{8,32}$/;
+const TAB_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
-function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage, uiOrigin }) {
-  const armed = new Map();   // "process:routing" of a main frame -> timer
+function createPaneRecording({
+  ipcMain,
+  session,
+  fs,
+  path,
+  homeDir,
+  ownsPage,
+  uiOrigin,
+  resolveWebTabFrame = () => null,
+}) {
+  const armed = new Map();   // "process:routing" of a main frame -> { timer, targetFrame }
   const files = new Map();   // "webContents:id" -> { stream, target, part, bytes, failed }
 
   const frameKey = (frame) => (frame ? `${frame.processId}:${frame.routingId}` : "");
@@ -38,14 +49,19 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage, ui
 
   session.setDisplayMediaRequestHandler((request, callback) => {
     const key = frameKey(request.frame);
-    const timer = armed.get(key);
-    if (!timer || !request.videoRequested) {
+    const entry = armed.get(key);
+    if (!entry || !request.videoRequested) {
       callback(null);
       return;
     }
-    clearTimeout(timer);
+    clearTimeout(entry.timer);
     armed.delete(key);
-    callback({ video: request.frame });
+    const target = entry.targetFrame;
+    if (!target || target.isDestroyed?.()) {
+      callback(null);
+      return;
+    }
+    callback({ video: target });
   });
 
   function resolveThroughExistingAncestor(targetPath) {
@@ -105,11 +121,19 @@ function createPaneRecording({ ipcMain, session, fs, path, homeDir, ownsPage, ui
     });
   }
 
-  ipcMain.handle("pane-recording:arm", (event) => {
+  ipcMain.handle("pane-recording:arm", (event, tabId) => {
     if (!trustedRecordingSender(event)) return false;
+    let targetFrame = event.senderFrame;
+    if (tabId !== undefined && tabId !== null && tabId !== "") {
+      if (typeof tabId !== "string" || !TAB_ID.test(tabId)) return false;
+      targetFrame = resolveWebTabFrame(event, tabId);
+      if (!targetFrame || targetFrame.isDestroyed?.()) return false;
+    }
     const key = frameKey(event.senderFrame);
-    clearTimeout(armed.get(key));
-    armed.set(key, setTimeout(() => armed.delete(key), ARM_MS));
+    const previous = armed.get(key);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => armed.delete(key), ARM_MS);
+    armed.set(key, { timer, targetFrame });
     return true;
   });
 

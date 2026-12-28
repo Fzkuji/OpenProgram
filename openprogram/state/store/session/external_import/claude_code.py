@@ -575,6 +575,11 @@ def _user_message(content: Any, clean=clean_user_text) -> tuple[str, list[tuple[
     return "\n\n".join(parts).strip(), images
 
 
+def _document_label(block: dict[str, Any]) -> str:
+    title = str(block.get("title") or "").strip()
+    return f"[document: {title}]" if title else "[document]"
+
+
 def _result_text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -582,10 +587,17 @@ def _result_text(content: Any) -> str:
         parts = []
         for block in content:
             if isinstance(block, dict):
-                if block.get("type") == "text":
+                kind = block.get("type")
+                if kind == "text":
                     parts.append(block.get("text") or "")
-                elif block.get("type") == "image":
+                elif kind == "image":
                     parts.append("[image]")
+                elif kind == "document":
+                    parts.append(_document_label(block))
+                elif kind == "tool_reference":
+                    name = str(block.get("tool_name") or "").strip()
+                    if name:
+                        parts.append(f"[tool: {name}]")
         return "\n".join(parts)
     return "" if content is None else json.dumps(content, ensure_ascii=False)
 
@@ -781,6 +793,10 @@ class _Fold:
             kind = block.get("type")
             if kind == "text" and (block.get("text") or "").strip():
                 turn.blocks.append({"type": "text", "text": block["text"]})
+            elif kind == "image":
+                turn.blocks.append({"type": "text", "text": "[image]"})
+            elif kind == "document":
+                turn.blocks.append({"type": "text", "text": _document_label(block)})
             elif kind == "thinking" and (block.get("thinking") or "").strip():
                 turn.blocks.append({"type": "thinking", "text": block["thinking"]})
             elif kind == "tool_use":

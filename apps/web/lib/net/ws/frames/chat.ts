@@ -30,6 +30,8 @@ import { showToast } from "@/lib/format-utils/toast";
 import { translateText } from "@/lib/i18n";
 import { applyChatWsMessage } from "@/lib/net/ws/chat-stream";
 import { handleCompaction, handleContextStats } from "@/lib/net/ws/frames/context";
+import { emitRunDagTurnEnd, emitRunDagUpdate } from "@/lib/execution/run-dag-events";
+import type { TNode } from "@/components/chat/messages/execution/tree-types";
 import { clearSendPlaceholder, handleRunningTask, handleRunningTaskClear } from "@/lib/net/ws/frames/runs";
 import { sendAnswer } from "@/lib/net/ws/send-answer";
 import { getSocket } from "@/lib/net/ws/socket";
@@ -526,13 +528,32 @@ export function handleChatResponse(data: ChatResponseData): void {
     if (targetsActive) handleFollowUpQuestion(data as { question?: string });
     return;
   }
-  if (type === "stream_event" || type === "tree_update" || type === "user_message" || type === "status") {
+  if (type === "tree_update") {
+    if (sid && data.tree && typeof data.tree === "object") {
+      emitRunDagUpdate({
+        sessionId: sid,
+        msgId: typeof data.msg_id === "string" ? data.msg_id : undefined,
+        funcName: typeof data.function === "string" ? data.function : undefined,
+        tree: data.tree as TNode,
+      });
+    }
+    return;
+  }
+  if (type === "stream_event" || type === "user_message" || type === "status") {
     return;
   }
 
   // Nested execution streams and future protocol extensions are not final
   // replies. Only the terminal envelope types may change parent bookkeeping.
   if (type !== "result" && type !== "error" && type !== "retry_result") return;
+
+  if (sid && (type === "result" || type === "error")) {
+    emitRunDagTurnEnd({
+      sessionId: sid,
+      msgId: typeof data.msg_id === "string" ? data.msg_id : undefined,
+      type,
+    });
+  }
 
   // Final response (result / error / retry_result) -- task done.
   // Clear per-session running state from the response's session_id

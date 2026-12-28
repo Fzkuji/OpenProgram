@@ -879,7 +879,7 @@ _BYTE_BOUNDED_APIS = frozenset({
 
 
 def _has_media(message) -> bool:
-    return any(getattr(block, "type", None) in {"image", "video", "audio"}
+    return any(getattr(block, "type", None) in {"image", "video", "audio", "document"}
                for block in getattr(message, "content", None) or [])
 
 

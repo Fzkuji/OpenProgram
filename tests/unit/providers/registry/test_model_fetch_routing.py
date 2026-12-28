@@ -253,17 +253,19 @@ def test_codex_browse_does_not_grow_registry(monkeypatch):
     assert reg == before, "browse must not register browsed ids into ENABLED_MODELS"
 
 
-def test_codex_fetch_drops_ultra_and_needs_token(monkeypatch):
-    # ``ultra`` isn't a wire-valid effort here → filtered out. And with no
-    # token the fetch errors (keeps the saved list) instead of blanking.
+def test_codex_fetch_keeps_ultra_and_persistent_and_needs_token(monkeypatch):
+    # ``ultra`` and ``persistent`` are preserved when advertised by the Codex
+    # models endpoint. And with no token the fetch errors (keeps the saved list)
+    # instead of blanking.
     C, _ = _stub_codex_endpoint(monkeypatch, {"models": [
-        {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6-Sol",
+        {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra",
          "visibility": "list", "service_tiers": [{"id": "priority"}],
          "supported_reasoning_levels": [
-             {"effort": "high"}, {"effort": "max"}, {"effort": "ultra"}]},
+             {"effort": "high"}, {"effort": "max"}, {"effort": "ultra"},
+             {"effort": "persistent"}]},
     ]})
     out = C.fetch("openai-codex", timeout=5.0)
-    assert out[0]["thinking_levels"] == ["high", "max"]  # ultra dropped
+    assert out[0]["thinking_levels"] == ["high", "max", "ultra", "persistent"]
 
     from openprogram.models.auth import resolver as _resolver
     monkeypatch.setattr(_resolver, "resolve_api_key_sync", lambda *_: None)

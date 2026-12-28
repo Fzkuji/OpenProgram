@@ -914,8 +914,11 @@ class Driver:
         try:
             if action in video.ACTIONS:
                 result = video.run(action, args, session)
-                if result.get("ok") and action != "list_panes":
-                    self._recording_until = time.monotonic() + float(result.get("max_duration") or 0)
+                if result.get("ok"):
+                    if action == "start_video_recording":
+                        self._recording_until = time.monotonic() + float(result.get("max_duration") or 0)
+                    elif action == "stop_video_recording":
+                        self._recording_until = 0.0
                 return result
             if action == "list_tabs":
                 return self._list(session, bool(args.get("all")))
@@ -1012,6 +1015,20 @@ class Driver:
             raise
         finally:
             failed = outcome.get("ok") is False
+            if not failed and action in ("click", "hover", "drag") and tab.aim.get("point"):
+                point = tab.aim["point"]
+                viewport = tab.aim.get("viewport") or {}
+                session_id = _conversation() or str(_VIEWER.get() or "").split("/", 1)[0]
+                video.record_event(
+                    session_id,
+                    action,
+                    x=point.get("x"),
+                    y=point.get("y"),
+                    viewport_width=viewport.get("width"),
+                    viewport_height=viewport.get("height"),
+                    tab_id=tab.id,
+                    button=str(args.get("mouse_button") or "left") if action == "click" else None,
+                )
             self._report_operation(tab, action, args, "failed" if failed else "acknowledged",
                                    operation_id=operation, result=outcome)
 

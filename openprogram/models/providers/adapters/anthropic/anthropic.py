@@ -32,6 +32,7 @@ from ...types import (
     CompactionContent,
     Context,
     Citation,
+    DocumentContent,
     EventDone,
     EventError,
     EventServerToolEnd,
@@ -66,6 +67,11 @@ from ...request_hygiene.sanitize_unicode import sanitize_surrogates
 from ...shared.transform_messages import (
     sanitize_tool_call_id as _sanitize_tool_call_id,
     transform_segment as _transform_segment,
+)
+from ...shared.document_delivery import (
+    DOCUMENT_OMITTED,
+    document_allowed_for_model,
+    document_delivery_mode,
 )
 from ...shared.media_budget import IMAGE_OMITTED
 from ...shared.message_history import history
@@ -614,6 +620,8 @@ def _build_messages(
     references: bool = False,
     compact: bool = False,
     accepts_image: bool = True,
+    accepts_document: bool = True,
+    model: Model | None = None,
 ) -> list[dict[str, Any]]:
     """
     Convert Context messages to Anthropic API format.
@@ -655,6 +663,29 @@ def _build_messages(
                         if getattr(block, "cache_control", None):
                             iblock["cache_control"] = block.cache_control
                         content_blocks.append(iblock)
+                    elif isinstance(block, DocumentContent):
+                        doc_ok = accepts_document and (
+                            document_allowed_for_model(block, model)
+                            if model is not None
+                            else bool(block.data and block.mime_type == "application/pdf")
+                        )
+                        if doc_ok:
+                            dblock: dict[str, Any] = {
+                                "type": "document",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": block.mime_type,
+                                    "data": block.data,
+                                },
+                            }
+                            doc_title = getattr(block, "title", None) or getattr(block, "filename", None)
+                            if doc_title:
+                                dblock["title"] = sanitize_surrogates(str(doc_title))
+                            if getattr(block, "cache_control", None):
+                                dblock["cache_control"] = block.cache_control
+                            content_blocks.append(dblock)
+                        else:
+                            content_blocks.append({"type": "text", "text": DOCUMENT_OMITTED})
                 if content_blocks:
                     result.append({"role": "user", "content": content_blocks})
 
@@ -776,12 +807,18 @@ def _request_messages(
     """
     from openprogram.models.providers.settings.cache_policy import apply_cache_policy
 
+    doc_mode = document_delivery_mode()
+    accepts_document = (
+        doc_mode != "path_only"
+        and "document" in (getattr(model, "input", None) or ["text"])
+    )
     form = WireForm(
-        key=("anthropic", model_key(model), is_oauth, references, compact),
+        key=("anthropic", model_key(model), is_oauth, references, compact, doc_mode),
         transform=lambda messages: _transform_segment(messages, model, _normalize_tool_call_id),
         convert=lambda messages, _before: _build_messages(
             of_messages(messages), is_oauth=is_oauth, references=references, compact=compact,
-            accepts_image="image" in (getattr(model, "input", None) or ["text"])),
+            accepts_image="image" in (getattr(model, "input", None) or ["text"]),
+            accepts_document=accepts_document, model=model),
         opens=lambda message: message["role"] == "assistant",
         note=_loads_noted if references else None,
     )

@@ -370,7 +370,7 @@ def test_repair_pass_runs_through_run_once(monkeypatch):
 @pytest.fixture
 def stub_listing_modev(monkeypatch):
     """Provider "modev" with one model carrying models.dev FLAT display keys
-    (input_modalities incl. an unsupported "pdf", flat *_cost) but no schema
+    (input_modalities incl. upstream "pdf", flat *_cost) but no schema
     input/cost — the exact shape a live browse row has."""
     row = {
         "id": "mm-1",
@@ -395,16 +395,16 @@ def stub_listing_modev(monkeypatch):
 
 def test_enable_normalizes_modalities_and_cost_to_schema(mem_cfg, stub_listing_modev):
     """Enabling a models.dev-style row writes a spec with schema `input`
-    (pdf filtered out) and nested `cost` the runtime reads."""
+    (mapping "pdf" -> "document") and nested `cost` the runtime reads."""
     from openprogram.models.providers.catalog.enabled_models import _build_model_from_row
 
     tg.toggle_model("modev", "mm-1", True)
     spec = mem_cfg["modev"]["models"][0]
-    assert spec["input"] == ["text", "image"]  # "pdf" filtered (not a Model Literal)
+    assert spec["input"] == ["text", "image", "document"]
     assert spec["cost"]["input"] == 5.0 and spec["cost"]["output"] == 30.0
 
     m = _build_model_from_row(spec, "modev", {})
-    assert "image" in m.input
+    assert "image" in m.input and "document" in m.input
     assert m.cost.input == 5.0
 
 
@@ -431,7 +431,7 @@ def test_v3_repair_converts_legacy_modality_cost_row():
         user_config.read_config = _orig
     assert repaired is True
     row = providers["p"]["models"][0]
-    assert row["input"] == ["text", "image"]
+    assert row["input"] == ["text", "image", "document"]
     assert row["cost"] == {
         "input": 2.0, "output": 8.0, "cache_read": 0.0, "cache_write": 0.0,
         "source": "model_catalog",
@@ -453,5 +453,5 @@ def test_reader_tolerates_legacy_row_without_migration():
         "input_cost": 1.5,
     }
     m = _build_model_from_row(row, "p", {})
-    assert "image" in m.input and "pdf" not in m.input
+    assert "image" in m.input and "document" in m.input and "pdf" not in m.input
     assert m.cost.input == 1.5

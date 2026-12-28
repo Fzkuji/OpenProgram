@@ -167,6 +167,8 @@ function CodeRainCanvas({ density, stopping }: { density: number; stopping: bool
     let palette = codeRainPalette();
 
     const render = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
       // 主题切换后每秒重读一次 token，不必订阅主题事件。
       if (frame++ % 60 === 0) palette = codeRainPalette();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -175,7 +177,15 @@ function CodeRainCanvas({ density, stopping }: { density: number; stopping: bool
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       scene.draw(ctx, now / 1000, width, height, palette);
       ctx.globalAlpha = 1;
-      if (!still) raf = requestAnimationFrame(render);
+      if (!still && !document.hidden) raf = requestAnimationFrame(render);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      } else if (!still && !raf) {
+        raf = requestAnimationFrame(render);
+      }
     };
 
     const resize = () => {
@@ -191,9 +201,11 @@ function CodeRainCanvas({ density, stopping }: { density: number; stopping: bool
     if (still) stillRef.current = () => render(4000);
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+    document.addEventListener("visibilitychange", onVisibility);
     resize();
-    if (!still) raf = requestAnimationFrame(render);
+    if (!still && !document.hidden) raf = requestAnimationFrame(render);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       observer.disconnect();
       cancelAnimationFrame(raf);
       sceneRef.current = null;

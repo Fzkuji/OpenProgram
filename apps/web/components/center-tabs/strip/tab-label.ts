@@ -43,6 +43,7 @@ export function labelOf(
   if (tab.kind === "file") return tab.title;
   if (tab.kind === "web") return tab.title || tab.url || "";
   if (tab.kind === "window") return tab.title || tab.nativeWindowApp || text("App window", "应用窗口");
+  if (tab.kind === "run") return tab.runLabel || tab.title || text("Run graph", "运行图");
   if (isPrivateChat(tab.sessionId)) return text("Private chat", "私密对话");
   // "New conversation" is the backend's placeholder until the first reply
   // names the session; keep showing "New chat" instead of flipping label.

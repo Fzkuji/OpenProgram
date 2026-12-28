@@ -87,20 +87,24 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
   };
   nativeTheme?.on?.("updated", followTaskbar);
   let state = { running: false };
-  const render = () => tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
-    open,
-    screenshot,
-    screenshotAccelerator,
-    liveControl,
-    liveControlOn,
-    liveControlAccelerator,
-    interfaceItems,
-    selectionToolbar,
-    stop: async () => {
-      await stop();
-      await refresh();
-    },
-  }, platform)));
+  let renderedRunning = null;
+  const render = () => {
+    renderedRunning = Boolean(state && state.running);
+    tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(state, {
+      open,
+      screenshot,
+      screenshotAccelerator,
+      liveControl,
+      liveControlOn,
+      liveControlAccelerator,
+      interfaceItems,
+      selectionToolbar,
+      stop: async () => {
+        await stop();
+        await refresh();
+      },
+    }, platform)));
+  };
   async function refresh() {
     try {
       state = await probe();
@@ -108,7 +112,7 @@ function createWorkerTray({ Tray, Menu, nativeImage, iconRoot, probe, open, stop
       state = { running: false };
     }
     followTaskbar();
-    render();
+    if (Boolean(state && state.running) !== renderedRunning) render();
     return state;
   }
   render();

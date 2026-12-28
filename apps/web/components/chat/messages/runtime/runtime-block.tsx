@@ -18,7 +18,9 @@ import { pendingBranchSettings } from "@/lib/agents/branch-settings";
  */
 import { useEffect, useRef, useState } from "react";
 
+import { Workflow } from "lucide-react";
 import { surfaceOriginForChat } from "@/lib/desktop/desktop-bridge";
+import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { formatUsageFooterLabel } from "@/lib/format-utils/format";
 import { renderMathIn } from "@/lib/format-utils/markdown";
 import { followCheckout, sendRuntimeCommand } from "@/lib/runtime-bridge/session/session-load";
@@ -330,6 +332,13 @@ export function RuntimeBlock({
             title={text("Copy result", "复制结果")}
             extraClass={copied ? "is-copied" : undefined}
             onClick={copyResult}
+          />
+        ) : null}
+        {!nested && sessionId ? (
+          <ActionButton
+            icon={<Workflow aria-hidden />}
+            title={text("Open run graph", "打开运行图")}
+            onClick={() => useCenterTabs.getState().openRunTab(sessionId, { rootNodeId: msg.id, label: fnName || headerLabel })}
           />
         ) : null}
         {!nested && !streaming && !systemAccessPaused && fnName ? (

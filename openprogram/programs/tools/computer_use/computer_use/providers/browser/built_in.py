@@ -223,7 +223,8 @@ class BuiltInBrowser(Provider):
 
         tab_ids = set(tabs_named(subject, steps))
         needs_active_tab = not str(subject.get("tab") or "").strip() and any(
-            action not in ("list_tabs", "create_tab", "list_panes", "start_video_recording", "stop_video_recording")
+            action not in ("list_tabs", "create_tab", "list_panes", "start_video_recording",
+                           "stop_video_recording", "export_video_recording")
             and not str(step.get("tab") or "").strip()
             for action, step in steps
         )

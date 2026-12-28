@@ -21,6 +21,7 @@ export type RecordCommand = {
   path?: string;
   max_duration?: number;
   discard?: boolean;
+  reason?: string;
 };
 
 export type RecordReply = {
@@ -71,25 +72,108 @@ const KIND_NAMES: Record<string, string> = {
   session: "conversation", file: "file", web: "web", ntp: "new tab", builtin: "page", application: "application", window: "app window",
 };
 
-/** The panes on screen now, by the tab each one shows. */
+const PANE_SELECTOR =
+  "[data-center-tab-id], [data-file-pane-id], #sidebar, .right-sidebar, .right-sidebar .right-view[data-view], [data-secondary-rail], [class*='secondary-rail_rail']";
+
+function isElementVisible(element: HTMLElement): boolean {
+  if (element.offsetWidth < 16 || element.offsetHeight < 16) return false;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function" && typeof Element !== "undefined" && element instanceof Element) {
+    const style = window.getComputedStyle(element);
+    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity || "1") === 0) return false;
+  }
+  return true;
+}
+
+const SIDEBAR_TITLES: Record<string, string> = {
+  files: "Files",
+  running: "Activity",
+  resources: "Resources",
+  detail: "Detail",
+  context: "Context",
+};
+
+/** The panes on screen now: center tabs, canvas panes, sidebars, right-sidebar panels, and secondary rails. */
 export function visiblePanes(tabs: readonly CenterTab[], root: ParentNode = document): Pane[] {
   const panes: Pane[] = [];
   const seen = new Set<string>();
-  for (const element of root.querySelectorAll<HTMLElement>("[data-center-tab-id], [data-file-pane-id]")) {
-    const id = element.dataset.centerTabId || element.dataset.filePaneId || "";
-    if (!id || seen.has(id) || element.offsetWidth < 16 || element.offsetHeight < 16) continue;
-    const tab = tabs.find(candidate => candidate.id === id);
-    if (!tab) continue;
-    seen.add(id);
-    panes.push({
-      id,
-      kind: KIND_NAMES[tab.kind] ?? tab.kind,
-      title: tab.title || tab.navigationRoute || "",
-      width: element.offsetWidth,
-      height: element.offsetHeight,
-      element,
-      sessionId: tab.kind === "session" ? tab.sessionId : undefined,
-    });
+  let railCount = 0;
+  for (const element of root.querySelectorAll<HTMLElement>(PANE_SELECTOR)) {
+    if (!isElementVisible(element)) continue;
+    const tabId = element.dataset?.centerTabId || element.dataset?.filePaneId || "";
+    if (tabId) {
+      if (seen.has(tabId)) continue;
+      const tab = tabs.find(candidate => candidate.id === tabId);
+      if (!tab) continue;
+      seen.add(tabId);
+      panes.push({
+        id: tabId,
+        kind: KIND_NAMES[tab.kind] ?? tab.kind,
+        title: tab.title || tab.navigationRoute || "",
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        element,
+        sessionId: tab.kind === "session" ? tab.sessionId : undefined,
+      });
+      continue;
+    }
+    if (element.id === "sidebar") {
+      if (seen.has("sidebar-left")) continue;
+      seen.add("sidebar-left");
+      panes.push({
+        id: "sidebar-left",
+        kind: "sidebar",
+        title: element.getAttribute?.("aria-label") || "Sidebar",
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        element,
+      });
+      continue;
+    }
+    if (element.classList?.contains?.("right-sidebar")) {
+      if (seen.has("sidebar-right")) continue;
+      seen.add("sidebar-right");
+      panes.push({
+        id: "sidebar-right",
+        kind: "sidebar",
+        title: element.getAttribute?.("aria-label") || "Right sidebar",
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        element,
+      });
+      continue;
+    }
+    if (element.classList?.contains?.("right-view") && element.dataset?.view) {
+      const view = element.dataset.view;
+      const id = `sidebar-right:${view}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      panes.push({
+        id,
+        kind: "panel",
+        title: SIDEBAR_TITLES[view] ?? view,
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        element,
+      });
+      continue;
+    }
+    const isSecondaryRail =
+      element.dataset?.secondaryRail !== undefined
+      || (typeof element.className === "string" && element.className.includes("secondary-rail_rail"));
+    if (isSecondaryRail) {
+      railCount += 1;
+      const id = railCount === 1 ? "secondary-rail" : `secondary-rail:${railCount}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      panes.push({
+        id,
+        kind: "sidebar",
+        title: element.getAttribute?.("aria-label") || "Secondary rail",
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+        element,
+      });
+    }
   }
   return panes;
 }
@@ -120,9 +204,6 @@ export function choosePane(
       reason_code: "unknown_pane",
       error: name ? `no pane ${JSON.stringify(name)} is on screen` : "pane is required: \"conversation\", \"window\", or an id from panes",
     };
-  }
-  if (pane.kind === "web") {
-    return { reason_code: "web_tab_not_recordable", error: "web tabs cannot be recorded yet; record a conversation, file, page or application pane" };
   }
   return { pane };
 }
@@ -221,6 +302,11 @@ function outline(element: HTMLElement): () => void {
   return () => { stop(); ring.remove(); };
 }
 
+class WebTabUnavailableError extends Error {
+  reason_code = "web_tab_unavailable";
+  constructor(message: string) { super(message); }
+}
+
 async function begin(
   bridge: DesktopBridge,
   pane: Pane,
@@ -232,7 +318,13 @@ async function begin(
   const scale = window.devicePixelRatio || 1;
   const width = even(pane.width * scale);
   const height = even(pane.height * scale);
-  if (!(await api.arm())) throw new Error("the App refused to capture this window");
+  const isWebTab = pane.kind === "web";
+  if (!(await api.arm(isWebTab ? pane.id : undefined))) {
+    if (isWebTab) {
+      throw new WebTabUnavailableError("web tab frame is not available to record; ensure the tab is open and loaded, then try again");
+    }
+    throw new Error("the App refused to capture this window");
+  }
   // The stream scales what it captures to these sizes, so they are the pane's own pixels.
   const stream = await navigator.mediaDevices.getDisplayMedia({
     video: { frameRate: FRAME_RATE, width: { ideal: width }, height: { ideal: height } },
@@ -243,7 +335,10 @@ async function begin(
   let opened = false;
   try {
     const track = stream.getVideoTracks()[0] as MediaStreamTrack & { cropTo?(target: unknown): Promise<void> };
-    if (pane.element) {
+    if (isWebTab) {
+      // The stream is already the site's own main frame; only show the outline around its tab container.
+      if (pane.element) removeOutline = outline(pane.element);
+    } else if (pane.element) {
       const cropTarget = (window as unknown as { CropTarget?: { fromElement(element: Element): Promise<unknown> } }).CropTarget;
       if (!cropTarget || !track.cropTo) throw new Error("this App build cannot crop a capture to a pane");
       await track.cropTo(await cropTarget.fromElement(pane.element));
@@ -319,7 +414,9 @@ export function handleRecordCommand(
   if (delay < 0) return;
   const run = () => {
     void answer(bridge, command, tabs, sessionId).then(reply, (error: unknown) => reply({
-      ok: false, reason_code: "recording_failed", error: error instanceof Error ? error.message : String(error),
+      ok: false,
+      reason_code: error instanceof WebTabUnavailableError ? error.reason_code : "recording_failed",
+      error: error instanceof Error ? error.message : String(error),
     }));
   };
   if (delay) window.setTimeout(run, delay); else run();
@@ -335,8 +432,11 @@ async function answer(
   if (command.op === "record_panes") return { ok: true, panes: rows(panes) };
 
   if (command.op === "record_stop") {
+    const reason = typeof command.reason === "string" && command.reason.trim()
+      ? command.reason.trim().slice(0, 64)
+      : "stopped";
     if (active && active.sessionId === sessionId) {
-      const result = await active.end("stopped", command.discard === true);
+      const result = await active.end(reason, command.discard === true);
       if (command.discard === true) return { ok: true, recording: { discarded: true } };
       if (!result) return { ok: false, reason_code: "recording_failed", error: "the recording could not be written" };
       return { ok: true, recording: recordingFields(result) };

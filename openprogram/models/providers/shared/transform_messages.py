@@ -277,6 +277,10 @@ def transform_segment(
     # Each group of tool results is followed by the instructions its calls
     # brought along (``tool_attachments``), the same in the turn and after.
     from .tool_attachments import with_attachment_messages
+    from .document_delivery import without_unsupported_documents
     from .media_budget import without_unsupported_images
-    # Then the media the request cannot carry (``media_budget``).
-    return without_unsupported_images(with_attachment_messages(transformed), model)
+    # Then the media the request cannot carry (``media_budget`` / ``document_delivery``).
+    return without_unsupported_documents(
+        without_unsupported_images(with_attachment_messages(transformed), model),
+        model,
+    )

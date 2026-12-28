@@ -109,12 +109,19 @@ export function MotionDrawer({
       innerAnimRef.current = null;
     }
 
-    if (!animates()) return;
+    if (!animates()) {
+      delete el.dataset.animating;
+      return;
+    }
 
     if (open) {
       const targetHeight = inner.getBoundingClientRect().height;
-      if (targetHeight <= 0) return;
+      if (targetHeight <= 0) {
+        delete el.dataset.animating;
+        return;
+      }
 
+      el.dataset.animating = "true";
       const hAnim = el.animate(
         [{ height: `${fromHeight}px` }, { height: `${targetHeight}px` }],
         { duration: openMs, easing: DISCLOSURE_EASING },
@@ -128,8 +135,11 @@ export function MotionDrawer({
       );
       heightAnimRef.current = hAnim;
       innerAnimRef.current = iAnim;
-      const clearH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; };
-      const clearI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; };
+      const syncAnimating = () => {
+        if (!heightAnimRef.current && !innerAnimRef.current) delete el.dataset.animating;
+      };
+      const clearH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; syncAnimating(); };
+      const clearI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; syncAnimating(); };
       hAnim.addEventListener("finish", clearH);
       hAnim.addEventListener("cancel", clearH);
       iAnim.addEventListener("finish", clearI);
@@ -138,6 +148,7 @@ export function MotionDrawer({
     }
 
     const closeSlide = Math.min(slidePx, 6);
+    el.dataset.animating = "true";
     const hAnim = el.animate(
       [{ height: `${fromHeight}px` }, { height: "0px" }],
       { duration: closeMs, easing: DISCLOSURE_EASING, fill: "forwards" },
@@ -152,15 +163,19 @@ export function MotionDrawer({
     heightAnimRef.current = hAnim;
     innerAnimRef.current = iAnim;
 
+    const syncAnimating = () => {
+      if (!heightAnimRef.current && !innerAnimRef.current) delete el.dataset.animating;
+    };
     const onFinish = () => {
       if (heightAnimRef.current === hAnim) {
         heightAnimRef.current = null;
         innerAnimRef.current = null;
+        delete el.dataset.animating;
         setMounted(false);
       }
     };
-    const onCancelH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; };
-    const onCancelI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; };
+    const onCancelH = () => { if (heightAnimRef.current === hAnim) heightAnimRef.current = null; syncAnimating(); };
+    const onCancelI = () => { if (innerAnimRef.current === iAnim) innerAnimRef.current = null; syncAnimating(); };
     hAnim.addEventListener("finish", onFinish);
     hAnim.addEventListener("cancel", onCancelH);
     iAnim.addEventListener("cancel", onCancelI);

@@ -67,9 +67,11 @@ function pathShaped(path: string, written = false): boolean {
   return /^[^\s/][^/]*\.[A-Za-z0-9]{1,8}$/.test(name) && !/\s/.test(name.slice(name.lastIndexOf(".")));
 }
 
-/** `file:///tmp/a` is `/tmp/a`, and `file:///C:/a` or `/C:/a` is `C:/a`. */
+/** `file:///tmp/a` or `sandbox:/tmp/a` is `/tmp/a`, and `file:///C:/a` or `/C:/a` is `C:/a`. */
 function withoutFileScheme(path: string): string {
-  return path.replace(/^file:\/\//, "").replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+  return path
+    .replace(/^(?:file:\/\/(?:localhost)?|sandbox:\/\/localhost|sandbox:\/\/|sandbox:)(?=\/(?!\/)|[A-Za-z]:[\\/])/i, "")
+    .replace(/^\/(?=[A-Za-z]:[\\/])/, "");
 }
 
 /** The path an inline code span names, or null. */
@@ -91,21 +93,40 @@ export function linkHrefPath(href: string): string | null {
   // Decoded first: a rendered link holds `C:\` as `C:%5C`.
   try { path = decodeURIComponent(path); } catch { return null; }
   path = withoutLocation(withoutFileScheme(path));
+  if (path.startsWith("//")) return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) && !DRIVE.test(path)) return null;
   if (isAppRoute(path)) return null;
   return pathShaped(path, isAbsolutePath(path)) ? path : null;
 }
 
-/** The path an href names when it can only be a local file: `file://`, a
- *  root (`/`, not an app page), the home folder (`~/`), the current or
- *  parent folder (`./`, `../`), a drive (`C:\`) or a network folder
+/** The path an href names when it can only be a local file: `file://`,
+ *  `sandbox:`, a root (`/`, not an app page), the home folder (`~/`), the
+ *  current or parent folder (`./`, `../`), a drive (`C:\`) or a network folder
  *  (`\\server\share`). Such a link has no
  *  page to go to, so a click is kept from the router and looked up, and
  *  a file that is gone says so. Anything else is null. */
 export function localPathHref(href: string): string | null {
   const raw = href.trim();
-  if (!/^(?:file:\/\/|\/(?!\/)|~\/|\.\.?\/|[a-z]:(?:[\\/]|%5c)|(?:\\|%5c){2})/i.test(raw)) return null;
+  if (!/^(?:file:\/\/|sandbox:(?:\/\/(?:localhost)?\/(?!\/)|\/\/(?=[A-Za-z]:(?:[\\/]|%5c))|\/(?!\/))|\/(?!\/)|~\/|\.\.?\/|[a-z]:(?:[\\/]|%5c)|(?:\\|%5c){2})/i.test(raw)) return null;
   return linkHrefPath(raw);
+}
+
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "webm", "m4v", "ogv"]);
+const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "m4a", "ogg", "oga", "opus", "flac", "aac"]);
+
+export type MediaKind = "video" | "audio";
+
+/** The video/audio media kind implied by a path or URL extension, or null.
+ *  Ignores query strings and fragments. */
+export function mediaKindForPath(pathOrUrl: string): MediaKind | null {
+  const clean = pathOrUrl.trim().split(/[?#]/, 1)[0];
+  const name = clean.replace(/\\/g, "/").split("/").pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
+  if (VIDEO_EXTENSIONS.has(ext)) return "video";
+  if (AUDIO_EXTENSIONS.has(ext)) return "audio";
+  return null;
 }
 
 /** The local file path an image `src` attribute could name, or null when

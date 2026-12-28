@@ -97,3 +97,78 @@ def test_a_workbench_near_the_top_is_found_before_a_deep_tree_runs_the_walk_out(
     result = workbench_files.find_workbenches(str(tmp_path), max_entries=40)
     assert result["truncated"] is True
     assert [item["path"] for item in result["items"]] == ["m_top/Board.canvas"]
+
+
+def test_project_workbench_crud_and_pin_routes(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from openprogram.interfaces.server.routes import projects
+    from openprogram.interfaces.server.websocket_actions.files import mutations as files_mutations
+
+    monkeypatch.setattr(projects, "_require_project_owner", lambda request, **kwargs: ({}, None))
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.files.remote.target", lambda pid: None)
+    monkeypatch.setattr("openprogram.interfaces.server.websocket_actions.files.query._project_info",
+                        lambda pid: (str(tmp_path), "P", None) if pid == "p1" else (None, None, "unknown project"))
+    monkeypatch.setattr(
+        files_mutations,
+        "_resolve_entry",
+        lambda pid, rel: (str(tmp_path / rel), None) if ".." not in rel else (None, "invalid path"),
+    )
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path / ".state")
+
+    (tmp_path / "notes.md").write_text("# Notes\n", encoding="utf-8")
+    outside = tmp_path.parent / f"outside-{tmp_path.name}.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    app = FastAPI()
+    projects.register(app)
+    try:
+        with TestClient(app) as client:
+            # Pin creates a default workbench when none exists
+            pinned = client.post("/api/projects/p1/workbenches/pin", json={"kind": "text", "text": "Hello from chat"})
+            assert pinned.status_code == 200
+            body = pinned.json()
+            assert body["created"] is True
+            assert body["path"] == "workbenches/Workbench.canvas"
+
+            # Pin a project file card into the same workbench
+            pinned_file = client.post("/api/projects/p1/workbenches/pin", json={
+                "kind": "file", "file": str(tmp_path / "notes.md"), "workbench_path": body["path"],
+            })
+            assert pinned_file.status_code == 200
+            assert pinned_file.json()["created"] is False
+
+            # Pin rejects files outside the project root
+            outside_res = client.post("/api/projects/p1/workbenches/pin", json={"kind": "file", "file": str(outside)})
+            assert outside_res.status_code == 400
+            assert outside_res.json()["code"] == "OUTSIDE_PROJECT"
+
+            # Rename within folder
+            renamed = client.post("/api/projects/p1/workbenches/rename", json={
+                "path": "workbenches/Workbench.canvas", "name": "Research",
+            })
+            assert renamed.status_code == 200
+            assert renamed.json()["path"] == "workbenches/Research.canvas"
+
+            # Reject path traversal
+            bad = client.post("/api/projects/p1/workbenches/rename", json={
+                "path": "../escape.canvas", "name": "Nope",
+            })
+            assert bad.status_code == 400
+
+            # Duplicate picks free sibling name
+            dup = client.post("/api/projects/p1/workbenches/duplicate", json={"path": "workbenches/Research.canvas"})
+            assert dup.status_code == 200
+            assert dup.json()["path"] == "workbenches/Research copy.canvas"
+            dup2 = client.post("/api/projects/p1/workbenches/duplicate", json={"path": "workbenches/Research.canvas"})
+            assert dup2.status_code == 200
+            assert dup2.json()["path"] == "workbenches/Research copy 2.canvas"
+
+            # Delete moves to recoverable trash
+            deleted = client.post("/api/projects/p1/workbenches/delete", json={"path": dup2.json()["path"]})
+            assert deleted.status_code == 200
+            assert deleted.json()["trash_entry_id"]
+            assert not (tmp_path / dup2.json()["path"]).exists()
+    finally:
+        outside.unlink(missing_ok=True)
+

@@ -133,5 +133,13 @@
   "models_off": [
    "haiku"
   ]
+ },
+ "documents": {
+  "anthropic-messages": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 33554432
+  }
  }
 }

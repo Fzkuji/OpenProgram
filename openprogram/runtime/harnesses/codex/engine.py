@@ -88,7 +88,7 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
         return None  # a model with no effort levels takes none
     if value in supported:
         return value
-    order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+    order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
     if value in order:
         rank = order.index(value)
         known = [level for level in supported if level in order]
@@ -452,9 +452,9 @@ class CodexTurn(HarnessTurn):
 
     def _supported_efforts(self) -> Optional[list[str]]:
         if str(self.model_id or "").startswith(GATEWAY_PREFIX):
-            # An OpenProgram model run through Codex: the gateway maps every level for it.
-            # (Ultra, which no OpenProgram model has, goes as Max: the gateway takes it down from there.)
-            return ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+            # An OpenProgram model run through Codex: the gateway maps every level for it,
+            # clamping models without ``ultra`` or ``persistent`` down the ladder in thinking_spec.
+            return ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
         model = self._listed_model()
         return list(model.get("efforts") or []) if model else None
 

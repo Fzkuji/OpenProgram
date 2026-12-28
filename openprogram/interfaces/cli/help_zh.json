@@ -813,7 +813,7 @@
 "Read what is new or changed, fetch the web pages again and retry what could not be read": "读取新增或改动的内容，重新抓取网页，并重试未能读取的内容",
 "Reapply gateway configuration to connected agents": "向已连接的 Agent 重新写入网关配置",
 "Reasoning effort for a one-shot --print call": "单次 --print 调用的思考强度",
-"Reasoning effort for a one-shot --print call (off, minimal, low, medium, high, xhigh, max; none is off); without it the Agent's own effort applies. Not saved to the conversation": "单次 --print 调用的思考强度（off、minimal、low、medium、high、xhigh、max；none 即 off）；不指定时使用 Agent 自己的思考强度。不保存到对话",
+"Reasoning effort for a one-shot --print call (off, minimal, low, medium, high, xhigh, max, ultra, persistent; none is off); without it the Agent's own effort applies. Not saved to the conversation": "单次 --print 调用的思考强度（off、minimal、low、medium、high、xhigh、max、ultra、persistent；none 即 off）；不指定时使用 Agent 自己的思考强度。不保存到对话",
 "Reasoning effort override for standalone turns": "独立轮次的思考强度覆盖",
 "Rebuild a --print run's transcript from its stored state": "根据保存的状态重建一次 --print 运行的记录",
 "Rebuild a lost version pointer from the newest version on the local line": "根据本地开发线上最新的版本重建丢失的版本指针",

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -17,7 +20,70 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from openprogram.host.my_devices import key as own
 from openprogram.interfaces.server.device_access import DEVICE_TOKEN_PREFIX
-from tests.support.computers import Computer, Phone, computers, one_way_in_each, together, until
+from tests.support import computers as _computers_mod
+from tests.support.computers import Computer, Phone, computers, one_way_in_each, together
+from tests.support.waiting import wait_until
+
+
+# Faster test-only retry/watch intervals and no-op fsync in child Worker processes;
+# all multi-process Worker IPC, auth, and protocol semantics stay real.
+_FAST_WORKER_BOOTSTRAP = (
+    "import os, sys\n"
+    "sys.path.insert(0, os.environ['PYTHONPATH'])\n"
+    "os.fsync = lambda _fd: None\n"
+    "from openprogram.state import paths as _paths\n"
+    "from openprogram.state.files import last_good, private\n"
+    "private.sync_directory = lambda _p: None\n"
+    "last_good.keep_previous = lambda _p: None\n"
+    "_checked = set()\n"
+    "_orig_refuse = _paths._refuse_real_state_under_test\n"
+    "def _cached_refuse(c):\n"
+    "    k = str(c)\n"
+    "    if k not in _checked:\n"
+    "        _orig_refuse(c)\n"
+    "        _checked.add(k)\n"
+    "_paths._refuse_real_state_under_test = _cached_refuse\n"
+    "sys.argv = ['computer_worker', *sys.argv[1:]]\n"
+    "import tests.support.computer_worker as cw\n"
+    "_orig = cw._of_the_list\n"
+    "def _fast_of_the_list():\n"
+    "    _orig()\n"
+    "    from openprogram.interfaces.server import my_devices_exchange\n"
+    "    from openprogram.interfaces.server.routes.identity import remote_access\n"
+    "    my_devices_exchange.RETRY_SECONDS = (0.05, 0.1)\n"
+    "    remote_access.WATCH = 0.05\n"
+    "cw._of_the_list = _fast_of_the_list\n"
+    "cw.main()\n"
+)
+
+
+def until(ready, *seen, what: str = "") -> None:
+    """Wait for ``ready`` with a tight poll interval; failure dumps current state."""
+    if not wait_until(ready, timeout=60, interval=0.03):
+        shown = "\n".join(f"{one.name}: {json.dumps(one.view(), ensure_ascii=False)}\n  opens {one.opens()}" for one in seen)
+        raise AssertionError(f"not reached: {what}\n{shown}")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fast_computer_workers():
+    orig_begin = Computer.begin
+    orig_until = _computers_mod.until
+
+    def fast_begin(self) -> None:
+        self._ws = None
+        self._log = (self.folder / "log").open("ab")
+        self._process = subprocess.Popen(
+            [sys.executable, "-c", _FAST_WORKER_BOOTSTRAP, str(self.folder), self.name, str(self.port), self.profile],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log, text=True, cwd=self.root,
+            env={**os.environ, "PYTHONPATH": str(self.root)})
+
+    Computer.begin = fast_begin
+    _computers_mod.until = until
+    try:
+        yield
+    finally:
+        Computer.begin = orig_begin
+        _computers_mod.until = orig_until
 
 
 def _current_device(other: Computer, name: str, *, key: str = "") -> dict:
@@ -32,6 +98,8 @@ def _reset_computer(one: Computer) -> None:
     if one._process.poll() is not None:
         one.on()
     one.edit(do="start_again")
+    for item in one.machines():
+        one.ask("delete_machine", id=item["id"])
     assert one.machines() == [] and one.rows() == [] and one.list() == set()
 
 
@@ -231,31 +299,31 @@ def test_a_copy_of_a_computer_is_of_no_use_once_it_has_left_the_list(story_compu
 
 
 @pytest.mark.parametrize("its_link", [True, False])
-def test_a_computer_whose_data_was_lost_is_in_once_when_it_is_paired_again(tmp_path, its_link):
-    with computers(tmp_path, "Mac", "Omen", "Mini") as (_, mac, omen, mini):
-        mac.use(omen.code(mine=True))
-        mini.use(omen.code(mine=True))
-        together(mac, omen, mini)
-        [entry] = [item["id"] for item in mac.machines() if item["name"] == "Omen"]
-        old = mac.device("Omen")["key"]
+def test_a_computer_whose_data_was_lost_is_in_once_when_it_is_paired_again(story_computers, its_link):
+    mac, omen, mini = story_computers
+    mac.use(omen.code(mine=True))
+    mini.use(omen.code(mine=True))
+    together(mac, omen, mini)
+    [entry] = [item["id"] for item in mac.machines() if item["name"] == "Omen"]
+    old = _current_device(mac, "Omen")["key"]
 
-        omen.off()
-        settings = (omen.folder / "state" / "config.json").read_text()
-        shutil.rmtree(omen.folder / "state")
-        (omen.folder / "state").mkdir()
-        # Its settings are restored in one of the two, with the computers it had and without their credentials.
-        (omen.folder / "state" / "config.json").write_text(
-            json.dumps({"web": {"allowed_origins": omen.addresses}}) if its_link else settings)
-        omen.on()
-        if its_link:    # The dialog leaves the question to the list, which asks it once.
-            assert "replaces" not in mac.use(omen.code(mine=True))
-        else:
-            omen.use(mac.code(mine=True))
-        until(lambda: [question["t"] for question in mac.view()["questions"]] == ["again"], mac, omen, what="the question")
-        [question] = mac.view()["questions"]
-        assert (question["of"], question["name"]) == (old, "Omen")
-        mac.edit(do="yes", of=old)
-        together(mac, omen, mini)
-        until(lambda: one_way_in_each(mac, omen, mini), what="one entry for each")
-        assert [item["id"] for item in mac.machines() if item["name"] == "Omen"] == [entry]
-        assert not any(one.view()["questions"] for one in (mac, omen, mini))
+    omen.off()
+    settings = (omen.folder / "state" / "config.json").read_text()
+    shutil.rmtree(omen.folder / "state")
+    (omen.folder / "state").mkdir()
+    # Its settings are restored in one of the two, with the computers it had and without their credentials.
+    (omen.folder / "state" / "config.json").write_text(
+        json.dumps({"web": {"allowed_origins": omen.addresses}}) if its_link else settings)
+    omen.on()
+    if its_link:    # The dialog leaves the question to the list, which asks it once.
+        assert "replaces" not in mac.use(omen.code(mine=True))
+    else:
+        omen.use(mac.code(mine=True))
+    until(lambda: [question["t"] for question in mac.view()["questions"]] == ["again"], mac, omen, what="the question")
+    [question] = mac.view()["questions"]
+    assert (question["of"], question["name"]) == (old, "Omen")
+    mac.edit(do="yes", of=old)
+    together(mac, omen, mini)
+    until(lambda: one_way_in_each(mac, omen, mini), what="one entry for each")
+    assert [item["id"] for item in mac.machines() if item["name"] == "Omen"] == [entry]
+    assert not any(one.view()["questions"] for one in (mac, omen, mini))

@@ -35,5 +35,13 @@
   },
   "max_breakpoints": 4,
   "lifetime_seconds": 300
+ },
+ "documents": {
+  "bedrock-converse-stream": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 4718592
+  }
  }
 }

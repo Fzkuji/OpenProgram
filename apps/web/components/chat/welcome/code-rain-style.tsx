@@ -40,6 +40,8 @@ export function CodeRainIcon({ size = 18, className = "" }: { size?: number; cla
     let raf = 0;
     let last = performance.now();
     const draw = (now: number) => {
+      raf = 0;
+      if (document.hidden) return;
       const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       const pal = codeRainPalette();
@@ -62,10 +64,22 @@ export function CodeRainIcon({ size = 18, className = "" }: { size?: number; cla
         }
       }
       ctx.globalAlpha = 1;
-      if (!still) raf = requestAnimationFrame(draw);
+      if (!still && !document.hidden) raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+      } else if (!still && !raf) {
+        last = performance.now();
+        raf = requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!document.hidden) raf = requestAnimationFrame(draw);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancelAnimationFrame(raf);
+    };
   }, [size]);
   return (
     <span className={`code-rain-icon ${className}`.trim()} style={{ width: size, height: size }} aria-hidden="true">

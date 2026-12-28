@@ -26,7 +26,7 @@ DIRNAME = "files"
 
 _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
                "image/webp": ".webp", "audio/wav": ".wav", "audio/mpeg": ".mp3",
-               "video/mp4": ".mp4"}
+               "video/mp4": ".mp4", "application/pdf": ".pdf"}
 
 
 def _extension(mime: str) -> str:
@@ -49,7 +49,8 @@ def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dic
         return None
     from .held import hold      # it opens a record, which a reader of a request does not need
     try:
-        path = hold(session_dir, raw, name=f"picture{_extension(mime)}", type=mime, attached=True)
+        stem = "document" if mime == "application/pdf" else "picture"
+        path = hold(session_dir, raw, name=f"{stem}{_extension(mime)}", type=mime, attached=True)
     except (OSError, StoreError):
         return None
     return {"sha": path.stem, "mime": mime, "path": str(path)}
@@ -57,7 +58,7 @@ def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dic
 
 def records_for_blocks(session_dir: Any, blocks: Iterable[Any]) -> list[dict]:
     """``metadata.media`` for a message's content blocks: every block with
-    bytes (an image, audio or video), at its index in ``blocks``."""
+    bytes (an image, audio, video or document), at its index in ``blocks``."""
     records: list[dict] = []
     for index, block in enumerate(blocks or ()):
         data = getattr(block, "data", None)
@@ -66,23 +67,39 @@ def records_for_blocks(session_dir: Any, blocks: Iterable[Any]) -> list[dict]:
             continue
         saved = save(session_dir, data, mime)
         if saved is not None:
-            records.append({**saved, "index": index})
+            entry = {**saved, "index": index}
+            fname = getattr(block, "filename", None) or getattr(block, "title", None)
+            if isinstance(fname, str) and fname.strip():
+                entry["filename"] = fname.strip()
+            records.append(entry)
     return records
 
 
 def records_for_attachments(session_dir: Any, attachments: Iterable[Any], first_index: int) -> list[dict]:
-    """``metadata.media`` for a person's message: its image attachments, in
-    the order the turn puts them after the text, from ``first_index``."""
+    """``metadata.media`` for a person's message: its image and PDF document
+    attachments, in the order the turn puts them after the text, from
+    ``first_index``."""
     records: list[dict] = []
     index = first_index
     for attachment in attachments or ():
-        if not isinstance(attachment, dict) or attachment.get("type") != "image":
+        if not isinstance(attachment, dict):
             continue
-        saved = save(session_dir, attachment.get("data") or "",
-                     attachment.get("media_type") or "image/png")
-        if saved is not None:
-            records.append({**saved, "index": index})
-        index += 1
+        kind = attachment.get("type")
+        if kind == "image":
+            saved = save(session_dir, attachment.get("data") or "",
+                         attachment.get("media_type") or "image/png")
+            if saved is not None:
+                records.append({**saved, "index": index})
+            index += 1
+        elif kind == "document" and (attachment.get("media_type") or "").partition(";")[0].strip().lower() == "application/pdf":
+            saved = save(session_dir, attachment.get("data") or "", "application/pdf")
+            if saved is not None:
+                entry = {**saved, "index": index}
+                fname = attachment.get("filename") or attachment.get("title")
+                if isinstance(fname, str) and fname.strip():
+                    entry["filename"] = fname.strip()
+                records.append(entry)
+            index += 1
     return records
 
 

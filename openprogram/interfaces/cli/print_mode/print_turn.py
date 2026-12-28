@@ -959,7 +959,7 @@ def write_transcript_records(path: str | os.PathLike | None,
 #: the provider's own "off" value where it has one (OpenAI Responses:
 #: ``reasoning: {effort: "none"}``, the bytes Codex sends) and as no
 #: reasoning field elsewhere.
-EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max")
+EFFORTS = ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 @contextmanager

@@ -42,6 +42,7 @@ _LEVEL_DESC = {
     "xhigh": "Extended effort",
     "max": "Maximum effort",
     "ultra": "Beyond maximum",
+    "persistent": "Keep working on long-running tasks",
 }
 
 _LEVEL_ORDER = {
@@ -53,6 +54,7 @@ _LEVEL_ORDER = {
     "xhigh": 4,
     "max": 5,
     "ultra": 6,
+    "persistent": 7,
 }
 
 
@@ -193,7 +195,7 @@ def apply_thinking_effort(runtime, effort: str) -> None:
     """Push a normalized effort onto a live runtime.
 
     Every runtime shares the unified ``runtime.thinking_level`` attribute
-    (pi-ai ThinkingLevel: off/minimal/low/medium/high/xhigh), which flows
+    (pi-ai ThinkingLevel: off/minimal/low/medium/high/xhigh/max/ultra/persistent), which flows
     into the provider's SimpleStreamOptions.reasoning — same abstraction
     opencode / pi-ai use.
     """

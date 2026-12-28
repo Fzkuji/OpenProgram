@@ -1420,14 +1420,15 @@ def test_a_failing_observer_never_stops_the_request():
     assert [request.model_id for request in seen] == ["m"]
 
 
-def test_cli_passes_the_effort_to_the_print_call(monkeypatch):
+@pytest.mark.parametrize("effort", ["xhigh", "ultra", "persistent"])
+def test_cli_passes_the_effort_to_the_print_call(monkeypatch, effort):
     from openprogram.interfaces.cli import application as cli
 
     seen = {}
     monkeypatch.setattr(cli, "_cmd_cli_chat", lambda **kwargs: seen.update(kwargs))
-    monkeypatch.setattr(sys, "argv", ["openprogram", "--print", "hi", "--effort", "xhigh"])
+    monkeypatch.setattr(sys, "argv", ["openprogram", "--print", "hi", "--effort", effort])
     cli.main()
-    assert seen["effort"] == "xhigh"
+    assert seen["effort"] == effort
     seen.clear()
     monkeypatch.setattr(sys, "argv", ["openprogram", "--print", "hi"])
     cli.main()

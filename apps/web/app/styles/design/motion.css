@@ -19,14 +19,20 @@
   --ease-disclosure: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Shared dual-track WAAPI disclosure primitives (components/ui/disclosure-motion.tsx). */
+/* Shared dual-track WAAPI disclosure primitives (components/ui/disclosure-motion.tsx).
+   Only promote compositor layers while actively animating so resting drawers
+   do not permanently retain GPU surfaces across long transcripts. */
 .op-motion-drawer {
   overflow: hidden;
+}
+.op-motion-drawer[data-animating="true"] {
   will-change: height;
 }
 .op-motion-drawer-inner {
   display: flow-root;
   transform-origin: top center;
+}
+.op-motion-drawer[data-animating="true"] > .op-motion-drawer-inner {
   will-change: opacity, transform;
 }
 .op-morph-label {

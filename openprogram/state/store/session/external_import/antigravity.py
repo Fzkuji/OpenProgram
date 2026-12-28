@@ -284,6 +284,15 @@ def _result(content: Any) -> str:
     return "\n".join(lines).strip()
 
 
+def _media_label(item: dict[str, Any]) -> str:
+    mime = str(item.get("mime_type") or "").lower()
+    if mime.startswith("video/"):
+        return "[video]"
+    if mime.startswith("audio/"):
+        return "[audio]"
+    return "[image]"
+
+
 def _pictures(media: Any) -> list[tuple[str, str, Optional[str]]]:
     found = []
     for item in media if isinstance(media, list) else []:
@@ -358,7 +367,17 @@ def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
             turn.ended_at = ts or turn.ended_at
         elif _is_tool_result(step):
             if pending:
-                pending.pop(0).result = _result(step.get("content"))
+                tool = pending.pop(0)
+                parts = [p for p in [_result(step.get("content"))] if p]
+                for item in step.get("media") if isinstance(step.get("media"), list) else []:
+                    if isinstance(item, dict):
+                        parts.append(_media_label(item))
+                error = step.get("error")
+                if error:
+                    tool.is_error = True
+                    if not parts:
+                        parts.append(str(error).strip())
+                tool.result = "\n".join(parts)
             turn.ended_at = ts or turn.ended_at
     return turns
 

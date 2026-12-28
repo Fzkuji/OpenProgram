@@ -201,7 +201,7 @@ contextBridge.exposeInMainWorld("openprogramDesktop", {
   // Video of one pane of this page: `arm` lets the page's next request for
   // its own display stream through; the rest writes the encoded file.
   paneRecording: {
-    arm: () => ipcRenderer.invoke("pane-recording:arm"),
+    arm: (tabId) => ipcRenderer.invoke("pane-recording:arm", tabId),
     open: (id, filePath) => ipcRenderer.invoke("pane-recording:open", id, filePath),
     write: (id, chunk) => ipcRenderer.invoke("pane-recording:write", id, chunk),
     close: (id, discard) => ipcRenderer.invoke("pane-recording:close", id, discard),

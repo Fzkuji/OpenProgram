@@ -1255,6 +1255,23 @@ SETTINGS: list[SettingSpec] = [
         help_zh="用于 Anthropic 模型，包括通过 Amazon Bedrock 使用时。对话暂停期间，每隔几分钟重新发送一次它的上一个请求，最长 30 分钟，这样你的下一条消息仍能从缓存读取。只在至少能省 $0.05 时才发送，次数按你最近 30 天的实际停顿决定。用量页把这些请求记为“保持提示词缓存”。",
     ),
     SettingSpec(
+        key="models.document_delivery", path=("models", "document_delivery"),
+        group="Models", label="PDF and document attachment delivery", widget="enum",
+        apply=APPLY_LIVE, default="auto",
+        choices=lambda: ["auto", "path_only"],
+        help="Controls how attached PDF documents are sent to models. "
+             "Auto sends PDFs natively as document blocks when the selected model "
+             "and API support document input within size limits, and falls back to "
+             "path references otherwise. Path only always passes file paths so "
+             "tools read them on demand.",
+        label_zh="PDF 与文档附件传递方式",
+        help_zh="控制附加的 PDF 文档如何传给模型。自动模式在所选模型和接口支持文档输入且未超过大小限制时，以原生文档块发送，否则回退为路径引用。仅路径模式始终只传文件路径，由工具按需读取。",
+        choice_labels={
+            "auto": ("Auto (native when supported)", "自动（支持时原生发送）"),
+            "path_only": ("Path only (read with tools)", "仅路径（工具按需读取）"),
+        },
+    ),
+    SettingSpec(
         key="usage.third_party_harnesses", path=("usage", "third_party_harnesses"),
         group="Harnesses", label="Read Claude Code, Codex and Antigravity sessions", widget="toggle",
         apply=APPLY_LIVE, default=True,

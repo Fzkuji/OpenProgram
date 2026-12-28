@@ -19,7 +19,7 @@
 </table>
 
 <h2 id="unified-levels">Levels</h2>
-<pre translate="no"><code>ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max"</code></pre>
+<pre translate="no"><code>ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent"</code></pre>
 <p class="note">Plus <code translate="no">off</code>. Framework names, unrelated to any API's. The picker shows only what the model supports.</p>
 
 <h2 id="data-flow">From picker to request</h2>
@@ -107,7 +107,8 @@
 <tr><th scope="row">anthropic</th><td>claude-sonnet-4-6</td><td>low, medium, high, max</td><td>override</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-opus-4-5</td><td>low, medium, high</td><td>override</td></tr>
 <tr><th scope="row">deepseek</th><td>v4-flash, v4-pro</td><td>minimal, low, medium, high, max</td><td>provider map</td></tr>
-<tr><th scope="row">openai, openai-codex</th><td>gpt-5.5, gpt-6.x</td><td>low to max (Responses adds minimal; max sent as xhigh; per-model off)</td><td>alias / provider map</td></tr>
+<tr><th scope="row">openai</th><td>gpt-5.5, gpt-6.x</td><td>minimal to max (max, ultra, and persistent sent as xhigh; per-model off)</td><td>alias / provider map</td></tr>
+<tr><th scope="row">openai-codex</th><td>gpt-5.5 / gpt-6-luna / gpt-6.x / gpt-6.3-astra</td><td>low to max (gpt-5.5 max sent as xhigh) / low to max / low to ultra / low to persistent (per-model off)</td><td>provider map / override</td></tr>
 <tr><th scope="row">google, gemini-subscription, google-gemini-cli</th><td>gemini-3 Pro / Flash</td><td>low, high (default high) / minimal to high</td><td>Gemini 3 rules</td></tr>
 <tr><th scope="row">xai, xai-subscription</th><td>grok-4.6 / grok-4.5</td><td>low to xhigh / low to high</td><td>alias / override</td></tr>
 <tr><th scope="row">minimax, minimax-cn, their coding plans</th><td>all</td><td>none: thinks on its own</td><td>provider spec</td></tr>

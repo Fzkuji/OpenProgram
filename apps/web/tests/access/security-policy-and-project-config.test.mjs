@@ -76,6 +76,13 @@ test('ProjectConfigSection defaults permission_mode to bypass before WS responds
   assert.ok(permSelect, 'expected Default permission mode select');
   assert.equal(permSelect.value, 'bypass');
   assert.equal(permSelect.options[0].value, 'bypass');
+
+  const effortSelect = selects.find((s) => s['aria-label'] === 'Default thinking');
+  assert.ok(effortSelect, 'expected Default thinking select');
+  assert.deepEqual(
+    Array.from(effortSelect.options, (o) => o.value),
+    ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+  );
 });
 
 test('SecurityPolicySection renders core rules upfront and collapses advanced diagnostics inside MotionDrawer by default', () => {

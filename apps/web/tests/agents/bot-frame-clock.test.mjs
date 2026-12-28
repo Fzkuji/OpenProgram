@@ -170,6 +170,34 @@ test("a change, the pointer and a new character are drawn in the next frame, not
   assert.equal(display.waiting.size, 0);
 });
 
+test("a hidden page pauses the loop and visibility resumes it", () => {
+  let state = "visible";
+  const prevDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  try {
+    let drawings = 0;
+    const stop = subscribeFrames({ draw: () => { drawings += 1; return small; } });
+    display.run(200);
+    const beforeHide = drawings;
+    assert.ok(beforeHide >= 4, `expected drawings while visible, got ${beforeHide}`);
+
+    state = "hidden";
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    display.run(500);
+    assert.equal(drawings, beforeHide, "hidden page must not schedule or draw frames");
+    assert.equal(display.waiting.size, 0, "no pending timer or rAF while hidden");
+
+    state = "visible";
+    document.dispatchEvent(new window.Event("visibilitychange"));
+    display.run(200);
+    assert.ok(drawings > beforeHide, "visible page resumes drawing");
+    stop();
+  } finally {
+    if (prevDesc) Object.defineProperty(document, "visibilityState", prevDesc);
+    else delete document.visibilityState;
+  }
+});
+
 test("the loop ends once every character is still", () => {
   const stop = subscribeFrames({ draw: () => false });
   display.run(1000);

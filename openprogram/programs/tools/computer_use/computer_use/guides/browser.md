@@ -36,6 +36,7 @@ Actions
 - evaluate(script, element?): runs JavaScript in the page and returns its result, for what the actions above cannot read or do. script is an expression, statements (the last value is the result) or a function, which gets element as its argument; await works; a promise gets 30 s.
 - read_console_messages(pattern?, only_errors?, limit?): the page's console since you first used the tab.
 - read_network_requests(pattern?, only_errors?, limit?): the page's requests since you first used the tab.
-- list_panes: the panes on screen in the OpenProgram window.
-- start_video_recording(pane, max_duration=60): records one pane of the OpenProgram window as an MP4 while you act; returns at once.
-- stop_video_recording(discard?): ends the recording and returns its file path, length and size.
+- list_panes: the panes on screen in the OpenProgram window (center tabs, canvas panes, sidebars, right-sidebar panels, secondary rails, and web tabs).
+- start_video_recording(pane, max_duration=60, path?): records one pane (or web tab / sidebar / window) of the OpenProgram window as an MP4 while you act; returns at once. Optional path writes a copy inside the workspace on stop.
+- stop_video_recording(discard?, path?, include_frames?): ends the recording and returns its file path, length, size, and events sidecar path; include_frames=true attaches first and last frame PNG previews.
+- export_video_recording(source, path?, events_path?, pointer=true, zoom=true, zoom_scale=1.5, padding=48, corner_radius=16, background="#181c24", include_frames=false): renders a second MP4 with pointer cursor/click ripples, smooth click zoom, and rounded padded framing while keeping the raw recording intact.

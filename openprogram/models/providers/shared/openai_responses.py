@@ -282,8 +282,9 @@ def convert_responses_messages(
 
     # The items before the open step are the ones earlier requests were given
     # (``wire_history``).
+    from openprogram.models.providers.shared.document_delivery import document_delivery_mode
     return wire_items(context.messages, WireForm(
-        key=("responses", model_key(model), native_tool_search),
+        key=("responses", model_key(model), native_tool_search, document_delivery_mode()),
         transform=lambda messages: transform_segment(messages, model, normalize_tool_call_id),
         convert=lambda messages, before: _input_items(model, messages, before, native_tool_search),
     ), lead=lead)
@@ -326,6 +327,26 @@ def _input_items(
                             "detail": "auto",
                             "image_url": f"data:{item.mime_type};base64,{item.data}",
                         })
+                    elif item_type == "document":
+                        from openprogram.models.providers.shared.document_delivery import (
+                            DOCUMENT_OMITTED,
+                            document_allowed_for_model,
+                        )
+                        if document_allowed_for_model(item, model):
+                            content_items.append({
+                                "type": "input_file",
+                                "filename": sanitize_surrogates(
+                                    getattr(item, "filename", None)
+                                    or getattr(item, "title", None)
+                                    or "document.pdf"
+                                ),
+                                "file_data": f"data:{item.mime_type};base64,{item.data}",
+                            })
+                        else:
+                            content_items.append({
+                                "type": "input_text",
+                                "text": DOCUMENT_OMITTED,
+                            })
                 if "image" not in (model.input or []):
                     content_items = [c for c in content_items if c["type"] != "input_image"]
                 if not content_items:

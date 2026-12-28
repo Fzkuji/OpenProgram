@@ -1,0 +1,255 @@
+/* Run tab pane — live program/workflow DAG derived from recorded events.
+   Visual rules only; layout lives as Tailwind classes in JSX. */
+
+.page {
+  container-type: inline-size;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.header {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.stats {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.canvasPane {
+  background: var(--bg-secondary);
+}
+
+.edge {
+  fill: none;
+  stroke: var(--border-light);
+  stroke-width: 1.5;
+  transition: stroke 120ms ease, stroke-width 120ms ease, opacity 120ms ease;
+}
+
+.edgeHighlighted {
+  stroke: var(--accent-blue);
+  stroke-width: 2.25;
+}
+
+.edgeError {
+  stroke: var(--accent-red);
+}
+
+.edgeActive {
+  stroke: var(--accent-blue);
+  stroke-dasharray: 5 4;
+  animation: runDash 0.9s linear infinite;
+}
+
+@keyframes runDash {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edgeActive {
+    animation: none;
+  }
+}
+
+.nodeCard {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+
+.nodeCard:hover {
+  border-color: var(--border-light);
+  background: var(--bg-hover);
+}
+
+.nodeCardSelected {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-blue) 22%, transparent);
+  background: var(--bg-primary);
+}
+
+.nodeCardRunning {
+  border-color: var(--accent-blue);
+}
+
+.nodeCardError {
+  border-color: var(--accent-red);
+}
+
+.nodeCardInterrupted,
+.nodeCardPaused {
+  border-color: var(--accent-yellow);
+}
+
+.statusDot {
+  border-radius: var(--radius-full);
+  background: var(--accent-green);
+}
+
+.dotRunning {
+  background: var(--accent-blue);
+  animation: runPulse 1.2s ease-in-out infinite;
+}
+
+.dotError {
+  background: var(--accent-red);
+}
+
+.dotInterrupted,
+.dotPaused {
+  background: var(--accent-yellow);
+}
+
+@keyframes runPulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dotRunning {
+    animation: none;
+  }
+}
+
+.nodeName {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.nodeKind {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.nodeMeta {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.nodeDuration {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+}
+
+.zoomControls {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-popover);
+}
+
+.zoomLabel {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.treeRow {
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.treeRow:hover {
+  background: var(--bg-hover);
+}
+
+.treeRowSelected {
+  border-color: var(--accent-blue);
+  background: var(--bg-selected);
+}
+
+.inspectorPane {
+  border-top: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+@container (min-width: 780px) {
+  .inspectorPane {
+    border-top: 0;
+    border-left: 1px solid var(--border);
+  }
+}
+
+.inspectorHeader {
+  border-bottom: 1px solid var(--border);
+}
+
+.inspectorTitle {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.inspectorPathRow {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+}
+
+.sectionTitle {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.codeBlock {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.errorBlock {
+  border: 1px solid color-mix(in srgb, var(--accent-red) 45%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+  color: var(--accent-red);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.metaGrid {
+  font-size: var(--fs-xs);
+}
+
+.metaGrid dt {
+  color: var(--text-muted);
+}
+
+.metaGrid dd {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.emptyState {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.notice {
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+}

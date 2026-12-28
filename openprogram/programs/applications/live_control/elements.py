@@ -36,6 +36,10 @@ MAX_ELEMENTS = 60
 OCR_FALLBACK_THRESHOLD = 5
 DEFAULT_WAIT_BUDGET_S = 0.15
 DEFAULT_COOLDOWN_S = 30.0
+DEFAULT_WEAK_AX_TTL_S = 30.0
+DEFAULT_WEAK_AX_SLOW_S = 0.03
+DEFAULT_WEAK_AX_STRIKES = 2
+_WEAK_AX_SIZE_DELTA_PT = 40.0
 # UI Automation answers for a whole window in one request that takes 70 to 600 ms. It starts with the picture, so
 # most of it has passed when the prompt is written.
 WINDOWS_WAIT_BUDGET_S = 0.7
@@ -465,6 +469,16 @@ def _overlaps_any(px: int, py: int, entries: list[ElementEntry]) -> bool:
 
 
 @dataclass
+class _WeakAxEntry:
+    window_id: int
+    bounds: tuple[float, float, float, float]
+    title: str
+    ax_count: int
+    strikes: int
+    cached_until: float
+
+
+@dataclass
 class _RefreshJob:
     frame_seq: int
     future: Future[ElementSnapshot | None]
@@ -493,6 +507,9 @@ class ElementTracker:
         refused: frozenset[str] | None = None,
         wait_budget_s: float | None = None,
         cooldown_s: float | None = None,
+        weak_ax_ttl_s: float = DEFAULT_WEAK_AX_TTL_S,
+        weak_ax_slow_s: float = DEFAULT_WEAK_AX_SLOW_S,
+        weak_ax_strikes: int = DEFAULT_WEAK_AX_STRIKES,
         max_elements: int = MAX_ELEMENTS,
         ocr_threshold: int = OCR_FALLBACK_THRESHOLD,
         active_window_fn: Callable[[Frame | None, str | None], WindowTarget | None] | None = None,
@@ -509,6 +526,9 @@ class ElementTracker:
             cooldown_s = WINDOWS_COOLDOWN_S if host.windows() else DEFAULT_COOLDOWN_S
         self.wait_budget_s = max(0.01, float(wait_budget_s))
         self.cooldown_s = max(0.0, float(cooldown_s))
+        self.weak_ax_ttl_s = max(0.0, float(weak_ax_ttl_s))
+        self.weak_ax_slow_s = max(0.0, float(weak_ax_slow_s))
+        self.weak_ax_strikes = max(1, int(weak_ax_strikes))
         self.max_elements = max(1, int(max_elements))
         self.ocr_threshold = max(0, int(ocr_threshold))
         self._active_window_fn = active_window_fn or _default_active_window
@@ -529,6 +549,7 @@ class ElementTracker:
         self._next_text = 1
         self._active_window_key: tuple[int, int] | None = None
         self._cooldowns: dict[str, float] = {}
+        self._weak_ax: dict[str, _WeakAxEntry] = {}
         self._in_flight: _RefreshJob | None = None
 
     def follow(self, windows: SteppedWindows) -> None:
@@ -580,6 +601,90 @@ class ElementTracker:
     def _mark_cooldown(self, window: WindowTarget) -> None:
         with self._lock:
             self._cooldowns[window.cooldown_key] = self._clock() + self.cooldown_s
+
+    @staticmethod
+    def _weak_ax_matches(entry: _WeakAxEntry, window: WindowTarget) -> bool:
+        if entry.window_id != window.window_id:
+            return False
+        if entry.title != _clean_text(window.window_title):
+            return False
+        return (
+            abs(window.bounds[2] - entry.bounds[2]) <= _WEAK_AX_SIZE_DELTA_PT
+            and abs(window.bounds[3] - entry.bounds[3]) <= _WEAK_AX_SIZE_DELTA_PT
+        )
+
+    def _is_weak_ax_cached(self, window: WindowTarget) -> bool:
+        if self.weak_ax_ttl_s <= 0:
+            return False
+        now = self._clock()
+        with self._lock:
+            entry = self._weak_ax.get(window.cooldown_key)
+            if entry is None:
+                return False
+            if not self._weak_ax_matches(entry, window):
+                self._weak_ax.pop(window.cooldown_key, None)
+                return False
+            if entry.cached_until <= 0.0:
+                return False
+            if now >= entry.cached_until:
+                self._weak_ax.pop(window.cooldown_key, None)
+                return False
+            return True
+
+    def _record_ax_density(self, window: WindowTarget, ax_count: int, elapsed_s: float) -> None:
+        if self.weak_ax_ttl_s <= 0:
+            return
+        now = self._clock()
+        title = _clean_text(window.window_title)
+        with self._lock:
+            if ax_count >= self.ocr_threshold:
+                self._weak_ax.pop(window.cooldown_key, None)
+                return
+            prev = self._weak_ax.get(window.cooldown_key)
+            strikes = (
+                prev.strikes + 1
+                if prev is not None and self._weak_ax_matches(prev, window)
+                else 1
+            )
+            activate = (
+                ax_count == 0
+                or elapsed_s >= self.weak_ax_slow_s
+                or strikes >= self.weak_ax_strikes
+            )
+            self._weak_ax[window.cooldown_key] = _WeakAxEntry(
+                window_id=window.window_id,
+                bounds=window.bounds,
+                title=title,
+                ax_count=ax_count,
+                strikes=strikes,
+                cached_until=(now + self.weak_ax_ttl_s) if activate else 0.0,
+            )
+
+    def _build_ocr_only_snapshot(self, window: WindowTarget, frame: Frame | None) -> ElementSnapshot | None:
+        with self._lock:
+            if self._closed or self._active_window_key != window.key:
+                return None
+            last = self._snapshots.get(window.key)
+        entries: list[ElementEntry] = []
+        if frame is not None and frame.jpeg:
+            entries.extend(self._collect_ocr_entries(window, frame, existing=[], last=last))
+        prompt_text = _format_prompt(window, entries, alone=frame is not None and frame.window is not None)
+        snap = ElementSnapshot(
+            window=window,
+            frame_seq=frame.seq if frame is not None else 0,
+            captured_at=self._clock(),
+            entries=tuple(entries),
+            by_ref={entry.ref: entry for entry in entries},
+            prompt_text=prompt_text,
+        )
+        with self._lock:
+            if self._closed or self._active_window_key != window.key:
+                return None
+            self._snapshots[window.key] = snap
+            self._snapshots.move_to_end(window.key)
+            while len(self._snapshots) > KEPT_WINDOWS:
+                self._trees.pop(self._snapshots.popitem(last=False)[0], None)
+        return snap
 
     def peek_entry(self, ref: str) -> ElementEntry | None:
         """Non-blocking lookup of the last known element entry."""
@@ -669,7 +774,9 @@ class ElementTracker:
                 )
             )
 
-        if len(entries) < self.ocr_threshold and frame is not None and frame.jpeg:
+        ax_count = len(entries)
+        self._record_ax_density(window, ax_count, elapsed)
+        if ax_count < self.ocr_threshold and frame is not None and frame.jpeg:
             ocr_entries = self._collect_ocr_entries(window, frame, existing=entries, last=last)
             entries.extend(ocr_entries)
 
@@ -799,6 +906,9 @@ class ElementTracker:
             self._active_window_key = window.key
             if self._snapshot is not None and self._snapshot.frame_seq == frame.seq:
                 return self._snapshot
+
+        if self._is_weak_ax_cached(window):
+            return self._build_ocr_only_snapshot(window, frame)
 
         return self._build_snapshot(
             window,
@@ -1019,6 +1129,9 @@ def _normalize_ref(ref: str) -> str:
 __all__ = [
     "DEFAULT_COOLDOWN_S",
     "DEFAULT_WAIT_BUDGET_S",
+    "DEFAULT_WEAK_AX_SLOW_S",
+    "DEFAULT_WEAK_AX_STRIKES",
+    "DEFAULT_WEAK_AX_TTL_S",
     "MAX_ELEMENTS",
     "OCR_FALLBACK_THRESHOLD",
     "ElementEntry",

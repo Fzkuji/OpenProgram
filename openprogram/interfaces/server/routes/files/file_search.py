@@ -87,6 +87,29 @@ _LIST_SECONDS = 15.0
 # code spans, deduplicated by the client.
 _PATHS_MAX = 64
 
+# Canonical MIME types for common inline media formats so ``/api/file-raw``
+# serves playable ``video/*``, ``audio/*``, and ``image/*`` headers even when
+# the host OS MIME registry omits or returns legacy aliases (e.g. audio/mp4a-latm).
+_MEDIA_MIME_TYPES: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".m4v": "video/mp4",
+    ".ogv": "video/ogg",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+}
+
+
+def _media_type(target: Path) -> str | None:
+    return _MEDIA_MIME_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0]
+
 
 def register(app) -> None:
     @app.get("/api/file-search")
@@ -214,7 +237,7 @@ def register(app) -> None:
             from .documents import shown
             body, encoding = shown(target.read_bytes(), text)
             return Response(body, media_type="application/octet-stream", headers={**headers, **encoding})
-        guessed = mimetypes.guess_type(str(target))[0]
+        guessed = _media_type(target)
         # Images, video and audio are shown inline in chat replies; their
         # real type lets <video>/<audio> play them, and Range requests let
         # the player seek without reading the whole file.

@@ -457,6 +457,33 @@ def resolve_agent_runtime(
             message="The selected model does not support image input. Choose a model that supports images.",
             zh="所选模型不支持图片输入。请选择支持图片的模型。", reason=ErrorReason.INVALID_REQUEST,
         )
+    if req.attachments and any(
+        isinstance(attachment, dict) and attachment.get("type") == "document"
+        for attachment in req.attachments
+    ):
+        # Documents never abort a turn: if the model/API lacks native document
+        # input, the delivery toggle is path_only, or MIME/size limits fail,
+        # drop the inline block and keep the path marker in the message text.
+        from openprogram.models.providers.shared.document_delivery import (
+            base64_decoded_size,
+            document_block_reason,
+            document_delivery_mode,
+        )
+        _doc_mode = document_delivery_mode()
+        _kept_attachments = []
+        for _att in req.attachments:
+            if not (isinstance(_att, dict) and _att.get("type") == "document"):
+                _kept_attachments.append(_att)
+                continue
+            _data = _att.get("data")
+            _mime = _att.get("media_type") or ""
+            _size = base64_decoded_size(_data) if isinstance(_data, str) else None
+            if _size is None or document_block_reason(
+                model, mime_type=_mime, size_bytes=_size, mode=_doc_mode
+            ) is not None:
+                continue
+            _kept_attachments.append(_att)
+        req.attachments = _kept_attachments or None
     # The Search switch follows the model: a provider with its own web search
     # runs it (request option, set by run_loop_blocking from this flag) and
     # the local web_search tool leaves this turn's tools; otherwise the local
@@ -1524,6 +1551,22 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
                 except Exception:
                     _log.warning("image attachment dropped for session %s",
                                  req.session_id, exc_info=True)
+            elif att.get("type") == "document" and att.get("data"):
+                from openprogram.models.providers.shared.document_delivery import build_document_block
+                doc_block, _reason = build_document_block(
+                    data=att.get("data"),
+                    mime_type=att.get("media_type") or "",
+                    filename=att.get("filename"),
+                    title=att.get("title"),
+                    model=getattr(config, "model", None),
+                )
+                if doc_block is not None:
+                    content_blocks.append(doc_block)
+                elif _reason:
+                    _log.debug(
+                        "document attachment kept as path-only for session %s: %s",
+                        req.session_id, _reason,
+                    )
         if not content_blocks:
             content_blocks = [TextContent(text="")]
         prompt = UserMessage(

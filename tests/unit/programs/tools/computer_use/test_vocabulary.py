@@ -40,7 +40,7 @@ def test_the_core_actions_and_their_arguments_are_the_designs():
     ("browser", ("tab",),
      {"list_tabs", "create_tab", "close_tab", "navigate", "back", "forward", "reload", "paste", "upload_file",
       "evaluate", "read_console_messages", "read_network_requests", "list_panes", "start_video_recording",
-      "stop_video_recording"}),
+      "stop_video_recording", "export_video_recording"}),
 ])
 def test_each_family_has_its_shared_arguments_and_extra_actions(family, shared, extras):
     table = vocabulary.FAMILIES[family]

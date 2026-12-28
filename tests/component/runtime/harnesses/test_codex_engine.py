@@ -506,6 +506,37 @@ def test_the_branch_agent_choice_reaches_codex(codex, monkeypatch, choice, liste
         assert sent.get("personality") == param
 
 
+@pytest.mark.parametrize("requested, supported, sent_effort", [
+    ("max", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "max"),
+    ("ultra", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "ultra"),
+    ("persistent", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "persistent"),
+    ("persistent", ["low", "medium", "high", "xhigh", "max", "ultra"], "ultra"),
+    ("ultra", ["low", "medium", "high", "xhigh", "max"], "max"),
+])
+def test_codex_passes_max_ultra_and_persistent_when_supported(codex, monkeypatch, requested, supported, sent_effort):
+    from openprogram.runtime.harnesses import models
+    monkeypatch.setattr(models, "harness_model", lambda *_: {
+        "id": "gpt-6.3-astra", "efforts": supported, "default_effort": "medium", "personality": True,
+    })
+    codex.script([[{"send": {"method": "item/agentMessage/delta", "params": {"itemId": "a1", "delta": "ok"}}}]])
+    req = _request(effort=requested)
+    req.model_override = "codex-harness/gpt-6.3-astra"
+    _run(req)
+    assert codex.log("in", "turn/start")[0]["params"]["effort"] == sent_effort
+
+
+def test_codex_gateway_model_keeps_ultra_and_persistent():
+    from openprogram.runtime.harnesses.codex.engine import CodexTurn, GATEWAY_PREFIX, codex_effort
+
+    turn = object.__new__(CodexTurn)
+    turn.model_id = f"{GATEWAY_PREFIX}openai-codex/gpt-6.3-astra"
+    supported = turn._supported_efforts()
+    assert supported is not None and "ultra" in supported and "persistent" in supported
+    assert codex_effort("persistent", supported) == "persistent"
+    assert codex_effort("ultra", supported) == "ultra"
+    assert codex_effort("max", supported) == "max"
+
+
 def test_a_second_turn_while_one_runs_gets_its_own_process():
     from openprogram.runtime.harnesses.codex.client import ProcessPool
 

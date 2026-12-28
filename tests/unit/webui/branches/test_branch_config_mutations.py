@@ -119,8 +119,26 @@ def test_reset_fields_must_name_settings_and_not_repeat_a_value(store, monkeypat
     for body in ({"reset_fields": ["model_override"]},
                  {"reset_fields": "thinking_effort"},
                  {"reset_fields": ["thinking_effort"], "thinking_effort": "low"},
-                 {"thinking_effort": ""}):
+                 {"thinking_effort": ""},
+                 {"thinking_effort": "turbo"}):
         assert save("s", body).status_code == 400
+
+
+def test_branch_settings_accepts_max_ultra_and_persistent_and_rejects_invalid(store, monkeypatch):
+    _checkout_server(monkeypatch, store)
+    Session(store, "s").turn_edits()
+    from openprogram.interfaces.server.routes.execution.session_agent import register
+    from openprogram.runtime.conversation.session_settings.session_config import resolve_branch_settings
+    app = FastAPI(); register(app)
+    save = endpoint(app, "/api/sessions/{session_id}/branch_settings", "POST")
+    for level in ("max", "ultra", "persistent"):
+        res = save("s", {"thinking_effort": level})
+        assert res.status_code == 200
+        body = json.loads(res.body)
+        assert body["settings"]["thinking_effort"] == level
+        assert store.get_session("s")["thinking_effort"] == level
+        assert resolve_branch_settings("s", row=store.get_session("s")).values["thinking_effort"] == level
+    assert save("s", {"thinking_effort": "hyper"}).status_code == 400
 
 
 def test_invalid_unhashable_settings_is_bad_request(store, monkeypatch):

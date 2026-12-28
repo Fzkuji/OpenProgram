@@ -27,6 +27,7 @@ from .search import handle_search_session
 from .tool_output import handle_get_full_tool_output
 from .run_state import handle_get_run_state
 from .glance import handle_get_session_glance
+from .artifacts import handle_get_session_artifacts
 from .run_state import handle_get_running_sessions
 from .run_state import handle_follow_up_answer
 from .permission_rules import handle_list_permission_rules
@@ -78,6 +79,7 @@ ACTIONS = {
     "get_run_state": handle_get_run_state,
     "get_running_sessions": handle_get_running_sessions,
     "get_session_glance": handle_get_session_glance,
+    "get_session_artifacts": handle_get_session_artifacts,
     "follow_up_answer": handle_follow_up_answer,
     "set_working_dirs": handle_set_working_dirs,
     "set_sandbox": handle_set_sandbox,
@@ -119,6 +121,7 @@ __all__ = [
     "handle_search_session",
     "handle_get_full_tool_output",
     "handle_get_run_state",
+    "handle_get_session_artifacts",
     "handle_follow_up_answer",
     "handle_list_permission_rules",
     "handle_add_permission_rule",

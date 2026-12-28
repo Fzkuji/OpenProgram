@@ -448,12 +448,29 @@ def _data_url(url: Any) -> tuple[str, str]:
     return data, head[5:-7] or "image/png"
 
 
+_IMAGE_OUTPUT_TYPES = frozenset({"input_image", "output_image", "image", "image_url", "local_image"})
+
+
 def _output_text(output: Any) -> str:
     if isinstance(output, str):
         return output
     if isinstance(output, list):
-        return "\n".join(b.get("text") or "" for b in output
-                         if isinstance(b, dict) and b.get("type") in ("input_text", "output_text", "text"))
+        parts: list[str] = []
+        for b in output:
+            if not isinstance(b, dict):
+                continue
+            btype = b.get("type")
+            if btype in ("input_text", "output_text", "text"):
+                text = b.get("text") or ""
+                if text:
+                    parts.append(text)
+            elif btype == "refusal":
+                refusal = b.get("refusal") or b.get("text") or ""
+                if refusal:
+                    parts.append(str(refusal))
+            elif btype in _IMAGE_OUTPUT_TYPES:
+                parts.append("[image]")
+        return "\n".join(parts)
     if isinstance(output, dict):
         inner = output.get("content") if "content" in output else output.get("output")
         if inner is not None:
@@ -585,6 +602,8 @@ class Fold:
             text = _output_text(payload.get("content"))
             if text.strip():
                 turn.blocks.append({"type": "text", "text": text})
+        elif item == "image_generation_call":
+            turn.blocks.append({"type": "text", "text": "[image]"})
         elif item == "reasoning":
             text = _reasoning_text(payload)
             if text:

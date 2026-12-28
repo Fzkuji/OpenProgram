@@ -424,12 +424,38 @@ def _asgi_client():
 
 @pytest.fixture
 def world(tmp_path, monkeypatch, _asgi_client):
+    import os
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from openprogram.state import paths as _paths
+    from openprogram.state.files import last_good as _last_good
+    from openprogram.state.files import private as _private_files
+
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     proof._recent.clear()
-    # Reuse immutable Ed25519PrivateKey objects / derived public keys across repeated protocol calls.
+    # Skip APFS disk barrier flushes, .bak copies, and cross-process flock syscalls
+    # in this single-process component harness; atomic temp write + rename semantics stay active.
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
+    monkeypatch.setattr(_private_files, "sync_directory", lambda _path: None)
+    monkeypatch.setattr(_last_good, "keep_previous", lambda _path: None)
+    monkeypatch.setattr(_private_files, "_private_file_lock", lambda *_a, **_kw: contextlib.nullcontext())
+    # Memoize _refuse_real_state_under_test per canonical path (called 20k+ times per test,
+    # triggering 185k+ lstat syscalls inside os.path.realpath for the exact same tmp_path dirs).
+    _checked_paths: set[str] = set()
+    _orig_refuse = _paths._refuse_real_state_under_test
+
+    def cached_refuse(canonical):
+        key = str(canonical)
+        if key not in _checked_paths:
+            _orig_refuse(canonical)
+            _checked_paths.add(key)
+
+    monkeypatch.setattr(_paths, "_refuse_real_state_under_test", cached_refuse)
+    # Reuse immutable Ed25519 key objects / derived public keys across repeated protocol calls.
     private_keys: dict[bytes, Ed25519PrivateKey] = {}
-    public_keys: dict[bytes, str] = {}
+    public_keys_b64: dict[bytes, str] = {}
+    public_key_objs: dict[bytes, Ed25519PublicKey] = {}
     raw_from_bytes = Ed25519PrivateKey.from_private_bytes
+    raw_pub_from_bytes = Ed25519PublicKey.from_public_bytes
 
     def cached_from_bytes(data: bytes) -> Ed25519PrivateKey:
         key = private_keys.get(data)
@@ -437,13 +463,20 @@ def world(tmp_path, monkeypatch, _asgi_client):
             key = private_keys[data] = raw_from_bytes(data)
         return key
 
+    def cached_pub_from_bytes(data: bytes) -> Ed25519PublicKey:
+        key = public_key_objs.get(data)
+        if key is None:
+            key = public_key_objs[data] = raw_pub_from_bytes(data)
+        return key
+
     def cached_public_of(data: bytes) -> str:
-        pub = public_keys.get(data)
+        pub = public_keys_b64.get(data)
         if pub is None:
-            pub = public_keys[data] = own.b64(cached_from_bytes(data).public_key().public_bytes_raw())
+            pub = public_keys_b64[data] = own.b64(cached_from_bytes(data).public_key().public_bytes_raw())
         return pub
 
     monkeypatch.setattr(Ed25519PrivateKey, "from_private_bytes", cached_from_bytes)
+    monkeypatch.setattr(Ed25519PublicKey, "from_public_bytes", cached_pub_from_bytes)
     monkeypatch.setattr(own, "_public_of", cached_public_of)
     http_client, active_app = _asgi_client
     try:
@@ -814,6 +847,10 @@ def test_a_computer_that_lost_its_data_is_in_once(world, monkeypatch, its_code):
     mini.use(mac.code())
     entry, old = mac.entry(omen), omen.key
     omen = _reinstalled(world, omen)
+    # Facts carry integer Unix seconds; ensure the reinstalled device's add fact
+    # is strictly newer even when the test runs both pairings within one second.
+    real_time = time.time
+    monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: real_time() + 2))
     monkeypatch.setattr(my_devices_exchange, "exchange", mac.exchange)
     if its_code:    # The dialog that added it asks, and merges the two entries.
         link = omen.code()
@@ -1144,7 +1181,7 @@ class Socket:
             for frame in self.frames:
                 if frame["type"] == kind and field in frame["data"]:
                     return frame["data"]
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.002)
 
 
 @pytest.fixture
@@ -1211,10 +1248,10 @@ def test_a_phone_proves_its_key_and_the_page_hears_of_it(world, worker):
         assert (await socket.said("my_devices", "mine"))["mine"] is True
         assert (await socket.said("my_devices", "card"))["card"]
         while not any("join" in frame["data"].get("list", {}) for frame in socket.frames):
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.002)
         while not any(device["key"] == phone.key and device["in"] for frame in page.frames
                       for device in frame["data"]["devices"]):
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.002)
         # The same proof does not serve twice.
         with pytest.raises(OperationError):
             await worker.tell(None, {"action": "my_devices", "bind": phone.sign("bind-client", *fields)}, socket=socket)

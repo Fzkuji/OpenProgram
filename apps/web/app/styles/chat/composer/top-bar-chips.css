@@ -187,9 +187,10 @@
    (px-2.5, gap-1), so a folder or project pill is no wider per label than
    Local or a model chip. */
 .folder-pill-seg {
+  --folder-pill-gap: 0.25rem;
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0;
   min-width: 0;
   padding: 0 0.625rem;
   border: 0;
@@ -207,15 +208,24 @@
 .folder-pill-seg[aria-expanded="true"] {
   color: var(--text-bright);
 }
-.folder-pill-divider + .folder-pill-seg { padding-left: calc(0.625rem - 1px); }
+/* .folder-pill-divider is zero-width and paints its 1px line centred on the
+   seam (left: -0.5px), so equal padding on both segments keeps both icons the
+   same distance from the hairline and keeps clean icon-only segments centred. */
 /* Icons at the sm Button's size-3.5; the composer's environment row raises them to 16px. */
 .folder-pill-seg svg { width: 0.875rem; height: 0.875rem; flex-shrink: 0; }
-/* Working-folder ✕: no width until the pill is hovered or focused. */
-.folder-pill-name { display: inline-flex; align-items: center; gap: 0.25rem; min-width: 0; }
+/* Spacing lives on each collapsible sibling's margin-left instead of flex gap,
+   so collapsing labels/badges/dots to width 0 never leaves stacked ghost gaps. */
+.folder-pill-name { display: inline-flex; align-items: center; gap: 0; min-width: 0; }
+.folder-pill-seg > .badge-short,
+.folder-pill-name > .badge-short,
+.git-seg > .git-seg-label,
+.git-seg > .git-seg-badge {
+  margin-left: var(--folder-pill-gap, 0.25rem);
+}
 .workdir-badge.folder-pill .workdir-remove {
   display: inline-flex;
   max-width: 0;
-  margin-left: -6px;
+  margin-left: 0;
   opacity: 0;
   overflow: hidden;
   transition: max-width 140ms ease, margin 140ms ease, opacity 120ms ease;
@@ -223,7 +233,7 @@
 .workdir-badge.folder-pill:hover .workdir-remove,
 .workdir-badge.folder-pill:focus-within .workdir-remove {
   max-width: 13px;
-  margin-left: 0;
+  margin-left: var(--folder-pill-gap, 0.25rem);
   opacity: 0.5;
 }
 .workdir-badge.folder-pill .workdir-remove:hover { opacity: 1; }
@@ -262,12 +272,15 @@
 }
 /* The tightest row level swaps the badge for this half-green, half-red dot. */
 .git-seg-dot {
+  display: block;
+  align-self: center;
   flex-shrink: 0;
   width: 0;
   height: 8px;
-  margin-left: -6px;
+  margin-left: 0;
   border-radius: 50%;
   opacity: 0;
+  overflow: hidden;
   background: linear-gradient(90deg, var(--git-added) 50%, var(--git-removed) 50%);
 }
 .diff-badge .is-files {

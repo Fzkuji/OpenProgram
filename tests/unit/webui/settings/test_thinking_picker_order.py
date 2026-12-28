@@ -26,12 +26,12 @@ def test_picker_deduplicates_and_orders_all_known_levels(monkeypatch):
         "openprogram.models.providers.settings.storage._read_providers_cfg",
         lambda: {"openai-codex": {"models": [{
             "id": "future",
-            "thinking_levels": ["max", "low", "minimal", "xhigh", "low"],
+            "thinking_levels": ["persistent", "ultra", "max", "low", "minimal", "xhigh", "low"],
         }]}},
     )
 
     config = thinking_effort.get_thinking_config_for_model("openai-codex", "future")
 
     assert [option["value"] for option in config["options"]] == [
-        "off", "minimal", "low", "xhigh", "max",
+        "off", "minimal", "low", "xhigh", "max", "ultra", "persistent",
     ]

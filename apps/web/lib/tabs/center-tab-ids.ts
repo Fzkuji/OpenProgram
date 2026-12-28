@@ -61,6 +61,9 @@ export function builtinTabId(page: BuiltinPage): string {
 export function reviewTabId(sessionId: string, assistantMsgId?: string): string {
   return `r:${sessionId}:${assistantMsgId || "branch"}`;
 }
+export function runTabId(sessionId: string, rootNodeId?: string): string {
+  return `run:${sessionId}:${rootNodeId || "session"}`;
+}
 
 /** Normalize user input into a browsable http(s) URL: trims, prefixes
  *  bare domains with https://, and rejects every other scheme

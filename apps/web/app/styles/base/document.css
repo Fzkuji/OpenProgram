@@ -47,6 +47,15 @@ button, input, select, textarea, optgroup {
   font-family: inherit;
 }
 
+/* Suppress full-tree CSS transitions for a single frame during theme flips
+   so dark/light switches paint once without starting hundreds of transitions. */
+html[data-theme-switching],
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
+  transition: none !important;
+}
+
 /* A Chinese page stays hidden until useTranslation has switched the
    exported English text (see lib/i18n). The delayed reveal is a safety net
    for a page whose script never runs. */

@@ -105,44 +105,84 @@ function readMode() {
 function readAccent() {
   return normalizeAccentHex(themeStorageGet('agentic_theme_accent') || '');
 }
+var lastAccentKey = undefined;
+var lastTabrowKey = undefined;
+var lastOverlayKey = undefined;
+var lastChromeKey = undefined;
+function setRootAttr(name, value) {
+  var root = document.documentElement;
+  if (root.getAttribute(name) !== value) root.setAttribute(name, value);
+}
+function removeRootAttr(name) {
+  var root = document.documentElement;
+  if (root.getAttribute(name) !== null) root.removeAttribute(name);
+}
+function setRootProp(name, value) {
+  var style = document.documentElement.style;
+  if (typeof style.getPropertyValue === 'function' && style.getPropertyValue(name) === value) return;
+  style.setProperty(name, value);
+}
+function removeRootProp(name) {
+  var style = document.documentElement.style;
+  if (typeof style.getPropertyValue === 'function' && !style.getPropertyValue(name)) return;
+  style.removeProperty(name);
+}
+function suppressThemeTransitions() {
+  if (typeof requestAnimationFrame !== 'function') return;
+  var root = document.documentElement;
+  if (root.getAttribute('data-theme-switching') === '') return;
+  root.setAttribute('data-theme-switching', '');
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      root.removeAttribute('data-theme-switching');
+    });
+  });
+}
 function applyAccentOverride() {
   var accent = readAccent();
-  var root = document.documentElement.style;
+  var key = accent || '';
+  if (lastAccentKey === key) return accent;
+  lastAccentKey = key;
   if (!accent) {
-    root.removeProperty('--accent-orange');
-    root.removeProperty('--accent-fill');
-    root.removeProperty('--accent-orange-hover');
-    root.removeProperty('--md-link');
+    removeRootProp('--accent-orange');
+    removeRootProp('--accent-fill');
+    removeRootProp('--accent-orange-hover');
+    removeRootProp('--md-link');
     return accent;
   }
-  root.setProperty('--accent-orange', accent);
-  root.setProperty('--accent-fill', accent);
-  root.setProperty('--accent-orange-hover', deriveAccentHover(accent));
-  root.setProperty('--md-link', accent);
+  setRootProp('--accent-orange', accent);
+  setRootProp('--accent-fill', accent);
+  setRootProp('--accent-orange-hover', deriveAccentHover(accent));
+  setRootProp('--md-link', accent);
   return accent;
 }
 function applyTabrowColor() {
   var hex = normalizeAccentHex(themeStorageGet('agentic_tabrow_color') || '');
-  var root = document.documentElement.style;
-  if (hex) root.setProperty('--tabrow-seed', hex);
-  else root.removeProperty('--tabrow-seed');
+  var key = hex || '';
+  if (lastTabrowKey === key) return;
+  lastTabrowKey = key;
+  if (hex) setRootProp('--tabrow-seed', hex);
+  else removeRootProp('--tabrow-seed');
 }
 function applyOverlayCss() {
   var css = themeStorageGet('agentic_custom_css') || '';
   var on = themeStorageGet('agentic_custom_css_enabled') === '1' && css.trim();
+  var key = on ? rewriteCustomCssForOverlay(css) : '';
+  if (lastOverlayKey === key) return;
+  lastOverlayKey = key;
   var el = document.getElementById('user-custom-css');
   if (!on) {
     if (el) el.remove();
-    document.documentElement.removeAttribute('data-custom-css');
+    removeRootAttr('data-custom-css');
     return;
   }
-  document.documentElement.setAttribute('data-custom-css', 'on');
+  setRootAttr('data-custom-css', 'on');
   if (!el) {
     el = document.createElement('style');
     el.id = 'user-custom-css';
     document.head.appendChild(el);
   }
-  el.textContent = rewriteCustomCssForOverlay(css);
+  if (el.textContent !== key) el.textContent = key;
 }
 // The desktop App reports the OS appearance itself; see theme.systemDark in its preload.
 function systemDark() {
@@ -171,24 +211,38 @@ function applyThemePreference(source) {
     ? (systemDark() ? 'dark' : 'light')
     : mode;
   var theme = PAIRS[style][resolvedMode];
-  document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-theme-style', style);
-  document.documentElement.setAttribute('data-theme-mode', resolvedMode);
-  themeStorageSet('agentic_theme', theme);
+  var themeChanged = previousTheme !== theme
+    || document.documentElement.getAttribute('data-theme-style') !== style
+    || document.documentElement.getAttribute('data-theme-mode') !== resolvedMode;
+  if (previousTheme !== null && previousTheme !== theme) {
+    suppressThemeTransitions();
+  }
+  if (themeChanged) {
+    setRootAttr('data-theme', theme);
+    setRootAttr('data-theme-style', style);
+    setRootAttr('data-theme-mode', resolvedMode);
+    if (themeStorageGet('agentic_theme') !== theme) themeStorageSet('agentic_theme', theme);
+  }
   var accent = applyAccentOverride();
   applyTabrowColor();
   applyOverlayCss();
-  try {
-    if (window.openprogramDesktop && window.openprogramDesktop.theme) {
-      window.openprogramDesktop.theme.setChrome({
-        theme: theme,
-        style: style,
-        mode: mode,
-        accentColor: accent || undefined
-      });
-    }
-  } catch (_) {}
-  traceTheme(source, previousTheme);
+  var chromeKey = theme + '|' + style + '|' + mode + '|' + (accent || '');
+  if (chromeKey !== lastChromeKey) {
+    lastChromeKey = chromeKey;
+    try {
+      if (window.openprogramDesktop && window.openprogramDesktop.theme) {
+        window.openprogramDesktop.theme.setChrome({
+          theme: theme,
+          style: style,
+          mode: mode,
+          accentColor: accent || undefined
+        });
+      }
+    } catch (_) {}
+  }
+  if (themeChanged || source === 'bootstrap' || source === 'storage') {
+    traceTheme(source, previousTheme);
+  }
 }
 var CODE_RAIN_KEY = 'openprogram.welcome.codeRain';
 var GRADIENT_KEY = 'openprogram.theme.gradient';
@@ -252,8 +306,17 @@ if (window.openprogramDesktop?.theme?.trace) {
 }
 function followSystem() {
   if (readMode() !== 'auto') return;
+  var style = readStyle();
   var resolved = systemDark() ? 'dark' : 'light';
-  if (document.documentElement.getAttribute('data-theme-mode') !== resolved) applyThemePreference('system');
+  var root = document.documentElement;
+  if (
+    root.getAttribute('data-theme-mode') === resolved
+    && root.getAttribute('data-theme-style') === style
+    && root.getAttribute('data-theme') === PAIRS[style][resolved]
+  ) {
+    return;
+  }
+  applyThemePreference('system');
 }
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', followSystem);
 try { window.openprogramDesktop?.theme?.onSystemChange?.(followSystem); } catch (_) {}

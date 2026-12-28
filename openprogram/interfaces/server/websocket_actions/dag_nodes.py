@@ -25,6 +25,7 @@ import json
 import uuid
 
 from openprogram.host._platform.language import said
+from openprogram.interfaces.server.websocket_actions.replies import request_reference
 from openprogram.state.store.session.conversation_work import run_for_conversation
 
 
@@ -97,7 +98,42 @@ async def handle_restore_deleted_nodes(ws, cmd: dict) -> None:
                lambda sid: default_db().restore_deleted_nodes(sid, op_id))
 
 
+async def handle_get_run_dag(ws, cmd: dict) -> None:
+    """Read-only projection of a session or single program run DAG with node I/O."""
+    from openprogram.runtime.execution.projections.dag import build_run_dag_payload
+
+    session_id = str(cmd.get("session_id") or "").strip()
+    root_node_id = str(cmd.get("root_node_id") or "").strip() or None
+    head_id = str(cmd.get("head_id") or "").strip() or None
+    ref = request_reference(cmd, "get_run_dag")
+    if not session_id:
+        data = {
+            "ok": False,
+            "session_id": "",
+            "root_node_id": root_node_id,
+            "mode": "run" if root_node_id else "session",
+            "tree": None,
+            "graph": [],
+            "runs": [],
+            "summary": {"total": 0, "running": 0, "completed": 0, "error": 0, "interrupted": 0, "paused": 0, "duration_ms": 0},
+            "truncated": False,
+            "error": "session_id required",
+            **ref,
+        }
+    else:
+        payload = await run_for_conversation(
+            session_id,
+            build_run_dag_payload,
+            session_id,
+            root_node_id,
+            head_id=head_id,
+        )
+        data = {**payload, **ref}
+    await ws.send_text(json.dumps({"type": "run_dag", "data": data}, default=str))
+
+
 ACTIONS = {
     "delete_nodes": handle_delete_nodes,
+    "get_run_dag": handle_get_run_dag,
     "restore_deleted_nodes": handle_restore_deleted_nodes,
 }

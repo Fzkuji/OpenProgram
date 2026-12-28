@@ -80,8 +80,22 @@ _CLIENT_EXTRACTED_SOURCES = (
 
 
 def _ios_client_cache_paths() -> tuple[Path, Path, Path]:
-    """Content-hashed cache dir, lock file, and compiler-keyed Swift module cache."""
-    cache_root = Path.home() / ".cache" / "openprogram-ios-client"
+    """Content-hashed cache dir, lock file, and compiler-keyed Swift module cache.
+
+    ``tests/conftest.py`` redirects ``HOME`` to a per-run temp directory, which
+    previously defeated ``Path.home() / ".cache"`` caching across runs. Reuse a
+    matching binary already built under the real user's cache directory (read-only),
+    and write new builds under ``tempfile.gettempdir()`` (writable under host_guard
+    and shared across pytest runs on this machine).
+    """
+    import pwd
+    import tempfile
+
+    override = os.environ.get("OPENPROGRAM_IOS_CLIENT_CACHE")
+    if override:
+        cache_root = Path(override)
+    else:
+        cache_root = Path(tempfile.gettempdir()) / "openprogram-ios-client"
     version = subprocess.run(["swiftc", "--version"], capture_output=True, text=True, check=True).stdout
     compiler_key = hashlib.sha256(version.encode("utf-8")).hexdigest()[:16]
     digest = hashlib.sha256()
@@ -98,23 +112,36 @@ def _ios_client_cache_paths() -> tuple[Path, Path, Path]:
         digest.update(str(path.relative_to(ROOT)).encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
-    return cache_root / digest.hexdigest(), cache_root / "build.lock", cache_root / f"modules-{compiler_key}"
+    hex_digest = digest.hexdigest()
+    # Read-only reuse if already built in the real user's cache dir.
+    if not override:
+        try:
+            real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            real_out = real_home / ".cache" / "openprogram-ios-client" / hex_digest
+            real_client = real_out / "client"
+            if real_client.is_file() and os.access(real_client, os.X_OK):
+                return real_out, cache_root / "build.lock", cache_root / f"modules-{compiler_key}"
+        except (KeyError, OSError):
+            pass
+    return cache_root / hex_digest, cache_root / "build.lock", cache_root / f"modules-{compiler_key}"
 
 
 @pytest.fixture(scope="session")
 def client_binary() -> Path:
     """The client, built once per Swift source + compiler hash across runs and xdist workers."""
     out, lock_path, modules = _ios_client_cache_paths()
+    client = out / "client"
+    if client.is_file() and os.access(client, os.X_OK):
+        return client
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        client = out / "client"
         if not (client.is_file() and os.access(client, os.X_OK)):
             shutil.rmtree(out, ignore_errors=True)
             out.mkdir(parents=True, exist_ok=True)
             modules.mkdir(parents=True, exist_ok=True)
             _build_client(out, modules)
-    return out / "client"
+    return client
 
 
 def _build_client(out: Path, modules: Path | None = None) -> None:
@@ -935,7 +962,7 @@ def test_a_long_upload_is_not_taken_for_a_dead_connection(connect):
 
 
 def test_a_dead_connection_is_found_by_its_heartbeat(connect):
-    phone, server = connect(lambda cmd, number: [], heartbeat=0.5)
+    phone, server = connect(lambda cmd, number: [], heartbeat=0.25)
     server.reading(False)
     phone.until("reachable", timeout=20, open=False)
     phone.until("reachable", open=True)
@@ -1979,14 +2006,14 @@ def test_an_absent_computer_is_tried_less_and_less_often(again, tmp_path):
     worker.session = 503
     lists(tmp_path, "one", "", "c")
     try:
-        phone = again(worker.origin, retry="0.04,0.08,0.16,0.32,0.48")
+        phone = again(worker.origin, retry="0.02,0.04,0.08,0.16,0.24")
         phone.do("pauses")
         said = phone.until("pauses")
         assert (said["seconds"], said["wait"]) == ([5, 10, 20, 40, 60], 24 * 3600)
         assert wait_until(lambda: worker.requests["/api/auth/session"] >= 5)
-        # Past the fourth attempt there is one in 0.48 seconds, in the app one a minute.
+        # Past the fourth attempt there is one in 0.24 seconds, in the app one a minute.
         before = worker.requests["/api/auth/session"]
-        time.sleep(1.2)
+        time.sleep(0.6)
         assert 2 <= worker.requests["/api/auth/session"] - before <= 3
         # What the person does with it is not held up by the pause.
         before = worker.requests["/api/auth/session"]

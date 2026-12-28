@@ -143,12 +143,16 @@
 .msg-slot {
   flex-shrink: 0;
   width: 100%;
+  /* Scope counter/quote style recalcs per row without creating a containing
+     block for position:fixed descendants (e.g. inline message editor). */
+  contain: style;
 }
 /* A row not drawn yet (off screen, or still to come while its conversation
    opens, use-transcript-opening.ts) holds its place with faint lines of
    text where the message's text will be, never a blank gap. Static: there
    can be hundreds, and an animation on each is a layer each. */
 .msg-slot[data-held] {
+  contain: layout style paint;
   background-image: repeating-linear-gradient(
     to bottom,
     transparent 0 20px,

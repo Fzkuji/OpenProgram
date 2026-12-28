@@ -41,6 +41,7 @@ import { Sidebar as SidebarShell } from "@/components/ui/sidebar";
 import {
   ActivityIcon,
   BoxIcon,
+  CompassIcon,
   type AnimatedNavIconHandle,
   FolderOpenIcon,
   PanelLeftCloseIcon,
@@ -67,6 +68,7 @@ import {
 // View IDs that round-trip through the `data-view` attribute — e.g.
 // "detail" picks `<div data-view="detail">`.
 const VIEW_FILES = "files";
+const VIEW_OVERVIEW = "overview";
 const VIEW_RUNNING = "running";
 const VIEW_RESOURCES = "resources";
 
@@ -83,12 +85,14 @@ function viewOf(stored: string): string {
 }
 
 const RunningPanel = shellPart(() => import("./running/running-panel").then((m) => m.RunningPanel));
+const SessionOverviewPanel = shellPart(() => import("./overview/session-overview-panel").then((m) => m.SessionOverviewPanel));
 const SessionResourcesPanel = shellPart(() => import("../session-resources/session-resources-panel").then((m) => m.SessionResourcesPanel));
 
 /** The code of the view the panel opens on, so that it comes with the shell. */
 export async function loadOpenView(): Promise<void> {
   const { open, view } = useSessionStore.getState().rightDock;
   if (!open) return;
+  if (viewOf(view) === VIEW_OVERVIEW) await SessionOverviewPanel.load();
   if (viewOf(view) === VIEW_RUNNING) await RunningPanel.load();
   if (viewOf(view) === VIEW_RESOURCES) await SessionResourcesPanel.load();
 }
@@ -198,6 +202,7 @@ export const RightSidebar = memo(function RightSidebar() {
   const toggleIconRef = useRef<AnimatedNavIconHandle>(null);
   const toggleOpenIconRef = useRef<AnimatedNavIconHandle>(null);
   const filesIconRef = useRef<AnimatedNavIconHandle>(null);
+  const overviewIconRef = useRef<AnimatedNavIconHandle>(null);
   const runningIconRef = useRef<AnimatedNavIconHandle>(null);
   const resourcesIconRef = useRef<AnimatedNavIconHandle>(null);
   // Files 视图的树 scope：当前中央 tab 的项目（文件 tab 自带
@@ -378,6 +383,28 @@ export const RightSidebar = memo(function RightSidebar() {
           <span className={sidebarNavLabelClass}>{text("Files", "文件")}</span>
         </div>
         <div
+          className={
+            sidebarNavItemClass +
+            " right-nav-item rail-row relative" +
+            (view === VIEW_OVERVIEW ? " right-nav-active text-nav-color-hover" : "")
+          }
+          data-view={VIEW_OVERVIEW}
+          onClick={() => onNavClick(VIEW_OVERVIEW)}
+          onMouseEnter={() => overviewIconRef.current?.startAnimation?.()}
+          onMouseLeave={() => overviewIconRef.current?.stopAnimation?.()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={activateOnKey(() => onNavClick(VIEW_OVERVIEW))}
+          aria-label={text("Session overview", "对话概览")}
+          data-rail-tip={text("Overview", "概览")}
+        >
+          {view === VIEW_OVERVIEW ? <ActivePill layoutId="right-sidebar-nav-active" className="bg-bg-hover" /> : null}
+          <span className={sidebarNavIconClass}>
+            <CompassIcon ref={overviewIconRef} size={20} />
+          </span>
+          <span className={sidebarNavLabelClass}>{text("Overview", "概览")}</span>
+        </div>
+        <div
           data-technical=""
           className={
             sidebarNavItemClass +
@@ -449,6 +476,10 @@ export const RightSidebar = memo(function RightSidebar() {
               {text("Bind a project to browse files", "绑定项目后可浏览文件")}
             </div>
           )}
+        </div>
+        {/* Session Overview view — derived Outputs, Subagents, Sources. */}
+        <div className="right-view" data-view={VIEW_OVERVIEW}>
+          <SessionOverviewPanel sessionId={activitySessionId} active={open && visible && view === VIEW_OVERVIEW} />
         </div>
         {/* One conversation-owned view for Agents and their managed programs. */}
         <div className="right-view" data-view={VIEW_RUNNING}>

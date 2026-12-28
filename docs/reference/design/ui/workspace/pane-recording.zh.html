@@ -6,18 +6,19 @@
 <p>Agent 用 <code translate="no">computer_use</code> 的动作，把一个面板录成画面正好是该面板矩形的视频。没有给人用的菜单、按钮或快捷键。App 采集的是自己的页面，所以 macOS 不会来要“屏幕录制”权限，也不新增任何批准步骤。</p>
 
 <h2 id="actions">Agent 调用什么</h2>
-<p>三个动作，挂在 <code translate="no">type="browser"</code> 上：它已经连着 App，截图用的 <code translate="no">get_state</code> 也在这里。命名和限制跟 <code translate="no">type="window"</code> 的 <code translate="no">start_audio_recording</code>、<code translate="no">stop_audio_recording</code> 一致。</p>
+<p>四个动作，挂在 <code translate="no">type="browser"</code> 上：它已经连着 App，截图用的 <code translate="no">get_state</code> 也在这里。命名和限制跟 <code translate="no">type="window"</code> 的 <code translate="no">start_audio_recording</code>、<code translate="no">stop_audio_recording</code> 一致。</p>
 <pre translate="no" tabindex="0">computer_use(type="browser", action="start_video_recording", args={"pane": "conversation"})
 …
-computer_use(type="browser", action="stop_video_recording")
+computer_use(type="browser", action="stop_video_recording", args={"include_frames": true})
 
 Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 ~/.openprogram/computer-use/video/20261110-101500-conversation.mp4.</pre>
 <table class="stack">
 <thead><tr><th scope="col">动作</th><th scope="col">参数</th><th scope="col">返回</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">start_video_recording</code></th><td><code translate="no">pane</code>：录什么，见下表。<code translate="no">max_duration</code>：秒数，默认 60，最多 600。</td><td>立即返回：面板、像素尺寸和时长上限。Agent 接着操作，录制同时进行。</td></tr>
-<tr><th scope="row"><code translate="no">stop_video_recording</code></th><td><code translate="no">discard</code>：不保存，直接删除</td><td><code translate="no">path</code>、<code translate="no">seconds</code>、<code translate="no">width</code>、<code translate="no">height</code>、<code translate="no">fps</code>、<code translate="no">bytes</code>，以及 <code translate="no">ended</code>：不是这次调用结束时的原因</td></tr>
+<tr><th scope="row"><code translate="no">start_video_recording</code></th><td><code translate="no">pane</code>：录什么，见下表。<code translate="no">max_duration</code>：秒数，默认 60，最多 600。<code translate="no">path</code>：可选的工作区 <code translate="no">.mp4</code> 输出路径，经 <code translate="no">validate_write_path</code> 校验。</td><td>立即返回：面板、像素尺寸、时长上限与事件 sidecar 路径。Agent 接着操作，录制同时进行。</td></tr>
+<tr><th scope="row"><code translate="no">stop_video_recording</code></th><td><code translate="no">discard</code>：不保存，直接删除。<code translate="no">path</code>：可选的工作区 <code translate="no">.mp4</code> 输出路径。<code translate="no">include_frames</code>：附加首帧与末帧 PNG 预览图。</td><td><code translate="no">path</code>、<code translate="no">seconds</code>、<code translate="no">width</code>、<code translate="no">height</code>、<code translate="no">fps</code>、<code translate="no">bytes</code>、<code translate="no">events_path</code>，可选的 <code translate="no">raw_path</code> 与首末帧预览路径/图像，以及 <code translate="no">ended</code>：不是这次调用结束时的原因</td></tr>
+<tr><th scope="row"><code translate="no">export_video_recording</code></th><td><code translate="no">source</code>：原始 MP4 路径。可选 <code translate="no">path</code>、<code translate="no">events_path</code>、<code translate="no">pointer</code>、<code translate="no">zoom</code>、<code translate="no">zoom_scale</code>、<code translate="no">padding</code>、<code translate="no">corner_radius</code>、<code translate="no">background</code>、<code translate="no">include_frames</code>。</td><td>另写一个带指针/点击波纹、平滑点击放大和圆角留白背景的导出 MP4；原始录像保持不变</td></tr>
 <tr><th scope="row"><code translate="no">list_panes</code></th><td>无</td><td>应答窗口里当前可见的面板：id、类型、标题、尺寸</td></tr>
 </tbody>
 </table>
@@ -25,9 +26,9 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <thead><tr><th scope="col"><code translate="no">pane</code></th><th scope="col">录的是</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">conversation</code></th><td>本会话自己的面板（需在屏幕上可见）</td></tr>
-<tr><th scope="row"><code translate="no">list_panes</code> 给出的 id</th><td>屏幕上任何中间标签页或画布格子：会话、文件、应用、设置这类内置页面</td></tr>
+<tr><th scope="row"><code translate="no">list_panes</code> 给出的 id</th><td>屏幕上任何中间标签页、画布格子、左侧栏（<code translate="no">sidebar-left</code>）、二级列表栏（<code translate="no">secondary-rail</code>）、右侧栏（<code translate="no">sidebar-right</code>）或可见右侧栏面板（<code translate="no">sidebar-right:&lt;view&gt;</code>）</td></tr>
 <tr><th scope="row"><code translate="no">window</code></th><td>整个窗口。网页视图的位置是空白。</td></tr>
-<tr><th scope="row">网页标签</th><td>暂时拒绝</td></tr>
+<tr><th scope="row">网页标签</th><td>由桌面 App 直接应答该网页标签自身的主 frame，不触发 macOS 屏幕录制权限；frame 不可用时以 <code translate="no">web_tab_unavailable</code> 拒绝</td></tr>
 </tbody>
 </table>
 
@@ -41,6 +42,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">谁能停止</th><td>开始它的那个会话</td></tr>
 <tr><th scope="row">到达上限</th><td>自动停止并保留文件；之后的停止调用返回它和原因</td></tr>
 <tr><th scope="row">面板被关闭或隐藏</th><td>同上：停止并保留文件</td></tr>
+<tr><th scope="row">运行结束</th><td>以 <code translate="no">ended: "run_ended"</code> 自动停止，写入事件 sidecar，按需复制到工作区 <code translate="no">path</code>，并清除描边</td></tr>
 <tr><th scope="row">面板被调整大小</th><td>视频保持开始时的尺寸，画面缩放以适应</td></tr>
 </tbody>
 </table>
@@ -58,7 +60,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">文件不在 worker 所在的电脑上</th><td>给出 App 报告的路径</td></tr>
 </tbody>
 </table>
-<p class="note">worker 通过桌面链路发送 <code translate="no">record_panes</code>、<code translate="no">record_start</code> 和 <code translate="no">record_stop</code>；录制和写文件都在 App 里完成。代码：<code translate="no">openprogram/programs/applications/browser/video.py</code>、<code translate="no">apps/web/lib/desktop/recording/pane-recorder.ts</code>、<code translate="no">apps/desktop/main/windows/pane-recording.js</code>。</p>
+<p class="note">worker 通过桌面链路发送 <code translate="no">record_panes</code>、<code translate="no">record_start</code> 和 <code translate="no">record_stop</code>；录制和写文件都在 App 里完成。代码：<code translate="no">openprogram/programs/applications/browser/video.py</code>、<code translate="no">openprogram/programs/applications/browser/video_export.py</code>、<code translate="no">apps/web/lib/desktop/recording/pane-recorder.ts</code>、<code translate="no">apps/desktop/main/windows/pane-recording.js</code>。</p>
 
 <h2 id="recording">人看到什么</h2>
 <figure>
@@ -87,7 +89,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">画布格子</th><td>窗口的页面</td><td>同上；裁剪范围跟着格子走</td></tr>
 <tr><th scope="row">右侧栏：文件、活动、资源、详情面板</th><td>窗口的页面</td><td>同上</td></tr>
 <tr><th scope="row">左侧栏、二级列表栏、设置页的一列</th><td>窗口的页面</td><td>同上</td></tr>
-<tr><th scope="row">网页标签</th><td>工具栏由窗口的页面绘制，网站由它自己的原生视图绘制</td><td>之后：网站自己的 frame 作为一路画面</td></tr>
+<tr><th scope="row">网页标签</th><td>工具栏由窗口的页面绘制，网站由它自己的原生视图绘制</td><td>网站自身的主 frame 作为一路画面（不裁剪，在标签容器外绘制描边）</td></tr>
 <tr><th scope="row">悬浮预览</th><td>同网页标签</td><td>同网页标签</td></tr>
 <tr><th scope="row">整个窗口</th><td>以上全部</td><td>不裁剪的画面，把可见的网页视图贴进去</td></tr>
 <tr><th scope="row">在网页上方展开的菜单；原生右键菜单</th><td>各自的顶层视图；系统</td><td>第一版不录</td></tr>
@@ -170,7 +172,7 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <tr><th scope="row">留白、背景、圆角边框</th><td>导出时把视频放到一张底图上</td></tr>
 </tbody>
 </table>
-<p class="note">这些都还没做。导出另写一个文件；原始录像不会被改动。</p>
+<p class="note">录制的指针与点击事件保存在原始 MP4 旁的 <code translate="no">.events.json</code> sidecar 中。<code translate="no">export_video_recording</code> 通过 <code translate="no">ffmpeg</code> 和 Pillow 另写一个导出 MP4，可选叠加指针/点击波纹、平滑点击放大和圆角留白背景；原始录像不会被改动。</p>
 
 <h2 id="browser">没有桌面 App 时</h2>
 <table class="stack">
@@ -186,8 +188,8 @@ Recorded 12.4 seconds of tk3fa, 1600×1200 at up to 60 fps, saved to
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">状态</th><th scope="col">事项</th></tr></thead>
 <tbody>
-<tr><th scope="row">已实现</th><td>三个动作；中间标签页、画布格子和整个窗口；描边；时长上限和面板监视；拒绝一切不是 App 自己发起的画面采集</td></tr>
-<tr><th scope="row">未实现</th><td>网页标签；侧栏作为面板；运行结束时自动停止；把首帧和末帧作为图片返回；工作目录内的 <code translate="no" data-claim="example">path</code> 参数；画面内的指针；导出步骤及其效果；用户自己的 Chrome 或 Edge</td></tr>
+<tr><th scope="row">已实现</th><td>四个动作（<code translate="no">list_panes</code>、<code translate="no">start_video_recording</code>、<code translate="no">stop_video_recording</code>、<code translate="no">export_video_recording</code>）；中间标签页、画布格子、侧栏、右侧栏面板、二级列表栏、网页标签（采集自身主 frame）和整个窗口；描边；时长上限、面板监视和运行结束自动停止；经校验的工作区 <code translate="no">path</code> 复制；可选的首帧与末帧 PNG 预览；指针/点击 <code translate="no">.events.json</code> sidecar；导出效果渲染（指针/点击波纹、平滑点击放大、圆角留白背景）；拒绝一切不是 App 自己发起的画面采集</td></tr>
+<tr><th scope="row">未实现</th><td>通过扩展操作的用户自己的 Chrome 或 Edge（未来用 CDP screencast）</td></tr>
 <tr><th scope="row">还要核实</th><td>QuickTime、X 和微信是否接受录制器直接写出的 MP4；长会话上的帧率</td></tr>
 </tbody>
 </table>

@@ -87,6 +87,7 @@ import { projectFinder } from "@/lib/projects/project-groups";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useSmallWindowAction } from "@/lib/desktop/small-window";
 import { openNewChat, openNewPrivateChat, openSession } from "@/lib/tabs/navigation/open-session";
+import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
 import { openSessionAtMessage } from "@/lib/chat/history/reveal-message";
 import { indexPendingText } from "@/lib/chat/search-index-pending";
 import { parseSessionLink } from "@/lib/session-link";
@@ -387,6 +388,7 @@ export function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
       { id: "backup", label: `${t("settings.title")} · ${t("settings.tab.backup")}`, path: "/settings/backup", icon: ArchiveRestore, keywords: ["backup", "restore", "备份", "恢复"] },
       { id: "storage", label: `${t("settings.title")} · ${t("settings.tab.storage")}`, path: "/settings/storage", icon: HardDrive, keywords: ["storage", "disk", "space", "cache", "clear", "存储", "磁盘", "空间", "缓存", "清除"] },
       { id: "shares", label: `${t("settings.title")} · ${t("settings.tab.shares")}`, path: "/settings/shares", icon: Share2, keywords: ["share", "link", "shared links", "views", "分享", "链接"] },
+      ...(savedChat ? [{ id: "open-run-graph", label: text("Open run graph", "打开运行图"), path: "", icon: Workflow, keywords: ["run", "dag", "graph", "workflow", "execution", "运行", "图", "执行", "流程"], open: () => useCenterTabs.getState().openRunTab(savedChat) }] : []),
       ...(savedChat ? [{ id: "share-chat", label: text("Share this chat by a link", "用链接分享此对话"), path: "", icon: Share2, keywords: ["share", "link", "publish", "分享", "链接"], open: () => openShareDialog({ kind: "conversation", sessionId: savedChat }) }] : []),
       { id: "devices", label: `${t("settings.title")} · ${t("settings.tab.machines")}`, path: "/settings/machines", icon: Server, keywords: ["devices", "computers", "pair", "phone", "same setup", "sync", "设备", "电脑", "配对", "手机", "相同配置", "同步"] },
       ...(savedChat ? [{ id: "continue-elsewhere", label: text("Continue this chat on another computer", "在另一台电脑上继续此对话"), path: "", icon: Server, keywords: ["continue", "move", "computer", "handoff", "继续", "移动", "电脑"], open: () => askToContinue(savedChat) }] : []),

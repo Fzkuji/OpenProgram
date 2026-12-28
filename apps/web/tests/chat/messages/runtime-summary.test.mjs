@@ -177,7 +177,7 @@ describe("RuntimeBlock", () => {
       assert.equal(stamp.getAttribute("tabindex"), "0");
       assert.ok(stamp.getAttribute("aria-label"));
       const actions = [...content.querySelectorAll(".runtime-actions-footer button")];
-      assert.deepEqual(actions.map((b) => b.getAttribute("aria-label")), ["Copy result", "Retry", "Edit and re-run"]);
+      assert.deepEqual(actions.map((b) => b.getAttribute("aria-label")), ["Copy result", "Open run graph", "Retry", "Edit and re-run"]);
       assert.ok(actions.every((b) => !b.hasAttribute("title")));
       // The tree opens its first level only once the strip is expanded.
       await view.act(() => content.querySelector(".tl-toggle").click());

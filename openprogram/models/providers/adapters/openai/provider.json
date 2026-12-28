@@ -5,5 +5,13 @@
    "api": "openai-responses",
    "base_url": "https://api.openai.com/v1"
   }
+ },
+ "documents": {
+  "openai-responses": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 33554432
+  }
  }
 }

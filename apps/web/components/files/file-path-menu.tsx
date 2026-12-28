@@ -41,6 +41,7 @@ import { useCodeEditors } from "@/lib/files/code-editors";
 import { useChatFilesHere } from "@/lib/files/files-here";
 import { canRevealFiles, revealAbsolutePath, revealLabel } from "@/lib/files/reveal-file";
 import { EditorContextItems } from "./open-in-editor";
+import { PinToWorkbenchMenuItems } from "@/components/workbench/pin-to-workbench";
 
 export interface FileMenuProject { id: string; path: string }
 
@@ -102,6 +103,7 @@ export function FilePathMenuContent({ path, line, sessionId, project, onOpen }: 
       {here && sessionId && /\.html?$/i.test(path)
         ? <ContextMenuItem onSelect={() => openShareDialog({ kind: "page", path, sessionId })}><MenuRow glyph="square-share-line" label={text("Share by link…", "用链接分享…")} /></ContextMenuItem>
         : null}
+      {here && project && relative ? <PinToWorkbenchMenuItems projectId={project.id} filePath={relative} /> : null}
       {sessionId ? <>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => appendToComposer(sessionId, fileMention(relative ?? path))}>

@@ -25,6 +25,12 @@ from openprogram.models.providers.streams.event_stream import EventStream
 from openprogram.models.providers.streams.json_parse import StreamingJsonAccumulator, parse_streaming_json
 from openprogram.models.providers.streams.tool_arguments import read_tool_arguments
 from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
+from openprogram.models.providers.shared.document_delivery import (
+    DOCUMENT_OMITTED,
+    bedrock_document_name,
+    document_allowed_for_model,
+    document_delivery_mode,
+)
 from openprogram.models.providers.shared.media_budget import IMAGE_OMITTED
 from openprogram.models.providers.shared.simple_options import (
     apply_on_payload,
@@ -558,8 +564,9 @@ def _convert_messages_bedrock(
     # The messages before the open step are the ones earlier requests were
     # given; the breakpoint below moves with every step and goes on the last,
     # which is written for this request.
+    doc_mode = document_delivery_mode()
     result = wire_items(context.messages, WireForm(
-        key=("bedrock", model_key(model), json.dumps(cache_point)),
+        key=("bedrock", model_key(model), json.dumps(cache_point), doc_mode),
         transform=lambda messages: transform_segment(messages, model, _normalize_tool_call_id),
         convert=lambda messages, _before: _converse_messages(messages, model, cache_point),
         opens=lambda message: message["role"] == "assistant",
@@ -603,6 +610,11 @@ def _converse_messages(
                             bedrock_content.append({"image": _create_image_block_bedrock(c.mime_type, c.data)})
                         else:
                             bedrock_content.append({"text": IMAGE_OMITTED})
+                    elif c_type == "document":
+                        if document_allowed_for_model(c, model):
+                            bedrock_content.append({"document": _create_document_block_bedrock(c)})
+                        else:
+                            bedrock_content.append({"text": DOCUMENT_OMITTED})
             if bedrock_content:
                 result.append({"role": "user", "content": bedrock_content})
 
@@ -734,6 +746,13 @@ def _create_image_block_bedrock(mime_type: str, data: str | bytes) -> dict[str, 
     fmt = fmt_map.get(mime_type.lower(), "jpeg")
     raw_bytes = data if isinstance(data, (bytes, bytearray)) else base64.b64decode(data)
     return {"format": fmt, "source": {"bytes": bytes(raw_bytes)}}
+
+
+def _create_document_block_bedrock(block: Any) -> dict[str, Any]:
+    data = getattr(block, "data", "")
+    raw_bytes = data if isinstance(data, (bytes, bytearray)) else base64.b64decode(data)
+    name = bedrock_document_name(getattr(block, "filename", None) or getattr(block, "title", None))
+    return {"format": "pdf", "name": name, "source": {"bytes": bytes(raw_bytes)}}
 
 
 def _convert_tool_config_bedrock(

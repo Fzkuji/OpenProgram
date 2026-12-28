@@ -66,7 +66,11 @@ class Feed:
     def tell(self, opened: Iterable[str] = (), asked: int = 0) -> None:
         """Look at the conversations ``opened`` here, or at everything (pass number ``asked``), next."""
         with self._cond:
-            self._opened.update(opened)
+            opened_list = list(opened)
+            if opened_list:
+                self._opened.update(opened_list)
+                # Ensure a newly opened conversation does not wait for a tapered 5s/15s hot poll.
+                self._look_at = 0.0
             self._asked = max(self._asked, asked)
             self._cond.notify_all()
 
@@ -116,6 +120,10 @@ class Feed:
                 self._batch += 1
                 return {"batch": {**batch, "batch": self._batch}}
 
+    def _reconcile_seconds(self) -> float:
+        return (live.RECONCILE_SECONDS if file_events.running()
+                else min(live.RECONCILE_SECONDS, live.FALLBACK_RECONCILE_SECONDS))
+
     def _wait(self, deadline: float) -> bool:
         """Until a file changed, something rested, or a full pass is due. False: nothing did
         before ``deadline``."""
@@ -126,15 +134,17 @@ class Feed:
                 rested_at = self._last_pass + live.MIN_WAKE_INTERVAL_SECONDS
                 if now >= rested_at:
                     waiting = follower.next_due()
-                    due = min(self._last_full + live.RECONCILE_SECONDS, float("inf") if waiting is None else waiting)
+                    due = min(self._last_full + self._reconcile_seconds(), float("inf") if waiting is None else waiting)
                     if self._moved or self._opened or self._asked > self._answers or due <= now:
+                        if self._opened:
+                            self._look_at = 0.0
                         return True
                     if now >= deadline:
                         return False
                     if follower.looks:
                         if now >= self._look_at:
-                            self._look_at = now + live.HOT_SECONDS
                             self._moved |= follower.hot_changed()
+                            self._look_at = now + follower.hot_interval(now)
                             continue
                         due = min(due, self._look_at)
                     rested_at = min(due, deadline)
@@ -145,7 +155,7 @@ class Feed:
         now = time.monotonic()
         with self._cond:
             # Not again for one already begun: what it left for later needs no second listing.
-            self._full = now - self._last_full >= live.RECONCILE_SECONDS or self._asked > self._answers
+            self._full = now - self._last_full >= self._reconcile_seconds() or self._asked > self._answers
             self._answers = self._asked if self._full else self._answers
         if self._full:
             self._last_full = now

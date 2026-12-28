@@ -44,7 +44,11 @@ class FakeMutationObserver {
 }
 Object.assign(globalThis, { window, document: window.document, MutationObserver: FakeMutationObserver });
 let scheme = "light";
-globalThis.getComputedStyle = () => ({ color: "", colorScheme: scheme, fontFamily: "Inter" });
+let styleReads = 0;
+globalThis.getComputedStyle = () => {
+  styleReads += 1;
+  return { color: "", colorScheme: scheme, fontFamily: "Inter" };
+};
 
 const { renderMermaidIn } = await import("../../../lib/chat/markdown/mermaid.ts");
 
@@ -141,4 +145,11 @@ test("switching data-theme-mode re-renders mounted diagrams while preserving cod
   scheme = "light";
   document.documentElement.removeAttribute("data-theme-mode");
   host.remove();
+});
+
+test("theme observer skips getComputedStyle when no mermaid diagrams are mounted", async () => {
+  const before = styleReads;
+  observers.forEach((o) => o.trigger());
+  await settle();
+  assert.equal(styleReads, before);
 });

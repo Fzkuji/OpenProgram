@@ -5,7 +5,7 @@ import type { BuiltinPage } from "@/lib/tabs/center-tab-ids";
 import { type TabPageHistory } from "../navigation/page-history";
 import { type SessionTabHistory } from "../navigation/session-history";
 import type { ClosedTabEntry } from "./closed-tabs";
-export type CenterTabKind = "session" | "file" | "web" | "ntp" | "builtin" | "application" | "window";
+export type CenterTabKind = "session" | "file" | "web" | "ntp" | "builtin" | "application" | "window" | "run";
 
 export interface CenterTab {
   /** Empty canvas layout tab; removed once real content occupies the layout. */
@@ -90,6 +90,10 @@ export interface CenterTab {
   /** How often the tab was opened, so that a click on the file it already
    *  stands for is an opening too. */
   reviewOpened?: number;
+  /** Run tab only — owning session id, optional execution root node id, and display label. */
+  runSessionId?: string;
+  runRootNodeId?: string;
+  runLabel?: string;
   /** Unsaved-changes marker — strip shows ● instead of ✕. Set via
    *  setTabDirty by whoever owns the tab's content (file editor). */
   dirty?: boolean;
@@ -244,6 +248,10 @@ export interface CenterTabsState {
     scope?: "turn" | "unstaged" | "staged" | "branch",
     path?: string,
     folder?: string,
+  ) => void;
+  openRunTab: (
+    sessionId: string,
+    options?: { rootNodeId?: string; label?: string; beside?: boolean },
   ) => void;
   /** Create a distinct new-tab page with its own navigation history. */
   openNewTabPage: () => void;

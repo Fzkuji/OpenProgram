@@ -96,6 +96,8 @@ WS_READ_ACTIONS = frozenset({
     "get_run_state",
     "get_running_sessions",
     "get_security_posture",
+    "get_run_dag",
+    "get_session_artifacts",
     "get_session_glance",
     "get_settings",
     "get_worktree",
@@ -306,6 +308,7 @@ WS_ADMIN_ACTIONS = frozenset({
     "remove_permission_rule",
     "remove_project",
     "remove_session_workdir",
+    "rename_project",
     "restore_project",
     "sandbox",
     "set_default_agent",
@@ -1069,6 +1072,7 @@ _WS_UNSCOPED_TENANT_MUTATIONS = frozenset({
     "remove_project",
     "restore_project",
     "relocate_project",
+    "rename_project",
     "update_project",
 })
 

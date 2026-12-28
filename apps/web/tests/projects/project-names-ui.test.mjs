@@ -48,6 +48,7 @@ installLoader({
       "export const wsRequest = async (action) => (action === 'list_projects' ? (globalThis.__projectsReply?.() ?? null) : null); export const wsListen = () => () => {}; export const wsFire = () => true;",
     "/lib/session-store/index.ts":
       "export const useSessionStore = (selector) => selector(globalThis.__testSessionStore ?? { conversations: {}, counts: null, archivedLoaded: true }); useSessionStore.subscribe = () => () => {}; useSessionStore.getState = () => (globalThis.__testSessionStore ?? { conversations: {}, counts: null, archivedLoaded: true });",
+    "/lib/tabs/navigation/open-session.ts": "export const openNewChat = () => 'draft-1';",
     "/lib/keybindings/use-keybindings.ts": "export const useShortcutLabel = () => ''; export const useShortcutCaps = () => '';",
   },
 });

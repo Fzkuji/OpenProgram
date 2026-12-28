@@ -61,6 +61,7 @@ import {
 import { useSimpleView } from "@/lib/interface-view/store";
 import { openReplyNote } from "@/lib/knowledge/note-from-reply";
 import { openShareDialog } from "@/lib/share/share-dialog-state";
+import { PinReplyToWorkbenchButton } from "@/components/workbench/pin-to-workbench";
 import { isLive } from "@/lib/chat/transcript/model/row-status";
 import { useRowSessionId } from "../list/transcript-view-scope";
 import { LiveControlMark } from "./live-control-mark";
@@ -496,6 +497,9 @@ export function MessageActions({
           detail={tr("Keeps this reply as a note that conversations can search.", "把这条回复保存为对话可以搜索的笔记。")}
           onClick={() => openReplyNote(copiedParts(msg.content || "").text)}
         />
+      ) : null}
+      {msg.role === "assistant" && sessionId && !isPrivate && !isLive(msg.status) && msg.content?.trim() ? (
+        <PinReplyToWorkbenchButton sessionId={sessionId} content={msg.content || ""} />
       ) : null}
       {total > 1 ? (
         <div className="message-nav">

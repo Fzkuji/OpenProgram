@@ -12,7 +12,7 @@
 <thead><tr><th scope="col">Source</th><th scope="col">Bytes</th><th scope="col">Model input</th><th scope="col">Chat</th></tr></thead>
 <tbody>
 <tr><th scope="row">Web image: paste, drag, picker</th><td>Session workdir <code translate="no">attachments/</code>, SHA-256 dedup in the session, 32 MB per file, 64 MB per turn</td><td>Image content and path</td><td>Thumbnail chip, click for full size</td></tr>
-<tr><th scope="row">Web document: PDF, code, binary</th><td>Same store; local files can stay at their path</td><td>Path; tools read on demand</td><td>Clickable chip, overlay viewer</td></tr>
+<tr><th scope="row">Web document: PDF, code, binary</th><td>Same store; local files can stay at their path</td><td>PDFs as native document blocks when the model and API declare <code translate="no">document</code> input within byte limits and <code translate="no">models.document_delivery</code> is <code translate="no">auto</code> (plus path); otherwise path only, tools read on demand</td><td>Clickable chip, overlay viewer</td></tr>
 <tr><th scope="row"><code translate="no">@</code>mention, entered path</th><td>Unchanged location, zero copy</td><td>Path</td><td>Clickable chip</td></tr>
 <tr><th scope="row">Telegram, Discord, Slack, WeChat</th><td><code translate="no">&lt;state&gt;/channels/&lt;channel&gt;/accounts/&lt;account&gt;/attachments/</code>, 20 MB, no dedup</td><td>Images as image content, others as path</td><td>Thumbnail chip, marker hidden</td></tr>
 </tbody>
@@ -324,10 +324,9 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Status</th></tr></thead>
 <tbody>
-<tr><th scope="row">Marker grammar, root policy, inbound paths, chips, overlay, reply cards, file routes, <code translate="no">send_file</code> with no review, files the turn produced, paths in a reply as links, the file menu, channel delivery on all four platforms, canvas content rules</th><td>Implemented</td></tr>
+<tr><th scope="row">Marker grammar, root policy, inbound paths, chips, overlay, reply cards, file routes, <code translate="no">send_file</code> with no review, files the turn produced, paths in a reply as links, the file menu, channel delivery on all four platforms, canvas content rules, <code translate="no">document</code> modality (<code translate="no">openprogram/models/providers/types.py</code>) and <code translate="no">models.document_delivery</code> capability switch</th><td>Implemented</td></tr>
 <tr><th scope="row">Center tab for user attachments, caption, outbound allowlist, signed tokens, highlighting, multiresolution thumbnails</th><td>Not implemented</td></tr>
 <tr><th scope="row">Attachment record, TUI inline images, live canvas panel</th><td>Not implemented</td></tr>
-<tr><th scope="row"><code translate="no">document</code> modality (model <code translate="no">input</code> in <code translate="no">openprogram/models/providers/types.py</code>) and a delivery-choice capability switch</th><td>Not implemented</td></tr>
 </tbody>
 </table>
 

@@ -10,6 +10,7 @@ from collections import OrderedDict
 import logging
 import threading
 import time
+from typing import Optional
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -562,11 +563,23 @@ def register(app):
         return _cs.finalize_breakdown(bd, occupancy)
 
     @app.get("/api/sessions/{session_id}/dag")
-    async def get_session_dag(session_id: str, request: Request):
-        """Full session session DAG as a TNode tree (step 8)."""
+    async def get_session_dag(
+        session_id: str,
+        request: Request,
+        root_node_id: Optional[str] = None,
+        head_id: Optional[str] = None,
+        include_full_io: bool = False,
+    ):
+        """Session or single-run execution DAG as a TNode tree."""
         _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
+        if root_node_id or include_full_io:
+            from openprogram.runtime.execution.projections.dag import build_run_dag_payload
+            return await _conversation_read(
+                session_id,
+                lambda: build_run_dag_payload(session_id, root_node_id=root_node_id, head_id=head_id),
+            )
         from openprogram.runtime.execution.projections.dag import build_session_dag
         return await _conversation_read(
             session_id, lambda: {"tree": build_session_dag(session_id)})

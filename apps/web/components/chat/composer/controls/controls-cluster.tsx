@@ -449,8 +449,8 @@ export const ControlsCluster = memo(function ControlsCluster({
                         setPlusMenuOpen(false);
                         setThinkingMenuOpen((v) => !v);
                       }}
-                      // 常规宽度保持原有文字配色；最高档仍用紫色标识。
-                      style={thinking === "max" ? { color: "var(--accent-purple)" } : undefined}
+                      // 常规宽度保持原有文字配色；高阶档位（max / ultra / persistent）用紫色标识。
+                      style={thinking === "max" || thinking === "ultra" || thinking === "persistent" ? { color: "var(--accent-purple)" } : undefined}
                     >
                       <SolarIcon
                         name="fire"
@@ -461,7 +461,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                         // Fast 开着时火苗变红；否则逐级颜色只在窄态（文字隐藏时）
                         // 显示，常规宽度跟随文字颜色。
                         style={{
-                          "--effort-color": thinking === "max" ? "var(--accent-purple)" : effortColor,
+                          "--effort-color": thinking === "max" || thinking === "ultra" || thinking === "persistent" ? "var(--accent-purple)" : effortColor,
                           ...(fastEnabled && fastSupported ? { color: "var(--accent-red)" } : {}),
                         } as React.CSSProperties}
                         aria-hidden="true"

@@ -70,6 +70,13 @@ _log = logging.getLogger(__name__)
 GATHER_SECONDS = 0.25
 #: How often the files being written now are looked at.
 HOT_SECONDS = 1.0
+#: How long after the last write a file is polled at ``HOT_SECONDS``.
+HOT_FAST_SECONDS = 60.0
+#: Polling cadence for files touched between ``HOT_FAST_SECONDS`` and ``HOT_WARM_WINDOW_SECONDS`` ago.
+HOT_WARM_SECONDS = 5.0
+HOT_WARM_WINDOW_SECONDS = 180.0
+#: Polling cadence for files touched between ``HOT_WARM_WINDOW_SECONDS`` and ``HOT_WINDOW_SECONDS`` ago.
+HOT_COOL_SECONDS = 15.0
 #: Bound the transcript work in a production wake so the loop can publish and handle new writes.
 SYNC_BATCH_SIZE = 12
 #: How many more a wake takes of those that stand as they were written here. Nothing of them is
@@ -82,8 +89,10 @@ READ_CHARACTERS = 1024 * 1024
 MIN_WAKE_INTERVAL_SECONDS = 1.0
 #: How long a file counts as being written after its last change.
 HOT_WINDOW_SECONDS = 600.0
-#: How often everything is read again, for whatever every notice missed.
-RECONCILE_SECONDS = 60.0
+#: How often everything is read again when OS file events are active.
+RECONCILE_SECONDS = 300.0
+#: Shorter reconcile cadence when OS file events are unavailable.
+FALLBACK_RECONCILE_SECONDS = 60.0
 #: Clients are told the list moved on at most this often while a turn streams in.
 NOTIFY_SECONDS = 1.0
 #: A list, or a conversation, is read again after this many times as long as reading it took.
@@ -221,7 +230,9 @@ class Follower:
         self._took: dict[Key, float] = {}
         self._waiting: set[Key] = set()
         self._hot: dict[Path, Optional[tuple[int, int]]] = {}
+        self._hot_touched_at: dict[Path, float] = {}
         self._held: dict[Path, Optional[tuple[int, int]]] = {}
+        self._held_touched_at: dict[Path, float] = {}
         self._codex_archived: Optional[set[str]] = None
         #: The conversation here of each one being answered, and the app it is shown in.
         self._here: dict[Key, dict[str, str]] = {}
@@ -259,11 +270,13 @@ class Follower:
     def hot_changed(self) -> set[str]:
         """The files being written now, and the databases held open, that changed since the last look."""
         changed = set()
-        for looked in (self._hot, self._held):
+        touched_now = time.monotonic()
+        for looked, touched in ((self._hot, self._hot_touched_at), (self._held, self._held_touched_at)):
             for path, last in list(looked.items()):
                 now = _stat(path)
                 if now != last:
                     looked[path] = now
+                    touched[path] = touched_now
                     changed.add(str(path))
         return changed
 
@@ -272,15 +285,41 @@ class Follower:
         """Whether there is any file for ``hot_changed`` to look at."""
         return bool(self._hot or self._held)
 
+    def hot_interval(self, now: Optional[float] = None) -> float:
+        """Adaptive polling interval for watched hot/held files based on recent activity."""
+        if self._open:
+            return HOT_SECONDS
+        current = time.monotonic() if now is None else now
+        ages = [
+            current - at
+            for looked, touched in ((self._hot, self._hot_touched_at), (self._held, self._held_touched_at))
+            for path in looked
+            if (at := touched.get(path)) is not None
+        ]
+        if not ages:
+            return HOT_SECONDS
+        newest = min(ages)
+        if newest <= HOT_FAST_SECONDS:
+            return HOT_SECONDS
+        if newest <= HOT_WARM_WINDOW_SECONDS:
+            return HOT_WARM_SECONDS
+        return HOT_COOL_SECONDS
+
     def next_due(self) -> Optional[float]:
         """When (``time.monotonic``) something that moved may be read again; None when nothing waits."""
         if self._pending:
             return 0.0
         return min((*self._owed.values(), *(self._rests.get(key, 0.0) for key in self._waiting)), default=None)
 
+    def _touched_at(self, stat: Optional[tuple[int, int]]) -> float:
+        age = max(0.0, time.time() - stat[0] / 1e9) if stat is not None else 0.0
+        return time.monotonic() - age
+
     def _remember_hot(self, path: Optional[Path]) -> None:
         if path is not None and path not in self._hot:
-            self._hot[path] = _stat(path)
+            stat = _stat(path)
+            self._hot[path] = stat
+            self._hot_touched_at[path] = self._touched_at(stat)
 
     def wake(self, everything: bool = False,
              paths: Optional[Iterable[str]] = None, *,
@@ -333,6 +372,7 @@ class Follower:
             stat = self._hot[path]
             if stat is None or stat[0] / 1e9 < cutoff:
                 self._hot.pop(path, None)
+                self._hot_touched_at.pop(path, None)
         return activity if moved else None
 
     def _asked(self, paths: Iterable[str], priority: Optional[set[Key]] = None) -> Steps:
@@ -399,7 +439,19 @@ class Follower:
         db = codex_threads.state_db(self.codex_home)
         held = [db, db.with_name(db.name + "-wal")] if db else []
         looked = [path for path in [*self.files.held, *held] if path.parent.is_dir()]
-        self._held = {path: self._held[path] if path in self._held else _stat(path) for path in looked}
+        held_map: dict[Path, Optional[tuple[int, int]]] = {}
+        held_touched: dict[Path, float] = {}
+        for path in looked:
+            if path in self._held:
+                stat = self._held[path]
+                held_map[path] = stat
+                held_touched[path] = self._held_touched_at.get(path, self._touched_at(stat))
+            else:
+                stat = _stat(path)
+                held_map[path] = stat
+                held_touched[path] = self._touched_at(stat)
+        self._held = held_map
+        self._held_touched_at = held_touched
         result = codex_threads.listing(self.codex_home) if db else None
         if result is None:
             self._codex_archived = None
@@ -762,6 +814,8 @@ class _Asked:
         self._passes: list[Pass] = []
         #: Whether the setting is on.
         self.following = False
+        #: Set when configuration changed so ``_answer`` re-reads ``sync_enabled()``.
+        self._config_dirty = False
 
     def soon(self, change: Callable[[], None]) -> None:
         def apply() -> None:
@@ -772,8 +826,19 @@ class _Asked:
             self._loop.call_soon_threadsafe(apply)
 
     def turned(self) -> None:
-        """An engine turn began or ended here, or the configuration changed."""
+        """An engine turn began or ended here."""
         self.soon(lambda: None)
+
+    def config_changed(self) -> None:
+        """The configuration changed; re-check whether live sync is enabled."""
+        def mark() -> None:
+            self._config_dirty = True
+
+        self.soon(mark)
+
+    def take_config_changed(self) -> bool:
+        dirty, self._config_dirty = self._config_dirty, False
+        return dirty
 
     def add(self, wanted: Pass) -> None:
         self.number += 1
@@ -884,13 +949,19 @@ async def _answer(source: Source, written: Optional[Written], asked: _Asked, tel
     answer.add_done_callback(lambda done: done.cancelled() or done.exception())
     news: Optional[asyncio.Task] = None
     try:
+        last_checked = time.monotonic()
         while not answer.done():
             news = news or asyncio.create_task(asked.news.wait())
             await asyncio.wait({answer, stopped, news}, timeout=telling.wait(CHECK_SECONDS),
                                return_when=asyncio.FIRST_COMPLETED)
             telling.tell()
-            if stopped.done() or not sync_enabled():
+            if stopped.done():
                 return None
+            now = time.monotonic()
+            if asked.take_config_changed() or now - last_checked >= CHECK_SECONDS:
+                last_checked = now
+                if not sync_enabled():
+                    return None
             if news.done() and not answer.done():
                 news, opened = None, asked.take_opened()
                 if not await asyncio.to_thread(source.tell, opened, asked.number):
@@ -947,7 +1018,7 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
     asked = _asked = _Asked()
     engine_turns.watch(asked.turned)
     from openprogram.state.user.config import CONFIG_TOPIC
-    unsubscribe = changes.subscribe(CONFIG_TOPIC, lambda _keys: asked.turned())
+    unsubscribe = changes.subscribe(CONFIG_TOPIC, lambda _keys: asked.config_changed())
     stopped = asyncio.create_task(stop.wait())
     written: Optional[Written] = None
     shown = False

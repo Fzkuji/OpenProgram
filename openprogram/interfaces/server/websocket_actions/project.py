@@ -59,7 +59,14 @@ from openprogram.state.store.session.conversation_work import run_for_conversati
 _log = logging.getLogger(__name__)
 
 
-def _project_dict(p, sids: list[str], same_as: dict[str, str], active: dict[str, int]) -> dict:
+def _project_dict(
+    p,
+    sids: list[str],
+    same_as: dict[str, str],
+    active: dict[str, int],
+    *,
+    updated_at: float | None = None,
+) -> dict:
     """``sids``: the project's conversations. ``same_as`` and ``active`` hold the values of every project."""
     # The location the registry records, never a look at the folder: a
     # listing answers from memory. ``_reconcile_projects`` checks the folders
@@ -103,7 +110,27 @@ def _project_dict(p, sids: list[str], same_as: dict[str, str], active: dict[str,
         # this one does. ``same_as_choice`` is what the person set, if anything.
         "same_as": same_as.get(p.id, ""),
         "same_as_choice": getattr(p, "same_as_choice", "") or "",
+        "updated_at": float(updated_at) if updated_at else float(getattr(p, "created_at", 0) or 0),
     }
+
+
+def _latest_session_times(catalog) -> dict[str | None, float]:
+    """Max conversation ``updated_at`` (epoch seconds) per project id from catalog."""
+    getter = getattr(catalog, "latest_by_project", None)
+    if not callable(getter):
+        return {}
+    try:
+        raw = getter()
+    except Exception:
+        return {}
+    return {pid: (float(ms) / 1000.0 if ms else 0.0) for pid, ms in raw.items()}
+
+
+def _project_updated_at(p, latest: dict[str | None, float]) -> float:
+    ts = latest.get(p.id, 0.0)
+    if getattr(p, "is_default", False):
+        ts = max(ts, latest.get(None, 0.0))
+    return ts if ts > 0 else float(getattr(p, "created_at", 0) or 0)
 
 
 async def project_row(p) -> dict:
@@ -111,10 +138,20 @@ async def project_row(p) -> dict:
     depends on the others, so the records of all projects are read."""
     def made() -> dict:
         from openprogram.interfaces.server.websocket_actions.session.listing import list_counts
+        from openprogram.runtime.context.session_database import default_db
         from openprogram.state.store.project import project_store as _projects
 
+        try:
+            latest = _latest_session_times(default_db().catalog)
+        except Exception:
+            latest = {}
         return _project_dict(
-            p, _projects.conversation_ids(p.id), _projects.same_as_by_project(), list_counts()["projects"])
+            p,
+            _projects.conversation_ids(p.id),
+            _projects.same_as_by_project(),
+            list_counts()["projects"],
+            updated_at=_project_updated_at(p, latest),
+        )
 
     return await asyncio.to_thread(made)
 
@@ -156,11 +193,22 @@ def _projects_snapshot(session_id: str | None, *, local_only: bool = False) -> d
         from openprogram.state.store.project.same_project import same_as_of
         _projects.get_default_project()  # ensure the default label exists
         registered = _projects.list_projects()
-        here = default_db().catalog.shown()
+        catalog = default_db().catalog
+        here = catalog.shown()
+        latest = _latest_session_times(catalog)
         active = list_counts(registered, local_only=local_only)["projects"]
         owned = _projects.conversations_by_project(registered)
         same_as = same_as_of(registered)
-        projects = [_project_dict(p, [sid for sid in owned.get(p.id, []) if sid in here], same_as, active) for p in registered]
+        projects = [
+            _project_dict(
+                p,
+                [sid for sid in owned.get(p.id, []) if sid in here],
+                same_as,
+                active,
+                updated_at=_project_updated_at(p, latest),
+            )
+            for p in registered
+        ]
         current_project_id = None
         if session_id:
             cur = _projects.project_for_session(session_id)
@@ -830,9 +878,10 @@ async def handle_list_project_sessions(ws, cmd: dict):
                 "id": sid,
                 "title": title,
                 "created_at": row.get("created_at") or 0,
+                "updated_at": row.get("updated_at") or row.get("created_at") or 0,
                 "preview": preview or None,
             })
-        sessions.sort(key=lambda s: s.get("created_at") or 0, reverse=True)
+        sessions.sort(key=lambda s: s.get("updated_at") or s.get("created_at") or 0, reverse=True)
     except Exception:
         sessions = []
     await ws.send_text(json.dumps({
@@ -855,7 +904,22 @@ async def handle_update_project(ws, cmd: dict):
     await ws.send_text(json.dumps({"type": "project_updated", "data": result}))
 
 
+async def handle_rename_project(ws, cmd: dict):
+    from openprogram.state.store.project import project_store as projects
+    project = None
+    try:
+        project = await asyncio.to_thread(
+            projects.rename_project, cmd.get("project_id"), cmd.get("name"))
+        result = {"ok": True, "project": await project_row(project)}
+    except (projects.ProjectStoreError, ValueError, OSError) as exc:
+        result = {"ok": False, "error": str(exc)}
+    if result["ok"] and project is not None:
+        await asyncio.to_thread(_projects_changed, project.id)
+    await ws.send_text(json.dumps({"type": "project_renamed", "data": result}))
+
+
 ACTIONS = {
+    "rename_project": handle_rename_project,
     "update_project": handle_update_project,
     "list_projects": handle_list_projects,
     "list_project_sessions": handle_list_project_sessions,

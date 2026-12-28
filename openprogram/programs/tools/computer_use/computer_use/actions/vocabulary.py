@@ -153,8 +153,10 @@ FAMILIES: dict[str, Family] = {
             "read_console_messages": ("pattern", "only_errors", "limit"),
             "read_network_requests": ("pattern", "only_errors", "limit"),
             "list_panes": (),
-            "start_video_recording": ("pane", "max_duration"),
-            "stop_video_recording": ("discard",),
+            "start_video_recording": ("pane", "max_duration", "path"),
+            "stop_video_recording": ("discard", "path", "include_frames"),
+            "export_video_recording": ("source", "path", "events_path", "pointer", "zoom", "zoom_scale",
+                                       "padding", "corner_radius", "background", "include_frames"),
         },
         # A page element is also found by its role and name.
         more={"*": ("role", "name"), "drag": ("to_role", "to_name")},

@@ -1,0 +1,76 @@
+<title>Workbench</title>
+<meta name="description" content="JSON Canvas 1.0 project boards: file model, host integration, project CRUD, live disk reload, chat pinning, and the Agent workbench tool.">
+<meta name="covers" content="openprogram/host/resources/workbench_files.py">
+<meta name="covers" content="openprogram/programs/tools/interaction/workbench.py">
+<meta name="covers" content="apps/web/components/workbench/">
+<meta name="covers" content="apps/web/lib/workbench/">
+<h1>Workbench</h1>
+
+<p>A workbench is an open spatial board stored as a JSON Canvas 1.0 <code translate="no">.canvas</code> file inside a project folder. Users and Agents place notes, project files, folders, links, and groups on it and connect them with edges.</p>
+<p>Unknown JSON fields and node types are preserved unchanged so files stay interoperable with Obsidian and other JSON Canvas editors.</p>
+
+<h2 id="file-format">File format and placement</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
+<tbody>
+<tr><th scope="row">Format</th><td>JSON Canvas 1.0 (<code translate="no">nodes</code> and <code translate="no">edges</code> arrays), tab-indented with a trailing newline for clean line diffs.</td></tr>
+<tr><th scope="row">Default folder</th><td>New boards created from the UI or default chat pins are saved under <code translate="no">workbenches/</code> relative to the project root, with numeric collision suffixes (<code translate="no">Workbench 2.canvas</code>).</td></tr>
+<tr><th scope="row">Folder cards</th><td>Because JSON Canvas has no native folder type, a folder card is stored as a <code translate="no">file</code> node whose <code translate="no">file</code> path ends in <code translate="no">/</code>.</td></tr>
+<tr><th scope="row">Unknown fields</th><td>Top-level keys, node properties, edge properties, and unrecognized node types are kept intact across reads, edits, and writes.</td></tr>
+<tr><th scope="row">Layer order</th><td>Array order is z-order. Group nodes stay at the front of <code translate="no">nodes</code> so frames render beneath the cards they hold.</td></tr>
+</tbody>
+</table>
+<p class="note">Shared pure helpers: <code translate="no">apps/web/lib/workbench/json-canvas.ts</code> and <code translate="no">openprogram/host/resources/workbench_files.py</code>.</p>
+
+<h2 id="listing-and-crud">Project listing and CRUD</h2>
+<p>The History view's Workbenches tab lists every <code translate="no">.canvas</code> file in a project, newest first, with an SVG thumbnail scaled from its card layout. Walking skips ignored build/dependency directories (<code translate="no">node_modules</code>, <code translate="no">.git</code>, <code translate="no">dist</code>, <code translate="no">build</code>, virtualenvs, caches) and hidden folders, never follows symlinks or junctions, and bounds entry count and wall time.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Endpoint</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">GET /api/projects/{project_id}/workbenches</code></th><td>Returns <code translate="no">items</code> (path, name, size, mtime, card counts, thumbnail layout) and <code translate="no">truncated</code>. Remote projects currently return an empty list marked <code translate="no">remote: true</code>.</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/rename</code></th><td>Validates both paths as project-relative <code translate="no">.canvas</code> files, keeps the parent folder, handles case-only renames safely, and retargets any open tab showing the old path.</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/duplicate</code></th><td>Copies the file to a free sibling <code translate="no">.canvas</code> name (<code translate="no">&lt;name&gt; copy.canvas</code>, incrementing on collision).</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/delete</code></th><td>Moves the workbench into OpenProgram's recoverable Trash rather than deleting it permanently, and closes any open tab for that file.</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/pin</code></th><td>Appends a <code translate="no">text</code> note or project-relative <code translate="no">file</code> card atomically to a chosen board, the newest board, or a newly created <code translate="no">workbenches/Workbench.canvas</code>.</td></tr>
+</tbody>
+</table>
+<p class="note">Routes live in <code translate="no">openprogram/interfaces/server/routes/projects.py</code>. UI: <code translate="no">apps/web/components/workbench/project-workbenches.tsx</code> and <code translate="no">apps/web/lib/workbench/workbench-actions.ts</code>.</p>
+
+<h2 id="rendering-and-live-reload">Host rendering and live reload</h2>
+<p>The board component (<code translate="no">apps/web/components/workbench/workbench.tsx</code>) stays host-free: it renders a <code translate="no">CanvasDoc</code> and emits updates through <code translate="no">onChange</code>.</p>
+<p>The OpenProgram adapter (<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>) supplies Markdown rendering, aspect-locked image cards, sandboxed HTML iframes, folder browsers, <code translate="no">FileViewer</code> cards, project file search, drag-and-drop uploads, and persisted pan/zoom state.</p>
+<p>Open workbench tabs follow disk changes through <code translate="no">DocumentWindow</code> and the Worker's <code translate="no">files</code> change feed (<code translate="no">openprogram/host/file_changes.py</code>).</p>
+<p>When a <code translate="no">.canvas</code> file changes on disk and the tab has no unsaved local draft, it refreshes automatically. If local edits exist, the external-change notice remains so the user chooses how to reconcile.</p>
+
+<h2 id="chat-pinning">Pinning from chat</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Surface</th><th scope="col">Action</th></tr></thead>
+<tbody>
+<tr><th scope="row">Assistant reply hover bar</th><td>Finished, non-private replies in a project-bound chat offer a Pin to workbench popover listing existing boards plus New workbench. The reply text is pinned as a <code translate="no">text</code> card.</td></tr>
+<tr><th scope="row">Chat file context menu</th><td>Files inside the bound project root offer a Pin to workbench submenu in the shared right-click menu (<code translate="no">apps/web/components/files/file-path-menu.tsx</code>). Files outside the project root are excluded from direct linking.</td></tr>
+<tr><th scope="row">Confirmation toast</th><td>Each successful pin shows a toast naming the target board with an Open action that opens the <code translate="no">.canvas</code> tab, and broadcasts a list-change event so open Workbenches tabs refresh.</td></tr>
+</tbody>
+</table>
+<p class="note">Implementation: <code translate="no">apps/web/components/workbench/pin-to-workbench.tsx</code> and <code translate="no">apps/web/components/chat/messages/bubbles/message-actions.tsx</code>.</p>
+
+<h2 id="agent-tool">Agent workbench tool</h2>
+<p>The dedicated <code translate="no">workbench</code> tool (<code translate="no">openprogram/programs/tools/interaction/workbench.py</code>) gives Agents structured access to JSON Canvas 1.0 boards without disturbing the separate markdown block-based <code translate="no">canvas</code> tool. Every path passes <code translate="no">validate_read_path</code> (and <code translate="no">validate_write_path</code> for mutations). Writes write to a sibling temporary file, flush and fsync, replace atomically via <code translate="no">os.replace</code>, and emit <code translate="no">file_changes.written</code> so open UI tabs update immediately.</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Action</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">list_workbenches</code></th><td>Scans <code translate="no">root</code> (default working directory) using <code translate="no">find_workbenches</code>.</td></tr>
+<tr><th scope="row"><code translate="no">create</code></th><td>Creates a <code translate="no">.canvas</code> file (appends the extension if omitted), refusing to overwrite unless <code translate="no">overwrite=true</code>. Optional initial <code translate="no">nodes</code> and <code translate="no">edges</code> are placed automatically.</td></tr>
+<tr><th scope="row"><code translate="no">read</code></th><td>Returns either a compact <code translate="no">summary</code> (counts, bounds, node previews, edges) or the <code translate="no">full</code> JSON Canvas document.</td></tr>
+<tr><th scope="row"><code translate="no">add_nodes</code></th><td>Adds <code translate="no">text</code>, <code translate="no">file</code>, <code translate="no">folder</code> (normalized to trailing-<code translate="no">/</code> <code translate="no">file</code>), <code translate="no">link</code>, or <code translate="no">group</code> nodes with type-matched default sizes and non-overlapping placement when coordinates are omitted.</td></tr>
+<tr><th scope="row"><code translate="no">update_nodes</code></th><td>Patches existing nodes by <code translate="no">id</code>, keeping <code translate="no">id</code> and unknown fields intact while enforcing positive dimensions.</td></tr>
+<tr><th scope="row"><code translate="no">remove_nodes</code></th><td>Removes nodes by <code translate="no">ids</code> and cascade-removes any edges referencing them.</td></tr>
+<tr><th scope="row"><code translate="no">add_edges</code></th><td>Connects existing nodes with optional sides, arrowheads, colour, and label; skips self-loops, unknown endpoints, and duplicates.</td></tr>
+<tr><th scope="row"><code translate="no">remove_edges</code></th><td>Removes edges by <code translate="no">ids</code>.</td></tr>
+<tr><th scope="row"><code translate="no">auto_layout</code></th><td>Arranges ungrouped cards in a clean non-overlapping grid and packs grouped cards inside their enclosing group frames, resizing groups to fit.</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">Implementation status</h2>
+<p>Remote project workbench listing, CRUD, and direct chat pinning are not yet supported on remote machines; remote list calls return an empty list marked <code translate="no">remote: true</code>, and remote pin calls return a <code translate="no">REMOTE_UNSUPPORTED</code> error. Files located outside a project root cannot be linked directly as <code translate="no">file</code> cards in a workbench.</p>
+
+<p class="next"><a href="center-tabs-and-split-layout.html">Center tabs and split layout</a> · <a href="center-canvas-layout.html">Center canvas layout</a> · <a href="../README.html">Web UI design index</a></p>

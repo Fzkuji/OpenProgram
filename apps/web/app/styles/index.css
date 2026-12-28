@@ -29,6 +29,7 @@
 @import "./chat/messages/file-links.css";
 @import "./chat/messages/a2ui.css";
 @import "./chat/messages/visual.css";
+@import "./chat/messages/rich-media.css";
 @import "./chat/messages/message-actions.css";
 @import "./chat/execution/typing-indicator.css";
 @import "./chat/welcome/code-rain-style.css";

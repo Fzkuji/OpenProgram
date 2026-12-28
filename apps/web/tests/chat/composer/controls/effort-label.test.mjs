@@ -7,5 +7,7 @@ test('xhigh is a compound token, not Xhigh', () => {
   assert.equal(formatEffortLabel('Xhigh'), 'XHigh');
   assert.equal(formatEffortLabel('high'), 'High');
   assert.equal(formatEffortLabel('max'), 'Max');
+  assert.equal(formatEffortLabel('ultra'), 'Ultra');
+  assert.equal(formatEffortLabel('persistent'), 'Persistent');
   assert.equal(formatEffortLabel(''), '');
 });

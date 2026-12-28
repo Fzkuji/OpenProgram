@@ -22,7 +22,7 @@ from openprogram.models.providers.types import (
 
 # ThinkingLevel
 
-ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh"]
+ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
 # StreamFn
 

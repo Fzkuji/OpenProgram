@@ -10,11 +10,13 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-recording-"));
 const handlers = {};
 let displayHandler = null;
 const owned = new Set();
+const webFrames = new Map();
 createPaneRecording({
   ipcMain: { handle: (channel, fn) => { handlers[channel] = fn; } },
   session: { setDisplayMediaRequestHandler: (fn) => { displayHandler = fn; } },
   fs, path, homeDir: home,
   ownsPage: (event) => owned.has(event.sender),
+  resolveWebTabFrame: (event, tabId) => (owned.has(event.sender) ? webFrames.get(tabId) || null : null),
 });
 
 function page(id) {
@@ -45,6 +47,18 @@ const ask = (frame, videoRequested = true) => {
   assert.equal(ask(other.senderFrame), null);
   assert.equal(await handlers["pane-recording:arm"]({ sender: app.sender, senderFrame: { processId: 7, routingId: 2 } }), false);
   ask(app.senderFrame);
+
+  // Owned web tab capture answers with that tab's own main frame; missing/destroyed/invalid tabs are refused.
+  const webFrame = { processId: 99, routingId: 3, isDestroyed: () => false };
+  webFrames.set("tab-web-1", webFrame);
+  webFrames.set("tab-web-dead", { processId: 99, routingId: 4, isDestroyed: () => true });
+  assert.equal(await handlers["pane-recording:arm"](app, "tab-web-1"), true);
+  assert.deepEqual(ask(app.senderFrame), { video: webFrame });
+  assert.equal(ask(app.senderFrame), null);
+  assert.equal(await handlers["pane-recording:arm"](app, "tab-web-dead"), false, "destroyed web tab frame refused");
+  assert.equal(await handlers["pane-recording:arm"](app, "tab-missing"), false, "missing web tab refused");
+  assert.equal(await handlers["pane-recording:arm"](app, "bad/id"), false, "invalid web tab id refused");
+  assert.equal(await handlers["pane-recording:arm"](other, "tab-web-1"), false, "untrusted sender cannot arm web tab");
 
   // The file: refused outside the home directory or with another extension.
   assert.equal(await handlers["pane-recording:open"](app, "abcdef12", "/etc/evil.mp4"), false);

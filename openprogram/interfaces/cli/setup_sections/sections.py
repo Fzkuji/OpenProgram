@@ -111,7 +111,7 @@ def run_agent_section() -> int:
     agent = _ensure_default_agent()
     current = agent.thinking_effort or "medium"
 
-    levels = ["low", "medium", "high", "xhigh"]
+    levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
     picked = _choose_one(
         tr(f"Reasoning effort for agent `{agent.id}`:", f"Agent `{agent.id}` 的思考强度："), levels, current,
     )

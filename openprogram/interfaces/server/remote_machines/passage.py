@@ -37,6 +37,7 @@ import json
 import logging
 import re
 import ssl
+import time
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from urllib.parse import quote, unquote
@@ -64,6 +65,12 @@ _NOT_SENT_BACK = frozenset({
 
 #: Seconds an unused connection to another computer is kept: less than its Worker keeps it.
 IDLE_SECONDS = 3.0
+#: Lightweight probe routes get a tighter connect/challenge timeout so offline peers fail fast.
+PROBE_PATHS = frozenset({"/api/auth/session"})
+PROBE_CONNECT_TIMEOUT_SECONDS = 3.0
+#: Short-TTL unreachable circuit breaker per ``(machine_id, route)``.
+UNREACHABLE_THRESHOLD = 2
+UNREACHABLE_COOLDOWN_SECONDS = 20.0
 #: The close code of a revoked device, as its Worker sends it, and what the client hears instead: not it was revoked.
 _REVOKED, REVOKED_THERE = 4401, 4424
 
@@ -148,6 +155,46 @@ class _Kept:
 # (loop, address, proxy, TLS context) -> its client. One is closed soon after its last request, so a changed
 # proxy, certificate store or address leaves nothing behind.
 _clients: dict[tuple, _Kept] = {}
+# (machine_id, route) -> consecutive connect failures, and monotonic expiry of the cooldown.
+_unreachable_strikes: dict[tuple[str, str], int] = {}
+_unreachable_until: dict[tuple[str, str], float] = {}
+
+
+def _is_probe_path(path: bytes) -> bool:
+    return unquote(path.decode("latin-1")) in PROBE_PATHS
+
+
+def _is_unreachable(machine_id: str, route: str, now: float | None = None) -> bool:
+    key = (machine_id, route)
+    until = _unreachable_until.get(key)
+    if until is None:
+        return False
+    current = time.monotonic() if now is None else now
+    if current < until:
+        return True
+    _unreachable_until.pop(key, None)
+    return False
+
+
+def _note_unreachable(machine_id: str, route: str, now: float | None = None) -> None:
+    key = (machine_id, route)
+    strikes = _unreachable_strikes.get(key, 0) + 1
+    _unreachable_strikes[key] = strikes
+    if strikes >= UNREACHABLE_THRESHOLD:
+        current = time.monotonic() if now is None else now
+        _unreachable_until[key] = current + UNREACHABLE_COOLDOWN_SECONDS
+
+
+def clear_unreachable(machine_id: str, route: str | None = None) -> None:
+    """Clear unreachable circuit-breaker state for ``machine_id`` (or one ``route``)."""
+    if route is not None:
+        key = (machine_id, route)
+        _unreachable_strikes.pop(key, None)
+        _unreachable_until.pop(key, None)
+        return
+    for table in (_unreachable_strikes, _unreachable_until):
+        for key in [k for k in table if k[0] == machine_id]:
+            table.pop(key, None)
 
 
 @contextlib.asynccontextmanager
@@ -199,9 +246,15 @@ def _sent_on(scope: dict, token: str) -> list[tuple[bytes, bytes]]:
             (REMOTE_HOP_HEADER.encode("latin-1"), b"1")]
 
 
-def _trusted(route: str, token: str) -> bool:
+def _trusted(route: str, token: str, *, timeout: float | None = None) -> bool:
     from openprogram.host.machines import proof  # Not before a passage is used: every process loads this module.
-    return proof.trusted(route, token)
+    if timeout is None:
+        return proof.trusted(route, token)
+    row = proof.row_of(token)
+    if not row or time.monotonic() - proof._recent.get((route, row), float("-inf")) < proof.RECENT_SECONDS:
+        return True
+    machine = proof._machine_of(row)
+    return machine is None or not machine.proves or proof.admits(route, token, timeout=timeout)
 
 
 async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> None:
@@ -213,6 +266,7 @@ async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> No
     query = scope.get("query_string") or b""
     named = _headers(scope)
     has_body = "transfer-encoding" in named or named.get("content-length", "0") != "0"
+    probe_timeout = PROBE_CONNECT_TIMEOUT_SECONDS if _is_probe_path(path) else None
     read = asyncio.Event()
 
     async def body() -> AsyncIterator[bytes]:
@@ -228,22 +282,35 @@ async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> No
 
     async def exchange() -> None:
         for route in routes:
+            if _is_unreachable(machine_id, route):
+                continue
             try:
-                if not await asyncio.to_thread(_trusted, route, token):
+                trusted = (await asyncio.to_thread(_trusted, route, token)
+                           if probe_timeout is None
+                           else await asyncio.to_thread(_trusted, route, token, timeout=probe_timeout))
+                if not trusted:
                     continue
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError, httpx.TimeoutException):
+                _note_unreachable(machine_id, route)
+                continue
             except httpx.HTTPError:
                 continue
             async with _client(httpx, route) as client:
+                connect_timeout = (probe_timeout if probe_timeout is not None
+                                   else (4.0 if links._is_local_route(route) else 12.0))
                 request = httpx.Request(
                     scope["method"], httpx.URL(route).copy_with(raw_path=path + (b"?" + query if query else b"")),
-                    headers=headers, content=body() if has_body else None)
+                    headers=headers, content=body() if has_body else None,
+                    extensions={"timeout": httpx.Timeout(None, connect=connect_timeout).as_dict()})
                 try:
                     answer = await client.send(request, stream=True)
                 except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError):
+                    _note_unreachable(machine_id, route)
                     continue  # Nothing was sent yet, so another address may take the request.
                 except httpx.TransportError as exc:
                     _log.debug("a request to %s was cut off: %s", machine_id, type(exc).__name__)
                     raise _Refused(502, "machine_connection_lost") from None
+                clear_unreachable(machine_id, route)
                 try:
                     await _carry_answer(httpx, answer, send)
                 finally:
@@ -366,6 +433,7 @@ def _counted(machine_id: str) -> Iterator[asyncio.Event]:
 
 def end(machine_id: str) -> None:
     """Close what is open to a computer that is not paired here any more, or is switched off."""
+    clear_unreachable(machine_id)
     for ended in _open.get(machine_id, ()):
         ended.set()
 
@@ -396,4 +464,4 @@ async def passage(scope: dict, receive, send) -> None:
             await _http_response(send, refused.status, refused.error)
 
 
-__all__ = ["PREFIX", "REVOKED_THERE", "end", "passage"]
+__all__ = ["PREFIX", "REVOKED_THERE", "clear_unreachable", "end", "passage"]

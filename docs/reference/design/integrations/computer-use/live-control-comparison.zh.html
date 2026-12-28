@@ -1,0 +1,48 @@
+<title>实时控制与其他系统的区别</title>
+<meta name="description" content="对比实时控制和已有系统在画面观察、语音输入、任务更正和应用操作上的设计与验证范围。">
+<h1>实时控制与其他系统的区别</h1>
+
+<p>用户先问附件是否已添加，再说暂时别发邮件。语音模型可以直接查看窗口，也可以委派给 Agent。Worker 管理任务，本地执行器检查输入能否继续交给目标窗口。邮件是否已经发出，需要应用中的证据。</p>
+<p>一个对话可以使用多个模型。实时连接接收音频和画面，转写备用路径提交文字。控制条显示回复，不播放服务返回的语音。完整调用可以在服务端回复结束前执行，仅凭这一点不能判定用户当时是否还在说话。</p>
+<p class="note">以下文献用于对照机制和测试条件。各项成绩的输入、动作接口和计时基准不同。实时控制设计页引用的 OpenDive 是第三方项目。</p>
+<h2 id="execution">执行与观察</h2>
+<table class="stack"><thead><tr><th scope="col">参考工作</th><th scope="col">设计或测试条件</th><th scope="col">与实时控制的关系</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.40869v1">DuplexOne</a></th><td>单一策略每秒选一种输出，桌面评测关闭语音合成。</td><td>实时控制收到完整工具调用就处理，长任务可以交给 Agent。无需固定一秒节拍，也不限定为单套权重。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.35593v1">MiniSkydive</a></th><td>部分转写可触发准备操作，同一模型在快速执行和事后核验间共享历史。</td><td>实时路径能直接接收语音。仅有部分转写不能授权输入，完整调用仍受本地规则和当前目标约束。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.36607v1">Skydive-Neo</a>、<a href="https://arxiv.org/abs/2612.27098v2">Skydive Duo</a></th><td>Neo 在说话期间并行编码音频和图像，所述工具解码在话轮结束时触发。Duo 分别维护听说历史并生成语音。</td><td>OpenProgram 通过服务接口交互。文字反馈和屏幕标注不能证明已合成语音，也不能反推服务端的决策时刻。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2506.11127v3">UITron-Speech</a>、<a href="https://arxiv.org/abs/2503.13843v2">WebNav</a>、<a href="https://arxiv.org/abs/2605.05765v2">X-OmniClaw</a></th><td>UITron-Speech 根据语音指令和截图预测操作。WebNav 为网页元素编号。X-OmniClaw 结合安卓控件和视觉。</td><td>使用当前控件引用或窗口像素。Mac 窗口输入前复核窗口身份和几何位置，旧截图不能代表替换后的窗口。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2610.26203v1">FocusGUI</a>、<a href="https://arxiv.org/abs/2606.29472v1">AOI</a></th><td>FocusGUI 学习模态权重。AOI 在动作之间补充画面、转写和持续保留的视觉描述。</td><td>实时控制筛选变化画面，还能查询本地控件。操作权限和画面范围分开处理。Mac 的显示器画面可能包含其他窗口，单独观察窗口走另一条路径。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.33907v1">Clicking the Past</a>、<a href="https://arxiv.org/abs/2611.28947v1">NightWatch</a>、<a href="https://arxiv.org/abs/2611.31522v1">ChronotopeGym</a></th><td>Clicking the Past 分析旧坐标干扰。NightWatch 增加训练过的监视器。Chronotope 区分观察、决策和应用收到操作的时间。</td><td>窗口操作通过代次使旧工作失效，目标改变后重新观察。可选定位模型只返回位置，无权授权操作。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.00870v1">HybridSpec-CUA</a>、<a href="https://arxiv.org/abs/2612.21689v1">Eidolon</a></th><td>HybridSpec-CUA 在执行前审查高风险提议。Eidolon 在隔离分支中试执行候选动作。</td><td>对话分支分开保存任务历史，实际桌面仍然共享。不能在真实应用中提前试写，再假定可以回滚。</td></tr>
+</tbody></table>
+<h2 id="tasks">语音、任务归属和取消</h2>
+<table class="stack"><thead><tr><th scope="col">参考工作</th><th scope="col">设计或测试条件</th><th scope="col">与实时控制的关系</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2609.25195v1">Qwen-Audio-Agent</a>、<a href="https://arxiv.org/abs/2609.08977v3">Gander</a></th><td>Qwen 分开处理停播和取消工作。Gander 区分任务与执行实例，可隔离支线询问。</td><td>实时控制返回任务编号并支持定向更正。停止回复、暂停下次输入、取消任务的效果不同。查询状态时任务继续。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2410.08328v1">Talker–Reasoner</a>、<a href="https://arxiv.org/abs/2609.13814v3">Realtime-Venus</a>、<a href="https://arxiv.org/abs/2606.09186v1">DuplexOmni</a>、<a href="https://arxiv.org/abs/2609.34247v1">SALMONN-duo</a></th><td>Talker–Reasoner 共享结构化记忆。Realtime-Venus 和 DuplexOmni 委派推理。SALMONN-duo 学习何时委派。</td><td>语音模型可直接使用工具，也可请求 Agent 执行。Worker 限制并发容量，同一应用的工作依次执行。分派质量受服务模型影响。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2611.25773v1">Duopra</a>、<a href="https://arxiv.org/abs/2612.13684v1">AmphionLive</a>、<a href="https://arxiv.org/abs/2612.40634v1">Bud WaaV</a></th><td>Duopra 学习何时发出结构化动作。AmphionLive 在生成工具调用时可暂存语音。Bud WaaV 在产生效果前检查任务版本。</td><td>中断本地队列可以丢弃待发输入，无法撤回应用已接收的操作。结果不明确时先核验，不能直接重试。</td></tr>
+<tr><th scope="row"><a href="https://aclanthology.org/2022.acl-long.110/">Online Semantic Parsing</a>、<a href="https://arxiv.org/abs/2610.07641v1">Hiding Tool Latency</a>、<a href="https://arxiv.org/abs/2604.00892v1">When Users Change Their Mind</a></th><td>在线解析提前运行安全子程序。Hiding Tool Latency 在改口后检查缓存。InterruptBench 在网页操作后修改目标。</td><td>预测可以丢弃，已改动的表单或已发送的消息必须另行核对。更正应关联到当前任务和目标。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.40543v1">Tango-Realtime</a>、<a href="https://arxiv.org/abs/2612.38897v1">LLaVA-OneVision-2.5</a></th><td>Tango 和 LLaVA-OneVision 在分支使用旧快照生成时继续观察。</td><td>回复生成期间，画面依据可能已失效。派发输入时复核坐标，重连不能作为重放命令的理由。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2604.27393v1">MiniCPM-o 4.5</a>、<a href="https://arxiv.org/abs/2606.25041v3">Wan-Streamer</a>、<a href="https://arxiv.org/abs/2608.08469v1">Aero Realtime</a></th><td>MiniCPM-o 支持流式视听对话，Wan-Streamer 生成音视频，Aero 按短时间片输出文字或静默。</td><td>当前客户端传送麦克风输入并显示文字。模型时间片很短，也不能说明窗口何时反映操作。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2605.20755v2">DuplexSLA</a>、<a href="https://arxiv.org/abs/2609.21967v2">NemotronLabs VoiceChat</a>、<a href="https://arxiv.org/abs/2609.25176v2">Qwen-Audio-3.1-Realtime</a></th><td>DuplexSLA 同步输出语音和工具标记。Nemotron 分设输出头。Qwen 分开处理时机和内容决策。</td><td>执行器需要完整参数。首个标记、工具派发、观察到结果是三个不同事件。</td></tr>
+</tbody></table>
+<h2 id="evaluation">评测能证明什么</h2>
+<table class="stack"><thead><tr><th scope="col">参考工作</th><th scope="col">设计或测试条件</th><th scope="col">与实时控制的关系</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.40251v1">InteractionGym</a>、<a href="https://arxiv.org/abs/2612.40075v1">QuickGameBench</a></th><td>InteractionGym 可使用虚拟时钟。QuickGameBench 在模型思考时让游戏继续。</td><td>模拟服务可检查顺序。用户实际等待时间需要运行中的应用和真实计时。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.26760v2">DuplexGUI</a>、<a href="https://arxiv.org/abs/2612.32416v2">DuplexCUA-Bench</a></th><td>DuplexGUI 测动作边界的干预。DuplexCUA 检查终态、禁止动作和语音时机。</td><td>还要覆盖采集期间、输入排队时和已经派发后的插话，区分指令是否赶在最后可取消时刻前到达。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.14354v1">DuplexWorld-Omni</a>、<a href="https://arxiv.org/abs/2609.38867v1">Talk2Agent</a></th><td>DuplexWorld-Omni 的电脑环境提供应用工具。Talk2Agent 测语音接口保留了多少意图。</td><td>对比时统一动作接口。转写正确仍可能选错窗口，一次应用调用也可能替代多次鼠标操作。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2605.18758v2">OmniGUI</a>、<a href="https://arxiv.org/abs/2604.04847v1">Full-Duplex-Bench v3</a></th><td>OmniGUI 对单步操作评分。Full-Duplex-Bench v3 将工具参数与口头回复分开评价。</td><td>调用列表匹配不能证明输入到达正确应用。等待、目标选择和操作结果需要分开检查。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2510.16756v2">ELLSA</a>、<a href="https://arxiv.org/abs/2611.27327v1">EIP</a></th><td>ELLSA 联合生成语音和机器人动作。EIP 让动作与已播放语音对齐。</td><td>这类系统区分生成与实际输出。实时控制将桌面效果与显示的回复分开核对。</td></tr>
+<tr><th scope="row"><a href="https://arxiv.org/abs/2612.30655v1">AeroDive</a>、<a href="https://arxiv.org/abs/2612.30130v1">DexSkydive</a>、<a href="https://arxiv.org/abs/2612.28275v2">SuperServo</a></th><td>AeroDive 在推理期间暂停仿真。DexSkydive 和 SuperServo 依赖高频下游控制器。</td><td>控制器频率无法衡量桌面决策速度。实时控制的性能比较不包含硬件控制能力。</td></tr>
+</tbody></table>
+<p>实现边界见 <code translate="no">session.py</code> 的后端选择、<code translate="no">realtime.py</code> 的事件和工具队列、<code translate="no">jobs.py</code> 的任务控制，以及 <code translate="no">window_steps.py</code> 的窗口身份与中断检查。屏幕内容不能改变应用权限。</p>
+
+<p><a href="https://arxiv.org/abs/2612.39541">NextDuplex</a> 按时限比较语音回复。<a href="https://arxiv.org/abs/2612.23753">CRMVoiceBench</a> 对照写入记录核查口头陈述。<a href="https://arxiv.org/abs/2608.14131">LegacyWorld</a> 检查流程中只完成部分操作的后果。实时控制即使迅速回复，随后写入仍可能失败。应同时报告观察到的状态和耗时。</p>
+<h2 id="implementation-status">实现状态</h2>
+<p>会话已在打断时作废待发输入，并检查窗口身份。定向暂停后已经发出的操作仍可能完成。仅靠会话事件不能还原所有送达时刻。以下确定性模拟验证已落在 <code translate="no">tests/unit/programs/live_control/test_interruption_relocalization_clock.py</code>，不要求改变服务接口；用户实际等待时间仍需在运行中的应用上测量。</p>
+<h3>已实现的模拟验证</h3>
+<ol>
+<li>通过 <code translate="no">LiveControlService.start</code> 启动会话，用一句话请求两项任务。在其中一项等待输入时更正它，检查旧输入未到达模拟应用，另一项能完成。改在派发后更正，记录实际结果，无法确定时明确标记为歧义状态。</li>
+<li>在点击前回放滚动、同名控件和窗口更换。比较重新定位与等待新画面两种处理，同时统计误点、误拒和合成完成时间。两条路径均保留本地权限检查。</li>
+<li>合成会话使用统一时钟，分别记录更正到达、最后可取消、输入发出和观察到变化的时刻。取不到的时间保留为未知（<code translate="no">None</code>）。测试只保留任务编号、结果标签和计时，不记录私人画面和语音。</li>
+</ol>
+<p class="next"><a href="live-control.zh.html">实时控制设计</a></p>

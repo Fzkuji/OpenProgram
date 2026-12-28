@@ -154,6 +154,8 @@ def _translate_gemini_3_level(model_id: str, level: str) -> str:
         "high": "high",
         "xhigh": "high",
         "max": "high",
+        "ultra": "high",
+        "persistent": "high",
     }.get(norm, "medium")
 
 
@@ -258,7 +260,7 @@ def off_wire_value(provider_id: str, model_id: str, api: str | None = None) -> A
 
 
 #: Effort levels from least to most, for finding the nearest one a model has.
-_LEVEL_LADDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+_LEVEL_LADDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def normalize_reasoning_level(model: Any, level: str | None) -> str | None:

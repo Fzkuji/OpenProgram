@@ -415,6 +415,8 @@ def _parse_editor(conversation: Conversation, session: ExternalSession) -> None:
                 turn.blocks.append(tool)
             if str(bubble.get("text") or "").strip():
                 turn.blocks.append({"type": "text", "text": str(bubble["text"])})
+            for _ in bubble.get("images") or []:
+                turn.blocks.append({"type": "text", "text": "[image]"})
             turn.ended_at = ts or turn.ended_at
     session.model = next((t.model for t in reversed(session.turns) if t.model), model)
 
@@ -697,6 +699,8 @@ def _parse_cli(conversation: Conversation, session: ExternalSession) -> None:
                     turn.blocks.append({"type": "thinking", "text": str(part["text"])})
                 elif kind == "text" and str(part.get("text") or "").strip():
                     turn.blocks.append({"type": "text", "text": str(part["text"])})
+                elif _is_picture(part):
+                    turn.blocks.append({"type": "text", "text": "[image]"})
                 elif kind == "tool-call":
                     tool = ToolBlock(call_id=str(part.get("toolCallId") or f"{k}:{len(tools)}"),
                                      name=str(part.get("toolName") or "tool"),

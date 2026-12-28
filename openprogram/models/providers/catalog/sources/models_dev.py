@@ -448,6 +448,8 @@ def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
         out["video"] = True
     if "audio" in in_mods:
         out["audio"] = True
+    if "pdf" in in_mods or "document" in in_mods:
+        out["document"] = True
 
     # limits
     limit = raw.get("limit") or {}

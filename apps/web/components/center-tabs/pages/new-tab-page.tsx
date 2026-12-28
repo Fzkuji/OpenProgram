@@ -7,6 +7,8 @@ import { useChanged } from "@/lib/net/ws/changes";
 import { useApplicationLauncher } from "@/components/applications/use-application-launcher";
 
 import { useTranslation } from "@/lib/i18n";
+import { showToast } from "@/lib/format-utils/toast";
+import { useSessionStore } from "@/lib/session-store";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { newSession } from "@/lib/runtime-bridge/session/conversations";
 import { useCenterTabs } from "@/lib/tabs/center-tabs-store";
@@ -20,7 +22,9 @@ export function NewTabPage() {
   const { text, locale } = useTranslation();
   const simple = useSimpleView();
   const openBuiltinTab = useCenterTabs((state) => state.openBuiltinTab);
+  const openRunTab = useCenterTabs((state) => state.openRunTab);
   const openWindowTab = useCenterTabs((state) => state.openWindowTab);
+  const currentSessionId = useSessionStore((state) => state.currentSessionId);
 
   // The last list paints at once; this page only refreshes it.
   const { applications, builtin } = useApplicationList();
@@ -50,6 +54,19 @@ export function NewTabPage() {
     },
     { id: "builtin:browser", title: text("Browser", "浏览器"), art: "browser", open: () => openBuiltinTab("browser") },
     ...(simple ? [] : [{ id: "builtin:terminal", title: text("Terminal", "终端"), art: "terminal" as const, open: () => openBuiltinTab("terminal") }]),
+    {
+      id: "builtin:run",
+      title: text("Run graph", "运行图"),
+      art: "analysis" as const,
+      open: () => {
+        const target = currentSessionId || useSessionStore.getState().activeChatKey;
+        if (!target || target.startsWith("local_")) {
+          showToast(text("Open a chat first to inspect its run graph", "请先打开一个对话以查看其运行图"), { tone: "warn" });
+          return;
+        }
+        openRunTab(target);
+      },
+    },
     // Another application's window, in a tab (desktop App only).
     ...(embedAvailable() ? [{ id: "builtin:window", title: text("App window", "应用窗口"), art: "window" as const, open: openWindowTab }] : []),
     // Built-in applications with a window of their own (the browser is above).
@@ -73,7 +90,7 @@ export function NewTabPage() {
         .then(() => refreshApplications({ fresh: true }))
         .catch(reason => setError(String(reason.message ?? reason))),
     })),
-  ], [applications, builtin, openBuiltinTab, openWindowTab, text, locale, simple]);
+  ], [applications, builtin, currentSessionId, openBuiltinTab, openRunTab, openWindowTab, text, locale, simple]);
 
   return (
     <div className={styles.ntp}>

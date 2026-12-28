@@ -111,6 +111,7 @@ test("MotionDrawer starts unmounted when closed, runs dual-track WAAPI open & cl
     await view.rerender(h(MotionDrawer, { open: true }, h("div", null, "Body")));
     const drawer = view.container.querySelector('[data-slot="motion-drawer"]');
     assert.ok(drawer, "drawer mounts when opened");
+    assert.equal(drawer.dataset.animating, "true", "sets data-animating only while animating");
     assert.equal(stub.calls.length, 2, "spawns outer height and inner glide/fade tracks");
     assert.equal(stub.calls[0].options.duration, DISCLOSURE_OPEN_MS);
     assert.deepEqual(stub.calls[0].keyframes, [{ height: "0px" }, { height: "120px" }]);
@@ -118,6 +119,7 @@ test("MotionDrawer starts unmounted when closed, runs dual-track WAAPI open & cl
     assert.equal(stub.calls[1].keyframes[1].opacity, 1);
 
     await view.rerender(h(MotionDrawer, { open: false }, h("div", null, "Body")));
+    assert.equal(drawer.dataset.animating, "true", "sets data-animating during close");
     assert.equal(stub.calls.length, 4, "spawns outer close height and inner early fade tracks");
     assert.equal(stub.calls[0].cancelled, true);
     assert.equal(stub.calls[1].cancelled, true);
@@ -132,6 +134,41 @@ test("MotionDrawer starts unmounted when closed, runs dual-track WAAPI open & cl
     assert.equal(view.container.querySelector('[data-slot="motion-drawer"]'), null);
     await view.unmount();
   } finally {
+    stub.restore();
+  }
+});
+
+test("MotionDrawer clears data-animating once open animation finishes so resting drawers drop GPU layers", async () => {
+  const stub = installWaapiStub();
+  try {
+    const view = await render(h(MotionDrawer, { open: false }, h("div", null, "Body")));
+    await view.rerender(h(MotionDrawer, { open: true }, h("div", null, "Body")));
+    const drawer = view.container.querySelector('[data-slot="motion-drawer"]');
+    assert.equal(drawer.dataset.animating, "true");
+    await act(async () => { stub.calls[0].finishNow(); stub.calls[1].finishNow(); });
+    assert.equal(drawer.dataset.animating, undefined);
+    await view.unmount();
+  } finally {
+    stub.restore();
+  }
+});
+
+test("MotionDrawer clears data-animating if reduced motion disables animations mid-flight", async () => {
+  const stub = installWaapiStub();
+  const prevMatchMedia = window.matchMedia;
+  let reduced = false;
+  window.matchMedia = () => ({ matches: reduced, addEventListener() {}, removeEventListener() {} });
+  try {
+    const view = await render(h(MotionDrawer, { open: false, slidePx: 8 }, h("div", null, "Body")));
+    await view.rerender(h(MotionDrawer, { open: true, slidePx: 8 }, h("div", null, "Body")));
+    const drawer = view.container.querySelector('[data-slot="motion-drawer"]');
+    assert.equal(drawer.dataset.animating, "true");
+    reduced = true;
+    await view.rerender(h(MotionDrawer, { open: true, slidePx: 10 }, h("div", null, "Body")));
+    assert.equal(drawer.dataset.animating, undefined);
+    await view.unmount();
+  } finally {
+    window.matchMedia = prevMatchMedia;
     stub.restore();
   }
 });

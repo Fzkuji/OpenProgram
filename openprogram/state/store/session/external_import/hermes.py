@@ -437,9 +437,10 @@ def parse(conversation: Conversation) -> ExternalSession:
         elif row.role == "assistant":
             if row.reasoning.strip():
                 turn.blocks.append({"type": "thinking", "text": row.reasoning})
-            text, _ = _content(row.content)
-            if text.strip() and not _starts_summary(text):
-                turn.blocks.append({"type": "text", "text": text})
+            text, images = _content(row.content)
+            body = "\n".join(p for p in [text] + [place for _, _, place in images if place] if p)
+            if body.strip() and not _starts_summary(text):
+                turn.blocks.append({"type": "text", "text": body})
             for call_id, name, args in _calls(row.tool_calls):
                 tool = ToolBlock(call_id=call_id, name=name, arguments=args, timestamp=ts)
                 turn.blocks.append(tool)
@@ -451,7 +452,8 @@ def parse(conversation: Conversation) -> ExternalSession:
             if tool is None and pending:
                 tool = pending[0]
             if tool is not None:
-                tool.result = _content(row.content)[0]
+                text, images = _content(row.content)
+                tool.result = "\n".join(p for p in [text] + [place for _, _, place in images if place] if p)
                 if tool in pending:
                     pending.remove(tool)
             turn.ended_at = ts or turn.ended_at

@@ -5,5 +5,13 @@
    "api": "gemini-subscription",
    "base_url": "https://cloudcode-pa.googleapis.com"
   }
+ },
+ "documents": {
+  "gemini-subscription": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 20971520
+  }
  }
 }

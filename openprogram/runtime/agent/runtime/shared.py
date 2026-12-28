@@ -553,6 +553,20 @@ def _build_pi_context(content: list[dict]):
                 continue
             data, mime = loaded
             parts.append(AudioContent(type="audio", data=data, mime_type=mime))
+        elif btype == "document":
+            from openprogram.models.providers.shared.document_delivery import build_document_block
+            doc_block, _reason = build_document_block(
+                data=block.get("data"),
+                path=block.get("path"),
+                mime_type=block.get("mime_type") or block.get("media_type") or "",
+                filename=block.get("filename"),
+                title=block.get("title"),
+                cache_control=block.get("cache_control"),
+                require_model=False,
+                sandbox_check=True,
+            )
+            if doc_block is not None:
+                parts.append(doc_block)
         # other unknown block types are skipped silently
 
     if not parts:

@@ -355,6 +355,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
   const isMedia = format.preview === "audio" || format.preview === "video";
   const isRaster = format.visualEditor === "raster";
   const isHtml = format.richFormat === "html";
+  const isWorkbench = format.richFormat === "workbench";
   const canSplit = !fixedText && format.supportsSplit && isText;
   const isSplit = canSplit && mode === "split" && !selected;
   const atLine = shownLine !== null && isText && mode === restingMode && !selected && !!state.snapshot;
@@ -429,6 +430,20 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     try { await controller.checkForUpdates(abort.signal); }
     catch (failure) { if (!abort.signal.aborted) console.warn("file update check failed", { path, failure }); }
   }, watchKey ? [watchKey] : []);
+
+  // Open workbench (.canvas) tabs reload seamlessly when an Agent or external
+  // tool updates the file on disk, as long as there are no unsaved local edits.
+  const autoReloadedVersion = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isWorkbench || readOnly || !state.externalChanged || state.restoring || state.renaming || selected) return;
+    if (controller.hasLocalChanges()) return;
+    const version = state.snapshot?.diskVersion ?? "";
+    if (autoReloadedVersion.current === version) return;
+    autoReloadedVersion.current = version;
+    void controller.refresh().catch((failure) => {
+      console.warn("workbench auto-reload failed", { path, failure });
+    });
+  }, [controller, isWorkbench, path, readOnly, selected, state.externalChanged, state.renaming, state.restoring, state.snapshot?.diskVersion]);
 
   async function refresh() {
     await perform(async () => {

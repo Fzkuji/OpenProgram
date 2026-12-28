@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { codeSpanPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName, locationLine } = await import("../../../lib/files/prose-file-paths.ts");
+const { codeSpanPath, linkHrefPath, localPathHref, isAppRoute, relativeTo, fileName, locationLine, mediaKindForPath } = await import("../../../lib/files/prose-file-paths.ts");
 
 test("a code span that names a file becomes a path to ask about", () => {
   assert.equal(codeSpanPath("exports/plan.pptx"), "exports/plan.pptx");
@@ -72,4 +72,37 @@ test("an editor location names its line", () => {
   assert.equal(locationLine("/work/app.py#L10-L20"), 10);
   assert.equal(locationLine("C:\\work\\app.py"), undefined);
   assert.equal(locationLine("src/app.py"), undefined);
+});
+
+test("sandbox: local paths are accepted while remote/unsafe sandbox forms are rejected", () => {
+  assert.equal(localPathHref("sandbox:/Users/me/out/ASA-CityU.pptx"), "/Users/me/out/ASA-CityU.pptx");
+  assert.equal(localPathHref("sandbox:///Users/me/a.pdf"), "/Users/me/a.pdf");
+  assert.equal(localPathHref("sandbox://localhost/Users/me/a.pdf"), "/Users/me/a.pdf");
+  assert.equal(localPathHref("sandbox:/C:/Users/me/a.pdf"), "C:/Users/me/a.pdf");
+  assert.equal(linkHrefPath("sandbox:/Users/me/My%20File.pptx"), "/Users/me/My File.pptx");
+  for (const href of [
+    "sandbox://evil.com/a.pdf",
+    "sandbox:////evil.com/a.pdf",
+    "sandbox://localhost//evil.com/a.pdf",
+    "sandbox://localhost/%2Fevil.com/a.pdf",
+    "file://localhost//evil.com/a.pdf",
+    "file://localhost/%2Fevil.com/a.pdf",
+    "sandbox:javascript:alert(1)",
+    "sandbox:data:text/html,x",
+  ]) {
+    assert.equal(localPathHref(href), null, href);
+    assert.equal(linkHrefPath(href), null, href);
+  }
+});
+
+test("mediaKindForPath detects video and audio extensions ignoring query strings and fragments", () => {
+  for (const p of ["/a/b.mp4", "x.MOV", "https://e.test/v.webm?k=1#t=2", "clip.m4v", "out.ogv"]) {
+    assert.equal(mediaKindForPath(p), "video", p);
+  }
+  for (const p of ["/a/b.mp3", "x.WAV", "https://e.test/a.m4a?k=1", "voice.ogg", "t.flac", "c.aac"]) {
+    assert.equal(mediaKindForPath(p), "audio", p);
+  }
+  for (const p of ["/a/b.png", "/a/b.pdf", "noext", ".mp4"]) {
+    assert.equal(mediaKindForPath(p), null, p);
+  }
 });

@@ -653,6 +653,13 @@ def update_project(project_id: str, patch: dict) -> Project:
         return project
 
 
+def rename_project(project_id: str, name: str) -> Project:
+    """Validate and atomically rename a project, marking ``custom_name``."""
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+        raise ValueError(tr("invalid project name", "项目的 name 无效"))
+    return update_project(project_id, {"name": name.strip()})
+
+
 def set_project_logo(project_id: str, data: bytes, mime: str) -> Project:
     """Persist an image file as ``project_id``'s logo and name it in ``project.json``."""
     if not isinstance(project_id, str) or not project_id:

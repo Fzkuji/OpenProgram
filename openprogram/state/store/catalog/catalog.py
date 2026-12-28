@@ -357,6 +357,16 @@ CREATE INDEX document_named ON document(name, open)
         """The project each conversation names, a draft too, newest activity first."""
         return self.ask(lambda db: dict(db.execute("SELECT id, project FROM conversation WHERE gone=0 ORDER BY updated DESC, id")))
 
+    def latest_by_project(self) -> dict[str | None, int]:
+        """The newest conversation ``updated`` timestamp (epoch ms) per project id."""
+        return self.ask(lambda db: {
+            project: int(updated)
+            for project, updated in db.execute(
+                "SELECT project, MAX(updated) FROM conversation WHERE gone=0 AND updated IS NOT NULL GROUP BY project"
+            )
+            if updated is not None
+        })
+
     def conversation(self, id: str) -> Conversation | None:
         """One row, also of a draft."""
         def get(db: sqlite3.Connection) -> Conversation | None:

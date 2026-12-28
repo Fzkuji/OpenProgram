@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Union
 
 
-VALID_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+VALID_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 # Permission modes and rule sets belong to the permission package
 # (``openprogram.runtime.permissions.modes``); session settings store them.
 from openprogram.host._platform.language import Both

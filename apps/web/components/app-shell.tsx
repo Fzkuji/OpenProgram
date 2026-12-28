@@ -3,7 +3,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { AfterStartup, AppNotices, FileTabPane, PENDING_PANE, ReviewTabPane, useAppCore } from "./app-core";
+import { AfterStartup, AppNotices, FileTabPane, PENDING_PANE, ReviewTabPane, RunTabPane, useAppCore } from "./app-core";
 import { isChatRoute } from "@/lib/tabs/navigation/chat-shown";
 import { PageShell } from "./page-shell";
 import { Sidebar } from "./sidebar/sidebar";
@@ -298,6 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return <ApplicationTabPane instanceId={tab.applicationInstanceId} />;
     }
     if (tab.kind === "window") return <WindowTabPane tabId={tab.id} windowId={tab.nativeWindowId} app={tab.nativeWindowApp} />;
+    if (tab.kind === "run") return <RunTabPane sessionId={tab.runSessionId ?? ""} rootNodeId={tab.runRootNodeId} />;
     if (tab.kind === "ntp") return <NewTabPage />;
     if (tab.kind === "builtin" && tab.page) {
       if (tab.page === "review") {

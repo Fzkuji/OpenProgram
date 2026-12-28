@@ -582,7 +582,7 @@ const CORRELATED_ACTIONS = new Set([
   "turn_operation_status",
   "project_file_create", "project_file_rename",
   "project_file_copy", "project_file_delete", "project_file_reveal",
-  "review_scope", "review_file_diff",
+  "review_scope", "review_file_diff", "get_run_dag",
   "turn_history_state", "revert_turn", "reapply_turn",
   "git_folder_status", "git_folder_pull_request",
   "git_pull_requests", "git_pull_request", "git_pull_request_comment",

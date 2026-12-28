@@ -17,5 +17,13 @@
    "max": "xhigh"
   },
   "default_effort": "xhigh"
+ },
+ "documents": {
+  "azure-openai-responses": {
+   "mime_types": [
+    "application/pdf"
+   ],
+   "max_bytes": 33554432
+  }
  }
 }

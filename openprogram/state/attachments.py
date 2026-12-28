@@ -31,13 +31,17 @@ use (hermes ``validate_media_delivery_path``, weclaw's allowed root).
 from __future__ import annotations
 
 import functools
+import logging
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Iterable, Optional
 
 from openprogram.host._platform.filesystem import drive_path, renamed_by_windows
 from openprogram.state.files.secret_names import is_secret_name
+
+_log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +269,86 @@ def _session_meta(session_id: str) -> dict:
     return {}
 
 
+_SAFE_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def _antigravity_homes() -> list[Path]:
+    try:
+        from openprogram.state.store.session.external_import.antigravity import default_homes
+        return [Path(home).resolve() for home in default_homes()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _unsafe_import_cwd(target: Path, ag_homes: list[Path]) -> bool:
+    """Whether ``imported_from.cwd`` itself sits inside a sensitive location.
+
+    :class:`WorkdirRoot` only inspects segments *below* its root, so setting
+    ``cwd`` directly to ``~/.ssh``, ``~/Library``, ``<state>``, or an
+    Antigravity data/``brain`` directory would bypass those guards.
+    """
+    state = _state_dir()
+    if state is not None and (target == state or target.is_relative_to(state)):
+        return True
+    try:
+        home = Path.home().resolve()
+        if target.is_relative_to(home):
+            parts = target.relative_to(home).parts
+            if any(part.startswith(".") or part.lower() in WorkdirRoot._APP_DATA
+                   for part in parts):
+                return True
+    except (OSError, ValueError):
+        return True
+    for ag_home in ag_homes:
+        brain_base = (ag_home / "brain").resolve()
+        if (target == ag_home or target.is_relative_to(ag_home)
+                or target == brain_base or target.is_relative_to(brain_base)):
+            return True
+    return False
+
+
+def _external_import_roots(session_id: str | None) -> list[Path]:
+    """Read-only display roots for a conversation imported from an external harness.
+
+    Every root is wrapped in :class:`WorkdirRoot`, so dot-folders (including
+    ``.system_generated``), secret-named files, ``Library``/``AppData``, and the
+    OpenProgram state directory stay refused.
+    """
+    if not session_id:
+        return []
+    imported = _session_meta(session_id).get("imported_from")
+    if not isinstance(imported, dict):
+        return []
+    roots: list[Path] = []
+    ag_homes = _antigravity_homes()
+    cwd = imported.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        try:
+            from openprogram.state.store.project.project_store import folder_is_here
+            proj = _session_project(session_id)
+            if proj is None or folder_is_here(proj):
+                p = Path(os.path.expanduser(cwd.strip())).resolve()
+                if p != Path(p.anchor) and p.is_dir() and not _unsafe_import_cwd(p, ag_homes):
+                    roots.append(WorkdirRoot(p))
+        except Exception:  # noqa: BLE001
+            _log.debug("ignoring unreadable imported_from.cwd for session %s", session_id, exc_info=True)
+    if imported.get("agent") == "antigravity":
+        source_id = imported.get("source_id")
+        if isinstance(source_id, str) and _SAFE_SOURCE_ID.fullmatch(source_id):
+            for ag_home in ag_homes:
+                try:
+                    brain_base = (ag_home / "brain").resolve()
+                    entry = brain_base / source_id
+                    if entry.is_symlink():
+                        continue
+                    candidate = entry.resolve()
+                    if candidate != brain_base and candidate.is_relative_to(brain_base) and candidate.is_dir():
+                        roots.append(WorkdirRoot(candidate))
+                except (OSError, ValueError):
+                    continue
+    return roots
+
+
 def readable_roots(session_id: str | None = None) -> list[Path]:
     """Directories whose bytes the local web UI may fetch for display."""
     roots = [project_root()]
@@ -273,6 +357,7 @@ def readable_roots(session_id: str | None = None) -> list[Path]:
     roots.extend(_bound_project_dir(session_id))
     roots.extend(_conversation_workdir(session_id))
     roots.extend(_working_folders(session_id))
+    roots.extend(_external_import_roots(session_id))
     # A file an ``@name/...`` mention attached from a directory reference.
     from openprogram.state.directory_references import list_references
     roots.extend(Path(item.path) for item in list_references())

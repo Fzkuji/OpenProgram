@@ -1,0 +1,75 @@
+<title>工作台</title>
+<meta name="description" content="JSON Canvas 1.0 项目台面：文件模型、宿主集成、项目级增删改查、磁盘变更实时重载、对话固定到工作台以及 Agent 的 workbench 工具。">
+<meta name="covers" content="openprogram/host/resources/workbench_files.py">
+<meta name="covers" content="openprogram/programs/tools/interaction/workbench.py">
+<meta name="covers" content="apps/web/components/workbench/">
+<meta name="covers" content="apps/web/lib/workbench/">
+<h1>工作台</h1>
+
+<p>工作台是一块开放的空间台面，以 JSON Canvas 1.0 的 <code translate="no">.canvas</code> 文件保存在项目目录内。用户和 Agent 可以在上面放置便签、项目文件、文件夹、链接和分组，并用连线连接。</p>
+<p>读写过程中保留所有未知 JSON 字段和节点类型，保持与 Obsidian 及其他 JSON Canvas 编辑器兼容。</p>
+
+<h2 id="file-format">文件格式与位置</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><th scope="row">格式</th><td>JSON Canvas 1.0（<code translate="no">nodes</code> 和 <code translate="no">edges</code> 数组），使用制表符缩进并保留末尾换行，便于按行 diff。</td></tr>
+<tr><th scope="row">默认目录</th><td>界面新建或对话默认固定创建的台面保存在项目根目录下的 <code translate="no">workbenches/</code> 中，重名时自动追加序号（如 <code translate="no">Workbench 2.canvas</code>）。</td></tr>
+<tr><th scope="row">文件夹卡片</th><td>JSON Canvas 没有原生文件夹节点类型，因此文件夹卡片以末尾带 <code translate="no">/</code> 的 <code translate="no">file</code> 节点表示。</td></tr>
+<tr><th scope="row">未知字段</th><td>顶层字段、节点属性、连线属性以及无法识别的节点类型在读取、编辑和回写时保持不变。</td></tr>
+<tr><th scope="row">图层顺序</th><td>数组顺序即绘制顺序。分组节点始终放在 <code translate="no">nodes</code> 数组前面，确保边框画在卡片下面。</td></tr>
+</tbody>
+</table>
+<p class="note">共享纯函数实现：<code translate="no">apps/web/lib/workbench/json-canvas.ts</code> 与 <code translate="no">openprogram/host/resources/workbench_files.py</code>。</p>
+
+<h2 id="listing-and-crud">项目列表与文件管理</h2>
+<p>History 视图的 Workbenches 标签按修改时间倒序列出项目中的全部 <code translate="no">.canvas</code> 文件，并根据卡片布局绘制 SVG 缩略图。遍历跳过构建产物和依赖目录（<code translate="no">node_modules</code>、<code translate="no">.git</code>、<code translate="no">dist</code>、<code translate="no">build</code>、虚拟环境、缓存）以及隐藏目录，不跟随符号链接或 junction，并限制条目数与耗时。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">接口</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">GET /api/projects/{project_id}/workbenches</code></th><td>返回 <code translate="no">items</code>（路径、名称、大小、修改时间、卡片计数、缩略图布局）和 <code translate="no">truncated</code>。远程项目目前返回空列表并标记 <code translate="no">remote: true</code>。</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/rename</code></th><td>校验源和目标都是项目内相对 <code translate="no">.canvas</code> 路径，保留所在目录，安全处理仅大小写变化的重命名，并更新已打开标签页的目标路径。</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/duplicate</code></th><td>复制到同目录空闲的 <code translate="no">.canvas</code> 文件名（默认 <code translate="no">&lt;名称&gt; copy.canvas</code>，冲突时递增）。</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/delete</code></th><td>将工作台移入 OpenProgram 可恢复废纸篓而非永久删除，并关闭对应已打开的标签页。</td></tr>
+<tr><th scope="row"><code translate="no">POST /api/projects/{project_id}/workbenches/pin</code></th><td>以原子写入方式将 <code translate="no">text</code> 便签或项目内相对 <code translate="no">file</code> 卡片追加到指定工作台、最新工作台或新建的 <code translate="no">workbenches/Workbench.canvas</code>。</td></tr>
+</tbody>
+</table>
+<p class="note">路由位置：<code translate="no">openprogram/interfaces/server/routes/projects.py</code>。界面：<code translate="no">apps/web/components/workbench/project-workbenches.tsx</code> 与 <code translate="no">apps/web/lib/workbench/workbench-actions.ts</code>。</p>
+
+<h2 id="rendering-and-live-reload">宿主渲染与实时重载</h2>
+<p>画布组件（<code translate="no">apps/web/components/workbench/workbench.tsx</code>）保持宿主无关：只接收 <code translate="no">CanvasDoc</code> 并通过 <code translate="no">onChange</code> 回调变更。</p>
+<p>OpenProgram 适配层（<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>）提供 Markdown 渲染、保持比例的图片卡片、沙箱 HTML iframe、文件夹浏览器、<code translate="no">FileViewer</code> 卡片、项目文件搜索、拖放上传以及按文件持久化的平移与缩放状态。</p>
+<p>已打开的工作台标签页通过 <code translate="no">DocumentWindow</code> 与 Worker 的 <code translate="no">files</code> 变更推送（<code translate="no">openprogram/host/file_changes.py</code>）监听磁盘变化。当 Agent 或外部编辑器在磁盘上更新 <code translate="no">.canvas</code> 文件且该标签页没有未保存的本地草稿时，页面会自动重载内容；若存在本地未保存编辑，则保留外部变更提示栏，由用户决定如何处理。</p>
+
+<h2 id="chat-pinning">从对话放到工作台</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">入口</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">助手回复悬停操作栏</th><td>绑定了项目的非隐私会话中，已完成的助手回复提供“放到工作台”弹出菜单，列出已有工作台和“新建工作台”，将回复正文作为 <code translate="no">text</code> 卡片加入。</td></tr>
+<tr><th scope="row">对话文件右键菜单</th><td>位于当前项目根目录内的文件在共享右键菜单（<code translate="no">apps/web/components/files/file-path-menu.tsx</code>）中提供“放到工作台”子菜单；项目目录外的文件不支持直接以文件卡片链接。</td></tr>
+<tr><th scope="row">确认提示</th><td>每次添加成功后弹出带“打开”按钮的 toast，可直接打开对应 <code translate="no">.canvas</code> 标签页，并派发列表刷新事件同步已打开的 Workbenches 视图。</td></tr>
+</tbody>
+</table>
+<p class="note">实现：<code translate="no">apps/web/components/workbench/pin-to-workbench.tsx</code> 与 <code translate="no">apps/web/components/chat/messages/bubbles/message-actions.tsx</code>。</p>
+
+<h2 id="agent-tool">Agent workbench 工具</h2>
+<p>独立的 <code translate="no">workbench</code> 工具（<code translate="no">openprogram/programs/tools/interaction/workbench.py</code>）为 Agent 提供结构化操作 JSON Canvas 1.0 台面的能力，不改变原有的 Markdown 块式 <code translate="no">canvas</code> 工具。所有路径都会经过 <code translate="no">validate_read_path</code>（写入操作还会经过 <code translate="no">validate_write_path</code>）。写入通过同目录临时文件、flush/fsync 和 <code translate="no">os.replace</code> 原子完成，并调用 <code translate="no">file_changes.written</code> 通知已打开的界面实时刷新。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">动作</th><th scope="col">作用</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">list_workbenches</code></th><td>使用 <code translate="no">find_workbenches</code> 扫描 <code translate="no">root</code>（默认为当前工作目录）。</td></tr>
+<tr><th scope="row"><code translate="no">create</code></th><td>创建 <code translate="no">.canvas</code> 文件（缺少扩展名时自动补全）；除非显式传入 <code translate="no">overwrite=true</code>，否则拒绝覆盖已有文件。支持附带初始 <code translate="no">nodes</code> 和 <code translate="no">edges</code>。</td></tr>
+<tr><th scope="row"><code translate="no">read</code></th><td>返回精简 <code translate="no">summary</code>（数量、边界、节点预览、连线）或完整 <code translate="no">full</code> JSON Canvas 文档。</td></tr>
+<tr><th scope="row"><code translate="no">add_nodes</code></th><td>新增 <code translate="no">text</code>、<code translate="no">file</code>、<code translate="no">folder</code>（规范化为末尾带 <code translate="no">/</code> 的 <code translate="no">file</code> 节点，<code translate="no">file</code> 路径以斜杠结尾）、<code translate="no">link</code> 或 <code translate="no">group</code> 节点；省略尺寸时按类型填充默认值，省略坐标时自动无重叠排布。</td></tr>
+<tr><th scope="row"><code translate="no">update_nodes</code></th><td>按 <code translate="no">id</code> 局部更新节点，保留 <code translate="no">id</code> 与未知字段，并校验尺寸为正数。</td></tr>
+<tr><th scope="row"><code translate="no">remove_nodes</code></th><td>按 <code translate="no">ids</code> 删除节点，并级联删除关联连线。</td></tr>
+<tr><th scope="row"><code translate="no">add_edges</code></th><td>连接已有节点，支持端点方向、箭头样式、颜色和标签；自动跳过自环、未知端点和重复连线。</td></tr>
+<tr><th scope="row"><code translate="no">remove_edges</code></th><td>按 <code translate="no">ids</code> 删除连线。</td></tr>
+<tr><th scope="row"><code translate="no">auto_layout</code></th><td>将未分组卡片按清晰的无重叠网格排列，并将分组内的卡片重新排布后调整分组边框以完整包裹内容。</td></tr>
+</tbody>
+</table>
+
+<h2 id="implementation-status">实现状态</h2>
+<p>远程机器上的项目工作台列表、增删改查和直接从对话固定卡片尚未支持：远程列表请求返回带 <code translate="no">remote: true</code> 的空列表，远程固定请求返回 <code translate="no">REMOTE_UNSUPPORTED</code>。位于项目根目录以外的文件暂不支持直接作为工作台的 <code translate="no">file</code> 卡片链接。</p>
+
+<p class="next"><a href="center-tabs-and-split-layout.zh.html">中央标签页与分屏</a> · <a href="center-canvas-layout.zh.html">中间画布</a> · <a href="../README.zh.html">Web UI 设计索引</a></p>

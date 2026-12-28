@@ -33,6 +33,7 @@ export const selectViewRows=(view)=>(state)=>state.rowsByView[view]??{};
   readAloud: `export const useReadAloud=sel=>sel({id:globalThis.__row.reading??null});
     export const toggleReading=async(id,text)=>{globalThis.__row.read.push([id,text]);};`,
   anim: 'export const useActionIconAnimation=()=>({ref:null,handlers:{}});',
+  pinWorkbench: 'export const PinReplyToWorkbenchButton=()=>null;',
 };
 const routes = [
   [/\/session-store$/, 'session'], [/\/i18n$/, 'i18n'], [/format-utils\/toast$/, 'toast'],
@@ -41,6 +42,7 @@ const routes = [
   [/ui\/tooltip$/, 'tooltip'], [/animated-icons$/, 'icons'], [/use-action-icon-animation$/, 'anim'],
   [/net\/ws\/ws-request$/, 'wsRequest'],
   [/rewind\/rewind-actions$/, 'rewindActions'], [/voice\/on-demand$/, 'readAloud'],
+  [/workbench\/pin-to-workbench$/, 'pinWorkbench'],
 ];
 await build({
   absWorkingDir: web,

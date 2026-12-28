@@ -34,6 +34,7 @@ const due = new WeakMap<FrameSubscriber, number>();
 let frame = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let pointer: Pointer | null = null;
+let listeningVisibility = false;
 const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
 /** How much earlier than the frame it wants a waiting character is due
  *  (FRAME_SLACK in the package's mount.js), in seconds. */
@@ -41,13 +42,41 @@ const SLACK = 0.004;
 
 const seconds = (at: number) => (at - startedAt) / 1000;
 
+function pageHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
 function stopTimer(): void {
   if (timer !== null) clearTimeout(timer);
   timer = null;
 }
 
+function pauseLoop(): void {
+  stopTimer();
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+}
+
+function onVisibilityChange(): void {
+  if (pageHidden()) pauseLoop();
+  else wake();
+}
+
+function watchVisibility(): void {
+  if (listeningVisibility || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  listeningVisibility = true;
+  document.addEventListener("visibilitychange", onVisibilityChange);
+}
+
+function unwatchVisibility(): void {
+  if (!listeningVisibility || typeof document === "undefined" || typeof document.removeEventListener !== "function") return;
+  listeningVisibility = false;
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+}
+
 function tick(now: number): void {
   frame = 0;
+  if (pageHidden()) return;
   const time = seconds(now);
   // A frame asked for on a page at rest may carry the time of the display
   // refresh before the request, before the character is due. What it draws is
@@ -79,6 +108,7 @@ function tick(now: number): void {
 /** Until the first waiting character is due; for good when none waits. */
 function sleep(): void {
   stopTimer();
+  if (pageHidden()) return;
   let first = Infinity;
   for (const subscriber of subscribers) first = Math.min(first, due.get(subscriber) ?? Infinity);
   if (first === Infinity) return;
@@ -88,18 +118,19 @@ function sleep(): void {
 
 function wake(): void {
   stopTimer();
+  if (pageHidden()) return;
   if (!frame && subscribers.size > 0 && typeof requestAnimationFrame !== "undefined") frame = requestAnimationFrame(tick);
 }
 
 export function subscribeFrames(subscriber: FrameSubscriber): () => void {
   subscribers.add(subscriber);
+  watchVisibility();
   wake();
   return () => {
     subscribers.delete(subscriber);
     if (subscribers.size > 0) return;
-    stopTimer();
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
+    pauseLoop();
+    unwatchVisibility();
   };
 }
 

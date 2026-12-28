@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Bookmark, CircleDot, CirclePlus, Download, FilePen, FileText, History, MessageCircle, TerminalSquare } from "lucide-react";
+import { Bookmark, CircleDot, CirclePlus, Download, FilePen, FileText, History, MessageCircle, TerminalSquare, Workflow } from "lucide-react";
 
 import { ChromeIcon, FeatherIcon } from "@/components/animated-icons";
 import { ApplicationTabGlyph } from "@/components/applications/application-glyph";
@@ -33,6 +33,9 @@ export function TabIcon({
   }
   if (tab.kind === "window") {
     return <WindowTabIcon windowId={tab.nativeWindowId} size={size} />;
+  }
+  if (tab.kind === "run") {
+    return <Workflow size={size} aria-hidden="true" />;
   }
   if (tab.kind === "file") {
     return <FileTypeIcon name={tab.path ?? ""} size={size} />;

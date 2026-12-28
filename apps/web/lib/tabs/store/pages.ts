@@ -5,6 +5,7 @@ import { documentControllers } from "@/lib/files/document/document-controller-re
 import { builtinTabId, fileTabId, nextBrowserHomeId, nextNtpId, nextShellTabName } from "@/lib/tabs/center-tab-ids";
 import { replaceGroupTabId } from "@/lib/tabs/center-tabs-persistence";
 import { openReviewTabLayout } from "@/lib/tabs/panes/review-tab-layout";
+import { openRunTabLayout } from "@/lib/tabs/panes/run-tab-layout";
 import type { StoreApi } from "zustand";
 import { webTabSessionIds } from "../../browser/web-tab/web-page-management";
 import { mapTabPages } from "../navigation/page-history";
@@ -15,7 +16,7 @@ import { parsePlace } from "@/lib/files/file-place";
 import type { CenterTab, CenterTabsState } from "./types";
 import { closedTabSessionIds, rememberClosedTab } from "./closed-tabs";
 
-export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: StoreApi<CenterTabsState>["getState"], closedSessionAckTombstones: Set<string>): Pick<CenterTabsState, "openFilePreview" | "openPagePreview" | "openFileTab" | "openBuiltinTab" | "openTerminalResourceTab" | "openShellTab" | "openApplicationTab" | "openReviewTab" | "setTabDirty" | "setTabDagView" | "retargetFileTab" | "openNewTabPage" | "closeTab" | "reopenClosedTab"> {
+export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: StoreApi<CenterTabsState>["getState"], closedSessionAckTombstones: Set<string>): Pick<CenterTabsState, "openFilePreview" | "openPagePreview" | "openFileTab" | "openBuiltinTab" | "openTerminalResourceTab" | "openShellTab" | "openApplicationTab" | "openReviewTab" | "openRunTab" | "setTabDirty" | "setTabDagView" | "retargetFileTab" | "openNewTabPage" | "closeTab" | "reopenClosedTab"> {
   // Shared by file and page previews: both open beside their chat.
   const openPreview = (sessionId: string, target: FilePreviewTarget | PagePreviewTarget, automatic: boolean, section?: string) => {
     let opened = false;
@@ -130,6 +131,16 @@ export function pagesActions(set: StoreApi<CenterTabsState>["setState"], get: St
         const next = openReviewTabLayout(
           s.tabs, s.groups, sessionId, assistantMsgId, scope, path, folder, s.activeId,
         );
+        return commitCenterTabsState(s, {
+          tabs: next.tabs, groups: next.groups, activeId: next.id,
+        });
+      }),
+
+    openRunTab: (sessionId, options) =>
+      set((s) => {
+        const cleanSession = sessionId.trim();
+        if (!cleanSession) return {};
+        const next = openRunTabLayout(s.tabs, s.groups, cleanSession, options, s.activeId);
         return commitCenterTabsState(s, {
           tabs: next.tabs, groups: next.groups, activeId: next.id,
         });

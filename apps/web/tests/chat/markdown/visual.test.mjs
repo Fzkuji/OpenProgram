@@ -25,17 +25,24 @@ globalThis.__sent = sent;
 const { document } = parseHTML("<html><body></body></html>");
 const listeners = [];
 const opened = [];
+const observers = [];
+const mediaListeners = [];
+let styleReads = 0;
+let themeSchemeValue = "light";
 const window = {
   addEventListener: (type, fn) => { if (type === "message") listeners.push(fn); },
-  matchMedia: () => ({ addEventListener() {} }),
+  matchMedia: () => ({ addEventListener: (_, fn) => { mediaListeners.push(fn); } }),
   open: (url) => { opened.push(url); },
 };
 Object.assign(globalThis, { window, document });
-globalThis.MutationObserver = class { observe() {} };
-globalThis.getComputedStyle = () => ({
-  colorScheme: "light",
-  getPropertyValue: (name) => ({ "--accent-fill": "#2563eb", "--text-primary": "#3a3a40", "--bg-primary": "#ffffff" })[name] ?? "",
-});
+globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; observers.push(this); } observe() {} };
+globalThis.getComputedStyle = () => {
+  styleReads += 1;
+  return {
+    colorScheme: themeSchemeValue,
+    getPropertyValue: (name) => ({ "--accent-fill": "#2563eb", "--text-primary": "#3a3a40", "--bg-primary": "#ffffff" })[name] ?? "",
+  };
+};
 
 // Each mounted iframe gets a stand-in window that records what it is sent.
 const views = [];
@@ -99,8 +106,35 @@ test("a view gets its source and theme, sizes itself, opens links and sends prom
   // A window this module did not mount is ignored.
   deliver({ postMessage() {} }, { type: "prompt", text: "forged" });
   assert.equal(sent.length, 1);
+  host.remove();
 });
 
 test("the theme block carries only the named tokens", () => {
   assert.equal(themeCss(), ":root{--bg-primary:#ffffff;--text-primary:#3a3a40;--accent:#2563eb;}");
+});
+
+test("theme broadcasts deduplicate identical themes and skip style reads with no connected frames", () => {
+  const host = document.createElement("div");
+  host.innerHTML = `<div class="message assistant" data-session-id="local_s2">${withVisuals(fenced("&lt;div&gt;A&lt;/div&gt;"))}</div>`;
+  document.body.append(host);
+  mountVisualsIn(host);
+  const view = views.at(-1);
+  deliver(view, { type: "ready" });
+  const initialPosts = view.posted.length;
+
+  observers[0].cb();
+  const readsAfterFirst = styleReads;
+  assert.equal(view.posted.length, initialPosts + 1);
+
+  observers[0].cb();
+  assert.equal(view.posted.length, initialPosts + 1, "identical theme is not re-broadcast");
+  assert.ok(styleReads >= readsAfterFirst);
+
+  host.remove();
+  const readsAfterRemove = styleReads;
+  themeSchemeValue = "dark";
+  observers[0].cb();
+  mediaListeners.forEach((fn) => fn());
+  assert.equal(styleReads, readsAfterRemove, "no getComputedStyle when no frames remain connected");
+  themeSchemeValue = "light";
 });

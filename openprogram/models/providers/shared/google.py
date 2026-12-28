@@ -103,8 +103,9 @@ def convert_messages(
         contents = _contents(model, messages)
         return contents if spelled is None else spelled(contents)
 
+    from openprogram.models.providers.shared.document_delivery import document_delivery_mode
     return wire_items(context.messages, WireForm(
-        key=("google", model_key(model), spelled),
+        key=("google", model_key(model), spelled, document_delivery_mode()),
         transform=lambda messages: transform_segment(messages, model, normalize_tool_call_id),
         convert=convert,
         opens=lambda content: content["role"] == "model",
@@ -134,6 +135,15 @@ def _contents(model: "Model", transformed: list[Any]) -> list[dict[str, Any]]:
                         parts.append({"text": sanitize_surrogates(item.text)})
                     elif item_type in ("image", "video", "audio") and item_type in model_input:
                         parts.append({"inlineData": {"mimeType": item.mime_type, "data": item.data}})
+                    elif item_type == "document":
+                        from openprogram.models.providers.shared.document_delivery import (
+                            DOCUMENT_OMITTED,
+                            document_allowed_for_model,
+                        )
+                        if document_allowed_for_model(item, model):
+                            parts.append({"inlineData": {"mimeType": item.mime_type, "data": item.data}})
+                        else:
+                            parts.append({"text": DOCUMENT_OMITTED})
 
                 if not parts:
                     continue

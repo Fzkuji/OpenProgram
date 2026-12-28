@@ -39,11 +39,11 @@ from typing import Any
 
 from openprogram.host._platform.language import tr
 
-# The framework's Codex thinking picker only knows these effort levels
-# (openai_codex/provider.json). The live endpoint occasionally lists a higher
-# ``ultra`` tier on the frontier models; the wire doesn't accept it here, so we
-# drop anything outside this set instead of writing a level the UI can't render.
-_CODEX_THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+# Effort levels accepted by the Codex thinking picker and wire
+# (openai_codex/provider.json). Frontier GPT-6.x / 5.6 models also advertise
+# ``ultra`` and (on ``gpt-6.3-astra``) ``persistent`` in
+# ~/.codex/models_cache.json and the live models endpoint.
+_CODEX_THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def _codex_list_url(client_version: str) -> str:
@@ -78,8 +78,8 @@ def _normalise_codex_model(m: dict[str, Any]) -> dict[str, Any] | None:
         t.get("id") == "priority" for t in (m.get("service_tiers") or [])
     )
 
-    # Thinking picker: the effort ids the endpoint advertises, filtered to what
-    # the framework's wire can send (drops ``ultra``).
+    # Thinking picker: the effort ids the endpoint advertises, filtered to the
+    # framework's known Codex levels (preserving ``max``, ``ultra``, and ``persistent``).
     levels = [
         lv.get("effort")
         for lv in (m.get("supported_reasoning_levels") or [])
