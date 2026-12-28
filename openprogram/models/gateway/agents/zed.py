@@ -82,7 +82,9 @@ def effort(row: dict[str, Any]) -> str:
         return ""
     best = -1
     for level in levels:
-        index = LEVELS.index(level) if level in LEVELS else (len(LEVELS) - 1 if level in ("xhigh", "max", "ultra") else -1)
+        index = LEVELS.index(level) if level in LEVELS else (
+            len(LEVELS) - 1 if level in ("xhigh", "max", "ultra", "persistent") else -1
+        )
         best = max(best, index)
     return "high" if best < 0 else LEVELS[best]
 

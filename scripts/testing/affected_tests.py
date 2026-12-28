@@ -721,6 +721,27 @@ REPOSITORY_CONTRACT_SCOPES: dict[str, tuple[str, ...]] = {
     "tests/contracts/repository/test_imports_resolve.py": ("openprogram/",),
     "tests/contracts/repository/test_layer_order.py": ("openprogram/",),
     "tests/contracts/repository/test_layer_internals.py": ("openprogram/",),
+    "tests/contracts/repository/test_portable_file_handling.py": ("openprogram/", "scripts/"),
+    "tests/contracts/repository/test_no_transitional_reexports.py": ("openprogram/runtime/",),
+    "tests/contracts/repository/test_patched_imports.py": (
+        "openprogram/models/listing/",
+        "tests/conftest.py",
+        "tests/support/patched_imports.py",
+    ),
+    "tests/contracts/repository/test_repository_layout.py": (
+        "openprogram/",
+        "apps/",
+        "scripts/",
+        "tests/",
+        "docs/",
+        "README.md",
+        "AGENTS.md",
+        "package.json",
+        "package-lock.json",
+        "pyproject.toml",
+        "setup.py",
+        "uv.lock",
+    ),
 }
 
 

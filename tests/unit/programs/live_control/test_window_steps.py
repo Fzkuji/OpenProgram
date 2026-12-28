@@ -631,7 +631,11 @@ def test_window_file_transfer_rechecks_directory_after_input_claim(file_window, 
 def test_background_typing_and_shortcuts_overlap_across_processes(monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer, skylight
 
-    monkeypatch.setattr(skylight, "skylight", lambda: Mock(available=False))
+    monkeypatch.setattr(
+        skylight,
+        "skylight",
+        lambda: Mock(available=True, focus_without_raise=Mock(return_value=True)),
+    )
     barrier = threading.Barrier(2, timeout=1)
     sent = []
 
@@ -710,6 +714,95 @@ def test_watch_delivers_frame_before_following_same_app_input_in_one_batch(voice
         assert all(r["view_sent"] for r in out["results"])
         assert order == [("watch", "Google Chrome"), ("deliver", 125738), ("input", 125738), ("deliver", 125738)]
         assert comp.click_point.call_count == 1
+
+    asyncio.run(run())
+
+
+def test_watch_removed_when_deliver_watch_fails(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    ex = SimpleNamespace(_epoch=1, mode="background", target_app=None, programs=object(), watched=None, _should_stop=lambda: False)
+    steps = ws.WindowSteps(ex)
+    watch = Watch(51, 125738, "Google Chrome", "com.google.Chrome", time.monotonic() + 20)
+
+    def operate(step, target, check):
+        return {"ok": True, "app": watch.app, "window": watch.window, "_watch": watch, "status": "watch requested"}
+
+    async def boom(w):
+        raise RuntimeError("delivery failed")
+
+    monkeypatch.setattr(steps, "_operate", operate)
+    monkeypatch.setattr(ws.host, "system", lambda: "darwin")
+
+    res = asyncio.run(steps.run([{"app": "Google Chrome", "op": "watch"}], lambda: False, deliver_watch=boom))
+    assert res["ok"] is False
+    assert watch.key not in steps.watches.items
+
+
+def test_timed_out_input_keeps_watch_busy_until_worker_exits(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    ex = SimpleNamespace(_epoch=1, mode="background", target_app=None, programs=object(), watched=None, _should_stop=lambda: False)
+    steps = ws.WindowSteps(ex)
+    watch = Watch(51, 125738, "Google Chrome", "com.google.Chrome", time.monotonic() + 20)
+    frame = Frame(b"img", 320, 200, 0, 7, origin=(0, 0), logical_size=(320, 200))
+    watch.delivered = frame
+    steps.watches.add(watch)
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_operate(step, target, check):
+        entered.set()
+        release.wait(timeout=5)
+        return {"ok": True, "app": watch.app, "window": watch.window}
+
+    orig_wait_for = asyncio.wait_for
+
+    async def fast_timeout(coro, timeout=None):
+        return await orig_wait_for(coro, timeout=0.05)
+
+    monkeypatch.setattr(steps, "_operate", slow_operate)
+    monkeypatch.setattr(ws.host, "system", lambda: "darwin")
+
+    async def run():
+        monkeypatch.setattr(ws.asyncio, "wait_for", fast_timeout)
+        try:
+            r1 = await steps.run(
+                [{"app": "Google Chrome", "op": "input", "window": watch.window, "line": "click 10 10"}],
+                lambda: False,
+            )
+            assert r1["ok"] is False and "timed out" in r1["error"]
+            assert entered.is_set()
+            assert watch.busy is True
+            assert steps._has_in_flight(watch.key) is True
+
+            # Deliver a fresh frame; input must still be rejected while timed-out worker runs.
+            watch.delivered = Frame(b"img2", 320, 200, 1, 8, origin=(0, 0), logical_size=(320, 200))
+            r2 = await steps.run(
+                [{"app": "Google Chrome", "op": "input", "window": watch.window, "line": "click 10 10"}],
+                lambda: False,
+            )
+            assert r2["ok"] is False and "nothing sent" in r2["error"]
+
+            # Once the worker exits, watch.busy and in-flight tracking clear cleanly.
+            with steps._worker_lock:
+                worker_events = list(steps._in_flight_workers.get(watch.key, ()))
+            release.set()
+            for ev in worker_events:
+                assert await asyncio.to_thread(ev.wait, 2.0)
+            # Wait briefly for the finally block after ev.set() to release the dict entry.
+            deadline = time.monotonic() + 2.0
+            while steps._has_in_flight(watch.key) and time.monotonic() < deadline:
+                await asyncio.sleep(0)
+            assert steps._has_in_flight(watch.key) is False
+            assert watch.busy is False
+        finally:
+            release.set()
+            monkeypatch.setattr(ws.asyncio, "wait_for", orig_wait_for)
 
     asyncio.run(run())
 

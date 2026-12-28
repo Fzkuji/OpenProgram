@@ -192,3 +192,45 @@ def test_session_and_terminal_nodes_add_read_and_validate(tmp_path, monkeypatch)
     assert term["label"] == "Dev shell"
     assert term["terminalId"] == "term_1"
     assert (term["width"], term["height"]) == (560.0, 360.0)
+
+
+def test_read_actions_use_shared_locks_and_writes_reserve_exclusively(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from openprogram.runtime.permissions import file_reservations, tool_profiles
+
+    wb_path = str(tmp_path / "Shared.canvas")
+    profile = tool_profiles.profile(workbench.NAME)
+    assert profile is not None and profile.written_paths is not None
+    assert profile.written_paths({"action": "read", "path": wb_path}) == []
+    assert profile.written_paths({"action": "list_workbenches", "root": str(tmp_path)}) == []
+    assert profile.written_paths({"action": "add_nodes", "path": wb_path}) == [wb_path]
+    assert profile.written_paths({"action": "create", "path": str(tmp_path / "New")}) == [str(tmp_path / "New.canvas")]
+
+    fake_tool = SimpleNamespace(name=workbench.NAME, _path_params={"path": "read", "root": "read"})
+    read_files = file_reservations._files(fake_tool, {"action": "read", "path": wb_path})
+    write_files = file_reservations._files(fake_tool, {"action": "add_nodes", "path": wb_path})
+    assert len(read_files) == 1 and read_files[0].write is False
+    assert len(write_files) == 1 and write_files[0].write is True
+    assert not read_files[0].overlaps(read_files[0])
+    assert read_files[0].overlaps(write_files[0])
+
+    async def verify_parallel_reads() -> None:
+        entered = asyncio.Event()
+        both = asyncio.Event()
+        count = 0
+
+        async def reader(owner: str) -> None:
+            nonlocal count
+            async with file_reservations.reserve(owner, fake_tool, {"action": "read", "path": wb_path}, None):
+                count += 1
+                if count == 2:
+                    both.set()
+                else:
+                    entered.set()
+                    await asyncio.wait_for(both.wait(), timeout=2.0)
+
+        await asyncio.gather(reader("r1"), reader("r2"))
+        assert count == 2
+
+    asyncio.run(verify_parallel_reads())

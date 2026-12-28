@@ -1335,31 +1335,37 @@ def test_weak_ax_empty_app_caches_with_ttl_and_routes_directly_to_ocr():
         clock=lambda: now[0],
     )
     try:
-        # Frame 1: empty AX tree -> probed once, falls back to OCR, enters weak-AX fast-path.
+        # Frame 1: fast empty AX tree (strike 1) does NOT lock OCR-only fallback for 30s.
         p1 = tracker.get_prompt_elements(_frame(seq=1, width=1280, height=800))
         assert p1 is not None and 'T1 text "Play"' in p1
         assert ax_calls == 1 and ocr_calls == 1
 
-        # Frame 2 within TTL (small resize <= 40pt): skips AX walk, routes straight to OCR, preserves T1/T2.
-        now[0] = 110.0
-        cur_win[0] = replace(win, bounds=(10.0, 10.0, 1290.0, 805.0))
+        # Frame 2: strike 2 probes AX again, then activates weak-AX fast-path.
+        now[0] = 105.0
         p2 = tracker.get_prompt_elements(_frame(seq=2, width=1280, height=800))
         assert p2 is not None and 'T1 text "Play"' in p2 and 'T2 text "Library"' in p2
-        assert ax_calls == 1 and ocr_calls == 2
+        assert ax_calls == 2 and ocr_calls == 2
+
+        # Frame 3 within TTL (small resize <= 40pt): skips AX walk, routes straight to OCR, preserves T1/T2.
+        now[0] = 110.0
+        cur_win[0] = replace(win, bounds=(10.0, 10.0, 1290.0, 805.0))
+        p3_cached = tracker.get_prompt_elements(_frame(seq=3, width=1280, height=800))
+        assert p3_cached is not None and 'T1 text "Play"' in p3_cached and 'T2 text "Library"' in p3_cached
+        assert ax_calls == 2 and ocr_calls == 3
 
         # Major window size change (> 40pt) invalidates cache and re-probes AX.
         now[0] = 115.0
         cur_win[0] = replace(win, bounds=(0.0, 0.0, 900.0, 600.0))
-        p3 = tracker.get_prompt_elements(_frame(seq=3, width=1280, height=800))
+        p3 = tracker.get_prompt_elements(_frame(seq=4, width=1280, height=800))
         assert p3 is not None
-        assert ax_calls == 2
+        assert ax_calls == 3
 
         # Title change invalidates cache and re-probes AX.
         now[0] = 120.0
         cur_win[0] = replace(cur_win[0], window_title="Settings")
-        p4 = tracker.get_prompt_elements(_frame(seq=4, width=1280, height=800))
+        p4 = tracker.get_prompt_elements(_frame(seq=5, width=1280, height=800))
         assert p4 is not None
-        assert ax_calls == 3
+        assert ax_calls == 4
 
         # TTL expiry re-probes AX; rich AX response (>= 5 controls) evicts weak-AX entry.
         ax_rows.extend(
@@ -1367,17 +1373,85 @@ def test_weak_ax_empty_app_caches_with_ttl_and_routes_directly_to_ocr():
             for i in range(5)
         )
         now[0] = 151.0
-        p5 = tracker.get_prompt_elements(_frame(seq=5, width=1280, height=800))
+        p5 = tracker.get_prompt_elements(_frame(seq=6, width=1280, height=800))
         assert p5 is not None and '#1 button "Opt 0"' in p5 and "T1" not in p5
-        assert ax_calls == 4
+        assert ax_calls == 5
 
         # Next frame stays on AX since weak-AX cache was evicted.
         now[0] = 152.0
-        p6 = tracker.get_prompt_elements(_frame(seq=6, width=1280, height=800))
+        p6 = tracker.get_prompt_elements(_frame(seq=7, width=1280, height=800))
         assert p6 is not None and '#1 button "Opt 0"' in p6
-        assert ax_calls == 5
+        assert ax_calls == 6
     finally:
         tracker.close()
+
+
+def test_weak_ax_is_keyed_per_window_and_hung_window_does_not_starve_others():
+    now = [300.0]
+    win_a = _window(pid=400, window_id=1, bundle="com.example.multi", app_name="Multi", window_title="Canvas")
+    win_b = _window(pid=400, window_id=2, bundle="com.example.multi", app_name="Multi", window_title="Dialog")
+    cur = [win_a]
+    ax_counts = {1: 0, 2: 0}
+
+    def read_multi(_pid, wid):
+        ax_counts[wid] += 1
+        if wid == 1:
+            return []
+        return [(_node("AXButton", f"Btn{i}"), (10.0 + i * 50.0, 10.0, 40.0, 24.0), object()) for i in range(5)]
+
+    tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: cur[0],
+        read_elements_fn=read_multi,
+        ocr_fn=lambda _b, _w, _h: [TextBox("Start", 100, 100, 60, 24)],
+        weak_ax_ttl_s=30.0,
+        weak_ax_strikes=2,
+        clock=lambda: now[0],
+    )
+    try:
+        # Exhaust 2 strikes on window A so A is cached as weak-AX.
+        tracker.get_prompt_elements(_frame(seq=1))
+        tracker.get_prompt_elements(_frame(seq=2))
+        tracker.get_prompt_elements(_frame(seq=3))
+        assert ax_counts[1] == 2
+
+        # Window B of the same bundle must still probe AX and NOT inherit A's weak-AX entry.
+        cur[0] = win_b
+        prompt_b = tracker.get_prompt_elements(_frame(seq=4))
+        assert prompt_b is not None and '#1 button "Btn0"' in prompt_b
+        assert ax_counts[2] == 1
+    finally:
+        tracker.close()
+
+    # Hung AX read on window A must not starve concurrent refresh of window B.
+    hung_a = threading.Event()
+    release_a = threading.Event()
+
+    def read_isolated(_pid, wid):
+        if wid == 10:
+            hung_a.set()
+            release_a.wait(timeout=5)
+            return []
+        return [(_node("AXButton", "Fast"), (20.0, 20.0, 60.0, 24.0), object())]
+
+    iso_a = _window(pid=100, window_id=10, bundle="com.example.hung", app_name="Hung")
+    iso_b = _window(pid=200, window_id=20, bundle="com.example.fast", app_name="Fast")
+    iso = ElementTracker(
+        read_elements_fn=read_isolated,
+        ocr_fn=lambda _b, _w, _h: [],
+        wait_budget_s=0.1,
+    )
+    iso_stepped = _Stepped(iso_a)
+    iso_stepped.shown[iso_b.key] = iso_b
+    iso.follow(iso_stepped)
+    try:
+        fut_a = iso.request_refresh(replace(_frame(seq=1), window=iso_a))
+        assert fut_a is not None
+        assert hung_a.wait(timeout=1.0)
+        prompt_b = iso.get_prompt_elements(replace(_frame(seq=2), window=iso_b), timeout_s=0.5)
+        assert prompt_b is not None and '#1 button "Fast"' in prompt_b
+    finally:
+        release_a.set()
+        iso.close()
 
 
 def test_weak_ax_sparse_slow_and_repeated_strikes_and_protected_guard():

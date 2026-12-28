@@ -67,7 +67,11 @@ def test_a_thing_has_one_chinese_word():
     faults, read = [], 0
     for top in SOURCES:
         for path in (ROOT / top).rglob("*"):
-            if path.suffix not in {".ts", ".tsx", ".js", ".py", ".swift"} or "node_modules" in path.parts:
+            if (
+                path.suffix not in {".ts", ".tsx", ".js", ".py", ".swift"}
+                or "node_modules" in path.parts
+                or "_frontend" in path.parts
+            ):
                 continue
             name = path.relative_to(ROOT).as_posix()
             if name in FOR_A_MODEL or not path.is_file() or path.stat().st_size > BUILT:

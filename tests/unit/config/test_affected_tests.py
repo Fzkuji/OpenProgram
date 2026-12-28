@@ -1270,3 +1270,27 @@ def test_web_proof_needs_no_python_execution_scan_and_does_not_prove_python(tmp_
     proven = affected_tests.proven_by([{"commit": "old", "passed": passed}], tmp_path, files, graphs, wanted=wanted)
     assert proven.web == {"a.test.mjs": "old"} and not proven.python
     assert affected_tests.without_proven(wanted, proven)[0].python_tests == wanted.python_tests
+
+
+def test_repository_contract_scopes_cover_previously_unmapped_contracts():
+    scopes = affected_tests.REPOSITORY_CONTRACT_SCOPES
+    for contract in (
+        "tests/contracts/repository/test_portable_file_handling.py",
+        "tests/contracts/repository/test_no_transitional_reexports.py",
+        "tests/contracts/repository/test_patched_imports.py",
+        "tests/contracts/repository/test_repository_layout.py",
+    ):
+        assert contract in scopes
+    assert affected_tests._contract_relevant(
+        "tests/contracts/repository/test_portable_file_handling.py", ["scripts/foo.py"],
+    )
+    assert affected_tests._contract_relevant(
+        "tests/contracts/repository/test_no_transitional_reexports.py", ["openprogram/runtime/x.py"],
+    )
+    assert affected_tests._contract_relevant(
+        "tests/contracts/repository/test_patched_imports.py", ["tests/conftest.py"],
+    )
+    assert affected_tests._contract_relevant(
+        "tests/contracts/repository/test_repository_layout.py", ["README.md"],
+    )
+

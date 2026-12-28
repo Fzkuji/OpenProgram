@@ -97,6 +97,12 @@ FALLBACK_RECONCILE_SECONDS = 60.0
 NOTIFY_SECONDS = 1.0
 #: A list, or a conversation, is read again after this many times as long as reading it took.
 REST = 10.0
+#: A read taking at least this much CPU time counts toward background cooldown escalation.
+DEAR_READ_SECONDS = 0.15
+#: Number of consecutive expensive background reads before cooldown escalates beyond ``REST * min(took, prev)``.
+BG_DEAR_STREAK = 3
+#: Maximum cooldown for a continuously-written expensive background conversation not opened here.
+BG_MAX_REST_SECONDS = 30.0
 #: How far apart an app's list is read again when only names and times in it moved: what
 #: is said is in the conversations' own files.
 LIST_SPACING_SECONDS = 5.0
@@ -228,7 +234,10 @@ class Follower:
         #: When each conversation may be read again, and those that moved before that.
         self._rests: dict[Key, float] = {}
         self._took: dict[Key, float] = {}
+        self._dear_streak: dict[Key, int] = {}
         self._waiting: set[Key] = set()
+        #: Whether the most recent ``_bring`` call crossed ``READ_CHARACTERS`` (hints ``Feed`` to GC).
+        self._heavy_pass = False
         self._hot: dict[Path, Optional[tuple[int, int]]] = {}
         self._hot_touched_at: dict[Path, float] = {}
         self._held: dict[Path, Optional[tuple[int, int]]] = {}
@@ -310,6 +319,33 @@ class Follower:
         if self._pending:
             return 0.0
         return min((*self._owed.values(), *(self._rests.get(key, 0.0) for key in self._waiting)), default=None)
+
+    def resting_until(self, paths: Iterable[str], now: Optional[float] = None) -> Optional[float]:
+        """Earliest rest deadline if every changed path belongs solely to a resting known conversation.
+
+        Returns ``None`` whenever any path is unknown, a list/registry file, or not resting so the
+        caller wakes promptly.
+        """
+        current = time.monotonic() if now is None else now
+        earliest: Optional[float] = None
+        saw_any = False
+        for changed in paths:
+            found = self.files.of(changed)
+            if found is None:
+                continue
+            agent, kind, path = found
+            if kind is not Kind.FILE:
+                return None
+            mine = self._by_file.get(agent, {}).get(path)
+            if not mine:
+                return None
+            for key in mine:
+                rest_at = self._rests.get(key, 0.0)
+                if rest_at <= current:
+                    return None
+                saw_any = True
+                earliest = rest_at if earliest is None else min(earliest, rest_at)
+        return earliest if saw_any else None
 
     def _touched_at(self, stat: Optional[tuple[int, int]]) -> float:
         age = max(0.0, time.time() - stat[0] / 1e9) if stat is not None else 0.0
@@ -592,10 +628,24 @@ class Follower:
                                    costs, whole=True)
         # Each conversation rests for what it cost itself.
         now = time.monotonic()
+        active = priority or ()
         for key in due:
             took = costs.get(key, 0.0)
+            prev = self._took.get(key, 0.0)
+            base = REST * min(took, prev)
+            if key in active or took < DEAR_READ_SECONDS:
+                self._dear_streak[key] = 0
+                rest = base
+            else:
+                streak = self._dear_streak.get(key, 0) + 1
+                self._dear_streak[key] = streak
+                if streak >= BG_DEAR_STREAK:
+                    cap = max(base, BG_MAX_REST_SECONDS)
+                    rest = min(cap, base * (1 << (streak - BG_DEAR_STREAK + 1)))
+                else:
+                    rest = base
             # One dear reading (the first, a rewind) is followed by cheap ones; two in a row are its way.
-            self._rests[key] = now + REST * min(took, self._took.get(key, 0.0))
+            self._rests[key] = now + rest
             self._took[key] = took
 
     def _bring(self, due: dict[Key, Item], live: dict[Key, Activity], priority: Optional[set[Key]],
@@ -639,7 +689,9 @@ class Follower:
                     break
                 characters += reading.characters
                 if characters >= READ_CHARACTERS or reading.more:
+                    self._heavy_pass = True
                     yield from hand_out()
+            readings = None
         self.starting(None)
         if found:
             yield from hand_out()

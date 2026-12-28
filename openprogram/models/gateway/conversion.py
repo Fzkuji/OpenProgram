@@ -32,6 +32,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
 from openprogram.models.providers.shared.transform_messages import sanitize_tool_call_id
 from openprogram.models.providers.streams.tool_arguments import object_arguments, repaired_arguments
 from openprogram.models.providers.types import (
@@ -48,7 +49,7 @@ _log = logging.getLogger(__name__)
 
 #: The prefix an OpenProgram model ref may carry in a harness's model list.
 REF_PREFIX = "openprogram:"
-_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_LEVELS = EFFORT_RANK[1:]
 _SIGNATURE_PREFIX = "opgw1."
 #: APIs that read Anthropic's own thinking signatures.
 ANTHROPIC_APIS = frozenset({"anthropic-messages"})
@@ -480,9 +481,6 @@ def object_arguments_json(call: ToolCall) -> str:
 
 # Options
 
-#: The reasoning levels agents and vendors name, weakest first (magpie
-#: ``catalog.EffortRank``).
-EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 #: Levels some vendors name in words of their own (magpie
 #: ``catalog.EffortAliases``: Trae's light and extra_high).
 EFFORT_ALIASES = {"light": "low", "extra_high": "xhigh"}
@@ -490,14 +488,14 @@ EFFORT_ALIASES = {"light": "low", "extra_high": "xhigh"}
 
 def effort_word(requested: Any) -> str:
     """A client's word for a level as a level of :data:`EFFORT_RANK`: a
-    vendor's own word read as the level it is, Codex's ``ultra`` (its max,
-    with agents of its own to hand work to) as ``max``, ``minimal`` as ``low``;
-    ``""`` for no level."""
+    vendor's own word read as the level it is, Codex's ``ultra`` and
+    ``persistent`` (above max, with agents/persistence of its own) as ``max``,
+    ``minimal`` as ``low``; ``""`` for no level."""
     if not isinstance(requested, str):
         return ""
     word = requested.strip().lower()
     word = EFFORT_ALIASES.get(word, word)
-    if word == "ultra":
+    if word in ("ultra", "persistent"):
         return "max"
     if word == "minimal":
         # magpie ``effortOf``: minimal is read as low
@@ -527,6 +525,11 @@ def reasoning_level(model: Model, requested: str | None) -> str | None:
     ``fitEffort``); ``None`` for its default."""
     if not requested or not getattr(model, "reasoning", False):
         return None
+    raw = requested.strip().lower() if isinstance(requested, str) else ""
+    raw = EFFORT_ALIASES.get(raw, raw)
+    offered = [level for level in _LEVELS if level in (model.thinking_levels or [])] or list(_LEVELS[1:4])
+    if raw in ("ultra", "persistent") and raw in offered:
+        return raw
     word = effort_word(requested)
     if word in ("none", "off"):
         # Thinking off reaches only a provider with a wire value for it, as in the agent loop.
@@ -534,7 +537,6 @@ def reasoning_level(model: Model, requested: str | None) -> str | None:
         return "off" if off_wire_value(model.provider, model.id, getattr(model, "api", None)) is not None else None
     if not word:
         return None
-    offered = [level for level in _LEVELS if level in (model.thinking_levels or [])] or list(_LEVELS[1:4])
     found = nearest_effort(word, offered)
     return found if found in offered else None
 

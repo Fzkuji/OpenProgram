@@ -8,6 +8,7 @@ turn on and the provider cache breaks there.
 """
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,13 +107,14 @@ def test_media_alone_is_sent_without_an_empty_text_block():
 
 
 def test_the_record_of_media_says_where_it_is_and_never_holds_the_media_itself(tmp_path):
-    image = ImageContent(data="aGk=", mime_type="image/png")
+    raw_png = b"\x89PNG\r\n\x1a\nhi"
+    image = ImageContent(data=base64.b64encode(raw_png).decode("ascii"), mime_type="image/png")
     alone = AgentToolResult(content=[image])
     with_text = AgentToolResult(content=[TextContent(text="the page"), image])
 
     text, [kept] = to_keep(alone, lambda: tmp_path)
     assert (text, kept["mime"], kept["index"]) == ("", "image/png", 0)
-    assert Path(kept["path"]).read_bytes() == b"hi"
+    assert Path(kept["path"]).read_bytes() == raw_png
     assert to_keep(with_text, lambda: tmp_path) == ("the page", [{**kept, "index": 1}])
 
     def no_such_session():

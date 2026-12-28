@@ -607,12 +607,16 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             done = self._done_events.get(job_id)
         if done is None:
             # Lost track (process restart with persisted job) — poll.
-            deadline = time.time() + (timeout or 60.0)
-            while time.time() < deadline:
+            wait_budget = 60.0 if timeout is None else timeout
+            deadline = time.monotonic() + wait_budget
+            while time.monotonic() < deadline:
                 cur = self.get_job(job_id)
                 if cur is not None and shared.is_terminal(cur.status):
                     return cur
-                time.sleep(0.5)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.5, remaining))
             return self.get_job(job_id)
         done.wait(timeout=timeout)
         return self.get_job(job_id)
@@ -633,6 +637,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         its tool timeout."""
         deadline = time.monotonic() + timeout if timeout is not None else None
         next_check = 0.0
+        sleep_s = 0.05
         while True:
             job = self.get_job(job_id)
             if job is None:
@@ -640,15 +645,25 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             if shared.is_terminal(job.status):
                 self._await_local_settle(job_id, deadline)
                 return self.get_job(job_id)
-            if time.monotonic() >= next_check:
-                next_check = time.monotonic() + 1.0
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + 1.0
                 if self.stopped_execution(job_id) is not None:
                     return job
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and now >= deadline:
                 return job
             if on_poll is not None:
                 on_poll()
-            time.sleep(0.05)
+            with self._lock:
+                done = self._done_events.get(job_id)
+            wait_s = sleep_s
+            if deadline is not None:
+                wait_s = min(wait_s, max(0.0, deadline - time.monotonic()))
+            if done is not None:
+                done.wait(timeout=wait_s)
+            else:
+                time.sleep(wait_s)
+                sleep_s = min(sleep_s * 1.5, 0.5)
 
 
     def _await_local_settle(self, job_id: str, deadline: shared.Optional[float]) -> None:

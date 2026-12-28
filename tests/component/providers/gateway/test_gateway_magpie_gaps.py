@@ -470,3 +470,46 @@ def test_chat_response_format_and_web_search(provider, monkeypatch) -> None:  # 
     assert options.web_search is True
     _, _, options, _, _ = chat_completions.parse_request({k: v for k, v in body.items() if k != "response_format"})
     assert options.web_search is None
+
+
+def test_effort_ladder_ssot_supports_ultra_and_persistent_everywhere() -> None:
+    from openprogram.models.auth import held_accounts
+    from openprogram.models.gateway import conversion as cv, model_information
+    from openprogram.models.gateway.agents import opencode_format, zed
+    from openprogram.models.gateway.codex import app as codex_app
+    from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
+    from openprogram.runtime.harnesses.thinking_effort import _LEVEL_ORDER
+
+    assert "ultra" in EFFORT_RANK and "persistent" in EFFORT_RANK
+    assert cv.EFFORT_RANK == EFFORT_RANK
+    assert codex_app.EFFORT_RANK == EFFORT_RANK
+    assert opencode_format.EFFORT_RANK == EFFORT_RANK
+    assert held_accounts.EFFORT_RANK == EFFORT_RANK
+    assert [lvl for lvl in sorted(_LEVEL_ORDER, key=_LEVEL_ORDER.__getitem__)] == list(EFFORT_RANK)
+
+    # Codex app catalog keeps persistent without appending out-of-order ultra.
+    assert codex_app.levels_of({"id": "custom/model", "thinking_levels": ["low", "high", "persistent"]}) == [
+        "low", "high", "persistent",
+    ]
+    assert codex_app.nearest_effort("persistent", ["low", "high", "max"]) == "max"
+    assert codex_app.nearest_effort("max", ["low", "persistent"]) == "persistent"
+
+    # Gateway conversion clamps ultra/persistent to max for effort_word and models lacking them,
+    # while preserving them when explicitly offered.
+    assert cv.effort_word("persistent") == "max"
+    without_p = Model(id="m", name="m", api="openai-completions", provider="p", base_url="", reasoning=True,
+                      thinking_levels=["low", "medium", "high", "max"])
+    with_p = Model(id="m", name="m", api="openai-responses", provider="openai-codex", base_url="", reasoning=True,
+                   thinking_levels=["low", "high", "max", "ultra", "persistent"])
+    assert cv.reasoning_level(without_p, "persistent") == "max"
+    assert cv.reasoning_level(with_p, "persistent") == "persistent"
+    assert cv.reasoning_level(with_p, "ultra") == "ultra"
+
+    # OpenCode, Zed, Cindy, and held_accounts handle persistent cleanly.
+    assert opencode_format.thinking_budget("persistent") == 32000
+    assert opencode_format.messages_own("persistent", {"thinking": {"type": "enabled", "budget_tokens": 32000}})
+    assert zed.effort({"reasoning": True, "thinking_levels": ["low", "persistent"]}) == "high"
+    assert model_information.cindy_levels(["low", "high", "max", "ultra", "persistent"]) == ["low", "high", "max"]
+    refusal = '{"error":{"param":"reasoning_effort","message":"Unsupported value: \'persistent\' is not supported. Supported values are: \'low\', \'high\'."}}'
+    assert held_accounts.effort_refused(refusal, "persistent") == (["low", "high"], True)
+

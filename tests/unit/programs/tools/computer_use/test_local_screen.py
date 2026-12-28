@@ -794,6 +794,23 @@ def test_mac_computer_public_point_and_key_methods(monkeypatch):
     comp.type_into(4242, "secret")
     assert calls[-1] == ("text", 4242, "secret")
 
+    # Targeting a specific window_id fails closed when SkyLight is unavailable or focus_without_raise returns False.
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import NotDispatched
+    calls.clear()
+    monkeypatch.setattr(sky_mod, "skylight", lambda: SimpleNamespace(available=False, focus_without_raise=lambda _p, _w: True))
+    with pytest.raises(NotDispatched):
+        comp.type_into(4242, "wrong-window", window_id=202)
+    with pytest.raises(NotDispatched):
+        comp.press_in(4242, "Return", window_id=202)
+    assert calls == []
+
+    monkeypatch.setattr(sky_mod, "skylight", lambda: SimpleNamespace(available=True, focus_without_raise=lambda _p, _w: False))
+    with pytest.raises(NotDispatched):
+        comp.type_into(4242, "wrong-window", window_id=202)
+    with pytest.raises(NotDispatched):
+        comp.press_in(4242, "Return", window_id=202)
+    assert calls == []
+
 
 # -- looking after a step ----------------------------------------------------------
 

@@ -1558,14 +1558,28 @@ def _tick(
         lease_key = f"scheduler:{eid}:{stamp}"
         if lock_adapter is not None and not lock_adapter.acquire(lease_key, owner=lease_owner, ttl_s=60.0):
             continue
+
+        def _release_lock(
+            _key: str = lease_key,
+            _owner: str = lease_owner,
+            _eid: Any = eid,
+        ) -> None:
+            if lock_adapter is not None:
+                try:
+                    lock_adapter.release(_key, owner=_owner)
+                except Exception as exc:  # noqa: BLE001 - best-effort lease cleanup
+                    _LOG.debug("[%s] lock release failed %s: %s", stamp, _eid, type(exc).__name__)
         if not claim_scheduler_lease(str(eid), minute_stamp=stamp, owner=lease_owner, lease_s=60.0):
+            _release_lock()
             continue
         try:
             claimed = _claim_entry(entry, now, reboot=reboot)
         except Exception as exc:  # noqa: BLE001 — state failure is task-local
             _LOG.warning("[%s] claim failed %s: %s: %s", stamp, eid, type(exc).__name__, exc)
+            _release_lock()
             continue
         if claimed is None:
+            _release_lock()
             continue
         token, had_previous, previous, claim = claimed
         state[eid] = claim

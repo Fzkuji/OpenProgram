@@ -434,9 +434,18 @@ class RequestCompactor:
         # The newest user messages stay verbatim, within USER_MESSAGES_KEPT.
         kept, spent = [], 0
         for message in reversed(prefix):
-            if message.role != 'user' or isinstance(message, CheckpointSummary):
+            if (
+                message.role != 'user'
+                or isinstance(message, CheckpointSummary)
+                or _is_synthetic_user(message)
+            ):
                 continue  # the new summary holds what an earlier one said
-            cost = estimate_message_tokens(message)
+            cost_message = message
+            if not isinstance(message.content, str) and any(_is_media(b) for b in message.content):
+                cost_message = message.model_copy(
+                    update={'content': [b for b in message.content if not _is_media(b)]}
+                )
+            cost = estimate_message_tokens(cost_message)
             if spent + cost > USER_MESSAGES_KEPT:
                 break
             kept.append(message)
@@ -458,10 +467,12 @@ class RequestCompactor:
         that issued them can use them; the reasoning summary is kept.
         """
         if message.role != 'assistant':
-            if isinstance(message.content, str) or not any(_is_media(b) for b in message.content):
-                return message
-            return message.model_copy(update={'content': [
-                (_media_note(b) if _is_media(b) else b) for b in message.content]})
+            updates: dict = {}
+            if not isinstance(message.content, str) and any(_is_media(b) for b in message.content):
+                updates['content'] = [(_media_note(b) if _is_media(b) else b) for b in message.content]
+            if message.role == 'toolResult' and getattr(message, 'details', None) is not None:
+                updates['details'] = None
+            return message.model_copy(update=updates) if updates else message
         content = []
         for block in message.content:
             if isinstance(block, ThinkingContent):

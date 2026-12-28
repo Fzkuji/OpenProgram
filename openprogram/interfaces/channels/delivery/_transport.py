@@ -32,16 +32,20 @@
 """
 from __future__ import annotations
 
+import atexit
+from collections import OrderedDict
+from contextlib import contextmanager
 import html as _html
 import json
 import logging
 import mimetypes
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -56,6 +60,69 @@ from openprogram.host.security.url_policy import (
 from openprogram.interfaces.channels.implementations.wechat import make_wechat_uin
 
 _log = logging.getLogger(__name__)
+
+_ORIG_SAFE_CLIENT = safe_client
+_ORIG_CONFIGURED_SAFE_CLIENT = configured_safe_client
+_POOLED_CLIENTS_LOCK = threading.Lock()
+_POOLED_CLIENTS: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+_MAX_POOLED_CLIENTS = 32
+
+
+def close_http_clients() -> None:
+    """Close all pooled HTTP clients cached by this module."""
+    with _POOLED_CLIENTS_LOCK:
+        clients = list(_POOLED_CLIENTS.values())
+        _POOLED_CLIENTS.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001 - best-effort shutdown cleanup
+            _log.debug("channel transport client close failed", exc_info=True)
+
+
+atexit.register(close_http_clients)
+
+
+@contextmanager
+def _pooled_client(key: tuple[Any, ...], factory: Callable[[], Any], *, bypass: bool = False):
+    if bypass:
+        with factory() as client:
+            yield client
+        return
+    evicted = None
+    with _POOLED_CLIENTS_LOCK:
+        client = _POOLED_CLIENTS.get(key)
+        if client is None or getattr(client, "is_closed", False):
+            client = factory()
+            _POOLED_CLIENTS[key] = client
+            if len(_POOLED_CLIENTS) > _MAX_POOLED_CLIENTS:
+                _, evicted = _POOLED_CLIENTS.popitem(last=False)
+        else:
+            _POOLED_CLIENTS.move_to_end(key)
+    if evicted is not None:
+        try:
+            evicted.close()
+        except Exception:  # noqa: BLE001
+            _log.debug("evicted channel transport client close failed", exc_info=True)
+    yield client
+
+
+def _borrow_safe_client(consumer: str, factory: Callable[[], Any]):
+    return _pooled_client(("safe", consumer), factory, bypass=safe_client is not _ORIG_SAFE_CLIENT)
+
+
+def _borrow_configured_safe_client(
+    consumer: str,
+    origin: str,
+    factory: Callable[[], Any],
+    *,
+    owner_exception: Optional[OwnerURLException] = None,
+):
+    return _pooled_client(
+        ("configured", consumer, origin, owner_exception),
+        factory,
+        bypass=configured_safe_client is not _ORIG_CONFIGURED_SAFE_CLIENT,
+    )
 
 
 # Platform-specific message size caps (原始 markdown 字符数, 渲染前).
@@ -502,7 +569,7 @@ def _patch_telegram(
 def _tg_call(token: str, method: str, payload: dict,
              success_id: Optional[str] = None) -> SendResult:
     try:
-        with safe_client("channel.telegram.api") as client:
+        with _borrow_safe_client("channel.telegram.api", lambda: safe_client("channel.telegram.api")) as client:
             r = client.post(
                 f"https://api.telegram.org/bot{token}/{method}",
                 json=payload,
@@ -587,7 +654,7 @@ def _tg_upload(
 ) -> SendResult:
     try:
         with path.open("rb") as fh:
-            with safe_client("channel.telegram.api") as client:
+            with _borrow_safe_client("channel.telegram.api", lambda: safe_client("channel.telegram.api")) as client:
                 r = client.post(
                     f"https://api.telegram.org/bot{token}/{method}",
                     data={"chat_id": _tg_chat_id(chat_id), "caption": caption[:1024],
@@ -642,7 +709,7 @@ def _post_discord(account_id: str, scoped_user_id: str, text: str) -> SendResult
     if not channel_id:
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
-        with safe_client("channel.discord.api") as client:
+        with _borrow_safe_client("channel.discord.api", lambda: safe_client("channel.discord.api")) as client:
             r = client.post(
                 f"https://discord.com/api/v10/channels/{channel_id}/messages",
                 headers=_discord_headers(token),
@@ -671,7 +738,7 @@ def _patch_discord(
     if not channel_id:
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
-        with safe_client("channel.discord.api") as client:
+        with _borrow_safe_client("channel.discord.api", lambda: safe_client("channel.discord.api")) as client:
             r = client.patch(
                 f"https://discord.com/api/v10/channels/{channel_id}/messages/{message_id}",
                 headers=_discord_headers(token),
@@ -699,7 +766,7 @@ def _post_file_discord(
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
         with path.open("rb") as fh:
-            with safe_client("channel.discord.api") as client:
+            with _borrow_safe_client("channel.discord.api", lambda: safe_client("channel.discord.api")) as client:
                 r = client.post(
                     f"https://discord.com/api/v10/channels/{channel_id}/messages",
                     # multipart: httpx 自己定 Content-Type, 不能带 json 头
@@ -744,7 +811,7 @@ def _post_slack(account_id: str, scoped_user_id: str, text: str,
     if not channel_id:
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
-        with safe_client("channel.slack.api") as client:
+        with _borrow_safe_client("channel.slack.api", lambda: safe_client("channel.slack.api")) as client:
             r = client.post(
                 "https://slack.com/api/chat.postMessage",
                 headers=_slack_headers(token),
@@ -782,7 +849,7 @@ def _patch_slack(
     if not channel_id:
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
-        with safe_client("channel.slack.api") as client:
+        with _borrow_safe_client("channel.slack.api", lambda: safe_client("channel.slack.api")) as client:
             r = client.post(
                 "https://slack.com/api/chat.update",
                 headers=_slack_headers(token),
@@ -834,7 +901,7 @@ def _post_file_slack(
         return SendResult.fail("bad_target", f"malformed user id {scoped_user_id!r}")
     try:
         size = path.stat().st_size
-        with safe_client("channel.slack.api") as client:
+        with _borrow_safe_client("channel.slack.api", lambda: safe_client("channel.slack.api")) as client:
             r = client.post(
                 "https://slack.com/api/files.getUploadURLExternal",
                 headers={"Authorization": f"Bearer {token}"},
@@ -858,8 +925,9 @@ def _post_file_slack(
             return SendResult.fail("unknown", "upload URL response missing fields")
 
         try:
-            with path.open("rb") as fh, safe_client(
-                "channel.slack.generated_asset.upload"
+            with path.open("rb") as fh, _borrow_safe_client(
+                "channel.slack.generated_asset.upload",
+                lambda: safe_client("channel.slack.generated_asset.upload"),
             ) as client:
                 up = client.post(upload_url, content=fh, timeout=120)
         except httpx.RequestError as e:
@@ -871,7 +939,7 @@ def _post_file_slack(
         if not up.is_success:
             return _classify_http_status(up.status_code, up.text)
 
-        with safe_client("channel.slack.api") as client:
+        with _borrow_safe_client("channel.slack.api", lambda: safe_client("channel.slack.api")) as client:
             r = client.post(
                 "https://slack.com/api/files.completeUploadExternal",
                 headers=_slack_headers(token),
@@ -919,9 +987,16 @@ def _send_wechat_item(account_id: str, user_id: str, item: dict) -> SendResult:
         return SendResult.fail("auth", f"account {account_id} not logged in")
     try:
         configured_origin = normalize_origin(base)
-        with configured_safe_client(
+        with _borrow_configured_safe_client(
             "channel.wechat.api",
             configured_origin,
+            lambda: configured_safe_client(
+                "channel.wechat.api",
+                configured_origin,
+                owner_exception=OwnerURLException(
+                    consumer="channel.wechat.api", origin=configured_origin
+                ),
+            ),
             owner_exception=OwnerURLException(
                 consumer="channel.wechat.api", origin=configured_origin
             ),
@@ -1009,7 +1084,7 @@ def _post_file_wechat(
         if not target:
             return SendResult.fail("unknown", "getuploadurl returned no upload URL")
         try:
-            with safe_client("channel.wechat.cdn") as client:
+            with _borrow_safe_client("channel.wechat.cdn", lambda: safe_client("channel.wechat.cdn")) as client:
                 up = client.post(
                     target, content=ciphertext,
                     headers={"Content-Type": "application/octet-stream"},
@@ -1057,15 +1132,50 @@ ACK_EMOJI = "👀"
 
 #: WeChat 每个用户最近一条入站消息的 context_token — iLink 取 typing
 #: ticket (getconfig) 要带它. adapter 收消息时登记.
-_WECHAT_CONTEXT: dict[tuple[str, str], str] = {}
+_WECHAT_CACHE_MAX = 4096
+_WECHAT_CONTEXT_TTL = 24 * 3600.0
+_WECHAT_CACHE_LOCK = threading.Lock()
+_WECHAT_CONTEXT: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
 #: (account, user) → (typing_ticket, 取到的时间). iLink 插件缓存 24h.
-_WECHAT_TICKETS: dict[tuple[str, str], tuple[str, float]] = {}
+_WECHAT_TICKETS: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
 _WECHAT_TICKET_TTL = 6 * 3600.0
+
+
+def _cache_set(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str], value: Any, *, ttl: float) -> None:
+    now = time.time()
+    with _WECHAT_CACHE_LOCK:
+        cache[key] = (value, now)
+        cache.move_to_end(key)
+        # Drop expired entries at the oldest end first, then enforce max size.
+        while cache:
+            oldest_key, oldest_val = next(iter(cache.items()))
+            ts = oldest_val[1] if isinstance(oldest_val, tuple) and len(oldest_val) == 2 else 0.0
+            if len(cache) > _WECHAT_CACHE_MAX or (ts and now - ts > ttl):
+                cache.popitem(last=False)
+            else:
+                break
+
+
+def _cache_get(cache: OrderedDict[tuple[str, str], Any], key: tuple[str, str], *, ttl: float) -> Any:
+    now = time.time()
+    with _WECHAT_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is None:
+            return None
+        if isinstance(entry, tuple) and len(entry) == 2:
+            value, ts = entry
+            if now - ts > ttl:
+                cache.pop(key, None)
+                return None
+            cache.move_to_end(key)
+            return value
+        cache.move_to_end(key)
+        return entry
 
 
 def remember_wechat_context(account_id: str, user_id: str, token: str) -> None:
     if token:
-        _WECHAT_CONTEXT[(account_id, user_id)] = token
+        _cache_set(_WECHAT_CONTEXT, (account_id, user_id), token, ttl=_WECHAT_CONTEXT_TTL)
 
 
 def send_typing(platform: str, account_id: str, target: str,
@@ -1120,7 +1230,7 @@ def add_reaction(platform: str, account_id: str, chat_id: str,
         if not token:
             return SendResult.fail("auth", "no bot_token")
         try:
-            with safe_client("channel.slack.api") as client:
+            with _borrow_safe_client("channel.slack.api", lambda: safe_client("channel.slack.api")) as client:
                 r = client.post(
                     "https://slack.com/api/reactions.add",
                     headers=_slack_headers(token),
@@ -1145,7 +1255,7 @@ def _discord_call(account_id: str, method: str, path: str) -> SendResult:
     if not token:
         return SendResult.fail("auth", "no bot_token")
     try:
-        with safe_client("channel.discord.api") as client:
+        with _borrow_safe_client("channel.discord.api", lambda: safe_client("channel.discord.api")) as client:
             r = client.request(
                 method, f"https://discord.com/api/v10{path}",
                 headers=_discord_headers(token), timeout=10,
@@ -1166,8 +1276,14 @@ def _wechat_post(account_id: str, endpoint: str, body: dict) -> dict:
     if not bot_token:
         raise PermissionError("wechat account not logged in")
     origin = normalize_origin(base)
-    with configured_safe_client(
+    with _borrow_configured_safe_client(
         "channel.wechat.api", origin,
+        lambda: configured_safe_client(
+            "channel.wechat.api", origin,
+            owner_exception=OwnerURLException(
+                consumer="channel.wechat.api", origin=origin,
+            ),
+        ),
         owner_exception=OwnerURLException(
             consumer="channel.wechat.api", origin=origin,
         ),
@@ -1190,23 +1306,24 @@ def _wechat_post(account_id: str, endpoint: str, body: dict) -> dict:
 def _wechat_typing(account_id: str, user_id: str, *, status: int) -> SendResult:
     key = (account_id, user_id)
     try:
-        cached = _WECHAT_TICKETS.get(key)
-        if cached is None or time.time() - cached[1] > _WECHAT_TICKET_TTL:
+        ticket = _cache_get(_WECHAT_TICKETS, key, ttl=_WECHAT_TICKET_TTL)
+        if not ticket:
             data = _wechat_post(account_id, "getconfig", {
                 "ilink_user_id": user_id,
-                "context_token": _WECHAT_CONTEXT.get(key, ""),
+                "context_token": _cache_get(_WECHAT_CONTEXT, key, ttl=_WECHAT_CONTEXT_TTL) or "",
             })
             ticket = str(data.get("typing_ticket") or "")
             if data.get("ret", 0) != 0 or not ticket:
                 return SendResult.fail("not_supported", "no typing ticket")
-            cached = _WECHAT_TICKETS[key] = (ticket, time.time())
+            _cache_set(_WECHAT_TICKETS, key, ticket, ttl=_WECHAT_TICKET_TTL)
         data = _wechat_post(account_id, "sendtyping", {
             "ilink_user_id": user_id,
-            "typing_ticket": cached[0],
+            "typing_ticket": ticket,
             "status": status,
         })
         if data.get("ret", 0) != 0:
-            _WECHAT_TICKETS.pop(key, None)
+            with _WECHAT_CACHE_LOCK:
+                _WECHAT_TICKETS.pop(key, None)
             return SendResult.fail("unknown", f"iLink ret={data.get('ret')}")
         return SendResult.success("")
     except PermissionError as e:

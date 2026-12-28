@@ -388,8 +388,12 @@ class SpeculativeReadPool:
         return bool(self._entries)
 
     def reset(self) -> None:
+        for entry in self._entries.values():
+            if not entry.task.done():
+                entry.task.cancel()
         self._entries.clear()
         self._poisoned = False
+        self.occupancy = None
 
     def maybe_submit(self, tool_call: ToolCall) -> bool:
         if self._poisoned or not self.is_enabled():

@@ -315,6 +315,10 @@ def test_claude_codes_questions_are_asked_on_the_question_card(claude, monkeypat
 def test_effort_is_left_alone_for_a_model_with_no_levels():
     from openprogram.runtime.harnesses.claude_code.engine import claude_effort
     assert claude_effort("max", []) is None and claude_effort("max", None) == "max"
+    assert claude_effort("ultra", None) == "max"
+    assert claude_effort("persistent", None) == "max"
+    assert claude_effort("ultra", ["low", "medium", "high", "max"]) == "max"
+    assert claude_effort("persistent", ["low", "medium", "high"]) == "high"
 
 
 def test_an_unattended_conversation_is_not_asked(claude, monkeypatch):

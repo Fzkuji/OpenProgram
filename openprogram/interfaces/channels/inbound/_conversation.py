@@ -21,6 +21,7 @@ dispatch 流程紧绑, 不适合拆出去因为需要在 closure 里共享 state
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 import logging
 import os
@@ -97,8 +98,19 @@ def _error_line(e: BaseException) -> str:
     return tr("[error] ", "[错误] ") + (_said(e) if chinese_of(e) else f"{type(e).__name__}: {e}")
 
 
-_SESSION_LOCKS: dict[str, list] = {}
+_SESSION_LOCKS: OrderedDict[str, list] = OrderedDict()
 _SESSION_LOCKS_GUARD = threading.Lock()
+_MAX_IDLE_SESSION_LOCKS = 256
+
+
+def _prune_idle_session_locks_locked() -> None:
+    if len(_SESSION_LOCKS) <= _MAX_IDLE_SESSION_LOCKS:
+        return
+    for key, entry in list(_SESSION_LOCKS.items()):
+        if len(_SESSION_LOCKS) <= _MAX_IDLE_SESSION_LOCKS:
+            break
+        if entry[1] <= 0 and not entry[0].locked():
+            _SESSION_LOCKS.pop(key, None)
 
 
 def _default_session_lock_for(session_key: str) -> threading.Lock:
@@ -107,6 +119,9 @@ def _default_session_lock_for(session_key: str) -> threading.Lock:
         if entry is None:
             entry = [threading.Lock(), 0]
             _SESSION_LOCKS[session_key] = entry
+            _prune_idle_session_locks_locked()
+        else:
+            _SESSION_LOCKS.move_to_end(session_key)
         return entry[0]
 
 
@@ -163,6 +178,9 @@ def _acquire_session_lock(
 RUN_SLOT_WAIT_SECONDS = 30.0
 #: How often a message left by a restart asks whether the restart has decided.
 RESTART_POLL_SECONDS = 0.5
+#: Upper bound on waiting for startup recovery / a stuck turn after restart so
+#: the channel worker thread cannot stay pinned indefinitely.
+RESTART_MAX_WAIT_SECONDS = 300.0
 
 
 def _take_branch(session_key: str, owner: str, *, ambient: bool = False) -> Claim:
@@ -175,7 +193,12 @@ def _take_branch(session_key: str, owner: str, *, ambient: bool = False) -> Clai
                 at_once=ambient, give_up=is_worker_draining)
 
 
-def _take_after_restart(session_key: str, owner: str) -> Claim:
+def _take_after_restart(
+    session_key: str,
+    owner: str,
+    *,
+    max_wait_s: float = RESTART_MAX_WAIT_SECONDS,
+) -> Claim:
     """:func:`_take_branch` for a message that waited behind a turn when the
     worker stopped.
 
@@ -189,7 +212,10 @@ def _take_after_restart(session_key: str, owner: str) -> Claim:
     from openprogram.runtime.execution.recovery import restart
 
     store = default_store()
+    deadline = time.monotonic() + max(0.0, max_wait_s)
     while not is_worker_draining():
+        if time.monotonic() >= deadline:
+            break
         if restart.conversation_settling(store, session_key):
             time.sleep(RESTART_POLL_SECONDS)
             continue

@@ -490,7 +490,14 @@ async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added:
         return
 
     if client.error:
-        _log.warning("server '%s' unavailable (%s)", cfg.name, client.error)
+        if client.error == "mcp_reauthentication_required":
+            _log.warning(
+                "server '%s' requires re-authentication (%s)",
+                cfg.name,
+                client.error_detail or client.error,
+            )
+        else:
+            _log.warning("server '%s' unavailable (%s)", cfg.name, client.error)
         _registered_tool_names.setdefault(cfg.name, [])
         return
 

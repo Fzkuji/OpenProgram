@@ -131,11 +131,21 @@ def _agent_spaces():
 def reorganize_spaces(*, model=None):
     """Maintain the legacy workspace, writable Agent spaces and project Memory."""
     report = get_backend().reorganize(model=model)
-    for _agent_id, space in _agent_spaces():
-        with space:
-            get_backend().reorganize(model=model)
+    agent_reports = {}
+    for agent_id, space in _agent_spaces():
+        try:
+            with space:
+                agent_reports[agent_id] = get_backend().reorganize(model=model)
+        except Exception as exc:  # noqa: BLE001 - one agent space must not stop the rest
+            logger.warning("memory reorganize of agent space %s failed: %s", agent_id, exc)
+            agent_reports[agent_id] = {"status": "failed", "error": str(exc)}
     projects = reorganize_projects(model=model)
-    return {**report, "projects": projects} if projects else report
+    out = dict(report)
+    if agent_reports:
+        out["agents"] = agent_reports
+    if projects:
+        out["projects"] = projects
+    return out
 
 
 def reorganize_projects(*, model=None) -> dict:

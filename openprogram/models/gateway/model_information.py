@@ -144,11 +144,11 @@ _CLAUDE_KEPT = re.compile(r"(?i)(claude|anthropic)")
 
 
 def cindy_levels(levels: list[str]) -> list[str]:
-    """The levels Cindy is offered: all but Codex's ``ultra`` (magpie
-    ``cindyLevels``). Cindy hands the level picked to the Codex it runs,
-    which sends ``ultra`` as medium for a model it has no entry of; max is
-    still offered, which is what the gateway sends for ultra."""
-    return [level for level in levels if level != "ultra"]
+    """The levels Cindy is offered: all but Codex's ``ultra`` and ``persistent``
+    (magpie ``cindyLevels``). Cindy hands the level picked to the Codex it runs,
+    which sends ``ultra``/``persistent`` as medium for a model it has no entry
+    of; max is still offered, which is what the gateway sends for them."""
+    return [level for level in levels if level not in ("ultra", "persistent")]
 
 
 def claude_code_discovers(headers: Any) -> bool:

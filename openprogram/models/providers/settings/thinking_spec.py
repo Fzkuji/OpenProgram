@@ -259,8 +259,11 @@ def off_wire_value(provider_id: str, model_id: str, api: str | None = None) -> A
     return _off_value(spec, model_id)
 
 
-#: Effort levels from least to most, for finding the nearest one a model has.
-_LEVEL_LADDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
+#: Canonical reasoning effort ladder from weakest to strongest (defined in
+#: ``models.auth.held_accounts`` so auth never imports providers).
+from openprogram.models.auth.held_accounts import EFFORT_RANK
+#: Effort levels from least to most (excluding ``"none"``), for finding the nearest one a model has.
+_LEVEL_LADDER = EFFORT_RANK[1:]
 
 
 def normalize_reasoning_level(model: Any, level: str | None) -> str | None:

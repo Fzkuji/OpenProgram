@@ -21,8 +21,11 @@ answered here, so each connection repeats it before its first action.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
+import threading
+import time
 from typing import Any
 
 from openprogram.interfaces.server import client_language
@@ -226,7 +229,7 @@ class Upstream:
             return
         session_id = _frame_session(frame)
         if session_id:
-            if links.ambiguous(session_id) or await asyncio.to_thread(_is_local, session_id):
+            if links.ambiguous(session_id) or await _is_local_async(session_id):
                 return
             owner = links.owner_of(session_id)
             if owner is None:
@@ -252,12 +255,51 @@ class Upstream:
             reader.cancel()
 
 
+_LOCAL_CACHE_TTL_S = 5.0
+_LOCAL_CACHE_MAX = 4096
+_LOCAL_CACHE_LOCK = threading.Lock()
+_LOCAL_CACHE: OrderedDict[str, tuple[bool, float]] = OrderedDict()
+
+
+def invalidate_local_cache(session_id: str | None = None) -> None:
+    """Clear one session (or all entries) from the locality cache."""
+    with _LOCAL_CACHE_LOCK:
+        if session_id is None:
+            _LOCAL_CACHE.clear()
+        else:
+            _LOCAL_CACHE.pop(session_id, None)
+
+
 def _is_local(session_id: str) -> bool:
     try:
         from openprogram.runtime.context.session_database import default_db
         return default_db().get_session_meta(session_id) is not None
     except Exception:
         return False
+
+
+_ORIG_IS_LOCAL = _is_local
+
+
+async def _is_local_async(session_id: str) -> bool:
+    if _is_local is not _ORIG_IS_LOCAL:
+        return await asyncio.to_thread(_is_local, session_id)
+    now = time.monotonic()
+    with _LOCAL_CACHE_LOCK:
+        cached = _LOCAL_CACHE.get(session_id)
+        if cached is not None:
+            val, expires_at = cached
+            if now < expires_at:
+                _LOCAL_CACHE.move_to_end(session_id)
+                return val
+            _LOCAL_CACHE.pop(session_id, None)
+    val = await asyncio.to_thread(_is_local, session_id)
+    with _LOCAL_CACHE_LOCK:
+        _LOCAL_CACHE[session_id] = (val, time.monotonic() + _LOCAL_CACHE_TTL_S)
+        _LOCAL_CACHE.move_to_end(session_id)
+        while len(_LOCAL_CACHE) > _LOCAL_CACHE_MAX:
+            _LOCAL_CACHE.popitem(last=False)
+    return val
 
 
 def _is_local_execution(execution_id: Any) -> bool:

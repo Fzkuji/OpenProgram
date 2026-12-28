@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import logging
 import math
 import secrets
+import threading
 import time
 from typing import Any, Awaitable, Callable
 
@@ -130,6 +131,12 @@ class WindowSteps:
         self.generation = 0
         self.watches = Watches()
         self.available: Callable[[frozenset[str]], bool] | None = None
+        self._worker_lock = threading.Lock()
+        self._in_flight_workers: dict[tuple[int, int], set[threading.Event]] = {}
+
+    def _has_in_flight(self, key: tuple[int, int]) -> bool:
+        with self._worker_lock:
+            return bool(self._in_flight_workers.get(key))
 
     def interrupt(self, *, keep_windows: bool = False) -> None:
         self.generation += 1
@@ -195,7 +202,13 @@ class WindowSteps:
                             raise ValueError(blank_error) from None
                         raise
                     frame = watch.delivered
-                    if watch.motion or watch.busy or not frame or shown.get(watch.window) != frame.seq:
+                    if (
+                        watch.motion
+                        or watch.busy
+                        or self._has_in_flight(watch.key)
+                        or not frame
+                        or shown.get(watch.window) != frame.seq
+                    ):
                         raise ValueError("window picture changed, inspect the latest picture; nothing sent")
                     watch.busy = True
                     watch.reset_view()
@@ -205,7 +218,8 @@ class WindowSteps:
                         return await self._window_input(step, watch, frame, check)
                     finally:
                         watch.reset_view()
-                        watch.busy = False
+                        if not self._has_in_flight(watch.key):
+                            watch.busy = False
                 if step.get("op") in ("copy_into", "move_into"):
                     target = file_items.Transfer.select(self.refs, step)
                 elif step.get("op") == "press" and "label" in step and not step.get("ref"):
@@ -217,13 +231,21 @@ class WindowSteps:
                         raise ValueError("read this window again")
                 result = await self._dispatch(step, target, check)
                 if watch := result.pop("_watch", None):
-                    self.watches.add(watch)
                     if deliver_watch is not None:
-                        await deliver_watch(watch)
-                        check()
+                        self.watches.add(watch)
+                        try:
+                            await deliver_watch(watch)
+                            check()
+                        except BaseException:
+                            if self.watches.items.get(watch.key) is watch:
+                                self.watches.items.pop(watch.key).close()
+                            raise
                         if watch.delivered is not None:
                             shown[watch.window] = watch.delivered.seq
                             result["status"] = "watching"
+                    else:
+                        check()
+                        self.watches.add(watch)
                 return result
             except TimeoutError:
                 return {"ok": False, "error": "window timed out; inspect before retrying"}
@@ -267,7 +289,28 @@ class WindowSteps:
             if isinstance(target, Watch) and not self.watches.current(target):
                 raise ValueError("watch ended")
 
-        result = await asyncio.wait_for(asyncio.to_thread(self._operate, step, target, active), timeout=4)
+        if isinstance(target, Watch):
+            worker_done = threading.Event()
+            key = target.key
+            with self._worker_lock:
+                self._in_flight_workers.setdefault(key, set()).add(worker_done)
+
+            def _tracked_operate() -> dict:
+                try:
+                    return self._operate(step, target, active)
+                finally:
+                    with self._worker_lock:
+                        worker_done.set()
+                        workers = self._in_flight_workers.get(key)
+                        if workers is not None:
+                            workers.discard(worker_done)
+                            if not workers:
+                                self._in_flight_workers.pop(key, None)
+                                target.busy = False
+
+            result = await asyncio.wait_for(asyncio.to_thread(_tracked_operate), timeout=4)
+        else:
+            result = await asyncio.wait_for(asyncio.to_thread(self._operate, step, target, active), timeout=4)
         check()
         return result
 

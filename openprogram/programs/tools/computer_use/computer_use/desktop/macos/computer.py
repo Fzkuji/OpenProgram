@@ -271,19 +271,23 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
 
     def type_into(self, pid: int, text: str, *, window_id: int = 0) -> None:
         """Type ``text`` into ``pid`` in the background."""
+        from ..cross_platform.base import NotDispatched
         from . import skylight as sky_mod
 
         with _keyboard_lock(pid):
             if window_id > 0:
                 sky = sky_mod.skylight()
-                if sky.available:
-                    sky.focus_without_raise(pid, window_id)
+                if not sky.available or not sky.focus_without_raise(pid, window_id):
+                    raise NotDispatched(
+                        f"could not focus window {window_id} of process {pid} without raising it; no keystrokes sent"
+                    )
             if not self._insert(pid, text):
                 self._post_text(pid, text)
 
     def press_in(self, pid: int, chord: str | Any, *, window_id: int = 0, flags: int = 0) -> None:
         """Send a key ``chord`` to ``pid`` in the background."""
         from ..cross_platform import keys as keymap
+        from ..cross_platform.base import NotDispatched
         from . import skylight as sky_mod
 
         parsed = chord if isinstance(chord, keymap.Chord) else keymap.parse_chord(str(chord))
@@ -292,8 +296,10 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         with _keyboard_lock(pid):
             if window_id > 0:
                 sky = sky_mod.skylight()
-                if sky.available:
-                    sky.focus_without_raise(pid, window_id)
+                if not sky.available or not sky.focus_without_raise(pid, window_id):
+                    raise NotDispatched(
+                        f"could not focus window {window_id} of process {pid} without raising it; no keystrokes sent"
+                    )
             self._post_chord(pid, parsed)
 
     def read_elements(

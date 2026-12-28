@@ -533,6 +533,8 @@ def test_codex_gateway_model_keeps_ultra_and_persistent():
     supported = turn._supported_efforts()
     assert supported is not None and "ultra" in supported and "persistent" in supported
     assert codex_effort("persistent", supported) == "persistent"
+    assert codex_effort("PERSISTENT", supported) == "persistent"
+    assert codex_effort("High", supported) == "high"
     assert codex_effort("ultra", supported) == "ultra"
     assert codex_effort("max", supported) == "max"
 

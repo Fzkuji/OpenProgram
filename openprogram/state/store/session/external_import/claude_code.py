@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import _fast_json
+from ._media_guard import document_label as _shared_document_label
 
 from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn, changed, is_control, text_fingerprint
 from .sanitize import clean_user_text, identity_text, is_command, shown_user_text
@@ -571,13 +572,14 @@ def _user_message(content: Any, clean=clean_user_text) -> tuple[str, list[tuple[
                 images.append((source["data"], str(source.get("media_type") or "image/png"), "[image]"))
             else:
                 images.append(("", "", "[image]"))  # a picture whose bytes the transcript does not hold
-    # An image alone (with no text) is still something the user sent.
+        elif block.get("type") == "document":
+            parts.append(_document_label(block))
+    # An image or document alone (with no text) is still something the user sent.
     return "\n\n".join(parts).strip(), images
 
 
 def _document_label(block: dict[str, Any]) -> str:
-    title = str(block.get("title") or "").strip()
-    return f"[document: {title}]" if title else "[document]"
+    return _shared_document_label(block)
 
 
 def _result_text(content: Any) -> str:

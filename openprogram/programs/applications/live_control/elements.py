@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 import logging
 import os
@@ -549,8 +549,9 @@ class ElementTracker:
         self._next_text = 1
         self._active_window_key: tuple[int, int] | None = None
         self._cooldowns: dict[str, float] = {}
-        self._weak_ax: dict[str, _WeakAxEntry] = {}
-        self._in_flight: _RefreshJob | None = None
+        self._weak_ax: dict[tuple[int, int], _WeakAxEntry] = {}
+        self._in_flight: dict[tuple[int, int] | None, _RefreshJob] = {}
+        self._executor: ThreadPoolExecutor | None = None
 
     def follow(self, windows: SteppedWindows) -> None:
         """Read the window the steps go to, and check a control against its own window instead of the one in front."""
@@ -578,10 +579,14 @@ class ElementTracker:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            job = self._in_flight
-            self._in_flight = None
-        if job is not None:
+            jobs = list(self._in_flight.values())
+            self._in_flight.clear()
+            executor = self._executor
+            self._executor = None
+        for job in jobs:
             job.timed_out.set()
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def _is_protected(self, window: WindowTarget) -> bool:
         if window.pid == os.getpid():
@@ -617,17 +622,18 @@ class ElementTracker:
         if self.weak_ax_ttl_s <= 0:
             return False
         now = self._clock()
+        win_key = window.key
         with self._lock:
-            entry = self._weak_ax.get(window.cooldown_key)
+            entry = self._weak_ax.get(win_key)
             if entry is None:
                 return False
             if not self._weak_ax_matches(entry, window):
-                self._weak_ax.pop(window.cooldown_key, None)
+                self._weak_ax.pop(win_key, None)
                 return False
             if entry.cached_until <= 0.0:
                 return False
             if now >= entry.cached_until:
-                self._weak_ax.pop(window.cooldown_key, None)
+                self._weak_ax.pop(win_key, None)
                 return False
             return True
 
@@ -635,23 +641,23 @@ class ElementTracker:
         if self.weak_ax_ttl_s <= 0:
             return
         now = self._clock()
+        win_key = window.key
         title = _clean_text(window.window_title)
         with self._lock:
             if ax_count >= self.ocr_threshold:
-                self._weak_ax.pop(window.cooldown_key, None)
+                self._weak_ax.pop(win_key, None)
                 return
-            prev = self._weak_ax.get(window.cooldown_key)
+            prev = self._weak_ax.get(win_key)
             strikes = (
                 prev.strikes + 1
                 if prev is not None and self._weak_ax_matches(prev, window)
                 else 1
             )
             activate = (
-                ax_count == 0
-                or elapsed_s >= self.weak_ax_slow_s
+                elapsed_s >= self.weak_ax_slow_s
                 or strikes >= self.weak_ax_strikes
             )
-            self._weak_ax[window.cooldown_key] = _WeakAxEntry(
+            self._weak_ax[win_key] = _WeakAxEntry(
                 window_id=window.window_id,
                 bounds=window.bounds,
                 title=title,
@@ -920,14 +926,20 @@ class ElementTracker:
     def _start_refresh(self, frame: Frame | None) -> _RefreshJob | None:
         if frame is None:
             return None
+        win_key: tuple[int, int] | None = frame.window.key if frame.window is not None else None
         with self._lock:
             if self._closed:
                 return None
-            existing = self._in_flight
+            existing = self._in_flight.get(win_key)
             if existing is not None and not existing.future.done():
                 if existing.frame_seq == frame.seq:
                     return existing
                 return None
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=4,
+                    thread_name_prefix="live-control-elements",
+                )
             fut: Future[ElementSnapshot | None] = Future()
             job = _RefreshJob(
                 frame_seq=frame.seq,
@@ -935,7 +947,8 @@ class ElementTracker:
                 timed_out=threading.Event(),
                 resolved_window=[],
             )
-            self._in_flight = job
+            self._in_flight[win_key] = job
+            executor = self._executor
 
         def _worker() -> None:
             try:
@@ -947,11 +960,16 @@ class ElementTracker:
                     fut.set_exception(exc)
             finally:
                 with self._lock:
-                    if self._in_flight is job:
-                        self._in_flight = None
+                    if self._in_flight.get(win_key) is job:
+                        self._in_flight.pop(win_key, None)
 
-        thread = threading.Thread(target=_worker, name="live-control-elements", daemon=True)
-        thread.start()
+        try:
+            executor.submit(_worker)
+        except RuntimeError:
+            with self._lock:
+                if self._in_flight.get(win_key) is job:
+                    self._in_flight.pop(win_key, None)
+            return None
         return job
 
     def request_refresh(self, frame: Frame | None) -> Future[ElementSnapshot | None] | None:

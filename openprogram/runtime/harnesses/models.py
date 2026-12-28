@@ -153,10 +153,25 @@ def _read_codex_server(server: Any, beside: ThreadPoolExecutor, entry: dict[str,
             return None
 
     said, configured = beside.submit(asked, "account/read", "account"), beside.submit(asked, "config/read", "config")
+    failed = False
     try:
         listing = server.request("model/list", {}, timeout=20) or {}
+    except BaseException:
+        failed = True
+        raise
     finally:
-        account = said.result()
+        if failed and not configured.cancel():
+            try:
+                configured.result()
+            except Exception:  # noqa: BLE001 - preserve the original error
+                _log.debug("Codex config read failed during unwind", exc_info=True)
+        try:
+            account = said.result()
+        except Exception:  # noqa: BLE001 - preserve the original error when unwinding
+            if not failed:
+                raise
+            _log.debug("Codex account read failed during unwind", exc_info=True)
+            account = None
         if isinstance(account, dict):
             entry["signedIn"] = True
             entry["account"] = str(account.get("type") or "")
@@ -326,9 +341,12 @@ def read_claude_code(machine: Any = None) -> dict:
             if machine is None:
                 account.keep(None, None, marked)
             entry["error"] = "not_started"
+            try:
+                entry["version"] = version.result() if version else there[1]
+            except Exception:  # noqa: BLE001 - keep the original Claude/OS error result
+                _log.debug("Claude Code version read failed", exc_info=True)
             return entry
-        finally:
-            entry["version"] = version.result() if version else there[1]
+        entry["version"] = version.result() if version else there[1]
     if machine is None:
         account.keep(None, answer, marked)  # how it is signed in is added at each reading of the entry
     else:

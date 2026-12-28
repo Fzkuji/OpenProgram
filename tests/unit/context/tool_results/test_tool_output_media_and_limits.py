@@ -63,7 +63,7 @@ def test_nothing_goes_while_a_conversation_waits_for_its_conversion(tmp_path, mo
 # --- media kept by content ------------------------------------------------
 
 
-PNG = base64.b64encode(b"\x89PNG fake bytes").decode()
+PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n fake bytes").decode()
 
 
 def test_media_is_kept_once_and_put_back_at_its_index(tmp_path):
@@ -87,7 +87,7 @@ def test_a_kept_block_whose_file_is_gone_is_left_out(tmp_path):
 def test_a_persons_images_are_numbered_after_the_text(tmp_path):
     attachments = [{"type": "image", "data": PNG, "media_type": "image/png"},
                    {"type": "file", "path": "x"},
-                   {"type": "image", "data": base64.b64encode(b"other").decode(), "media_type": "image/jpeg"}]
+                   {"type": "image", "data": base64.b64encode(b"\xff\xd8\xff other").decode(), "media_type": "image/jpeg"}]
     records = media.records_for_attachments(tmp_path, attachments, 1)
     assert [r["index"] for r in records] == [1, 2]
     assert records[1]["path"].endswith(".jpg")

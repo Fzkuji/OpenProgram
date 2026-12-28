@@ -125,7 +125,12 @@ class Receiver:
         except Exception as exc:  # noqa: BLE001 - not sealed for this form; nobody waits for an answer it could name
             _log.warning("something sent to a protected form could not be opened: %s", type(exc).__name__)
             return
-        store.set(_SPACE, f"{self._wait_id}/said/{content['call']}", json.dumps(self._fill(content["values"])).encode(), ttl_s=_FILL_SECONDS)
+        try:
+            result = self._fill(content["values"])
+        except Exception as exc:  # noqa: BLE001 - report failure immediately so sender does not stall
+            _log.warning("filling a protected form failed: %s", type(exc).__name__)
+            result = {"code": "secure_input_failed", "message": f"could not fill form: {type(exc).__name__}"}
+        store.set(_SPACE, f"{self._wait_id}/said/{content['call']}", json.dumps(result).encode(), ttl_s=_FILL_SECONDS)
 
 
 def send(wait_id: str, values: Any) -> dict[str, str] | None:

@@ -149,3 +149,47 @@ def test_export_validates_sandbox_paths_rejects_overwrite_and_bad_numbers(app, t
     for bad_args in ({"padding": "abc"}, {"corner_radius": "xyz"}, {"zoom_scale": "abc"}, {"zoom_scale": 0.5}):
         res = video.run("export_video_recording", {"source": str(raw_ws), "path": str(ws / "out.mp4"), **bad_args}, "s1")
         assert res["ok"] is False and res["reason_code"] == "invalid_argument"
+
+
+def test_export_video_timeout_kills_process_and_cleans_up(tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not installed")
+    raw = tmp_path / "raw.mp4"
+    subprocess.run(
+        [ffmpeg, "-y", "-loglevel", "error",
+         "-f", "lavfi", "-i", "color=c=navy:s=64x64:d=0.4:r=10",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(raw)],
+        check=True, timeout=20,
+    )
+    out = tmp_path / "timed_out.mp4"
+    killed: list[bool] = []
+    waited: list[float | None] = []
+
+    class HangingProc:
+        def __init__(self, *args, **kwargs):
+            self.alive = True
+            self.returncode = None
+
+        def poll(self):
+            return None if self.alive else self.returncode
+
+        def wait(self, timeout=None):
+            waited.append(timeout)
+            if self.alive:
+                raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 1)
+            return self.returncode
+
+        def kill(self):
+            killed.append(True)
+            self.alive = False
+            self.returncode = -9
+
+    monkeypatch.setattr(video_export, "_probe_video", lambda *_a, **_kw: {"width": 64, "height": 64, "fps": 10.0, "duration": 0.4, "nb_frames": 4})
+    monkeypatch.setattr(subprocess, "Popen", HangingProc)
+    res = video_export.export_video(raw, output_path=out, pointer=False, zoom=False, padding=0, corner_radius=0)
+    assert res["ok"] is False and res["reason_code"] == "export_failed"
+    assert "timed out" in res["error"]
+    assert killed == [True]
+    assert len(waited) == 2
+    assert not out.exists()

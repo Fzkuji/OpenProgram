@@ -89,3 +89,26 @@ def test_only_the_latest_message_with_pictures_attaches_them(tmp_path):
     assert [type(b) for b in earlier.content] == [TextContent, TextContent]
     assert first[0]["sha"] in earlier.content[1].text
     assert [type(b) for b in latest.content] == [TextContent, ImageContent]
+
+
+def test_a_retry_preserves_pdf_documents_with_filename(tmp_path):
+    pdf = base64.b64encode(b"%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF\n").decode()
+    records = media.records_for_attachments(tmp_path, [
+        {"type": "image", "data": PNG, "media_type": "image/png"},
+        {"type": "document", "data": pdf, "media_type": "application/pdf", "filename": "report.pdf"},
+    ], 1)
+    attachments = media.attachments_from_records(records, tmp_path)
+    assert attachments == [
+        {"type": "image", "data": PNG, "media_type": "image/png"},
+        {"type": "document", "data": pdf, "media_type": "application/pdf", "filename": "report.pdf"},
+    ]
+
+
+def test_media_save_rejects_spoofed_magic_bytes(tmp_path):
+    spoof = base64.b64encode(b"<html>not actually media</html>").decode()
+    assert media.save(tmp_path, spoof, "image/png") is None
+    assert media.save(tmp_path, spoof, "image/jpeg") is None
+    assert media.save(tmp_path, spoof, "image/gif") is None
+    assert media.save(tmp_path, spoof, "image/webp") is None
+    assert media.save(tmp_path, spoof, "application/pdf") is None
+

@@ -72,6 +72,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from openprogram.host._platform.language import tr
+from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
 from openprogram.state.files.text_encoding import read_text
 
 _log = logging.getLogger(__name__)
@@ -233,11 +234,11 @@ def working(model_id: str, window: int, own: dict[str, dict[str, Any]]) -> int:
 
 # Reasoning levels
 
-#: Codex's efforts in order of strength (magpie ``EffortRank``).
-EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+#: Codex's efforts in order of strength (SSOT from ``thinking_spec.EFFORT_RANK``).
 _LEVEL_DESCRIPTIONS = {
     "none": "No reasoning", "minimal": "Minimal reasoning", "low": "Quick reasoning", "medium": "Balanced",
     "high": "Deep reasoning", "xhigh": "Extended effort", "max": "Maximum effort", "ultra": "Beyond maximum",
+    "persistent": "Keep working on long-running tasks",
 }
 
 
@@ -251,7 +252,7 @@ def ultra_here(model_id: str, levels: list[str], fast: bool = False) -> bool:
     the model its own top level for it, and in multi-agent V2 the lead hands
     parts of the task to agents of its own."""
     reasons = [level for level in levels if level != "none"]
-    if not reasons or "ultra" in levels or fast or model_id.startswith("group/"):
+    if not reasons or "ultra" in levels or "persistent" in levels or fast or model_id.startswith("group/"):
         return False
     return not openai_model(model_id)
 

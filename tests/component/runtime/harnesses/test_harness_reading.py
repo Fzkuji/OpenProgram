@@ -354,3 +354,57 @@ def test_codex_is_asked_everything_side_by_side(worker, monkeypatch):
     entry = models.read_codex()
     assert program.exists()
     assert (entry["version"], entry["signedIn"], entry["account"], entry["plan"]) == ("0.1.0", True, "chatgpt", "pro")
+
+
+def test_read_codex_joins_configured_future_before_closing_on_error(monkeypatch):
+    from openprogram.runtime.harnesses import models
+    from openprogram.runtime.harnesses.codex.client import AppServerError
+
+    events: list[str] = []
+
+    class Server:
+        def request(self, method, _params, timeout=0):
+            if method == "model/list":
+                raise AppServerError("model list failed")
+            if method == "config/read":
+                import time
+                time.sleep(0.05)
+                events.append("config_done")
+                return {"config": {}}
+            if method == "account/read":
+                return {"account": {"type": "chatgpt"}}
+            return {}
+
+        def close(self):
+            events.append("closed")
+
+    client = "openprogram.runtime.harnesses.codex.client"
+    monkeypatch.setattr(f"{client}.binary_path", lambda: "/bin/codex")
+    monkeypatch.setattr(f"{client}.binary_version", lambda *_: "0.1.0")
+    monkeypatch.setattr(f"{client}.start_app_server", Server)
+    monkeypatch.setattr("openprogram.runtime.harnesses.codex.rate_limits.watch",
+                        lambda *_: type("L", (), {"join": lambda self: None})())
+    monkeypatch.setattr("openprogram.runtime.harnesses.codex.maintenance.latest_for", lambda *_: None)
+    monkeypatch.setattr(models, "_close_behind", lambda fn: fn())
+
+    entry = models.read_codex()
+    assert entry["version"] == "0.1.0"
+    assert entry["models"] == []
+    assert events.index("closed") > events.index("config_done") if "config_done" in events else "closed" in events
+
+
+def test_read_claude_code_does_not_mask_claude_error_with_version_failure(monkeypatch):
+    from openprogram.runtime.harnesses import models
+    from openprogram.runtime.harnesses.claude_code import account, client
+
+    monkeypatch.setattr(client, "binary_path", lambda **_kw: "/bin/claude")
+    monkeypatch.setattr(client, "installed_version", lambda *_: (_ for _ in ()).throw(OSError("stat failed")))
+    monkeypatch.setattr(client, "ask_version", lambda *_: (_ for _ in ()).throw(OSError("exec failed")))
+    monkeypatch.setattr(client, "read_listing", lambda *_a, **_kw: (_ for _ in ()).throw(client.ClaudeError("boom")))
+    monkeypatch.setattr(account, "mark", lambda: "m1")
+    monkeypatch.setattr(account, "keep", lambda *_a: None)
+
+    entry = models.read_claude_code()
+    assert entry["error"] == "not_started"
+    assert entry["version"] == ""
+

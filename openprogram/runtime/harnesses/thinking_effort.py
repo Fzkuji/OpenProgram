@@ -17,6 +17,8 @@ from `runtime.provider_id` if empty) and sets the unified
 """
 from __future__ import annotations
 
+from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
+
 
 # UI label per provider — what the thinking picker is called in the UI.
 # Everything else (options, default, mapping) comes from thinking.json.
@@ -45,17 +47,7 @@ _LEVEL_DESC = {
     "persistent": "Keep working on long-running tasks",
 }
 
-_LEVEL_ORDER = {
-    "none": -1,
-    "minimal": 0,
-    "low": 1,
-    "medium": 2,
-    "high": 3,
-    "xhigh": 4,
-    "max": 5,
-    "ultra": 6,
-    "persistent": 7,
-}
+_LEVEL_ORDER = {level: index - 1 for index, level in enumerate(EFFORT_RANK)}
 
 
 def get_thinking_config(provider: str) -> dict:

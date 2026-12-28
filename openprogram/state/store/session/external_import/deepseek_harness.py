@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from ._media_guard import document_label, media_label
 from .model import DEEPSEEK_HARNESS, Activity, ExternalSession, ToolBlock, Turn
 
 _log = logging.getLogger(__name__)
@@ -91,8 +92,33 @@ def _records(path: Path) -> Iterator[dict[str, Any]]:
                 yield record
 
 
+_IMAGE_BLOCK_TYPES = frozenset({"image", "input_image", "output_image", "image_url"})
+_DOCUMENT_BLOCK_TYPES = frozenset({"document", "input_file", "file"})
+
+
+def _block_media_label(block: dict[str, Any]) -> Optional[str]:
+    btype = block.get("type")
+    if btype in _IMAGE_BLOCK_TYPES:
+        hint = block.get("mimeType") or block.get("mime_type") or block.get("media_type") or "image"
+        return media_label(hint)
+    if btype in _DOCUMENT_BLOCK_TYPES:
+        return document_label(block)
+    if btype in ("audio", "input_audio"):
+        return "[audio]"
+    if btype in ("video", "input_video"):
+        return "[video]"
+    return None
+
+
 def _text(content: Any, kind: str = "text") -> str:
-    parts = [b.get("text") or "" for b in content or [] if isinstance(b, dict) and b.get("type") == kind]
+    parts: list[str] = []
+    for b in content or []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == kind:
+            parts.append(str(b.get("text") or ""))
+        elif kind == "text" and (label := _block_media_label(b)) is not None:
+            parts.append(label)
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
@@ -151,6 +177,8 @@ def parse(conversation: Conversation) -> ExternalSession:
                                      arguments=_arguments(block.get("arguments")), timestamp=ts)
                     tools[tool.call_id] = tool
                     turn.blocks.append(tool)
+                elif (label := _block_media_label(block)) is not None:
+                    turn.blocks.append({"type": "text", "text": label})
             turn.ended_at = ts or turn.ended_at
         elif kind == "tool/result" and isinstance(data, dict):
             for block in (data.get("message") or {}).get("content") or []:

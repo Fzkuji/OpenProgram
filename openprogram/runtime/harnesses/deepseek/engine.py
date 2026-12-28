@@ -31,6 +31,7 @@ from openprogram.runtime.harnesses.deepseek import client
 from openprogram.runtime.harnesses.deepseek.client import AUTH_REQUIRED
 from openprogram.runtime.harnesses.failure import agent_failed, stopped
 from openprogram.runtime.harnesses.machine import id_of
+from openprogram.runtime.harnesses.thinking_effort import _LEVEL_ORDER
 from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
@@ -42,7 +43,10 @@ _OWN_TURNS_KEPT = 500
 CANCEL_GRACE_SECONDS = 8.0
 #: A turn's longest wait for its prompt to settle.
 PROMPT_TIMEOUT_SECONDS = 6 * 60 * 60
-_EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+_EFFORT_ORDER = [
+    "off" if level == "none" else level
+    for level in sorted(_LEVEL_ORDER, key=_LEVEL_ORDER.__getitem__)
+]
 
 
 def dsh_effort(effort: Optional[str], supported: Optional[list[str]]) -> Optional[str]:
@@ -52,7 +56,7 @@ def dsh_effort(effort: Optional[str], supported: Optional[list[str]]) -> Optiona
         return None
     value = {"none": "off"}.get(value, value)
     if not supported:
-        return value
+        return "max" if value in ("ultra", "persistent") else value
     if value in supported:
         return value
     if value not in _EFFORT_ORDER:

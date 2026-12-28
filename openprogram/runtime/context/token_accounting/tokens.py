@@ -36,6 +36,28 @@ _PER_MESSAGE_OVERHEAD = 4
 # base64 to know dimensions, which is expensive on the hot path.
 _PER_IMAGE_TOKENS = 1600
 
+# Conservative byte-to-token estimate for PDF documents so large PDFs trigger
+# compaction instead of appearing as 0 tokens.
+_PDF_BYTES_PER_TOKEN = 16
+_PDF_MIN_TOKENS = _PER_IMAGE_TOKENS
+_PDF_MAX_TOKENS = 200_000
+
+
+def _document_tokens(data_b64: Any, size_bytes: Any = None) -> int:
+    """Estimate tokens for an inline PDF document without decoding multi-MB base64."""
+    raw_bytes = 0
+    if isinstance(size_bytes, (int, float)) and not isinstance(size_bytes, bool) and size_bytes > 0:
+        raw_bytes = int(size_bytes)
+    elif isinstance(data_b64, str) and data_b64:
+        ws = data_b64.count("\n") + data_b64.count("\r") + data_b64.count(" ") + data_b64.count("\t")
+        compact_len = max(0, len(data_b64) - ws)
+        tail = data_b64.rstrip()
+        pad = 2 if tail.endswith("==") else (1 if tail.endswith("=") else 0)
+        raw_bytes = max(0, (compact_len * 3) // 4 - pad)
+    if raw_bytes <= 0:
+        return _PDF_MIN_TOKENS
+    return min(_PDF_MAX_TOKENS, max(_PDF_MIN_TOKENS, raw_bytes // _PDF_BYTES_PER_TOKEN))
+
 
 def _is_cjk(ch: str) -> bool:
     """Cheap heuristic: is this character in a CJK range?"""
@@ -234,6 +256,8 @@ def _block_tokens(blk: Any) -> int:
         total += _text_tokens(str(_block_attr(blk, "content", "") or ""))
     elif kind in ("image", "video", "audio"):
         total += _PER_IMAGE_TOKENS
+    elif kind == "document":
+        total += _document_tokens(_block_attr(blk, "data", None), _block_attr(blk, "size_bytes", None))
     elif kind in ("tool_use", "toolCall", "serverToolUse"):
         name = _block_attr(blk, "name", "") or ""
         input_data = _block_attr(blk, "arguments", None)
@@ -272,8 +296,14 @@ def estimate_message_tokens(msg: dict[str, Any] | Any) -> int:
     from openprogram.state.store.session.reading.parts import calls_of, fact_of
 
     for att in fact_of(msg, "attachments") or []:
-        if isinstance(att, dict) and att.get("type") == "image":
+        if not isinstance(att, dict):
+            continue
+        att_type = att.get("type")
+        att_mime = str(att.get("media_type") or att.get("mime") or "").partition(";")[0].strip().lower()
+        if att_type == "image":
             total += _PER_IMAGE_TOKENS
+        elif att_type == "document" or att_mime == "application/pdf":
+            total += _document_tokens(att.get("data"), att.get("size_bytes") or att.get("size"))
     if msg.get("role") != "tool":
         # What a call sent; what it returned is the text of its own row.
         total += sum(_arguments_tokens(call.seen_input or {}) for call in calls_of(msg))

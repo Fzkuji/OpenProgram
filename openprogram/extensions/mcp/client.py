@@ -27,6 +27,7 @@ import contextlib
 import contextvars
 import datetime
 import errno
+import hashlib
 import logging
 import math
 import os
@@ -70,6 +71,39 @@ from openprogram.host._platform.changes import signal
 from openprogram.host.security import safe_http
 
 _log = logging.getLogger(__name__)
+
+#: Stored-token fingerprints for servers whose unattended start already hit SignInNeeded.
+#: Cleared when the stored tokens change or the user starts an attended sign-in.
+_reauth_needed: dict[str, str] = {}
+_reauth_filter_installed = False
+
+
+class _QuietSignInNeededFilter(logging.Filter):
+    """Drop the MCP SDK's full traceback when an expected SignInNeeded ends an unattended flow."""
+
+    def __init__(self, sign_in_cls: type[BaseException]) -> None:
+        super().__init__()
+        self._sign_in_cls = sign_in_cls
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.exc_info and isinstance(record.exc_info[1], self._sign_in_cls))
+
+
+def _install_quiet_sign_in_filter(sign_in_cls: type[BaseException]) -> None:
+    global _reauth_filter_installed
+    if _reauth_filter_installed:
+        return
+    logging.getLogger("mcp.client.auth.oauth2").addFilter(_QuietSignInNeededFilter(sign_in_cls))
+    _reauth_filter_installed = True
+
+
+def _token_fingerprint(storage: Any) -> Optional[str]:
+    stored = storage.stored()
+    tok = stored.get("tokens") if isinstance(stored, dict) else None
+    if not isinstance(tok, dict):
+        return None
+    raw = f"{tok.get('access_token') or ''}\0{tok.get('refresh_token') or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 try:
     from mcp.client.streamable_http import (
@@ -533,6 +567,8 @@ class MCPClient:
         # of its session, and the sessions of former connections in which a
         # task is asked for, by its id.
         self._http_request_auth: tuple[dict[str, str], Any] | None = None
+        self._auth_storage_key: Optional[str] = None
+        self._auth_token_fp: Optional[str] = None
         self._get_session_id: Optional[Callable[[], str | None]] = None
         self._protocol_version: str | int | None = None
         self._task_sessions: dict[str, ClientSession] = {}
@@ -1405,6 +1441,21 @@ class MCPClient:
             self._ready.clear()
         self._reconnect_signal.set()
 
+    def _record_reauth_required(self, exc: BaseException) -> None:
+        """Record ``mcp_reauthentication_required`` cleanly without a noisy traceback."""
+        self.error = "mcp_reauthentication_required"
+        self.error_kind = "needs_reauth"
+        self.error_detail = sign_in_detail(exc)
+        if type(exc).__name__ == "SignInNeeded" and self._auth_storage_key and self._auth_token_fp:
+            _reauth_needed[self._auth_storage_key] = self._auth_token_fp
+        _log.info(
+            "'%s' requires re-authentication (%s)",
+            self.config.name,
+            self.error_detail or self.error,
+        )
+        self._end_known.set()
+        self._ready.set()
+
     # -- supervisor ---------------------------------------------------
     async def _supervisor(self) -> None:
         """Long-lived task — holds the transport + ClientSession open.
@@ -1473,21 +1524,13 @@ class MCPClient:
                 # refresh_token rejected, dynamic client registration
                 # rejected — the user must clear tokens and walk the
                 # OAuth flow again. Stop retrying.
-                self.error = "mcp_reauthentication_required"
-                self.error_kind = "needs_reauth"
-                self.error_detail = sign_in_detail(exc)
-                self._end_known.set()
-                self._ready.set()
+                self._record_reauth_required(exc)
                 return
             except Exception as exc:  # noqa: BLE001
                 # Judge the error a TaskGroup wrapped, not the group around it.
                 exc = _leaf_exception(exc)
                 if _REAUTH_ERRORS and isinstance(exc, _REAUTH_ERRORS):
-                    self.error = "mcp_reauthentication_required"
-                    self.error_kind = "needs_reauth"
-                    self.error_detail = sign_in_detail(exc)
-                    self._end_known.set()
-                    self._ready.set()
+                    self._record_reauth_required(exc)
                     return
                 self.error_detail = status_detail(self.config, exc)
                 self._end_known.set()
@@ -2024,6 +2067,8 @@ class MCPClient:
             self.error_kind = None
             self._last_error = None
             self.error_detail = None
+            if self._auth_storage_key:
+                _reauth_needed.pop(self._auth_storage_key, None)
             self._end_known.clear()
             if self._tools_changed_callbacks:
                 await self._dispatch_callbacks(
@@ -2157,10 +2202,20 @@ class MCPClient:
             client_id = (str(oauth_cfg.client_id or "").strip() or None) if oauth_cfg else None
 
             storage = FileTokenStorage(self.config.name)
+            _install_quiet_sign_in_filter(SignInNeeded)
+            storage_key = str(storage.path())
+            self._auth_storage_key = storage_key
             if unattended.get():
                 # Nobody finishes a sign-in now: the one from before it is used.
                 await asyncio.to_thread(storage.put_back)
             await asyncio.to_thread(storage.keep_only_for, *sign_in_identity(self.config))
+            token_fp = await asyncio.to_thread(_token_fingerprint, storage)
+            self._auth_token_fp = token_fp
+            if unattended.get():
+                if token_fp is not None and _reauth_needed.get(storage_key) == token_fp:
+                    raise SignInNeeded(SignInNeeded.shown_reason)
+            else:
+                _reauth_needed.pop(storage_key, None)
 
             # Resolve the callback port ONCE per supervisor lifetime.
             # The SDK reads redirect_uris[0] from client_metadata when

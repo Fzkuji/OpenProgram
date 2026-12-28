@@ -222,6 +222,14 @@ def route_of(machine_id: str) -> str:
         return _route.get(current_id(machine_id), "")
 
 
+def note_route(machine_id: str, route: str) -> None:
+    """Record the last route that successfully answered for ``machine_id``."""
+    if not machine_id or not route:
+        return
+    with _lock:
+        _route[current_id(machine_id)] = route
+
+
 def _project_of(machine_id: str) -> Callable[[dict], str | None]:
     """``row -> project key`` for that machine's rows; the caller holds the lock.
 

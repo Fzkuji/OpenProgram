@@ -110,6 +110,7 @@ class TopicIndex(Derived):
         ensure_runtime_dir(root)
         super().__init__(root)
         self._following = threading.Lock()
+        self._bg_lock = threading.Lock()
         self._in_background: threading.Thread | None = None
 
     @classmethod
@@ -139,9 +140,10 @@ class TopicIndex(Derived):
         return done
 
     def _go_on(self) -> None:
-        if self._in_background is None or not self._in_background.is_alive():
-            self._in_background = threading.Thread(target=self._finish, daemon=True, name="memory-index")
-            self._in_background.start()
+        with self._bg_lock:
+            if self._in_background is None or not self._in_background.is_alive():
+                self._in_background = threading.Thread(target=self._finish, daemon=True, name="memory-index")
+                self._in_background.start()
 
     def _finish(self) -> None:
         try:
@@ -229,11 +231,23 @@ class TopicIndex(Derived):
 
     def _contents(self, paths: list[str]) -> dict[str, tuple[str, list[str]]]:
         """What is known of these files' content: its hash, and the IDs an earlier file holds."""
-        wanted = set(paths)
-        return self.ask(lambda db: {
-            path: (sha256, json.loads(clashes))
-            for path, sha256, clashes in db.execute("SELECT path, sha256, clashes FROM file") if path in wanted
-        }) if wanted else {}
+        if not paths:
+            return {}
+        unique = list(dict.fromkeys(paths))
+        out: dict[str, tuple[str, list[str]]] = {}
+
+        def load(db: sqlite3.Connection) -> None:
+            for start in range(0, len(unique), 500):
+                chunk = unique[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                for path, sha256, clashes in db.execute(
+                    f"SELECT path, sha256, clashes FROM file WHERE path IN ({placeholders})",
+                    chunk,
+                ):
+                    out[path] = (sha256, json.loads(clashes))
+
+        self.ask(load)
+        return out
 
     def _read(self, path: str, stamp: str, recorded: dict[str, dict[str, Any]], sha256: str,
               clashes: Iterable[str]) -> _Topic | None:

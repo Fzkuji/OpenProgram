@@ -212,3 +212,50 @@ def test_session_and_terminal_cards_sizing_summary_and_thumbnails(tmp_path):
     assert thumb["kinds"] == {"session": 1, "terminal": 1}
     assert [entry["type"] for entry in thumb["layout"]] == ["session", "terminal"]
 
+
+def test_write_canvas_atomic_expected_mtime_conflict_and_lock(tmp_path):
+    import os
+    import threading
+    from openprogram.host.resources.workbench_files import (
+        CanvasConflictError,
+        add_canvas_nodes,
+        empty_canvas,
+        read_canvas_with_mtime,
+        workbench_lock,
+        write_canvas_atomic,
+    )
+
+    target = tmp_path / "Race.canvas"
+    write_canvas_atomic(str(target), empty_canvas(), notify=False)
+    doc1, stale_mtime = read_canvas_with_mtime(str(target))
+
+    # Simulate an external edit advancing mtime.
+    other, _ = add_canvas_nodes(doc1, [{"type": "text", "text": "external"}])
+    write_canvas_atomic(str(target), other, notify=False)
+    os.utime(target, (stale_mtime + 2.0, stale_mtime + 2.0))
+
+    mine, _ = add_canvas_nodes(doc1, [{"type": "text", "text": "mine"}])
+    with pytest.raises(CanvasConflictError):
+        write_canvas_atomic(str(target), mine, notify=False, expected_mtime=stale_mtime)
+    assert len(read_canvas_with_mtime(str(target))[0]["nodes"]) == 1
+    assert read_canvas_with_mtime(str(target))[0]["nodes"][0]["text"] == "external"
+
+    # Concurrent in-process edits serialized by workbench_lock lose zero updates.
+    write_canvas_atomic(str(target), empty_canvas(), notify=False)
+    barrier = threading.Barrier(6)
+
+    def append_one(idx: int) -> None:
+        barrier.wait()
+        with workbench_lock(str(target)):
+            cur, mtime = read_canvas_with_mtime(str(target))
+            updated, _ = add_canvas_nodes(cur, [{"type": "text", "text": f"card-{idx}"}])
+            write_canvas_atomic(str(target), updated, notify=False, expected_mtime=mtime)
+
+    threads = [threading.Thread(target=append_one, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    final_doc, _ = read_canvas_with_mtime(str(target))
+    assert sorted(n["text"] for n in final_doc["nodes"]) == [f"card-{i}" for i in range(6)]
+

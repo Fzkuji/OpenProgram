@@ -381,7 +381,7 @@
 <tbody>
 <tr><th scope="row">工具</th><td><code translate="no">send_message</code>，所有 Agent 用它把工作交给已存在的对话（<a href="collaboration/agent-collaboration.zh.html#tools">Agent 协作</a>）。原来的 <code translate="no">handoff</code> 工具及其自己的回放已移除。</td></tr>
 <tr><th scope="row">提供给</th><td><code translate="no">autonomy="act"</code> 的检查（<code translate="no">runtime.ACT_TOOLS</code>）</td></tr>
-<tr><th scope="row">投递</th><td>可追踪的 Job；目标忙时排队；答复以没有超时的通知回到发送方（<a href="collaboration/agent-collaboration.zh.html#results">结果</a>、<a href="collaboration/agent-collaboration.zh.html#busy-targets">忙碌的目标</a>）</td></tr>
+<tr><th scope="row">投递</th><td>可追踪的 Job；目标忙时排队；答复以通知回到发送方，等待运行中轮次的汇报最多等待 3600 秒（<code translate="no">REPORT_POST_WAIT_S</code>）（<a href="collaboration/agent-collaboration.zh.html#results">结果</a>、<a href="collaboration/agent-collaboration.zh.html#busy-targets">忙碌的目标</a>）</td></tr>
 <tr><th scope="row">限制</th><td>一条链最多八跳（<code translate="no">agent.max_hops</code>），每个对话每小时最多发送六十条（<code translate="no">agent.max_sends_per_hour</code>），不能发给已在链上游等待的对话（<a href="collaboration/agent-collaboration.zh.html#limits">限制</a>）</td></tr>
 <tr><th scope="row">已归档的目标</th><td>寻址时拒绝，什么也不发送</td></tr>
 <tr><th scope="row">旧轮次</th><td>📨 和 ↩️ 行留在对话记录里。它们的标记 <code translate="no">automation="handoff_message"</code> 和 <code translate="no">"handoff"</code> 在这类轮次重启后继续时含义不变：<code translate="no">bound_reply.attach()</code> 对 📨 轮次不发送，两者都走 <code translate="no">identity.outside_text</code>，保存了 <code translate="no">handoff_chain</code> 的 Goal 仍把它的轮次标为 <code translate="no">handoff</code></td></tr>

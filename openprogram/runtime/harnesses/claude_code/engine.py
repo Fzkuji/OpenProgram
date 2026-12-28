@@ -40,6 +40,7 @@ from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.claude_code import account, client
 from openprogram.runtime.harnesses.claude_code.client import ClaudeError, ClaudeProcess
 from openprogram.runtime.harnesses.failure import agent_failed, not_installed, not_started, stopped
+from openprogram.runtime.harnesses.thinking_effort import _LEVEL_ORDER
 from openprogram.runtime.harnesses.turn import HarnessTurn
 
 _log = logging.getLogger(__name__)
@@ -70,7 +71,11 @@ CANCEL_GRACE_SECONDS = 10.0
 #: OpenProgram's permission modes as Claude Code's own.
 PERMISSION_MODES = {"ask": "default", "plan": "plan", "acceptEdits": "acceptEdits", "auto": "auto",
                     "bypass": "bypassPermissions"}
-_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+_EFFORT_ORDER = [
+    level for level in sorted(_LEVEL_ORDER, key=_LEVEL_ORDER.__getitem__)
+    if _LEVEL_ORDER[level] >= _LEVEL_ORDER["low"]
+]
+_DEFAULT_EFFORTS = [level for level in _EFFORT_ORDER if _LEVEL_ORDER[level] <= _LEVEL_ORDER["max"]]
 _MODEL_DEFAULTS = {"", "default", "auto"}
 #: A branch model run through OpenProgram's own providers (the gateway).
 GATEWAY_PREFIX = "openprogram:"
@@ -86,7 +91,7 @@ def claude_effort(effort: Optional[str], supported: Optional[list[str]] = None) 
     if not value or value in ("auto", "default") or supported == []:
         return None
     value = {"off": "low", "none": "low", "minimal": "low"}.get(value, value)
-    levels = [level for level in (_EFFORT_ORDER if supported is None else supported) if level in _EFFORT_ORDER]
+    levels = [level for level in (_DEFAULT_EFFORTS if supported is None else supported) if level in _EFFORT_ORDER]
     if value in levels:
         return value
     if value not in _EFFORT_ORDER or not levels:

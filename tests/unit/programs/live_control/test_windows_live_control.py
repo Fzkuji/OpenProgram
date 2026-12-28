@@ -497,14 +497,17 @@ def test_windows_controls_are_numbered_and_checked_again_before_a_click(desk):
         refused=frozenset(), active_window_fn=lambda _frame, app: windows_desktop.element_window(app, frozenset()),
         read_elements_fn=lambda _pid, _hwnd: [button, secret],
         inspect_element_fn=lambda _element: live[0][:2] if live else None, ocr_fn=lambda *_args: [])
-    assert tracker.wait_budget_s > 0.5, "UI Automation needs longer than Accessibility"
-    frame = _frame()
-    prompt = tracker.get_prompt_elements(frame, timeout_s=5)
-    assert 'button "Save"' in prompt and 'edit "PIN"' in prompt
-    found = tracker.resolve_ref("#1", frame)
-    assert found.ok and found.window_id == NOTEPAD and found.screen_point == (250.0, 220.0)
-    live[0] = (Node(role="button", depth=1, label="Delete"), (200.0, 200.0, 100.0, 40.0), "save")
-    assert tracker.resolve_ref("#1", frame).error == "target_changed"
+    try:
+        assert tracker.wait_budget_s > 0.5, "UI Automation needs longer than Accessibility"
+        frame = _frame()
+        prompt = tracker.get_prompt_elements(frame, timeout_s=5)
+        assert 'button "Save"' in prompt and 'edit "PIN"' in prompt
+        found = tracker.resolve_ref("#1", frame)
+        assert found.ok and found.window_id == NOTEPAD and found.screen_point == (250.0, 220.0)
+        live[0] = (Node(role="button", depth=1, label="Delete"), (200.0, 200.0, 100.0, 40.0), "save")
+        assert tracker.resolve_ref("#1", frame).error == "target_changed"
+    finally:
+        tracker.close()
 
 
 # -- background -------------------------------------------------------------

@@ -260,5 +260,9 @@ def test_effort_maps_to_the_nearest_level():
     levels = ["off", "low", "high", "max"]
     assert dsh_effort("medium", levels) == "high"
     assert dsh_effort("xhigh", levels) == "max"
+    assert dsh_effort("ultra", levels) == "max"
+    assert dsh_effort("persistent", levels) == "max"
+    assert dsh_effort("ultra", None) == "max"
+    assert dsh_effort("persistent", None) == "max"
     assert dsh_effort("minimal", levels) == "low"
     assert dsh_effort("auto", levels) is None

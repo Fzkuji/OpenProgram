@@ -11,6 +11,7 @@ pass over everything.
 """
 from __future__ import annotations
 
+import gc
 import logging
 import threading
 import time
@@ -138,7 +139,18 @@ class Feed:
                     if self._moved or self._opened or self._asked > self._answers or due <= now:
                         if self._opened:
                             self._look_at = 0.0
-                        return True
+                            return True
+                        if self._asked > self._answers or due <= now:
+                            return True
+                        resting = follower.resting_until(self._moved, now)
+                        if resting is None:
+                            return True
+                        # Coalesce bursts on resting expensive background transcripts while still
+                        # polling activity at most every HOT_WARM_SECONDS.
+                        coalesced = min(resting, self._last_pass + live.HOT_WARM_SECONDS)
+                        if coalesced <= now:
+                            return True
+                        due = min(due, coalesced)
                     if now >= deadline:
                         return False
                     if follower.looks:
@@ -170,6 +182,9 @@ class Feed:
 
     def _over(self, activity: Optional[dict[str, dict]]) -> dict[str, Any]:
         """What there is to say at the end of a pass."""
+        if getattr(self.follower, "_heavy_pass", False):
+            self.follower._heavy_pass = False
+            gc.collect()
         said: dict[str, Any] = {}
         if activity is not None or not self._said_activity:
             said["activity"], self._said_activity = self.follower.activity, True

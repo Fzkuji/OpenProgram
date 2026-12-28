@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from openprogram.host._platform.filesystem import replace_file
 from openprogram.programs._authoring.helpers import read_duration_limit
 from openprogram.programs.applications.browser import video_export
 
@@ -43,6 +44,7 @@ ACTIONS = (
 DEFAULT_SECONDS = 60.0
 MAX_SECONDS = 600.0
 KEEP_RECORDINGS = 20
+MAX_EVENTS = 20_000
 
 _NO_APP = ("Video recording needs the OpenProgram desktop App with a window open; "
            "open it and call again.")
@@ -60,6 +62,7 @@ class _ActiveRecording:
     height: int | None
     started_at: float
     events: list[dict[str, Any]] = field(default_factory=list)
+    events_dropped: int = 0
 
 
 _ACTIVE_LOCK = threading.Lock()
@@ -73,15 +76,25 @@ def folder() -> Path:
 
 
 def new_path(pane: str) -> Path:
-    """A fresh file name for a recording of ``pane``; older recordings beyond the newest are removed."""
+    """A fresh file name for a recording of ``pane``; older inactive recordings beyond the newest are removed."""
     root = folder()
     root.mkdir(parents=True, exist_ok=True)
-    for old in sorted(root.glob("*.mp4"), key=lambda p: p.stat().st_mtime)[:-(KEEP_RECORDINGS - 1)]:
-        old.unlink(missing_ok=True)
-        video_export.sidecar_path(old).unlink(missing_ok=True)
-        stem = old.with_suffix("")
-        for suffix in ("-first.png", "-last.png"):
-            Path(f"{stem}{suffix}").unlink(missing_ok=True)
+    all_mp4s = sorted(root.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+    to_remove = len(all_mp4s) - (KEEP_RECORDINGS - 1)
+    if to_remove > 0:
+        with _ACTIVE_LOCK:
+            protected = {active.raw_path.resolve() for active in _ACTIVE.values()}
+        for old in all_mp4s:
+            if to_remove <= 0:
+                break
+            if old.resolve() in protected:
+                continue
+            old.unlink(missing_ok=True)
+            video_export.sidecar_path(old).unlink(missing_ok=True)
+            stem = old.with_suffix("")
+            for suffix in ("-first.png", "-last.png"):
+                Path(f"{stem}{suffix}").unlink(missing_ok=True)
+            to_remove -= 1
     stem = "".join(c if c.isalnum() else "-" for c in pane).strip("-").lower()[:40] or "pane"
     path = root / f"{time.strftime('%Y%m%d-%H%M%S')}-{stem}.mp4"
     suffix = 1
@@ -171,7 +184,7 @@ def _atomic_copy(source: Path, destination: Path) -> None:
     tmp = destination.with_name(f".{destination.name}.{os.getpid()}.part")
     try:
         shutil.copyfile(source, tmp)
-        os.replace(tmp, destination)
+        replace_file(tmp, destination)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
@@ -181,7 +194,7 @@ def _write_sidecar(active: _ActiveRecording, *, duration: float, reason: str) ->
     events = list(active.events)
     if not events or events[-1].get("kind") != "stop":
         events.append({"t": round(max(0.0, duration), 4), "kind": "stop", "reason": reason})
-    payload = {
+    payload: dict[str, Any] = {
         "version": 1,
         "pane": active.pane,
         "width": active.width,
@@ -189,10 +202,16 @@ def _write_sidecar(active: _ActiveRecording, *, duration: float, reason: str) ->
         "duration": round(max(0.0, duration), 4),
         "events": events,
     }
+    if active.events_dropped:
+        payload["events_dropped"] = active.events_dropped
     active.events_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = active.events_path.with_name(f".{active.events_path.name}.{os.getpid()}.part")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp, active.events_path)
+    try:
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        replace_file(tmp, active.events_path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return active.events_path
 
 
@@ -213,6 +232,9 @@ def record_event(
     with _ACTIVE_LOCK:
         active = _ACTIVE.get(session)
         if active is None:
+            return False
+        if len(active.events) >= MAX_EVENTS:
+            active.events_dropped += 1
             return False
         elapsed = max(0.0, time.monotonic() - active.started_at)
         entry: dict[str, Any] = {"t": round(elapsed, 4), "kind": str(kind)}
@@ -531,6 +553,10 @@ def run(action: str, args: dict[str, Any], session: str) -> dict[str, Any]:
         target_path, path_error = _resolve_workspace_path(str(args.get("path") or ""))
         if path_error:
             return {"ok": False, "reason_code": "invalid_argument", "error": path_error}
+        with _ACTIVE_LOCK:
+            has_prior = session in _ACTIVE
+        if has_prior:
+            _stop_recording(session, discard=False, reason="replaced")
         raw_path = new_path(pane)
         reply = _request({"op": "record_start", "pane": pane, "max_duration": limit, "path": str(raw_path)},
                          session, 15.0)

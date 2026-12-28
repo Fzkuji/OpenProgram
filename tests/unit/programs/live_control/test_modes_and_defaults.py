@@ -220,6 +220,7 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
         computer as mac_computer,
         frameworks as mac_frameworks,
         screen as mac_screen,
+        skylight as mac_skylight,
     )
     from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
@@ -300,6 +301,7 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     monkeypatch.setattr(mac_screen, "backend", lambda: fake_screen)
     monkeypatch.setattr(mac_computer, "backend", lambda: fake_comp)
     monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, None, fake_cg, None))
+    monkeypatch.setattr(mac_skylight, "skylight", lambda: SimpleNamespace(available=True, focus_without_raise=lambda _p, _w: True))
     monkeypatch.setattr(locks, "held", lambda *_a, **_kw: nullcontext())
     monkeypatch.setattr("openprogram.host._platform.front.kept", lambda _pred: nullcontext())
 

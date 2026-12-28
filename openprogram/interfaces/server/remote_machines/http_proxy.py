@@ -19,12 +19,14 @@ computer does not have.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
 import re
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode
+from weakref import WeakKeyDictionary
 
 import anyio
 from starlette.responses import JSONResponse, Response
@@ -116,6 +118,53 @@ _STRIPPED_RESPONSE_HEADERS = frozenset(
 
 
 _AMBIGUOUS_SESSION = ""
+_POOLED_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[bool, bool], tuple[Any, Any]]] = WeakKeyDictionary()
+
+
+def _client_timeout(*, is_local: bool):
+    return httpx.Timeout(connect=4.0 if is_local else 12.0, read=60.0, write=30.0, pool=8.0)
+
+
+def _get_pooled_client(*, is_local: bool, trust_env: bool):
+    """Return a loop-scoped pooled httpx.AsyncClient, or None outside asyncio (e.g. trio)."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    bucket = _POOLED_CLIENTS.get(loop)
+    if bucket is None:
+        bucket = {}
+        _POOLED_CLIENTS[loop] = bucket
+    client_cls = httpx.AsyncClient
+    key = (is_local, trust_env)
+    entry = bucket.get(key)
+    if entry is not None:
+        cached_cls, client = entry
+        if cached_cls is client_cls and not getattr(client, "is_closed", False):
+            return client
+    client = client_cls(
+        trust_env=trust_env,
+        timeout=_client_timeout(is_local=is_local),
+        follow_redirects=False,
+    )
+    bucket[key] = (client_cls, client)
+    return client
+
+
+async def close_http_clients() -> None:
+    """Close pooled httpx.AsyncClient instances bound to the current event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    bucket = _POOLED_CLIENTS.pop(loop, None)
+    if not bucket:
+        return
+    for _cls, client in bucket.values():
+        try:
+            await client.aclose()
+        except Exception:
+            _log.debug("remote HTTP proxy client close failed", exc_info=True)
 
 
 def resolve_remote_http_target(
@@ -310,24 +359,35 @@ async def forward_http_request(
     for route in routes:
         url = route.rstrip("/") + suffix
         is_local = links._is_local_route(route)
+        trust_env = _trust_env(route)
         try:
             if not await anyio.to_thread.run_sync(proof.trusted, route, token):
                 continue
-            async with httpx.AsyncClient(
-                trust_env=_trust_env(route),
-                timeout=httpx.Timeout(connect=4.0 if is_local else 12.0, read=60.0, write=30.0, pool=8.0),
-                follow_redirects=False,
-            ) as client:
-                upstream = await client.request(
+            pooled = _get_pooled_client(is_local=is_local, trust_env=trust_env)
+            if pooled is not None:
+                upstream = await pooled.request(
                     method,
                     url,
                     headers=fwd_headers,
                     content=body,
                 )
+            else:
+                async with httpx.AsyncClient(
+                    trust_env=trust_env,
+                    timeout=_client_timeout(is_local=is_local),
+                    follow_redirects=False,
+                ) as client:
+                    upstream = await client.request(
+                        method,
+                        url,
+                        headers=fwd_headers,
+                        content=body,
+                    )
         except (httpx.TransportError, OSError):
             _log.debug("remote HTTP forward to %s via %s failed", machine_id, route, exc_info=True)
             continue
 
+        links.note_route(machine_id, route)
         resp_headers = {
             k: v
             for k, v in upstream.headers.items()

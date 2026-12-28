@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import _fast_json
+from ._media_guard import is_path_within, media_label as _shared_media_label, read_guarded_media
 
 from openprogram.state.files.unchanged import Unchanged
 from openprogram.state.store.appended_lines import FileMark, read_new
@@ -285,27 +286,36 @@ def _result(content: Any) -> str:
 
 
 def _media_label(item: dict[str, Any]) -> str:
-    mime = str(item.get("mime_type") or "").lower()
-    if mime.startswith("video/"):
-        return "[video]"
-    if mime.startswith("audio/"):
-        return "[audio]"
-    return "[image]"
+    return _shared_media_label(item)
 
 
-def _pictures(media: Any) -> list[tuple[str, str, Optional[str]]]:
+def _session_root(transcript_path: Path) -> Path:
+    """The conversation's own ``brain/<source_id>`` folder for containment checks."""
+    if (len(transcript_path.parents) >= 3
+            and transcript_path.parent.name == "logs"
+            and transcript_path.parents[1].name == ".system_generated"):
+        return transcript_path.parents[2]
+    return transcript_path.parent
+
+
+def _pictures(
+    media: Any,
+    *,
+    allowed_roots: tuple[Path, ...] = (),
+) -> list[tuple[str, str, Optional[str]]]:
     found = []
     for item in media if isinstance(media, list) else []:
         if not isinstance(item, dict):
             continue
-        path = Path(str(item.get("uri") or ""))
-        data = ""
-        try:
-            if path.is_file() and path.stat().st_size <= PICTURE_BYTES:
-                data = base64.b64encode(path.read_bytes()).decode("ascii")
-        except OSError:
-            pass
-        found.append((data, str(item.get("mime_type") or "image/png") if data else "", "[image]"))
+        raw, mime, label = read_guarded_media(
+            item.get("uri"),
+            allowed_roots=allowed_roots,
+            declared_mime=str(item.get("mime_type") or ""),
+            max_bytes=PICTURE_BYTES,
+            allowed_families=frozenset({"image"}),
+        )
+        data = base64.b64encode(raw).decode("ascii") if raw else ""
+        found.append((data, mime if data else "", label))
     return found
 
 
@@ -336,11 +346,12 @@ def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
     turns: list[Turn] = []
     turn: Optional[Turn] = None
     pending: list[ToolBlock] = []
+    allowed_roots = (_session_root(path),)
     for index in order:
-        step = steps[index]
+        step = steps.pop(index)
         ts = parse_timestamp(step.get("created_at"))
         if step.get("type") == "USER_INPUT" and (step.get("source") in prompts or "*" in prompts):
-            images = _pictures(step.get("media"))
+            images = _pictures(step.get("media"), allowed_roots=allowed_roots)
             text = request_text(step.get("content"))
             text = "\n\n".join(p for p in [text] + [place for _, _, place in images if place] if p)
             if not text:
@@ -456,10 +467,13 @@ def _artifacts(folder: Path, turns: list[Turn]) -> None:
         suffix = path.suffix.lower()
         if suffix in _BINARY_ARTIFACT_EXTS:
             continue
+        real_path = is_path_within(path, (folder,))
+        if real_path is None:
+            continue
         try:
-            if not path.is_file() or path.stat().st_size > ARTIFACT_BYTES:
+            if not real_path.is_file() or real_path.stat().st_size > ARTIFACT_BYTES:
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace").strip()
+            text = real_path.read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             continue
         if not text:

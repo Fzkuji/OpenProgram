@@ -615,11 +615,14 @@ def register(app) -> None:
                 wb_abs = os_mod.path.realpath(os_mod.path.join(real_root, *wb_rel.split("/")))
                 if os_mod.path.commonpath([real_root, wb_abs]) != real_root:
                     raise ValueError("workbench path escapes the project root")
-                doc = wf.read_canvas_file(wb_abs) if os_mod.path.isfile(wb_abs) else wf.empty_canvas()
-                if not os_mod.path.isfile(wb_abs):
-                    created = True
-                next_doc, added_ids = wf.add_canvas_nodes(doc, [node])
-                wf.write_canvas_atomic(wb_abs, next_doc, notify=True)
+                with wf.workbench_lock(wb_abs):
+                    if os_mod.path.isfile(wb_abs):
+                        doc, mtime = wf.read_canvas_with_mtime(wb_abs)
+                    else:
+                        doc, mtime = wf.empty_canvas(), None
+                        created = True
+                    next_doc, added_ids = wf.add_canvas_nodes(doc, [node])
+                    wf.write_canvas_atomic(wb_abs, next_doc, notify=True, expected_mtime=mtime)
                 if created:
                     _notify_workbench_paths(real_root, wb_rel)
                 return 200, {"ok": True, "path": wb_rel, "node_id": added_ids[0], "created": created}

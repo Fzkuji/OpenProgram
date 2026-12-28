@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from . import _fast_json
+from ._media_guard import document_label
 from .model import CODEX, Candidate, ExternalSession, ToolBlock, Turn, changed, is_control
 from .sanitize import clean_block_text, image_label, is_command
 from .timeparse import fallback_title, last_message_time, parse_timestamp
@@ -423,6 +424,12 @@ def _user_text(content: Any) -> tuple[str, bool, list[tuple[str, str, Optional[s
             images.append((*_data_url(block.get("image_url")), label if in_image else "[image]"))
             label = None
             continue
+        if kind in ("input_file", "document"):
+            parts.append(document_label(block))
+            continue
+        if kind == "input_audio":
+            parts.append("[audio]")
+            continue
         if kind != "input_text":
             continue
         opened = image_label(text)
@@ -470,6 +477,10 @@ def _output_text(output: Any) -> str:
                     parts.append(str(refusal))
             elif btype in _IMAGE_OUTPUT_TYPES:
                 parts.append("[image]")
+            elif btype in ("input_file", "document"):
+                parts.append(document_label(b))
+            elif btype == "input_audio":
+                parts.append("[audio]")
         return "\n".join(parts)
     if isinstance(output, dict):
         inner = output.get("content") if "content" in output else output.get("output")

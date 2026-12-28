@@ -200,3 +200,50 @@ def test_zoom_and_pointer_curves_ease_and_interpolate():
     assert mid is not None and 0.1 < mid["nx"] < 0.5 and mid["ripple"] is None
     rippling = video_export.compute_pointer_state(1.1, events)
     assert rippling is not None and rippling["ripple"] is not None and 0.0 < rippling["ripple"] < 1.0
+
+
+def test_start_stops_prior_active_recording_and_caps_events_and_protects_active_from_pruning(app, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    sent, replies = app
+    replies.append({"ok": True, "recording": {"pane": "t1", "width": 640, "height": 480, "fps": 30}})
+    first = video.run("start_video_recording", {"pane": "conversation"}, "s-dup")
+    assert first["ok"]
+    first_raw = Path(sent[0]["path"])
+    first_raw.write_bytes(b"first-mp4")
+
+    # Fill up to MAX_EVENTS and ensure additional events are dropped with a counter.
+    monkeypatch.setattr(video, "MAX_EVENTS", 3)
+    assert video.record_event("s-dup", "hover", x=1, y=2) is True
+    assert video.record_event("s-dup", "click", x=3, y=4) is True
+    assert video.record_event("s-dup", "move", x=5, y=6) is False
+
+    # Starting again while active stops/flushes the prior recording first.
+    replies.append({"ok": True, "recording": {"pane": "t1", "path": str(first_raw), "seconds": 1.0,
+                                              "width": 640, "height": 480, "fps": 30, "bytes": 9, "ended": "stopped"}})
+    replies.append({"ok": True, "recording": {"pane": "t2", "width": 640, "height": 480, "fps": 30}})
+    second = video.run("start_video_recording", {"pane": "window"}, "s-dup")
+    assert second["ok"]
+    assert sent[1]["op"] == "record_stop" and sent[1]["reason"] == "replaced"
+    first_sidecar = json.loads(Path(first["events_path"]).read_text(encoding="utf-8"))
+    assert first_sidecar["events_dropped"] == 1
+    assert first_sidecar["events"][-1]["kind"] == "stop"
+
+    # Active recording file is excluded when new_path prunes oldest recordings.
+    second_raw = Path(sent[2]["path"])
+    second_raw.write_bytes(b"active-mp4")
+    import os
+    os.utime(second_raw, (1, 1))
+    folder = video.folder()
+    for i in range(video.KEEP_RECORDINGS + 3):
+        p = folder / f"old-{i:02d}.mp4"
+        p.write_bytes(b"old")
+        os.utime(p, (100 + i, 100 + i))
+    video.new_path("another")
+    assert second_raw.is_file(), "active recording must never be pruned"
+    assert len(list(folder.glob("*.mp4"))) == video.KEEP_RECORDINGS - 1
+
+    # Clean up active entry.
+    with video._ACTIVE_LOCK:
+        video._ACTIVE.pop("s-dup", None)

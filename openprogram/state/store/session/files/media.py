@@ -38,6 +38,22 @@ def kept_path(record: dict, session_dir: str | os.PathLike) -> Path:
     return Path(session_dir) / DIRNAME / f"{record['sha']}{_extension(str(record.get('mime') or ''))}"
 
 
+def _matches_magic(raw: bytes, mime: str) -> bool:
+    """Validate file signature bytes for known image and PDF MIME types."""
+    norm = (mime or "").partition(";")[0].strip().lower()
+    if norm == "application/pdf":
+        return raw.startswith(b"%PDF-")
+    if norm == "image/png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if norm == "image/jpeg":
+        return raw.startswith(b"\xff\xd8\xff")
+    if norm == "image/gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if norm == "image/webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return True
+
+
 def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dict | None:
     """Keep one block's bytes in the ``files/`` of ``session_dir`` and return its record
     ``{"sha", "mime", "path"}``, or None when they cannot be kept."""
@@ -46,6 +62,8 @@ def save(session_dir: str | os.PathLike | None, data_b64: str, mime: str) -> dic
     try:
         raw = base64.b64decode(data_b64, validate=False)
     except (binascii.Error, ValueError):
+        return None
+    if not raw or not _matches_magic(raw, mime):
         return None
     from .held import hold      # it opens a record, which a reader of a request does not need
     try:
@@ -104,18 +122,25 @@ def records_for_attachments(session_dir: Any, attachments: Iterable[Any], first_
 
 
 def attachments_from_records(records: Any, session_dir: Any = None) -> list[dict]:
-    """A kept message's images as the attachments a turn sends, in order:
-    what a retry of that message sends again. A record whose file is gone
-    is left out."""
+    """A kept message's images and PDF documents as the attachments a turn
+    sends, in order: what a retry of that message sends again. A record whose
+    file is gone is left out."""
     attachments: list[dict] = []
     for record in sorted((r for r in records or () if isinstance(r, dict)),
                          key=lambda r: r.get("index") if isinstance(r.get("index"), int) else 0):
-        mime = str(record.get("mime") or "")
-        if not mime.startswith("image/"):
-            continue
-        data = load(record, session_dir)
-        if data is not None:
-            attachments.append({"type": "image", "data": data, "media_type": mime})
+        mime = str(record.get("mime") or "").partition(";")[0].strip().lower()
+        if mime.startswith("image/"):
+            data = load(record, session_dir)
+            if data is not None:
+                attachments.append({"type": "image", "data": data, "media_type": mime})
+        elif mime == "application/pdf":
+            data = load(record, session_dir)
+            if data is not None:
+                entry: dict[str, Any] = {"type": "document", "data": data, "media_type": mime}
+                fname = record.get("filename")
+                if isinstance(fname, str) and fname.strip():
+                    entry["filename"] = fname.strip()
+                attachments.append(entry)
     return attachments
 
 

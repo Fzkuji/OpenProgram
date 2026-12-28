@@ -81,6 +81,7 @@ _API_DOCUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 _BEDROCK_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9\s\-()\[\]]+")
 _MULTI_SPACE = re.compile(r"\s{2,}")
+_B64_BODY_RE = re.compile(r"^[A-Za-z0-9+/]+$")
 
 
 def normalize_input_modalities(raw: Iterable[Any] | None) -> list[str]:
@@ -237,17 +238,33 @@ def document_block_reason(
 
 
 def base64_decoded_size(data: str) -> int | None:
-    """Validate strict base64 string and return exact decoded byte length, or None."""
+    """Validate strict base64 string and return exact decoded byte length without decoding."""
     if not isinstance(data, str) or not data:
+        return None
+    stripped = data.strip()
+    if not stripped:
+        return None
+    if (
+        stripped.isascii()
+        and len(stripped) % 4 == 0
+        and " " not in stripped
+        and "\n" not in stripped
+        and "\r" not in stripped
+        and "\t" not in stripped
+    ):
+        pad = 2 if stripped.endswith("==") else (1 if stripped.endswith("=") else 0)
+        body = stripped[:-pad] if pad else stripped
+        if _B64_BODY_RE.fullmatch(body) is not None:
+            return (len(stripped) // 4) * 3 - pad
         return None
     compact = "".join(data.split())
     if not compact or len(compact) % 4 != 0:
         return None
-    try:
-        raw = base64.b64decode(compact, validate=True)
-    except (binascii.Error, ValueError):
+    pad = 2 if compact.endswith("==") else (1 if compact.endswith("=") else 0)
+    body = compact[:-pad] if pad else compact
+    if _B64_BODY_RE.fullmatch(body) is None:
         return None
-    return len(raw)
+    return (len(compact) // 4) * 3 - pad
 
 
 def _decode_and_sniff(data: str) -> tuple[str, int, bytes] | None:
@@ -411,6 +428,11 @@ def build_document_block(
 
 def document_allowed_for_model(block: Any, model: Any, *, mode: str | None = None) -> bool:
     """Whether an already-constructed ``DocumentContent`` block can be sent to ``model``."""
+    effective_mode = document_delivery_mode() if mode is None else mode
+    if effective_mode == DELIVERY_PATH_ONLY:
+        return False
+    if model is None or DOCUMENT_MODALITY not in (getattr(model, "input", None) or ()):
+        return False
     data = getattr(block, "data", None)
     mime = getattr(block, "mime_type", None) or ""
     if not isinstance(data, str) or not data:
@@ -418,13 +440,20 @@ def document_allowed_for_model(block: Any, model: Any, *, mode: str | None = Non
     size = base64_decoded_size(data)
     if size is None:
         return False
-    return document_block_reason(model, mime_type=mime, size_bytes=size, mode=mode) is None
+    return document_block_reason(model, mime_type=mime, size_bytes=size, mode=effective_mode) is None
 
 
 def without_unsupported_documents(messages: list[Any], model: Any) -> list[Any]:
     """Replace user ``DocumentContent`` blocks with a short note when ``model``
-    cannot accept them (or ``models.document_delivery`` is ``"path_only"``)."""
+    cannot accept them, ``models.document_delivery`` is ``"path_only"``, or a
+    message's aggregate inline document bytes exceed the provider's cap."""
     mode = document_delivery_mode()
+    supports_doc = (
+        mode != DELIVERY_PATH_ONLY
+        and model is not None
+        and DOCUMENT_MODALITY in (getattr(model, "input", None) or ())
+    )
+    cap = max_inline_document_bytes(model) if supports_doc else 0
     out: list[Any] = []
     for message in messages:
         if getattr(message, "role", None) != "user":
@@ -435,15 +464,43 @@ def without_unsupported_documents(messages: list[Any], model: Any) -> list[Any]:
             out.append(message)
             continue
         changed = False
+        used_bytes = 0
         new_blocks: list[Any] = []
         for block in content:
-            if isinstance(block, DocumentContent) and not document_allowed_for_model(block, model, mode=mode):
+            if not isinstance(block, DocumentContent):
+                new_blocks.append(block)
+                continue
+            reason: str | None = None
+            size: int | None = None
+            if not supports_doc:
+                reason = "disabled" if mode == DELIVERY_PATH_ONLY else "unsupported_model"
+            else:
+                data = getattr(block, "data", None)
+                size = base64_decoded_size(data) if isinstance(data, str) and data else None
+                if size is None:
+                    reason = "invalid_base64"
+                else:
+                    reason = document_block_reason(
+                        model, mime_type=getattr(block, "mime_type", None) or "",
+                        size_bytes=size, mode=mode,
+                    )
+                    if reason is None and used_bytes + size > cap:
+                        reason = "aggregate_too_large"
+            if reason is not None:
                 label = block.filename or block.title or "document"
-                note = (DOCUMENT_PATH_ONLY_NOTE if mode == DELIVERY_PATH_ONLY
-                        else f"[document omitted ({label}): model does not accept native document input]")
+                if mode == DELIVERY_PATH_ONLY:
+                    note = DOCUMENT_PATH_ONLY_NOTE
+                elif reason == "aggregate_too_large":
+                    note = (
+                        f"[document omitted ({label}): combined document size exceeds "
+                        "message limit; read the file with tools]"
+                    )
+                else:
+                    note = f"[document omitted ({label}): model does not accept native document input]"
                 new_blocks.append(TextContent(text=note))
                 changed = True
             else:
+                used_bytes += size or 0
                 new_blocks.append(block)
         out.append(message.model_copy(update={"content": new_blocks}) if changed else message)
     return out

@@ -22,6 +22,7 @@ from openprogram.runtime.harnesses import machine as machines
 from openprogram.runtime.harnesses.codex import items as codex_items, rate_limits
 from openprogram.runtime.harnesses.codex.client import AppServer, AppServerError, pool
 from openprogram.runtime.harnesses.failure import agent_failed, stopped
+from openprogram.runtime.harnesses.thinking_effort import _LEVEL_ORDER
 from openprogram.runtime.harnesses.turn import HarnessTurn
 from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.approvals.card_text import MORE_ACCESS
@@ -77,7 +78,7 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
     """The Codex reasoning effort for OpenProgram's ``effort``; None keeps the model's default."""
     if not effort:
         return None
-    value = str(effort).strip()
+    value = str(effort).strip().lower()
     value = _EFFORT_ALIASES.get(value, value)
     if value is None:
         return None
@@ -88,7 +89,7 @@ def codex_effort(effort: Optional[str], supported: Optional[list[str]] = None) -
         return None  # a model with no effort levels takes none
     if value in supported:
         return value
-    order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+    order = sorted(_LEVEL_ORDER, key=_LEVEL_ORDER.__getitem__)
     if value in order:
         rank = order.index(value)
         known = [level for level in supported if level in order]

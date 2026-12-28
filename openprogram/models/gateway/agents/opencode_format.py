@@ -58,6 +58,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
+from openprogram.models.providers.settings.thinking_spec import EFFORT_RANK
+
 from .. import edit
 from ..edit import ConfigText, ConfigUnreadable, get_path
 from .base import Wiring, Write, find_tool, tool_env
@@ -68,8 +70,7 @@ LEGACY_KEY = f"provider.{PROVIDER_ID}"
 NATIVE_KEY = f"providers.{PROVIDER_ID}"
 TITLE_KEY = "agents.title.model"
 
-#: Reasoning levels weakest first (magpie ``catalog.EffortRank``).
-EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+#: Reasoning levels weakest first (SSOT from ``thinking_spec.EFFORT_RANK``).
 #: The input kinds OpenCode's config takes for a model (models.dev's words).
 KINDS = ("text", "image", "audio", "video", "pdf")
 #: The name of a fast variant, alone or after a level's.
@@ -208,7 +209,7 @@ def thinking_budget(level: str) -> int:
     """The Anthropic thinking budget the gateway reads a level as (magpie
     ``ThinkingBudget``: ``budgetOf(effortOf(level))``)."""
     level = (level or "").strip().lower()
-    level = {"minimal": "low", "none": "low", "ultra": "max"}.get(level, level)
+    level = {"minimal": "low", "none": "low", "ultra": "max", "persistent": "max"}.get(level, level)
     return {"low": 4096, "medium": 10000, "high": 24000, "xhigh": 32000, "max": 32000}.get(level, 10000)
 
 

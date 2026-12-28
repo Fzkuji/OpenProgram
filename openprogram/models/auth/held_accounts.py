@@ -42,8 +42,9 @@ from typing import Iterator, Optional
 
 #: How long a refusal of a level is kept: a plan upgraded is asked again after it (magpie ``effortRemember``).
 EFFORT_REMEMBER = 3600.0
-#: The reasoning levels, weakest first (magpie ``effortRank``).
-EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+#: Canonical reasoning effort ladder from weakest to strongest (SSOT shared
+#: by auth cooldowns, provider normalization, gateway adapters, and harnesses).
+EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 #: The credential kinds that are a key, not a sign-in.
 KEY_KINDS = ("api_key", "credential_process")
 #: The agent OpenProgram's own requests are held as (magpie ``OwnAgent``), as the usage ledger names them.

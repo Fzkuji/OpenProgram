@@ -238,7 +238,7 @@ def _fork_on(claim, conv: dict, session_id: str, pivot_id: str, new_content: str
                 first_index = min((row["index"] for row in new_user["media"] if isinstance(row, dict)
                                    and isinstance(row.get("index"), int)), default=1)
                 attachments = attachments_from_records(new_user["media"], session_dir)
-            dispatch_attachments = _attachments_for_dispatch(attachments)
+            dispatch_attachments = _attachments_for_dispatch(attachments, include_documents=True)
             if dispatch_attachments:
                 # Kept so later requests send them again, after the text
                 # (``store.session.media``).

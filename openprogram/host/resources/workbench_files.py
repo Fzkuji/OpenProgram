@@ -23,11 +23,15 @@ import posixpath
 import re
 import secrets
 import tempfile
+import threading
 import time
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+from weakref import WeakValueDictionary
 
-from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.filesystem import filesystem_path, replace_file
 
 _log = logging.getLogger(__name__)
 
@@ -131,30 +135,88 @@ def serialize_canvas(doc: dict[str, Any]) -> str:
     return json.dumps(doc, indent="\t", ensure_ascii=False) + "\n"
 
 
-def read_canvas_file(path: str) -> dict[str, Any]:
+class CanvasConflictError(FileExistsError):
+    """Raised when a canvas file changed on disk since the caller read it."""
+
+
+class _PathLock:
+    """Weak-referenceable wrapper around a reentrant per-path lock."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+
+
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: WeakValueDictionary[str, _PathLock] = WeakValueDictionary()
+
+
+def _lock_key(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+@contextmanager
+def workbench_lock(path: str) -> Iterator[None]:
+    """Serialize in-process read-modify-write access to a single canvas path."""
+    key = _lock_key(path)
+    with _PATH_LOCKS_GUARD:
+        holder = _PATH_LOCKS.get(key)
+        if holder is None:
+            holder = _PathLock()
+            _PATH_LOCKS[key] = holder
+    with holder.lock:
+        yield
+
+
+def read_canvas_with_mtime(path: str) -> tuple[dict[str, Any], float]:
+    """Read a JSON Canvas document together with its ``st_mtime`` from the same fd."""
     with open(filesystem_path(path), "r", encoding="utf-8") as handle:
-        return parse_canvas(handle.read())
+        mtime = os.fstat(handle.fileno()).st_mtime
+        return parse_canvas(handle.read()), mtime
 
 
-def write_canvas_atomic(path: str, doc: dict[str, Any], *, notify: bool = True) -> None:
-    """Write a JSON Canvas document atomically and notify file watchers."""
+def read_canvas_file(path: str) -> dict[str, Any]:
+    return read_canvas_with_mtime(path)[0]
+
+
+def write_canvas_atomic(
+    path: str,
+    doc: dict[str, Any],
+    *,
+    notify: bool = True,
+    expected_mtime: float | None = None,
+) -> None:
+    """Write a JSON Canvas document atomically and notify file watchers.
+
+    When ``expected_mtime`` is given, the write fails with
+    :class:`CanvasConflictError` instead of clobbering a concurrent edit.
+    """
     fs_path = filesystem_path(path)
     parent = os.path.dirname(fs_path) or "."
-    os.makedirs(parent, exist_ok=True)
     payload = serialize_canvas(doc)
-    fd, tmp_path = tempfile.mkstemp(prefix=".canvas-", suffix=".tmp", dir=parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, fs_path)
-    except Exception:
+    with workbench_lock(path):
+        if expected_mtime is not None:
+            try:
+                current_mtime = os.stat(fs_path).st_mtime
+            except FileNotFoundError as exc:
+                raise CanvasConflictError(f"workbench changed on disk (removed): {path!r}") from exc
+            if not math.isclose(current_mtime, expected_mtime, rel_tol=0.0, abs_tol=1e-6):
+                raise CanvasConflictError(
+                    f"workbench changed on disk since it was read: {path!r}"
+                )
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".canvas-", suffix=".tmp", dir=parent)
         try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            replace_file(tmp_path, fs_path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
     if notify:
         try:
             from openprogram.host import file_changes

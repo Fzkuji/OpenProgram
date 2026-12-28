@@ -170,12 +170,6 @@ def _antigravity_items(homes: Optional[list[Path]]) -> list[Item]:
             for c in antigravity.conversations(homes)]
 
 
-def _wal(path: Path) -> Path:
-    """The file a write to an SQLite store moves: its write-ahead log, when it keeps one."""
-    wal = Path(f"{path}-wal")
-    return wal if wal.exists() else path
-
-
 #: Each store-backed app's list when last read, by what its stores' files said then.
 _lists: dict[str, tuple[tuple, list]] = {}
 
@@ -201,7 +195,8 @@ def _cursor_items(homes: Optional[list[Path]]) -> list[Item]:
     stores = [h / cursor.EDITOR_DB for h in homes] + [p for h in homes for p in (h / "chats").glob(f"*/*/{cursor.STORE}")]
     found = _listed("cursor", homes, stores, lambda: cursor.conversations(homes))
     return [Item(CURSOR, c.id, c.title, c.cwd, c.updated_at, lambda c=c: cursor.parse(c),
-                 log=_wal(c.path), activity=lambda c=c: cursor.activity(c), engine=not c.in_editor,
+                 log=c.path, extra_logs=(Path(f"{c.path}-wal"),),
+                 activity=lambda c=c: cursor.activity(c), engine=not c.in_editor,
                  shared_log=c.in_editor)
             for c in found]
 
@@ -210,7 +205,8 @@ def _hermes_items(homes: Optional[list[Path]]) -> list[Item]:
     homes = [Path(h) for h in (hermes.default_homes() if homes is None else homes)]
     found = _listed("hermes", homes, [h / "state.db" for h in homes], lambda: hermes.conversations(homes))
     return [Item(HERMES, c.id, c.title, c.cwd, c.updated_at, lambda c=c: hermes.parse(c),
-                 log=_wal(c.path), activity=lambda c=c: hermes.activity(c), shared_log=True)
+                 log=c.path, extra_logs=(Path(f"{c.path}-wal"),),
+                 activity=lambda c=c: hermes.activity(c), shared_log=True)
             for c in found]
 
 
@@ -285,7 +281,8 @@ def _claude_cli_items(transcripts: dict[str, Path], listed: set[str], archived: 
 
 
 #: The Claude app's archived conversations as the last listing (``items``) found them.
-claude_archived: set[str] = set()
+#: Replaced atomically with a new ``frozenset`` so watcher threads never see a cleared set.
+claude_archived: frozenset[str] = frozenset()
 
 
 #: The apps whose conversations are listed here, in the order they are.
@@ -298,11 +295,12 @@ def listing(agent: str, *, claude_app: Optional[Path | list[Path]] = None, claud
     """Every conversation one app lists. Claude Code's come from every config folder
     (``claude_code.default_homes``); a session id in two of them is one, its newest file."""
     if agent == CLAUDE_CODE:
+        global claude_archived
         transcripts = claude_code.transcripts(None if claude_homes is None else [Path(h) for h in claude_homes])
-        archived = claude_archived
-        archived.clear()
+        archived: set[str] = set()
         app_dirs: Path | list[Path] = claude_app_dirs() if claude_app is None else claude_app
         found = _claude_items(app_dirs, transcripts, archived)
+        claude_archived = frozenset(archived)
         return found + _claude_cli_items(transcripts, {item.id for item in found}, archived)
     if agent == DEEPSEEK_HARNESS:
         return _deepseek_items(Path(dsh_home or deepseek_harness.default_home()))

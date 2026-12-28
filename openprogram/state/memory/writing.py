@@ -433,11 +433,14 @@ def _write_workspace(
         )
     from . import store
 
-    rows = messages if messages is not None else _branch(session_id)
-    candidates = rows
     if force:
-        _db, _branches = _force_branches(session_id, messages)
-        candidates = [row for _, branch in _branches for row in branch]
+        db, branches = _force_branches(session_id, messages)
+        candidates = [row for _, branch in branches for row in branch]
+        rows = candidates
+    else:
+        db, branches = None, []
+        rows = messages if messages is not None else _branch(session_id)
+        candidates = rows
     if not _records(session_id, candidates):
         return None
     store.ensure()
@@ -448,9 +451,9 @@ def _write_workspace(
         if wrote_any is not None:
             wrote_any.append(bool(wrote))
         return None
-    db, branches = _force_branches(session_id, messages)
     for branch_index, (head, branch_rows) in enumerate(branches):
-        if head is not None:
+        if branch_index > 0 and head is not None:
+            # Earlier branches may have marked shared ancestor turns written.
             branch_rows = db.get_branch(session_id, head) or []
         while True:
             pending = _pending(session_id, branch_rows)

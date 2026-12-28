@@ -63,7 +63,13 @@ class SshBackend(Backend):
         self.workdir = workdir
 
     def _options(self) -> list[str]:
-        opts = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new"]
+        opts = [
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=20",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+        ]
         control = _control_dir()
         if control and os.name != "nt":
             # %C hashes host/port/user, which keeps the socket path short
@@ -162,9 +168,17 @@ class SshBackend(Backend):
             return 127, b"", b"ssh CLI not on PATH"
 
     def feed(self, command: str) -> subprocess.Popen:
-        # A connection it opens itself finds out within a minute that the host is gone.
-        argv, script = self._sh_client(command, "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15",
-                                       "-o", "ServerAliveCountMax=3")
+        # A connection of its own (-S none, ControlMaster=no) so keepalive options
+        # take effect and detect a dead host within a minute instead of being
+        # ignored by an existing ControlMaster.
+        argv, script = self._sh_client(
+            command,
+            "-S", "none",
+            "-o", "ControlMaster=no",
+            "-o", "ConnectTimeout=20",
+            "-o", "ServerAliveInterval=15",
+            "-o", "ServerAliveCountMax=3",
+        )
         try:
             return start_feed(self.machine_id, argv, script, creationflags=no_window_creation_flags())
         except FileNotFoundError as exc:

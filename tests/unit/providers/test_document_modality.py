@@ -392,3 +392,73 @@ def test_settings_registers_document_delivery_switch():
     assert spec.path == ("models", "document_delivery")
     assert spec.default == "auto"
     assert spec.choices() == ["auto", "path_only"]
+
+
+def test_base64_decoded_size_is_exact_without_decoding(monkeypatch):
+    import base64 as _b64
+
+    monkeypatch.setattr(dd.base64, "b64decode", lambda *_a, **_kw: pytest.fail("must not decode"))
+    assert dd.base64_decoded_size(_b64.b64encode(b"a").decode()) == 1
+    assert dd.base64_decoded_size(_b64.b64encode(b"ab").decode()) == 2
+    assert dd.base64_decoded_size(_b64.b64encode(b"abc").decode()) == 3
+    assert dd.base64_decoded_size(_b64.b64encode(b"abcd").decode()) == 4
+    assert dd.base64_decoded_size("YWJj\nZA==") == 4
+    assert dd.base64_decoded_size("") is None
+    assert dd.base64_decoded_size("abc") is None
+    assert dd.base64_decoded_size("====") is None
+    assert dd.base64_decoded_size("A===") is None
+    assert dd.base64_decoded_size("AB=C") is None
+    assert dd.base64_decoded_size("!!!not-b64!!") is None
+
+
+def test_document_allowed_for_model_short_circuits_before_sizing(monkeypatch):
+    monkeypatch.setattr(dd, "base64_decoded_size", lambda *_a: pytest.fail("must short-circuit"))
+    m = _model()
+    text_only = _model(input_mods=["text"])
+    assert dd.document_allowed_for_model(_pdf_block(), m, mode="path_only") is False
+    assert dd.document_allowed_for_model(_pdf_block(), text_only, mode="auto") is False
+
+
+def test_without_unsupported_documents_enforces_aggregate_cap(monkeypatch):
+    monkeypatch.setattr(dd, "document_delivery_mode", lambda: "auto")
+    gemini = _model(provider="google", model_id="gemini-2.5-pro", api="google-generative-ai")
+    # Each PDF is 12 MiB (passes Google's 20 MiB single-file cap individually),
+    # but two together are 24 MiB and exceed the per-message aggregate cap.
+    raw = b"%PDF-1.7\n" + b"0" * (12 * 1024 * 1024 - 9)
+    b64 = base64.b64encode(raw).decode("ascii")
+    msg = UserMessage(
+        content=[
+            TextContent(text="Compare"),
+            _pdf_block(filename="first.pdf", data=b64),
+            _pdf_block(filename="second.pdf", data=b64),
+        ],
+        timestamp=1,
+    )
+    out = dd.without_unsupported_documents([msg], gemini)
+    assert isinstance(out[0].content[1], DocumentContent)
+    assert isinstance(out[0].content[2], TextContent)
+    assert "second.pdf" in out[0].content[2].text
+    assert "combined document size" in out[0].content[2].text
+
+
+def test_token_estimation_accounts_for_document_blocks_and_attachments():
+    from openprogram.runtime.context.token_accounting import tokens
+
+    small_doc = _pdf_block(data=_SAMPLE_PDF_B64)
+    assert tokens._block_tokens(small_doc) == tokens._PDF_MIN_TOKENS
+
+    mid_raw = b"%PDF-1.7\n" + b"x" * (160_000 - 9)
+    mid_b64 = base64.b64encode(mid_raw).decode("ascii")
+    mid_doc = _pdf_block(data=mid_b64)
+    assert tokens._block_tokens(mid_doc) == 10_000
+
+    huge_b64 = base64.b64encode(b"%PDF-1.7\n" + b"x" * (10 * 1024 * 1024)).decode("ascii")
+    assert tokens._block_tokens(_pdf_block(data=huge_b64)) == tokens._PDF_MAX_TOKENS
+
+    msg = {
+        "role": "user",
+        "content": "Read",
+        "attachments": [{"type": "document", "media_type": "application/pdf", "data": mid_b64}],
+    }
+    assert tokens.estimate_message_tokens(msg) >= 10_000
+

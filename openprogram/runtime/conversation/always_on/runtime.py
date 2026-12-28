@@ -1430,14 +1430,29 @@ def _post_when_free(session_id: str, agent_id: str, row: dict[str, Any], *,
                      type(exc).__name__, exc)
 
 
+def _session_agents(db: Any) -> dict[str, str]:
+    """Lightweight ``{session_id: agent_id}`` lookup without hydrating full catalog rows."""
+    catalog = getattr(db, "catalog", None)
+    if catalog is not None and hasattr(catalog, "ask"):
+        rows = catalog.ask(
+            lambda conn: conn.execute(
+                "SELECT id, agent FROM conversation WHERE listed=1 AND rule<>0"
+            ).fetchall()
+        )
+        return {str(sid): str(agent or "main") for sid, agent in rows}
+    return {
+        str(session["id"]): str(session.get("agent_id") or "main")
+        for session in db.list_sessions(limit=sys.maxsize, include_archived=True, with_record=True)
+    }
+
+
 def recover_reports(started_at: float) -> None:
     """After a Worker start, settle the reports an earlier Worker left: resend
     deliveries under an hour old, fail older ones, and post reports under an
     hour old that never reached the conversation. Reports from ``started_at``
     on belong to this Worker. Run once per Worker start: a second run is safe
     once the first one's sends have finished, not while they are going."""
-    agents = {str(session["id"]): str(session.get("agent_id") or "main")
-              for session in _db().list_sessions(limit=sys.maxsize, include_archived=True, with_record=True)}
+    agents = _session_agents(_db())
     for session_id in store.with_reports(agents):
         try:
             _recover_session_reports(session_id, agents[session_id], started_at)

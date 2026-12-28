@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any, Optional, Union
 from urllib.parse import quote
 
+from ._media_guard import document_label, media_label
 from .model import HERMES, Activity, ExternalSession, ToolBlock, Turn
 
 _log = logging.getLogger(__name__)
@@ -305,6 +306,12 @@ def _content(raw: str) -> tuple[str, list[tuple[str, str, Optional[str]]]]:
             words.append(str(part.get("text") or ""))
         elif isinstance(part, dict) and part.get("type") in ("image_url", "image", "input_image"):
             pictures.append(_picture(part))
+        elif isinstance(part, dict) and part.get("type") in ("document", "input_file"):
+            words.append(document_label(part))
+        elif isinstance(part, dict) and part.get("type") in ("audio", "input_audio"):
+            words.append("[audio]")
+        elif isinstance(part, dict) and part.get("type") in ("video", "input_video"):
+            words.append("[video]")
     return "\n".join(words), pictures
 
 
@@ -315,10 +322,15 @@ def _picture(part: dict[str, Any]) -> tuple[str, str, Optional[str]]:
         head, data = url[5:].split(";base64,", 1)
         try:
             base64.b64decode(data, validate=True)
+            mime = head.strip().lower() or "image/png"
+            label = media_label(mime)
+            if label != "[image]":
+                return "", "", label
             return data, head or "image/png", "[image]"
         except ValueError:
             pass
-    return "", "", "[image]"
+    hint = part.get("mime_type") or part.get("mimeType") or part.get("media_type") or ""
+    return "", "", media_label(hint) if hint else "[image]"
 
 
 def said(raw: str) -> tuple[str, list[tuple[str, str, Optional[str]]]]:

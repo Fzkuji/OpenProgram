@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -144,6 +144,19 @@ _TRIPLE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_.:/-]+|[\u4e00-\u9fff]+")
 _RRF_K = 60
+_MAX_EMB_CACHE = 4096
+_SQL_IN_CHUNK = 500
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _scope_filter_clause(col: str, value: str | None) -> tuple[str, tuple[Any, ...]]:
+    clean = str(value or "").strip()
+    if clean:
+        return f"m.{col} = ?", (clean,)
+    return f"(m.{col} IS NULL OR m.{col} = '')", ()
 
 _KG_MIGRATIONS = (
     SchemaMigration(
@@ -588,6 +601,116 @@ class BiTemporalKnowledgeGraph:
             resolved.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
             self._store = open_relational_store("memory_kg", resolved)
         self._store.apply_migrations("memory_kg", _KG_MIGRATIONS)
+        self._emb_cache: OrderedDict[tuple[str, float], list[float]] = OrderedDict()
+
+    def _decode_embedding(self, row: Any) -> list[float]:
+        mid = str(row["memory_id"])
+        updated_at = float(row["updated_at"] or 0.0)
+        key = (mid, updated_at)
+        cached = self._emb_cache.get(key)
+        if cached is not None:
+            self._emb_cache.move_to_end(key)
+            return cached
+        try:
+            emb = [float(x) for x in json.loads(str(row["embedding_json"] or "[]"))]
+        except (TypeError, ValueError):
+            emb = []
+        self._emb_cache[key] = emb
+        self._emb_cache.move_to_end(key)
+        while len(self._emb_cache) > _MAX_EMB_CACHE:
+            self._emb_cache.popitem(last=False)
+        return emb
+
+    def _invalidate_emb_cache(self, memory_id: str) -> None:
+        stale = [k for k in self._emb_cache if k[0] == memory_id]
+        for k in stale:
+            self._emb_cache.pop(k, None)
+
+    def _insert_triples_and_entities_locked(
+        self,
+        *,
+        workspace_id: str,
+        memory_id: str,
+        parsed_triples: Sequence[tuple[str, str, str, str]],
+        clean_entities: Sequence[str],
+        user_id: str | None,
+        project_id: str | None,
+        agent_id: str | None,
+        session_id: str | None,
+        confidence: float,
+        eff_valid_at: float,
+        eff_recorded_at: float,
+        actor: str | None,
+    ) -> None:
+        linked_entity_ids: list[str] = []
+        for s, rel, o, ft in parsed_triples:
+            src_id = self._upsert_entity_locked(workspace_id=workspace_id, name=s, ts=eff_recorded_at)
+            tgt_id = self._upsert_entity_locked(workspace_id=workspace_id, name=o, ts=eff_recorded_at)
+            linked_entity_ids.extend((src_id, tgt_id))
+            edge_id = f"edge_{uuid.uuid4().hex[:14]}"
+
+            if rel in FUNCTIONAL_RELATIONS:
+                scope_clauses: list[str] = []
+                scope_params: list[Any] = []
+                for col, val in (
+                    ("user_id", user_id),
+                    ("project_id", project_id),
+                    ("agent_id", agent_id),
+                    ("session_id", session_id),
+                ):
+                    clause, params = _scope_filter_clause(col, val)
+                    scope_clauses.append(clause)
+                    scope_params.extend(params)
+                sql_conf = (
+                    "SELECT e.* FROM kg_edges e "
+                    "JOIN kg_memories m ON m.memory_id = e.memory_id "
+                    "WHERE e.workspace_id = ? AND e.source_entity_id = ? AND e.relation = ? "
+                    "  AND e.target_entity_id != ? AND e.invalid_at IS NULL "
+                    f"  AND m.deleted = 0 AND {' AND '.join(scope_clauses)}"
+                )
+                params_conf: tuple[Any, ...] = (workspace_id, src_id, rel, tgt_id, *scope_params)
+                conflicts = self._store.fetchall(sql_conf, params_conf)
+                for conf_row in conflicts:
+                    cid = str(conf_row["edge_id"])
+                    self._store.execute(
+                        """
+                        UPDATE kg_edges
+                        SET invalid_at = ?, expired_at = ?, superseded_by = ?
+                        WHERE edge_id = ?
+                        """,
+                        (eff_valid_at, eff_recorded_at, edge_id, cid),
+                    )
+                    self._record_history_locked(
+                        workspace_id=workspace_id,
+                        memory_id=str(conf_row["memory_id"]),
+                        edge_id=cid,
+                        action="edge_superseded",
+                        actor=actor,
+                        detail={"superseded_by": edge_id, "new_object": o, "valid_at": eff_valid_at},
+                        ts=eff_recorded_at,
+                    )
+
+            self._store.execute(
+                """
+                INSERT INTO kg_edges (
+                    edge_id, workspace_id, source_entity_id, relation, target_entity_id,
+                    fact_text, memory_id, confidence, valid_at, invalid_at,
+                    recorded_at, expired_at, superseded_by, attributes_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, '{}')
+                """,
+                (edge_id, workspace_id, src_id, rel, tgt_id, ft, memory_id, confidence, eff_valid_at, eff_recorded_at),
+            )
+
+        for raw_ent in clean_entities:
+            linked_entity_ids.append(
+                self._upsert_entity_locked(workspace_id=workspace_id, name=raw_ent, ts=eff_recorded_at)
+            )
+
+        for eid in dict.fromkeys(linked_entity_ids):
+            self._store.execute(
+                "INSERT INTO kg_memory_entities (memory_id, entity_id) VALUES (?, ?) ON CONFLICT(memory_id, entity_id) DO NOTHING",
+                (memory_id, eid),
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -1056,6 +1179,19 @@ class BiTemporalKnowledgeGraph:
                 ),
             )
 
+            # On upsert of an existing memory_id, clear prior edges and entity links
+            # before inserting the new ones so stale facts do not linger.
+            if existing_owner is not None:
+                self._invalidate_emb_cache(mid)
+                self._store.execute(
+                    "DELETE FROM kg_edges WHERE memory_id = ? AND workspace_id = ?",
+                    (mid, ws),
+                )
+                self._store.execute(
+                    "DELETE FROM kg_memory_entities WHERE memory_id = ?",
+                    (mid,),
+                )
+
             # Handle explicit memory supersession
             if supersedes_memory_id:
                 self._store.execute(
@@ -1069,6 +1205,17 @@ class BiTemporalKnowledgeGraph:
                     """,
                     (eff_valid_at, eff_recorded_at, mid, now, supersedes_memory_id, ws),
                 )
+                self._store.execute(
+                    """
+                    UPDATE kg_edges
+                    SET invalid_at = COALESCE(invalid_at, ?),
+                        expired_at = COALESCE(expired_at, ?),
+                        superseded_by = COALESCE(superseded_by, ?)
+                    WHERE memory_id = ? AND workspace_id = ?
+                    """,
+                    (eff_valid_at, eff_recorded_at, mid, supersedes_memory_id, ws),
+                )
+                self._invalidate_emb_cache(supersedes_memory_id)
                 self._record_history_locked(
                     workspace_id=ws,
                     memory_id=supersedes_memory_id,
@@ -1080,70 +1227,20 @@ class BiTemporalKnowledgeGraph:
                 )
 
             # Upsert entities & bi-temporal edges, invalidating conflicting functional facts.
-            linked_entity_ids: list[str] = []
-            for s, rel, o, ft in parsed_triples:
-                src_id = self._upsert_entity_locked(workspace_id=ws, name=s, ts=eff_recorded_at)
-                tgt_id = self._upsert_entity_locked(workspace_id=ws, name=o, ts=eff_recorded_at)
-                linked_entity_ids.extend((src_id, tgt_id))
-                edge_id = f"edge_{uuid.uuid4().hex[:14]}"
-
-                if rel in FUNCTIONAL_RELATIONS:
-                    uid_clean = str(user_id or "").strip()
-                    uid_clause = "m.user_id = ?" if uid_clean else "(m.user_id IS NULL OR m.user_id = '')"
-                    sql_conf = (
-                        "SELECT e.* FROM kg_edges e "
-                        "JOIN kg_memories m ON m.memory_id = e.memory_id "
-                        "WHERE e.workspace_id = ? AND e.source_entity_id = ? AND e.relation = ? "
-                        "  AND e.target_entity_id != ? AND e.invalid_at IS NULL "
-                        f"  AND m.deleted = 0 AND {uid_clause}"
-                    )
-                    params_conf: tuple[Any, ...] = (
-                        (ws, src_id, rel, tgt_id, uid_clean)
-                        if uid_clean
-                        else (ws, src_id, rel, tgt_id)
-                    )
-                    conflicts = self._store.fetchall(sql_conf, params_conf)
-                    for conf_row in conflicts:
-                        cid = str(conf_row["edge_id"])
-                        self._store.execute(
-                            """
-                            UPDATE kg_edges
-                            SET invalid_at = ?, expired_at = ?, superseded_by = ?
-                            WHERE edge_id = ?
-                            """,
-                            (eff_valid_at, eff_recorded_at, edge_id, cid),
-                        )
-                        self._record_history_locked(
-                            workspace_id=ws,
-                            memory_id=str(conf_row["memory_id"]),
-                            edge_id=cid,
-                            action="edge_superseded",
-                            actor=actor,
-                            detail={"superseded_by": edge_id, "new_object": o, "valid_at": eff_valid_at},
-                            ts=eff_recorded_at,
-                        )
-
-                self._store.execute(
-                    """
-                    INSERT INTO kg_edges (
-                        edge_id, workspace_id, source_entity_id, relation, target_entity_id,
-                        fact_text, memory_id, confidence, valid_at, invalid_at,
-                        recorded_at, expired_at, superseded_by, attributes_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, '{}')
-                    """,
-                    (edge_id, ws, src_id, rel, tgt_id, ft, mid, conf, eff_valid_at, eff_recorded_at),
-                )
-
-            for raw_ent in clean_entities:
-                linked_entity_ids.append(
-                    self._upsert_entity_locked(workspace_id=ws, name=raw_ent, ts=eff_recorded_at)
-                )
-
-            for eid in dict.fromkeys(linked_entity_ids):
-                self._store.execute(
-                    "INSERT INTO kg_memory_entities (memory_id, entity_id) VALUES (?, ?) ON CONFLICT(memory_id, entity_id) DO NOTHING",
-                    (mid, eid),
-                )
+            self._insert_triples_and_entities_locked(
+                workspace_id=ws,
+                memory_id=mid,
+                parsed_triples=parsed_triples,
+                clean_entities=clean_entities,
+                user_id=user_id,
+                project_id=project_id,
+                agent_id=agent_id,
+                session_id=session_id,
+                confidence=conf,
+                eff_valid_at=eff_valid_at,
+                eff_recorded_at=eff_recorded_at,
+                actor=actor,
+            )
 
             self._record_history_locked(
                 workspace_id=ws,
@@ -1405,6 +1502,48 @@ class BiTemporalKnowledgeGraph:
                     new_val, new_inval, new_exp, now, mid, cur.workspace_id,
                 ),
             )
+            content_changed = content is not None and new_content != cur.content
+            if content_changed:
+                self._invalidate_emb_cache(mid)
+                self._store.execute(
+                    """
+                    UPDATE kg_edges
+                    SET invalid_at = COALESCE(invalid_at, ?),
+                        expired_at = COALESCE(expired_at, ?)
+                    WHERE memory_id = ? AND workspace_id = ? AND invalid_at IS NULL
+                    """,
+                    (now, now, mid, cur.workspace_id),
+                )
+                self._store.execute(
+                    "DELETE FROM kg_memory_entities WHERE memory_id = ?",
+                    (mid,),
+                )
+                if new_inval is None:
+                    self._insert_triples_and_entities_locked(
+                        workspace_id=cur.workspace_id,
+                        memory_id=mid,
+                        parsed_triples=extract_triples(new_content),
+                        clean_entities=(),
+                        user_id=cur.user_id,
+                        project_id=cur.project_id,
+                        agent_id=cur.agent_id,
+                        session_id=cur.session_id,
+                        confidence=new_conf,
+                        eff_valid_at=new_val,
+                        eff_recorded_at=now,
+                        actor=actor,
+                    )
+            elif invalid_at is not None:
+                self._invalidate_emb_cache(mid)
+                self._store.execute(
+                    """
+                    UPDATE kg_edges
+                    SET invalid_at = COALESCE(invalid_at, ?),
+                        expired_at = COALESCE(expired_at, ?)
+                    WHERE memory_id = ? AND workspace_id = ?
+                    """,
+                    (new_inval, new_exp or now, mid, cur.workspace_id),
+                )
             self._record_history_locked(
                 workspace_id=cur.workspace_id,
                 memory_id=mid,
@@ -1446,6 +1585,7 @@ class BiTemporalKnowledgeGraph:
                 return False
             ws = str(row["workspace_id"] or "default")
             deleted_ws = ws
+            self._invalidate_emb_cache(mid)
             if hard:
                 self._store.execute("DELETE FROM kg_edges WHERE memory_id = ?", (mid,))
                 self._store.execute("DELETE FROM kg_memory_entities WHERE memory_id = ?", (mid,))
@@ -1501,22 +1641,11 @@ class BiTemporalKnowledgeGraph:
         cap = max(1, min(int(limit), 500))
         rel_filter = str(relation or "").strip().lower() or None
 
-        with self._lock:
-            ent_rows = self._store.fetchall("SELECT * FROM kg_entities WHERE workspace_id = ?", (ws,))
-            edge_rows = self._store.fetchall(
-                "SELECT * FROM kg_edges WHERE workspace_id = ? ORDER BY valid_at DESC, recorded_at DESC",
-                (ws,),
-            )
-
         ent_by_id: dict[str, EntityNode] = {}
-        ent_by_canon: dict[str, list[EntityNode]] = {}
-        for r in ent_rows:
-            en = self._row_to_entity(r)
-            ent_by_id[en.entity_id] = en
-            ent_by_canon.setdefault(en.canonical_name, []).append(en)
+        out_edges: list[GraphEdge] = []
+        out_ent_ids: set[str] = set()
 
-        active_edges: list[GraphEdge] = []
-        for er in edge_rows:
+        def _edge_matches(er: Any) -> GraphEdge | None:
             edge = self._row_to_edge(er)
             if not _bitemporal_match(
                 item_valid_at=edge.valid_at,
@@ -1527,45 +1656,106 @@ class BiTemporalKnowledgeGraph:
                 as_of_recorded_at=as_of_recorded_at,
                 include_invalid=include_invalid,
             ):
-                continue
+                return None
             if rel_filter and edge.relation.lower() != rel_filter:
-                continue
-            active_edges.append(edge)
+                return None
+            return edge
 
-        if entity and str(entity).strip():
-            target_canon = _canonical_entity_name(entity)
-            seed_ids = {
-                en.entity_id
-                for cname, items in ent_by_canon.items()
-                if target_canon in cname or cname == target_canon
-                for en in items
-            }
-            adj: dict[str, list[GraphEdge]] = {}
-            for edge in active_edges:
-                adj.setdefault(edge.source_entity_id, []).append(edge)
-                if edge.target_entity_id != edge.source_entity_id:
-                    adj.setdefault(edge.target_entity_id, []).append(edge)
-            visited_entities = set(seed_ids)
-            queue: deque[tuple[str, int]] = deque((eid, 0) for eid in seed_ids)
-            kept_edges: list[GraphEdge] = []
-            kept_edge_ids: set[str] = set()
-            while queue:
-                cur_id, depth = queue.popleft()
-                if depth >= max_hops:
-                    continue
-                for edge in adj.get(cur_id, ()):
-                    if edge.edge_id not in kept_edge_ids:
-                        kept_edge_ids.add(edge.edge_id)
-                        kept_edges.append(edge)
-                    nxt = edge.target_entity_id if edge.source_entity_id == cur_id else edge.source_entity_id
-                    if nxt not in visited_entities:
-                        visited_entities.add(nxt)
-                        queue.append((nxt, depth + 1))
-            out_edges = kept_edges[:cap]
-            out_ent_ids = visited_entities | {e.source_entity_id for e in out_edges} | {e.target_entity_id for e in out_edges}
-        else:
-            out_edges = active_edges[:cap]
-            out_ent_ids = {e.source_entity_id for e in out_edges} | {e.target_entity_id for e in out_edges}
+        def _load_entities_locked(eids: Sequence[str]) -> None:
+            missing = [eid for eid in dict.fromkeys(eids) if eid not in ent_by_id]
+            for start in range(0, len(missing), _SQL_IN_CHUNK):
+                chunk = missing[start:start + _SQL_IN_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                for r in self._store.fetchall(
+                    f"SELECT * FROM kg_entities WHERE workspace_id = ? AND entity_id IN ({placeholders})",
+                    (ws, *chunk),
+                ):
+                    en = self._row_to_entity(r)
+                    ent_by_id[en.entity_id] = en
+
+        edge_filters = ["workspace_id = ?"]
+        edge_base_params: list[Any] = [ws]
+        if not include_invalid and valid_at is None and as_of_recorded_at is None:
+            edge_filters.append("invalid_at IS NULL")
+        if rel_filter:
+            edge_filters.append("LOWER(relation) = ?")
+            edge_base_params.append(rel_filter)
+        edge_where = " AND ".join(edge_filters)
+
+        with self._lock:
+            if entity and str(entity).strip():
+                target_canon = _canonical_entity_name(entity)
+                like_pat = f"%{_escape_like(target_canon)}%"
+                seed_rows = self._store.fetchall(
+                    "SELECT * FROM kg_entities WHERE workspace_id = ? AND canonical_name LIKE ? ESCAPE '\\'",
+                    (ws, like_pat),
+                )
+                seed_ids: list[str] = []
+                for r in seed_rows:
+                    en = self._row_to_entity(r)
+                    ent_by_id[en.entity_id] = en
+                    seed_ids.append(en.entity_id)
+
+                visited_entities = set(seed_ids)
+                frontier = list(seed_ids)
+                kept_edges: list[GraphEdge] = []
+                kept_edge_ids: set[str] = set()
+                for _depth in range(max_hops):
+                    if not frontier:
+                        break
+                    next_frontier: list[str] = []
+                    for start in range(0, len(frontier), _SQL_IN_CHUNK):
+                        chunk = frontier[start:start + _SQL_IN_CHUNK]
+                        placeholders = ",".join("?" for _ in chunk)
+                        rows = self._store.fetchall(
+                            f"SELECT * FROM kg_edges WHERE {edge_where} "
+                            f"AND (source_entity_id IN ({placeholders}) OR target_entity_id IN ({placeholders})) "
+                            "ORDER BY valid_at DESC, recorded_at DESC",
+                            (*edge_base_params, *chunk, *chunk),
+                        )
+                        for er in rows:
+                            edge = _edge_matches(er)
+                            if edge is None:
+                                continue
+                            if edge.edge_id not in kept_edge_ids:
+                                kept_edge_ids.add(edge.edge_id)
+                                kept_edges.append(edge)
+                            for eid in (edge.source_entity_id, edge.target_entity_id):
+                                if eid not in visited_entities:
+                                    visited_entities.add(eid)
+                                    next_frontier.append(eid)
+                    frontier = next_frontier
+                kept_edges.sort(key=lambda e: (-e.valid_at, -e.recorded_at))
+                out_edges = kept_edges[:cap]
+                out_ent_ids = (
+                    visited_entities
+                    | {e.source_entity_id for e in out_edges}
+                    | {e.target_entity_id for e in out_edges}
+                )
+            else:
+                if valid_at is None and as_of_recorded_at is None:
+                    edge_rows = self._store.fetchall(
+                        f"SELECT * FROM kg_edges WHERE {edge_where} ORDER BY valid_at DESC, recorded_at DESC LIMIT ?",
+                        (*edge_base_params, cap),
+                    )
+                else:
+                    edge_rows = self._store.fetchall(
+                        f"SELECT * FROM kg_edges WHERE {edge_where} ORDER BY valid_at DESC, recorded_at DESC",
+                        tuple(edge_base_params),
+                    )
+                for er in edge_rows:
+                    edge = _edge_matches(er)
+                    if edge is None:
+                        continue
+                    out_edges.append(edge)
+                    if len(out_edges) >= cap:
+                        break
+                out_ent_ids = (
+                    {e.source_entity_id for e in out_edges}
+                    | {e.target_entity_id for e in out_edges}
+                )
+
+            _load_entities_locked(sorted(out_ent_ids))
 
         out_entities = [ent_by_id[eid].to_dict() for eid in sorted(out_ent_ids) if eid in ent_by_id]
         formatted_edges = []
@@ -1636,52 +1826,67 @@ class BiTemporalKnowledgeGraph:
                 f"SELECT * FROM kg_memories WHERE {' AND '.join(mem_clauses)} ORDER BY valid_at DESC, recorded_at DESC LIMIT 2000",
                 tuple(mem_params),
             )
-            ent_rows = self._store.fetchall("SELECT * FROM kg_entities WHERE workspace_id = ?", (ws,))
-            edge_rows = self._store.fetchall("SELECT * FROM kg_edges WHERE workspace_id = ?", (ws,))
-            link_rows = self._store.fetchall(
-                """
-                SELECT me.memory_id, me.entity_id FROM kg_memory_entities me
-                JOIN kg_memories m ON m.memory_id = me.memory_id
-                WHERE m.workspace_id = ?
-                """,
-                (ws,),
-            )
+            candidates: dict[str, tuple[MemoryNode, list[float]]] = {}
+            for r in rows:
+                mem = self._row_to_memory(r)
+                if not _bitemporal_match(
+                    item_valid_at=mem.valid_at,
+                    item_invalid_at=mem.invalid_at,
+                    item_recorded_at=mem.recorded_at,
+                    item_expired_at=mem.expired_at,
+                    valid_at=valid_at,
+                    as_of_recorded_at=as_of_recorded_at,
+                    include_invalid=include_invalid,
+                ):
+                    continue
+                if user_id and mem.user_id != user_id:
+                    continue
+                if not user_id and exclude_user_scoped and (mem.user_id or mem.scope_type == "user"):
+                    continue
+                if agent_id and mem.agent_id != agent_id:
+                    continue
+                if session_id and mem.session_id != session_id:
+                    continue
+                if project_id and mem.project_id != project_id:
+                    continue
+                if memory_type and mem.memory_type != memory_type:
+                    continue
+                if req_tags and not req_tags.issubset({t.lower() for t in mem.tags}):
+                    continue
+                candidates[mem.memory_id] = (mem, self._decode_embedding(r))
 
-        candidates: dict[str, tuple[MemoryNode, list[float]]] = {}
-        for r in rows:
-            mem = self._row_to_memory(r)
-            if not _bitemporal_match(
-                item_valid_at=mem.valid_at,
-                item_invalid_at=mem.invalid_at,
-                item_recorded_at=mem.recorded_at,
-                item_expired_at=mem.expired_at,
-                valid_at=valid_at,
-                as_of_recorded_at=as_of_recorded_at,
-                include_invalid=include_invalid,
-            ):
-                continue
-            if user_id and mem.user_id != user_id:
-                continue
-            if not user_id and exclude_user_scoped and (mem.user_id or mem.scope_type == "user"):
-                continue
-            if agent_id and mem.agent_id != agent_id:
-                continue
-            if session_id and mem.session_id != session_id:
-                continue
-            if project_id and mem.project_id != project_id:
-                continue
-            if memory_type and mem.memory_type != memory_type:
-                continue
-            if req_tags and not req_tags.issubset({t.lower() for t in mem.tags}):
-                continue
-            try:
-                emb = [float(x) for x in json.loads(str(r["embedding_json"] or "[]"))]
-            except (TypeError, ValueError):
-                emb = []
-            candidates[mem.memory_id] = (mem, emb)
+            if not candidates:
+                return []
 
-        if not candidates:
-            return []
+            cand_ids = list(candidates.keys())
+            ent_rows: list[Any] = []
+            edge_rows: list[Any] = []
+            link_rows: list[Any] = []
+            for start in range(0, len(cand_ids), _SQL_IN_CHUNK):
+                chunk = cand_ids[start:start + _SQL_IN_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                edge_rows.extend(
+                    self._store.fetchall(
+                        f"SELECT * FROM kg_edges WHERE workspace_id = ? AND memory_id IN ({placeholders})",
+                        (ws, *chunk),
+                    )
+                )
+                link_rows.extend(
+                    self._store.fetchall(
+                        f"SELECT memory_id, entity_id FROM kg_memory_entities WHERE memory_id IN ({placeholders})",
+                        tuple(chunk),
+                    )
+                )
+            linked_eids = list(dict.fromkeys(str(lr["entity_id"]) for lr in link_rows))
+            for start in range(0, len(linked_eids), _SQL_IN_CHUNK):
+                chunk = linked_eids[start:start + _SQL_IN_CHUNK]
+                placeholders = ",".join("?" for _ in chunk)
+                ent_rows.extend(
+                    self._store.fetchall(
+                        f"SELECT * FROM kg_entities WHERE workspace_id = ? AND entity_id IN ({placeholders})",
+                        (ws, *chunk),
+                    )
+                )
 
         # Graph BFS expansion from query-matched entities
         q_low = q_text.lower()
@@ -1787,11 +1992,15 @@ class BiTemporalKnowledgeGraph:
         top_hits = fused[:k_lim]
 
         if top_hits:
+            hit_ids = [mid for _, mid in top_hits]
             with self._lock, self._store.transaction():
-                for _, mid in top_hits:
+                for start in range(0, len(hit_ids), _SQL_IN_CHUNK):
+                    chunk = hit_ids[start:start + _SQL_IN_CHUNK]
+                    placeholders = ",".join("?" for _ in chunk)
                     self._store.execute(
-                        "UPDATE kg_memories SET access_count = access_count + 1, last_accessed_at = ? WHERE memory_id = ?",
-                        (now, mid),
+                        f"UPDATE kg_memories SET access_count = access_count + 1, last_accessed_at = ? "
+                        f"WHERE memory_id IN ({placeholders})",
+                        (now, *chunk),
                     )
 
         results: list[dict[str, Any]] = []
@@ -1834,12 +2043,9 @@ class BiTemporalKnowledgeGraph:
             )
 
         items: list[tuple[MemoryNode, list[float]]] = []
-        for r in rows:
-            try:
-                emb = [float(x) for x in json.loads(str(r["embedding_json"] or "[]"))]
-            except (TypeError, ValueError):
-                emb = []
-            items.append((self._row_to_memory(r), emb))
+        with self._lock:
+            for r in rows:
+                items.append((self._row_to_memory(r), self._decode_embedding(r)))
 
         superseded_pairs: list[tuple[str, str]] = []
         consumed: set[str] = set()

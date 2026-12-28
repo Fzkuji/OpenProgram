@@ -322,7 +322,11 @@ class RemoteFS:
         count = "n=$((e - a + 1))" + (f"; [ $n -le {most} ] || n={most}" if most else "")
         return (f"p={_q(path)}; [ -d \"$p\" ] && exit 21; [ -e \"$p\" ] || exit 22; "
                 f's=$(($(wc -c < "$p"))) && [ -r "$p" ] || exit 23; {start}; {end}; echo "$s $a $e"; '
-                f'[ $a -gt $e ] || {{ {count}; tail -c +$((a + 1)) -- "$p" | head -c $n; }}')
+                f'[ $a -gt $e ] || {{ {count}; '
+                f'if [ -f "$p" ] && command -v dd >/dev/null 2>&1; then '
+                f'b=$((a / 65536)); r=$((a % 65536)); c=$(((r + n + 65535) / 65536)); '
+                f'dd if="$p" bs=65536 skip=$b count=$c 2>/dev/null | tail -c +$((r + 1)) | head -c $n; '
+                f'else tail -c +$((a + 1)) -- "$p" | head -c $n; fi; }}')
 
     def _feed(self, command: str) -> subprocess.Popen:
         return self.backend.feed(command)

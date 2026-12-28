@@ -21,14 +21,16 @@ from openprogram.host.resources.workbench_files import (
     empty_canvas,
     find_workbenches,
     read_canvas_file,
+    read_canvas_with_mtime,
     remove_canvas_edges,
     remove_canvas_nodes,
     update_canvas_nodes,
+    workbench_lock,
     write_canvas_atomic,
 )
 from openprogram.programs._authoring.helpers import read_string_param
 from openprogram.programs._host.runtime import ToolReturn, function
-from openprogram.runtime.permissions import refusal
+from openprogram.runtime.permissions import refusal, tool_profiles
 
 NAME = "workbench"
 
@@ -197,17 +199,18 @@ def _execute_result(
 
     try:
         if action == "create":
-            if os.path.exists(resolved) and not overwrite:
-                return _error(f"workbench already exists at `{resolved}`. Pass overwrite=true to replace it.")
-            doc = empty_canvas()
-            added_node_ids: list[str] = []
-            added_edge_ids: list[str] = []
-            skipped_edges: list[str] = []
-            if nodes:
-                doc, added_node_ids = add_canvas_nodes(doc, nodes)
-            if edges:
-                doc, added_edge_ids, skipped_edges = add_canvas_edges(doc, edges)
-            write_canvas_atomic(resolved, doc)
+            with workbench_lock(resolved):
+                if os.path.exists(resolved) and not overwrite:
+                    return _error(f"workbench already exists at `{resolved}`. Pass overwrite=true to replace it.")
+                doc = empty_canvas()
+                added_node_ids: list[str] = []
+                added_edge_ids: list[str] = []
+                skipped_edges: list[str] = []
+                if nodes:
+                    doc, added_node_ids = add_canvas_nodes(doc, nodes)
+                if edges:
+                    doc, added_edge_ids, skipped_edges = add_canvas_edges(doc, edges)
+                write_canvas_atomic(resolved, doc)
             return _json_reply({
                 "ok": True,
                 "path": resolved,
@@ -216,11 +219,10 @@ def _execute_result(
                 "skipped_edges": skipped_edges,
             })
 
-        if not os.path.isfile(resolved):
-            return _error(f"workbench file not found: `{resolved}`.")
-        doc = read_canvas_file(resolved)
-
         if action == "read":
+            if not os.path.isfile(resolved):
+                return _error(f"workbench file not found: `{resolved}`.")
+            doc = read_canvas_file(resolved)
             mode = (detail or read_string_param(kw, "detail", "view") or "summary").strip().lower()
             if mode == "full":
                 return _json_reply({"path": resolved, "document": doc})
@@ -228,51 +230,56 @@ def _execute_result(
                 return _error(f"invalid detail {mode!r}. Expected 'summary' or 'full'.")
             return _json_reply({"path": resolved, **canvas_summary(doc)})
 
-        if action == "add_nodes":
-            if not nodes:
-                return _error("`nodes` must be a non-empty array for `add_nodes`.")
-            next_doc, added_ids = add_canvas_nodes(doc, nodes)
-            write_canvas_atomic(resolved, next_doc)
-            return _json_reply({"ok": True, "path": resolved, "added_ids": added_ids, "node_count": len(next_doc["nodes"])})
+        with workbench_lock(resolved):
+            if not os.path.isfile(resolved):
+                return _error(f"workbench file not found: `{resolved}`.")
+            doc, mtime = read_canvas_with_mtime(resolved)
 
-        if action == "update_nodes":
-            if not nodes:
-                return _error("`nodes` must be a non-empty array of patch objects for `update_nodes`.")
-            next_doc, updated_ids, missing_ids = update_canvas_nodes(doc, nodes)
-            write_canvas_atomic(resolved, next_doc)
-            return _json_reply({"ok": True, "path": resolved, "updated_ids": updated_ids, "missing_ids": missing_ids})
+            if action == "add_nodes":
+                if not nodes:
+                    return _error("`nodes` must be a non-empty array for `add_nodes`.")
+                next_doc, added_ids = add_canvas_nodes(doc, nodes)
+                write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+                return _json_reply({"ok": True, "path": resolved, "added_ids": added_ids, "node_count": len(next_doc["nodes"])})
 
-        if action == "remove_nodes":
-            if not ids:
-                return _error("`ids` must be a non-empty array for `remove_nodes`.")
-            next_doc, removed_ids, removed_edges = remove_canvas_nodes(doc, ids)
-            write_canvas_atomic(resolved, next_doc)
-            return _json_reply({
-                "ok": True,
-                "path": resolved,
-                "removed_ids": removed_ids,
-                "removed_edges": removed_edges,
-            })
+            if action == "update_nodes":
+                if not nodes:
+                    return _error("`nodes` must be a non-empty array of patch objects for `update_nodes`.")
+                next_doc, updated_ids, missing_ids = update_canvas_nodes(doc, nodes)
+                write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+                return _json_reply({"ok": True, "path": resolved, "updated_ids": updated_ids, "missing_ids": missing_ids})
 
-        if action == "add_edges":
-            if not edges:
-                return _error("`edges` must be a non-empty array for `add_edges`.")
-            next_doc, added_ids, skipped = add_canvas_edges(doc, edges)
-            write_canvas_atomic(resolved, next_doc)
-            return _json_reply({"ok": True, "path": resolved, "added_ids": added_ids, "skipped": skipped})
+            if action == "remove_nodes":
+                if not ids:
+                    return _error("`ids` must be a non-empty array for `remove_nodes`.")
+                next_doc, removed_ids, removed_edges = remove_canvas_nodes(doc, ids)
+                write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+                return _json_reply({
+                    "ok": True,
+                    "path": resolved,
+                    "removed_ids": removed_ids,
+                    "removed_edges": removed_edges,
+                })
 
-        if action == "remove_edges":
-            if not ids:
-                return _error("`ids` must be a non-empty array for `remove_edges`.")
-            next_doc, removed_ids = remove_canvas_edges(doc, ids)
-            write_canvas_atomic(resolved, next_doc)
-            return _json_reply({"ok": True, "path": resolved, "removed_ids": removed_ids})
+            if action == "add_edges":
+                if not edges:
+                    return _error("`edges` must be a non-empty array for `add_edges`.")
+                next_doc, added_ids, skipped = add_canvas_edges(doc, edges)
+                write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+                return _json_reply({"ok": True, "path": resolved, "added_ids": added_ids, "skipped": skipped})
 
-        # auto_layout
-        layout_gap = 32 if gap is None else max(8, int(gap))
-        next_doc = auto_layout_canvas(doc, gap=layout_gap, cols=cols)
-        write_canvas_atomic(resolved, next_doc)
-        return _json_reply({"ok": True, "path": resolved, **canvas_summary(next_doc)})
+            if action == "remove_edges":
+                if not ids:
+                    return _error("`ids` must be a non-empty array for `remove_edges`.")
+                next_doc, removed_ids = remove_canvas_edges(doc, ids)
+                write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+                return _json_reply({"ok": True, "path": resolved, "removed_ids": removed_ids})
+
+            # auto_layout
+            layout_gap = 32 if gap is None else max(8, int(gap))
+            next_doc = auto_layout_canvas(doc, gap=layout_gap, cols=cols)
+            write_canvas_atomic(resolved, next_doc, expected_mtime=mtime)
+            return _json_reply({"ok": True, "path": resolved, **canvas_summary(next_doc)})
     except ValueError as exc:
         return _error(str(exc))
     except OSError as exc:
@@ -308,12 +315,26 @@ def execute(
     ).text or ""
 
 
+def _written_paths(args: Any) -> list[str]:
+    if not isinstance(args, dict):
+        return []
+    action = str(args.get("action") or args.get("op") or args.get("mode") or "").strip().lower()
+    if action not in _WRITE_ACTIONS:
+        return []
+    raw = args.get("path") or args.get("file") or args.get("workbench_path")
+    if not isinstance(raw, str) or not raw.strip():
+        return []
+    return [_ensure_canvas_ext(raw) if action == "create" else raw]
+
+
 function(
     name=NAME,
     description=DESCRIPTION,
     parameters=SPEC["parameters"],
     toolset=["core"],
-    path_params={"path": "write"},
+    path_params={"path": "read", "root": "read"},
 )(_execute_result)
+
+tool_profiles.register(NAME, tool_profiles.ToolProfile(written_paths=_written_paths))
 
 __all__ = ["NAME", "SPEC", "execute", "DESCRIPTION"]
