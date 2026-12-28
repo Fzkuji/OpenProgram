@@ -680,10 +680,14 @@ def test_allow_any_app_lets_cu_use_switch_to_ordinary_app_but_refuses_keychain_a
         assert ("click", {"app": "Notes", "element": 1}) in dispatched
 
         dispatched.clear()
-        for blocked in ("Keychain Access", "com.apple.keychainaccess", "SecretApp", "OpenProgram", "Google Chrome"):
+        for blocked in ("SecretApp", "OpenProgram", "Google Chrome"):
             denied = _run("window", f"other = await cu.use(app={blocked!r})\nawait other.click(1)", app="Numbers")
             assert denied.is_error, f"{blocked} should have been refused"
         assert dispatched == []
+
+        for allowed in ("Keychain Access", "com.apple.keychainaccess", "1Password"):
+            res = _run("window", f"other = await cu.use(app={allowed!r})\nawait other.click(1)", app="Numbers")
+            assert not res.is_error, f"{allowed} should be allowed: {res.text}"
     finally:
         turn_request.reset_turn_request(tok)
 

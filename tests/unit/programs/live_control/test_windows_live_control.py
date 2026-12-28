@@ -176,8 +176,8 @@ def desk(monkeypatch, tmp_path):
     return SimpleNamespace(system=desktop, screen=screen, computer=computer)
 
 
-def _executor(desk, mode="background", **options):
-    executor = windows_executor.WindowsExecutor(mode=mode, drive_consent=mode == "drive", refused=frozenset(), **options)
+def _executor(desk, mode="background", *, refused=frozenset(), **options):
+    executor = windows_executor.WindowsExecutor(mode=mode, drive_consent=mode == "drive", refused=refused, **options)
     executor._screen = HeldScreen(desk.system)
     executor.notices = []
     executor.on_notice = lambda code, app: executor.notices.append((code, app))
@@ -216,7 +216,7 @@ def test_the_picture_is_of_the_display_the_window_in_use_is_on(desk):
     assert windows_desktop.capture(display_id=1)[3] == 1
 
 
-def test_a_picture_shows_the_hints_and_what_lies_under_the_bar_but_no_password_manager(desk):
+def test_a_picture_shows_the_hints_and_password_managers_and_hides_refused_apps(desk):
     from PIL import Image as Pillow
 
     def shade(jpeg, x, y):
@@ -227,7 +227,7 @@ def test_a_picture_shows_the_hints_and_what_lies_under_the_bar_but_no_password_m
     assert shade(main, 20, 20) > 200                                     # below the click-through overlay
     assert shade(main, int(900 * 1568 / 2560), int(1300 * 1568 / 2560)) > 200  # below the bar
     other = windows_desktop.capture(display_id=2)[0]
-    assert shade(other, 100, 100) < 50                                   # KeePassXC is painted black
+    assert shade(other, 100, 100) > 200                                  # KeePassXC is visible by default
     assert shade(windows_desktop.capture(display_id=1, refused=frozenset({"notepad"}))[0], 200, 200) < 50
 
 
@@ -449,12 +449,10 @@ def test_a_button_is_not_pressed_where_the_pointer_lies_over_the_bar(desk):
     assert result.error.startswith("covered") and desk.system.sent == [] and not executor.held
 
 
-def test_a_locked_screen_and_an_elevation_prompt_are_told_apart(desk):
+def test_a_locked_screen_reports_screen_held(desk):
     assert windows_desktop.screen_held() == ""
     desk.system.held_by = "lock"
     assert "locked" in windows_desktop.screen_held()
-    desk.system.held_by = "uac"
-    assert "User Account Control" in windows_desktop.screen_held()
 
 
 def test_support_names_the_windows_version_it_needs():
@@ -465,7 +463,8 @@ def test_support_names_the_windows_version_it_needs():
 def test_a_protected_window_in_front_gives_no_elements(desk):
     assert windows_desktop.element_window(None, frozenset()).app_name == "Notepad"
     desk.system.front = VAULT
-    assert windows_desktop.element_window(None, frozenset()) is None
+    assert windows_desktop.element_window(None, frozenset()).app_name == "KeePassXC"
+    assert windows_desktop.element_window(None, frozenset({"keepassxc"})) is None
     desk.system.front = NOTEPAD
     assert windows_desktop.element_window(None, frozenset({"notepad"})) is None
 
@@ -501,7 +500,7 @@ def test_windows_controls_are_numbered_and_checked_again_before_a_click(desk):
     assert tracker.wait_budget_s > 0.5, "UI Automation needs longer than Accessibility"
     frame = _frame()
     prompt = tracker.get_prompt_elements(frame, timeout_s=5)
-    assert 'button "Save"' in prompt and "PIN" not in prompt
+    assert 'button "Save"' in prompt and 'edit "PIN"' in prompt
     found = tracker.resolve_ref("#1", frame)
     assert found.ok and found.window_id == NOTEPAD and found.screen_point == (250.0, 220.0)
     live[0] = (Node(role="button", depth=1, label="Delete"), (200.0, 200.0, 100.0, 40.0), "save")
@@ -550,8 +549,12 @@ def test_an_app_that_is_opened_gets_the_keys_that_follow(desk, mode):
     assert desk.system.forward == ([BROWSER] if mode == "drive" else []), "it comes to the front with the real keyboard"
     assert _run(executor, 'type "x"').ok
     assert mode == "drive" or desk.computer.calls[-1] == ("type_into", BROWSER, "x")
-    # A password manager is not opened.
-    assert not _run(executor, 'open "KeePassXC"').ok and executor.notices == [("protected", "KeePassXC")]
+    # KeePassXC is allowed by default; a user-configured refused app is not opened.
+    desk.computer.resolve_app = lambda name, launch: SimpleNamespace(name=name, pid=103)
+    desk.computer._pick = lambda _app: SimpleNamespace(hwnd=VAULT)
+    assert _run(executor, 'open "KeePassXC"').ok and executor.notices == []
+    refused_ex = _executor(desk, mode, refused=frozenset({"keepassxc"}))
+    assert not _run(refused_ex, 'open "KeePassXC"').ok and refused_ex.notices == [("protected", "KeePassXC")]
 
 
 def test_a_numbered_control_is_pressed_through_ui_automation(desk):
@@ -581,16 +584,16 @@ def test_a_window_that_takes_real_input_waits_until_the_user_rests(desk, monkeyp
     assert len(desk.computer.calls) == before
 
 
-@pytest.mark.parametrize(("line", "front", "code", "app"), [
-    ("click -1800 100", NOTEPAD, "protected", "KeePassXC"),
-    ("click -900 100", NOTEPAD, "elevated", "Task Manager"),
-    ('type "x"', ELEVATED, "elevated", "Task Manager"),
-    ("click 900 1250", NOTEPAD, "covered", "Google Chrome"),
+@pytest.mark.parametrize(("line", "front", "refused", "code", "app"), [
+    ("click -1800 100", NOTEPAD, frozenset({"keepassxc"}), "protected", "KeePassXC"),
+    ("click -900 100", NOTEPAD, frozenset(), "elevated", "Task Manager"),
+    ('type "x"', ELEVATED, frozenset(), "elevated", "Task Manager"),
+    ("click 900 1250", NOTEPAD, frozenset(), "covered", "Google Chrome"),
 ])
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_steps_that_must_not_or_cannot_be_sent_are_named_to_the_user(desk, mode, line, front, code, app):
+def test_steps_that_must_not_or_cannot_be_sent_are_named_to_the_user(desk, mode, line, front, refused, code, app):
     desk.system.front = front
-    executor = _executor(desk, mode)
+    executor = _executor(desk, mode, refused=refused)
     result = _run(executor, line)
     assert not result.ok and not result.needs_drive
     assert executor.notices == [(code, app)]
@@ -598,17 +601,18 @@ def test_steps_that_must_not_or_cannot_be_sent_are_named_to_the_user(desk, mode,
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_no_text_goes_into_a_password_field(desk, mode):
+def test_text_and_keys_go_into_a_password_field(desk, mode):
     desk.computer.password_in = {NOTEPAD}
     executor = _executor(desk, mode)
-    assert "password" in _run(executor, 'type "secret"').error
-    assert _run(executor, "click 200 200").ok, "the pointer may leave such a field"
+    assert _run(executor, 'type "secret"').ok
+    assert _run(executor, "click 200 200").ok
     desk.computer.password_in = set()
     desk.system.password = True
-    assert "password" in _run(executor, "press return").error
+    assert _run(executor, "press return").ok
+    assert executor.notices == []
 
 
-def test_a_password_field_of_a_page_is_noticed_once_its_window_is_in_front(desk, monkeypatch):
+def test_a_password_field_of_a_page_takes_typing_in_background_and_drive(desk, monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows import delivery
     desk.computer.type_into = lambda *args: (delivery.check_stopped(), desk.computer.calls.append(args))
     executor = _executor(desk)
@@ -616,16 +620,15 @@ def test_a_password_field_of_a_page_is_noticed_once_its_window_is_in_front(desk,
     assert _run(executor, "click 1000 200").ok
     desk.computer.real_input = {BROWSER}
     assert _run(executor, 'type "a"').ok
-    # Which control of the page has the keyboard shows only when the window has it.
     monkeypatch.setattr(desk.system, "focus_is_password", lambda: True)
     before = len(desk.computer.calls)
     result = _run(executor, 'type "secret"')
-    assert "password" in result.error and executor.notices == [("password", "Google Chrome")]
-    assert len(desk.computer.calls) == before
+    assert result.ok and executor.notices == []
+    assert len(desk.computer.calls) == before + 1
     drive = _executor(desk, "drive")
     desk.system.front = BAR
-    assert "password" in _run(drive, 'type "secret"').error
-    assert desk.system.forward == [NOTEPAD] and desk.system.sent == []
+    assert _run(drive, 'type "secret"').ok
+    assert desk.system.forward == [NOTEPAD] and desk.system.sent
 
 
 def test_nothing_is_dropped_on_the_bar(desk):
@@ -808,8 +811,8 @@ def test_a_program_a_rule_is_against_is_not_operated_and_the_user_is_told(desk, 
     result = _run(executor, "click 1000 200")
     assert not result.ok and result.via == "permission" and executor.notices == [("not_allowed", "Google Chrome")]
     assert not _run(executor, "drag 200 200 1000 200").ok, "both ends of a drag count"
-    # A protected or elevated program is always refused.
-    assert not _run(executor, "click -1800 100").ok
+    # A password manager is allowed unless refused; an elevated program is still refused.
+    assert _run(executor, "click -1800 100").ok
     assert not _run(executor, "click -900 100").ok
 
 

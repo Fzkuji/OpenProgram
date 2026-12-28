@@ -18,6 +18,7 @@ class _Recorded:
     def __init__(self) -> None:
         self.sent: list[dict] = []
         self.received: list[dict] = []
+        self.asked = asyncio.Event()
 
     def names(self) -> set[str]:
         return {check_frame(frame).__name__ for frame in self.sent + self.received}
@@ -41,6 +42,8 @@ def recorded(monkeypatch) -> _Recorded:
     def received(self, frame):
         if definitions_of(frame):
             frames.received.append(json.loads(json.dumps(frame)))
+        if frame.get("type") == "question.asked":
+            frames.asked.set()
         track(self, frame)
 
     monkeypatch.setattr(Connection, "send", sent)
@@ -167,10 +170,25 @@ def test_a_failed_turn(worker, recorded):
     assert "TurnErrorFrame" in recorded.names()
 
 
-def test_a_programs_question(worker, recorded):
+def _install_wire_ask(worker, request):
+    from openprogram.host._platform.filesystem import remove_tree
+    from openprogram.programs._host import packages
+
+    # Two Workers here have separate package roots but share Python's imported modules.
+    root = worker.state_dir / "programs"
+
+    def forget():
+        remove_tree(root / "wire_ask")
+        packages.load_user_packages(root)
+
+    request.addfinalizer(forget)
     worker.install_program("wire_ask", (
         'def wire_ask(runtime=None):\n    """Ask."""\n'
         '    return runtime.ask("Which one?", options=["a", "b"], timeout=30.0)\n'))
+
+
+def test_a_programs_question(worker, recorded, request):
+    _install_wire_ask(worker, request)
 
     async def scenario(op):
         session = op.session()
@@ -183,6 +201,48 @@ def test_a_programs_question(worker, recorded):
 
     assert _run(worker, scenario).output == "b"
     assert recorded.names() >= {"QuestionAskedFrame", "WaitAnswerCommand"}
+
+
+@pytest.mark.parametrize("decision", ["answer", "approve", "deny"])
+def test_reading_messages_during_a_wait_asks_the_client_only_once(worker, recorded, decision, request):
+    if decision == "answer":
+        _install_wire_ask(worker, request)
+    else:
+        worker.model.reply(Call("deploy", {"target": "prod"}))
+        worker.model.reply(Say("Done."))
+
+    async def scenario(op):
+        session = op.session()
+        if decision == "answer":
+            await session.set_model("live-worker/scripted-model")
+            run = await session.run_program("wire_ask")
+        else:
+            run = await session.send("deploy it", permission_mode="ask")
+        asked = []
+        async for event in run:
+            if isinstance(event, (ApprovalRequest, Question)):
+                asked.append(event.id)
+                if len(asked) == 1:
+                    recorded.asked.clear()
+                    await session.messages()
+                    await recorded.asked.wait()  # The Worker replayed the still open wait.
+                if decision == "answer":
+                    await event.answer("b")
+                elif decision == "approve":
+                    await event.approve()
+                else:
+                    await event.deny("not today")
+        return asked, await run.result()
+
+    asked, result = _run(worker, scenario)
+    frames = [frame["data"]["id"] for frame in recorded.received if frame["type"] == "question.asked"]
+    assert len(asked) == 1 and len(frames) >= 2 and set(frames) == set(asked)
+    assert len([cmd for cmd in recorded.sent if cmd["action"].startswith("execution.wait.")]) == 1
+    assert result.status == "completed"
+    if decision == "answer":
+        assert result.output == "b"
+    else:
+        assert worker.tools.ran == (["deploy"] if decision == "approve" else [])
 
 
 def test_a_message_with_every_option(worker, recorded):

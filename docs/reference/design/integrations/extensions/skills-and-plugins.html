@@ -40,7 +40,7 @@ author: ...
 
 <h3 id="project-skills">The skills of a project</h3>
 <p>What a conversation is offered follows its project. A conversation without a project, and the home project, have no project source. The folder the Worker runs in is never read. The command line uses the folder it is started in.</p>
-<p>A project's skill arrives with a repository, so it is an instruction somebody else wrote. The person trusts it after reading it; nothing does so for them. The same rule and the same pins hold for its commands, Agents and output styles: <a href="../../runtime/security/security-architecture.html#project-files">files of a project</a>.</p>
+<p>Repository-scoped skills follow <a href="../../runtime/execution/project-folder.html#trust">project folder trust</a>: <code translate="no">project_files.refusal</code> skips SHA-256 pinning while <code translate="no">tools.review_new_folders</code> is off, and enforces explicit owner approval when opted in. The same rule covers commands, Agents and output styles (<a href="../../runtime/security/security-architecture.html#project-files">files of a project</a>).</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Rule</th><th scope="col">Detail</th></tr></thead>
 <tbody>
@@ -50,8 +50,8 @@ author: ...
 <tr><th scope="row">Links</th><td>A <code translate="no">skills</code> folder or a <code translate="no">SKILL.md</code> that is a link out of the project's folder is left out: it could name any folder or file of this computer</td></tr>
 <tr><th scope="row">Several processes</th><td>The pins and <code translate="no">skills.json</code> are read and written under a file lock, so a terminal and the Worker do not drop each other's change</td></tr>
 <tr><th scope="row">Editing here</th><td>A trusted skill edited on its page stays trusted; an edit does not make an untrusted one trusted</td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code></th><td>Does not apply to a project's skills</td></tr>
-<tr><th scope="row">Remote cache</th><td>Pinned when installed, updated or first opened. A file changed by anything else needs the person's trust again</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE</code></th><td>Defaults to <code translate="no">warn</code> for remote-cache and remote Library skills (logs a warning on mismatch); set <code translate="no">strict</code> to refuse mismatched texts. Does not apply to a project's skills when folder review is enabled</td></tr>
+<tr><th scope="row">Remote cache</th><td>Pinned when installed, updated or first opened. A changed file warns by default, or waits for trust again under <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code></td></tr>
 </tbody>
 </table>
 <p>One function, <code translate="no">extension_link.offered_skills</code>, gives the list to the prompt, to programs, to the <code translate="no">skill</code> tool and to the context figures: the trusted skills, minus those switched off on the Skills page (<code translate="no">skills.json</code>) and those the Agent's <code translate="no">skills</code> field rejects (<a href="../../extension-gating/README.html">extension gating</a>). What the tool opens is what the prompt lists.</p>
@@ -112,8 +112,8 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Trust</th><th scope="col">Loading</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>, <code translate="no">community</code></th><td>Contents mount. Hooks and MCP servers run as their own processes</td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code>, and any plugin not listed</th><td>Not enabled; the UI asks for trust. Stored in <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
+<tr><th scope="row"><code translate="no">verified</code>, <code translate="no">community</code> (default)</th><td>Contents mount. Hooks and MCP servers run as their own processes. Unlisted installed plugins default to <code translate="no">community</code>; local edits to pinned plugins warn by default (<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>) and refuse under <code translate="no">strict</code></td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>Explicit downgrade only; not enabled. Stored in <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
 </tbody>
 </table>
 <p class="note">A manifest naming code is refused; code that adds tools or a UI is an <a href="../../function/program-model.html#4-plugins">application</a>. With no code in the worker there is no in-process or RPC mode.</p>

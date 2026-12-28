@@ -29,10 +29,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
-_CHUNK = 8 << 20
+from . import claude_code
+
+_CHUNK = 256 << 10
 _CONVERSATION = re.compile(rb'"type":\s*"(?:user|assistant)"')
 _COMPACT = re.compile(rb'"isCompactSummary":\s*true')
 _V4 = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_CONVERSATION_TYPES = frozenset({"user", "assistant"})
 
 
 def random_uuid(value: object) -> bool:
@@ -89,18 +92,33 @@ def _line_at(buf: bytes, at: int, end: int) -> tuple[int, int]:
 def _chunks(path: Path, offset: int) -> Iterable[tuple[bytes, int]]:
     """The file's complete lines from ``offset`` on, a chunk at a time, each with the
     offset after it."""
-    with open(path, "rb") as fh:
+    with open(path, "rb", buffering=_CHUNK) as fh:
         fh.seek(offset)
         pending = b""
         while chunk := fh.read(_CHUNK):
-            buf = pending + chunk
+            buf = pending + chunk if pending else chunk
             end = buf.rfind(b"\n") + 1
             if end == 0:
+                if len(buf) >= claude_code._PEEK_BYTES:
+                    kind = claude_code._peek_record_type(buf)
+                    if kind is not None and kind not in _CONVERSATION_TYPES:
+                        tail_len, ended = claude_code._discard_line_tail(fh)
+                        if not ended:
+                            return
+                        offset += len(buf) + tail_len
+                        pending = b""
+                        yield b"", offset
+                        continue
                 pending = buf
                 continue
             offset += end
             yield buf[:end], offset
             pending = buf[end:]
+
+
+def _is_candidate_line(buf: bytes, start: int, stop: int, wanted: frozenset[str]) -> bool:
+    kind = claude_code._peek_record_type(buf, start=start, limit=min(stop - start, claude_code._PEEK_BYTES))
+    return kind is None or kind in wanted
 
 
 def _read(path: Path) -> Optional[_Thread]:
@@ -121,12 +139,16 @@ def _read(path: Path) -> Optional[_Thread]:
             if thread.root is None:
                 for hit in _CONVERSATION.finditer(buf):
                     start, stop = _line_at(buf, hit.start(), end)
+                    if not _is_candidate_line(buf, start, stop, _CONVERSATION_TYPES):
+                        continue
                     uuid = _conversation(_record(buf[start:stop]))
                     if uuid:
                         thread.root = uuid
                         break
             for hit in _COMPACT.finditer(buf):
                 start, stop = _line_at(buf, hit.start(), end)
+                if not _is_candidate_line(buf, start, stop, frozenset({"user"})):
+                    continue
                 record = _record(buf[start:stop])
                 uuid = _conversation(record)
                 if uuid and record.get("type") == "user" and uuid not in thread.compacts:
@@ -134,6 +156,8 @@ def _read(path: Path) -> Optional[_Thread]:
             # The newest message of the chunk: from its end back, the first line that is one.
             starts = sorted({_line_at(buf, h.start(), end) for h in _CONVERSATION.finditer(buf)}, reverse=True)
             for start, stop in starts:
+                if not _is_candidate_line(buf, start, stop, _CONVERSATION_TYPES):
+                    continue
                 uuid = _conversation(_record(buf[start:stop]))
                 if uuid:
                     thread.leaf = uuid
@@ -164,6 +188,8 @@ def _held(path: Path) -> set[str]:
                     continue
                 start, stop = _line_at(buf, hit.start(), end)
                 done = stop
+                if not _is_candidate_line(buf, start, stop, _CONVERSATION_TYPES):
+                    continue
                 record = _record(buf[start:stop])
                 if (record is not None and record.get("type") in ("user", "assistant")
                         and isinstance(record.get("uuid"), str)):

@@ -18,18 +18,18 @@ describe('permission mode of the branch shown', () => {
       expect(output(view)).toContain('> plan this');
       await view.type(KEYS.enter);
       expect(chats()).toHaveLength(2);
-      expect(chats()[1]).toMatchObject({ text: 'plan this', permission_mode: 'ask', session_id: first.session_id });
+      expect(chats()[1]).toMatchObject({ text: 'plan this', permission_mode: 'auto', session_id: first.session_id });
       expect(chats()[1]!.client_request_id).not.toBe(first.client_request_id);
     } finally { view.unmount(); }
   });
 
-  it('shows Auto for a new conversation until the Worker names the default mode, and a picked mode stays', async () => {
+  it('shows Bypass for a new conversation until the Worker names the default mode, and a picked mode stays', async () => {
     const { view, messages, chats, sendText, emit } = interactive(null);
     const answer = (mode: string) => emit({ type: 'permission_changed', data: {
       ...messages('set_permission').at(-1), error: 'invalid_session', default_mode: mode,
     } });
     try {
-      expect(output(view)).toContain('auto');
+      expect(output(view)).toContain('bypass');
       expect(messages('set_permission')).toMatchObject([{ session_id: '' }]);
       answer('ask');
       await view.settle();
@@ -84,12 +84,77 @@ describe('permission mode of the branch shown', () => {
     } finally { view.unmount(); }
   });
 
+  it('accepts the next /permissions choice immediately after a matching refusal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    const { view, messages, emit, sendText } = interactive('s', { loaded: false });
+    const writes = () => messages('set_permission').filter(frame => frame.mode);
+    try {
+      emit({ type: 'session_loaded', data: { id: 's', active_branch_id: 'a', messages: [], run_active: false,
+        settings: { permission_mode: 'ask', permission_version: 1 } } });
+      await view.settle();
+      await sendText('/permissions plan');
+      expect(writes()).toMatchObject([{ mode: 'plan', branch_id: 'a', expected_version: 1 }]);
+      const data = { action: 'set_permission', session_id: 's', request_id: writes()[0]!.request_id,
+        code: 'worker_stopping', message: 'private details' };
+      const refused = (override = {}) => emit({ type: 'action_error', data: { ...data, ...override } });
+      for (const other of [{ session_id: 'other' }, { request_id: 'older' }, { branch_id: 'b' }]) refused(other);
+      await view.settle();
+      const beforeRefusal = output(view);
+      refused();
+      refused();
+      await view.settle();
+      expect(writes()).toHaveLength(1);
+      await sendText('/permissions auto');
+      expect(writes().slice(1)).toMatchObject([{ mode: 'auto', branch_id: 'a', expected_version: 1 }]);
+      expect(beforeRefusal).not.toMatch(/Permission update refused|action set_permission failed/);
+      refused();
+      emit({ type: 'permission_changed', data: { ...writes()[1], branch_id: 'a', version: 2 } });
+      vi.advanceTimersByTime(4100);
+      await view.settle();
+      expect(output(view)).toContain('Permission update refused');
+      expect(output(view)).not.toMatch(/private details|action set_permission failed|not confirmed/);
+      await view.type('\x1b[Z');
+      expect(writes()[2]).toMatchObject({ mode: 'ask', expected_version: 2 });
+    } finally { view.unmount(); vi.useRealTimers(); }
+  });
+
+  it('reads back an uncertain permission write once without resending it or touching the input', async () => {
+    const { view, messages, emit, chats } = interactive('uncertain', { loaded: false });
+    const actions = () => messages('set_permission');
+    try {
+      emit({ type: 'session_loaded', data: { id: 'uncertain', active_branch_id: 'a', messages: [], run_active: false,
+        settings: { permission_mode: 'ask', permission_version: 9 } } });
+      await view.settle();
+      await view.type('keep this draft');
+      await view.type('\x1b[Z');
+      const write = actions().at(-1)!;
+      expect(write).toMatchObject({ mode: 'plan', expected_version: 9 });
+      const error = (request_id: unknown) => emit({ type: 'operation_error', data: {
+        action: 'set_permission', session_id: 'uncertain', branch_id: 'a', request_id, code: 'handler_error',
+      } });
+      await view.type('\x1b[Z'); // a newer choice was waiting for this write to succeed
+      const offset = actions().length;
+      error(write.request_id);
+      error(write.request_id);
+      expect(actions().slice(offset)).toMatchObject([{ session_id: 'uncertain', branch_id: 'a' }]);
+      const read = actions().at(-1)!;
+      expect(read).not.toHaveProperty('mode');
+      emit({ type: 'permission_changed', data: { ...read, mode: 'plan', version: 10 } });
+      await view.settle();
+      expect(actions()).toHaveLength(offset + 1);
+      await view.type('\x1b[Z');
+      expect(actions().at(-1)).toMatchObject({ mode: 'bypass', expected_version: 10 });
+      await view.type(KEYS.enter);
+      expect(chats()).toMatchObject([{ text: 'keep this draft' }]);
+    } finally { view.unmount(); }
+  });
+
   it('keeps the chosen draft permission when assigning the first conversation id', async () => {
     const { view, chats, sendText } = interactive(null);
     try {
       await view.type('\x1b[Z');
       await sendText('explicit draft mode');
-      expect(chats()).toMatchObject([{ permission_mode: 'ask', expected_branch_id: null }]);
+      expect(chats()).toMatchObject([{ permission_mode: 'auto', expected_branch_id: null }]);
     } finally { view.unmount(); }
   });
 

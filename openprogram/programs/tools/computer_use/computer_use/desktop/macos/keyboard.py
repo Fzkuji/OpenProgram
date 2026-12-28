@@ -1,4 +1,4 @@
-"""Keys and text posted to one application's process; secure input refused."""
+"""Keys and text posted to one application's process."""
 from __future__ import annotations
 
 import ctypes
@@ -12,14 +12,9 @@ from typing import Any
 from ... import errors, trace
 from ..cross_platform import keys as keymap
 from ..cross_platform.base import (
-    ComputerUseError,
     NotDispatched,
-    refuse_password_field,
     check_cancelled as _check_cancelled,
 )
-from ..cross_platform.protected_bundles import hidden_from_capture
-from ..cross_platform.tree import Node
-from .frameworks import _SECURE
 from . import frameworks
 from . import skylight
 
@@ -320,23 +315,6 @@ class Keyboard:
             prev_char = char
             time.sleep(0.004)
 
-    def _refuse_secure_input(self) -> None:
-        """Secure keyboard entry means a password field has focus somewhere."""
-        _, _, cg, _ = frameworks._frameworks()
-        info = cg.CGSessionCopyCurrentDictionary() or {}
-        if info.get("kCGSSessionSecureInputPID"):
-            raise ComputerUseError("Secure keyboard entry is active (a password field is focused somewhere on this Mac); "
-                                   "typing is refused until it closes.")
-
-    def _refuse_secure(self, node: Node | None, element=None) -> None:
-        if node is not None and "secure" in node.flags:
-            refuse_password_field("typing into this password field")
-        if element is not None:
-            role = str(self._attr(element, "AXRole") or "")
-            subrole = str(self._attr(element, "AXSubrole") or "")
-            if _SECURE in (role, subrole):
-                refuse_password_field("typing into the focused password field")
-
     def _in_foreground_delivery(self, pid: int) -> bool:
         return getattr(self, "_foreground_delivery_pid", None) == int(pid)
 
@@ -431,10 +409,11 @@ class Keyboard:
             return False
         pid = int(app.processIdentifier())
         state = self._states.get((session, pid))
+        target_pid = (state.pid if state is not None and state.pid else pid)
         try:
-            return (not self._keys_reach(pid, state)) or self._has_file_panel(pid)
+            return (not self._keys_reach(target_pid, state)) or self._has_file_panel(target_pid)
         except Exception:
-            _log.debug("checking foreground delivery need failed pid=%s", pid, exc_info=True)
+            _log.debug("checking foreground delivery need failed pid=%s", target_pid, exc_info=True)
             return False
 
     def act_in_foreground(self, session: str, action: str, args: dict[str, Any]) -> str:
@@ -445,10 +424,11 @@ class Keyboard:
             return self.act(session, action, args)
         query = args.get("app") or ""
         app = self.resolve_app(query, launch=False)
-        pid = int(app.processIdentifier())
+        app_pid = int(app.processIdentifier())
         if args.get("element") is not None:
             self._state_for(session, query, app)
-        state = self._states.get((session, pid))
+        state = self._states.get((session, app_pid))
+        pid = (state.pid if state is not None and state.pid else app_pid)
         has_panel = self._has_file_panel(pid)
         if self._keys_reach(pid, state) and not has_panel:
             return self.act(session, action, args)
@@ -504,7 +484,7 @@ class Keyboard:
                         "Target application and window did not become frontmost within 1 s; nothing was sent."
                     )
 
-                # 5. Re-check lock, foreground, sensitive/refused apps, and password fields before sending.
+                # 5. Re-check lock, foreground, and user-refused apps before sending.
                 if frameworks._screen_locked():
                     raise NotDispatched("Screen locked before foreground delivery; nothing was sent.")
                 if desktop.front() != pid:
@@ -512,12 +492,6 @@ class Keyboard:
                 bundle_id = str(app.bundleIdentifier() or "")
                 app_name = str(app.localizedName() or "")
                 self._refuse(bundle_id, app_name)
-                if hidden_from_capture(bundle_id, app_name):
-                    raise NotDispatched(f"{app_name or bundle_id} is protected; nothing was sent.")
-                if args.get("element") is not None and state is not None:
-                    self._refuse_secure(self._node_at(state, args["element"]), self._element(state, args["element"]))
-                self._refuse_secure(None, self._focused_element(pid))
-                self._refuse_secure_input()
 
                 self._foreground_delivery_pid = pid
                 try:

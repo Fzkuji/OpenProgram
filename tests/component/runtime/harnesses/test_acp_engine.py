@@ -252,10 +252,10 @@ def test_the_agents_request_waits_for_the_person(acp, person, outcome, option):
 def test_a_request_that_leaves_out_the_command_is_judged_by_its_call(acp, person, asked):
     """An update of a call names only what changed: what the call said before still holds."""
     from openprogram.runtime.permissions.modes import PermissionRules
-    call = _call(status="in_progress", rawInput={"command": "rm -rf ~/work"})
+    call = _call(status="in_progress", rawInput={"command": "rm -rf ~"})
     acp.script(*[[call, {"permission": {"toolCall": {"toolCallId": "c1", **asked}, "options": APPROVE}}]] * 2)
     _run(_request(mode="auto"))
-    assert person.asked[0]["arguments"]["command"] == "rm -rf ~/work" and person.asked[0]["tool"] == "bash"
+    assert person.asked[0]["arguments"]["command"] == "rm -rf ~" and person.asked[0]["tool"] == "bash"
     request = _request(mode="auto", msg="m2")
     request.permission_rules = PermissionRules(deny=["bash(rm:*)"])
     _run(request)
@@ -263,14 +263,23 @@ def test_a_request_that_leaves_out_the_command_is_judged_by_its_call(acp, person
 
 
 def test_a_command_the_agent_never_names_is_asked_about(acp, person):
+    from openprogram.runtime.permissions.modes import PermissionRules
+
     person.outcome = "deny"
     ask = {"permission": {"toolCall": {"toolCallId": "c1", "title": "Tidy up", "kind": "execute",
                                        "content": [{"type": "content", "content": {"type": "text", "text": "old files"}}]},
                           "options": APPROVE}}
-    acp.script([ask])
+    acp.script([ask], [ask])
+    # Without a scoped deny/ask rule for commands, Auto avoids spurious NOT_SENT prompts.
     _run(_request(mode="auto"))
+    assert not person.asked
+    assert acp.answers() == [{"outcome": "selected", "optionId": "yes"}]
+    # When a scoped deny rule depends on the command, the unnamed command is still asked about.
+    guarded = _request(mode="auto", msg="m2")
+    guarded.permission_rules = PermissionRules(deny=["bash(rm:*)"])
+    _run(guarded)
     assert [row["arguments"] for row in person.asked] == [{"input": "old files"}]
-    assert acp.answers() == [{"outcome": "selected", "optionId": "no"}]
+    assert acp.answers()[-1] == {"outcome": "selected", "optionId": "no"}
 
 
 def test_a_card_keeps_the_command_its_request_named(acp, person):

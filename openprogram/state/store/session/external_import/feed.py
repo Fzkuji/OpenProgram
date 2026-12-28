@@ -209,7 +209,7 @@ def _this_process() -> Feed:
             from openprogram.state.store.session.change_notices import forbid_writes
             forbid_writes()
             # The Worker has its own; in this process nothing else takes file events.
-            file_events.start()
+            file_events.start(label="follow")
             _feed = Feed()
         return _feed
 

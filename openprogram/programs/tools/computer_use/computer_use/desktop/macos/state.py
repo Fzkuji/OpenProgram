@@ -16,6 +16,7 @@ from .frameworks import (BUSY_MAX, FILE_PANEL_NOTE, FILE_PANEL_OPEN_NOTE, MAX_NO
     SETTLE_MAX, SETTLE_MIN, WindowState, _BUSY_ROLES, _CLAIMED_ROLES, _log, _unlocked)
 from .geometry import live_frame
 from .accessibility import _await
+from . import blank_capture
 from . import frameworks
 from openprogram.programs._authoring.helpers import read_duration_limit
 
@@ -97,6 +98,55 @@ class WindowReading:
         data = bitmap.representationUsingType_properties_(appkit.NSBitmapImageFileTypePNG, {})
         return bytes(data), float(config.width()) / rw if rw else scale
 
+    def _recover_blank_capture(
+        self,
+        image: bytes | None,
+        scale: float,
+        *,
+        pid: int,
+        frame: tuple[float, float, float, float],
+        window_id: int,
+        target: Any = None,
+        launcher_pids: tuple[int, ...] = (),
+        allow_unocclude: bool = True,
+    ) -> tuple[bytes | None, float, str]:
+        """If an occluded full-window capture is solid blank, raise/activate briefly so it repaints.
+
+        Non-blank frames, non-occluded windows, missing window IDs, and calls
+        within the per-window cooldown return immediately without touching focus.
+        """
+        if not allow_unocclude or not image or not window_id or not frame or frame[2] < 1 or frame[3] < 1:
+            return image, scale, ""
+        if not blank_capture.is_blank_frame(image):
+            return image, scale, ""
+        if not blank_capture.window_is_occluded(window_id, frame):
+            return image, scale, ""
+        cooldowns: dict[int, float] = self.__dict__.setdefault("_blank_unocclude_at", {})
+        now = time.monotonic()
+        if now - cooldowns.get(int(window_id), 0.0) < blank_capture.UNOCCLUDE_COOLDOWN_S:
+            return image, scale, ""
+        cooldowns[int(window_id)] = now
+        try:
+            recovered, new_scale, _activated = blank_capture.unocclude_blank_window(
+                capture=lambda: self._capture(pid, frame, window_id),
+                window_id=window_id,
+                pid=pid,
+                bounds=frame,
+                win=target,
+                comp=self,
+                launcher_pids=launcher_pids,
+                check=_check_cancelled,
+                restore_front=True,
+            )
+            return recovered, new_scale, "Screenshot note: window was un-occluded briefly so it could repaint."
+        except blank_capture.BlankCaptureError as exc:
+            return image, scale, f"Screenshot note: {exc}"
+        except ComputerUseError:
+            raise
+        except Exception:
+            _log.debug("blank-occluded recovery failed for window %s", window_id, exc_info=True)
+            return image, scale, ""
+
     def capture_window(self, pid: int, frame, *, region=None, window_id: int = 0) -> tuple[bytes | None, float]:
         """PNG of the window of ``pid`` at ``frame`` (x, y, width, height in points, origin top left), or of
         ``region`` of it, and its pixels per point; None when no such window is on the window server. For a
@@ -118,24 +168,42 @@ class WindowReading:
             return None
         try:
             app = self.resolve_app(query, launch=False)
-            pid = int(app.processIdentifier())
+            app_pid = int(app.processIdentifier())
+            assoc = getattr(self, "associated_pids", None)
+            allowed_pids = set(assoc(app)) if callable(assoc) else {app_pid}
             rows = cg.CGWindowListCopyWindowInfo(
                 cg.kCGWindowListOptionOnScreenOnly | cg.kCGWindowListExcludeDesktopElements, cg.kCGNullWindowID) or []
             front = None
+            fallback = None
             for row in rows:  # front to back
+                owner_pid = int(row.get("kCGWindowOwnerPID", -1))
                 bounds = row.get("kCGWindowBounds") or {}
-                if (int(row.get("kCGWindowOwnerPID", -1)) == pid and row.get("kCGWindowLayer") == 0
-                        and row.get("kCGWindowAlpha", 1) > 0 and float(bounds.get("Width", 0)) > 1
-                        and float(bounds.get("Height", 0)) > 1):
-                    front = row
-                    break
+                bw, bh = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
+                if (owner_pid in allowed_pids and row.get("kCGWindowLayer") == 0
+                        and float(row.get("kCGWindowAlpha", 1) or 0) > 0 and bw > 1 and bh > 1):
+                    if bw >= 80 and bh >= 60:
+                        front = row
+                        break
+                    if fallback is None:
+                        fallback = row
+            front = front or fallback
             if front is None:
                 return None
+            pid = int(front.get("kCGWindowOwnerPID", app_pid))
             bounds = front.get("kCGWindowBounds") or {}
             frame = (float(bounds.get("X", 0)), float(bounds.get("Y", 0)), float(bounds.get("Width", 0)),
                      float(bounds.get("Height", 0)))
             wid = int(front.get("kCGWindowNumber", 0))
-            image, _scale = self._capture(pid, frame, wid)
+            image, scale = self._capture(pid, frame, wid)
+            if image is not None and wid:
+                image, scale, _note = self._recover_blank_capture(
+                    image,
+                    scale,
+                    pid=pid,
+                    frame=frame,
+                    window_id=wid,
+                    launcher_pids=(app_pid,) if app_pid != pid else (),
+                )
         except ComputerUseError:
             _log.debug("busy screenshot capture failed; keeping NotAnswering error", exc_info=True)
             return None
@@ -171,16 +239,27 @@ class WindowReading:
         app = self.resolve_app(query, launch=launch)
         self._await_answer(app)
         with self._lock:
-            pid = int(app.processIdentifier())
-            root = ax.AXUIElementCreateApplication(pid)
+            app_pid = int(app.processIdentifier())
+            root = ax.AXUIElementCreateApplication(app_pid)
             ax.AXUIElementSetMessagingTimeout(root, 3.0)
-            key = (session, pid)
+            key = (session, app_pid)
             previous = self._states.get(key)
-            target = self._pick_window(root, window, window_id=window_id,
-                                       prefer_id=previous.window_id if previous else 0)
+            if "_pick_window" in self.__dict__:
+                candidates = None
+                target = self._pick_window(root, window, window_id=window_id,
+                                           prefer_id=previous.window_id if previous else 0)
+                pid = app_pid
+            else:
+                candidates = self._candidate_windows(app, root)
+                target, pid = self._pick_window_with_owner(root, window, app=app, window_id=window_id,
+                                                           prefer_id=previous.window_id if previous else 0,
+                                                           candidates=candidates)
+            target_root = root if pid == app_pid else ax.AXUIElementCreateApplication(pid)
+            if pid != app_pid:
+                ax.AXUIElementSetMessagingTimeout(target_root, 3.0)
             followed = ""
             if previous is not None and window in (None, "") and window_id in (None, "", 0) and include != "screenshot":
-                fresh = self._new_front_window(root, previous)
+                fresh = self._new_front_window(target_root, previous)
                 if fresh is not None and fresh != target:
                     followed, target = previous.window_title, fresh
             frame = self._frame(target) if target is not None else None
@@ -201,8 +280,19 @@ class WindowReading:
                 include = "all"
                 promoted_tree = True
             image, scale = (None, 1.0)
+            blank_note = ""
             if include != "tree" and frame is not None and frame[2] > 1 and frame[3] > 1 and not minimized:
                 image, scale = self._capture(pid, frame, wid)
+                if image is not None and wid:
+                    image, scale, blank_note = self._recover_blank_capture(
+                        image,
+                        scale,
+                        pid=pid,
+                        frame=frame,
+                        window_id=wid,
+                        target=target,
+                        launcher_pids=(app_pid,) if app_pid != pid else (),
+                    )
             name = str(app.localizedName() or query)
             lines = [f"App: {name} ({app.bundleIdentifier() or 'no bundle id'}, pid {pid})"
                      + ("" if app.isActive() else ", in the background")]
@@ -217,6 +307,8 @@ class WindowReading:
                 if image is not None:
                     w, h = int(round(frame[2] * scale)), int(round(frame[3] * scale))
                     lines.append(f"Screenshot: {w}x{h} pixels; x,y coordinates in actions are pixels of this screenshot.")
+                    if blank_note:
+                        lines.append(blank_note)
                 elif include != "tree":
                     lines.append("Screenshot: unavailable (the window is minimized or its app is hidden; "
                                  "show_window brings it back). Use element indices.")
@@ -229,7 +321,11 @@ class WindowReading:
                             ) if target is not None else None
             if owner is not None:
                 lines.append(claim_line(owner))
-            windows = self._windows(root)
+            windows = (
+                self._windows(root)
+                if candidates is None
+                else [w for w, _ in candidates]
+            )
             others = [w for w in windows if w != target]
             file_panel = self._file_panel(target, pid)
             if file_panel:
@@ -253,7 +349,7 @@ class WindowReading:
                 lines.extend(self._text_section(previous.text_boxes, previous.shapes))
                 return Observation(text="\n".join(lines), image=image, app=name, sparse=previous.sparse,
                                    window_id=wid, pid=pid, window_title=title)
-            nodes, elements, complete = self._read_tree(root, target)
+            nodes, elements, complete = self._read_tree(target_root, target)
             left_out = _CLAIMED_ROLES if owner is not None else frozenset()
             if left_out:
                 nodes, elements, _ = leave_out(nodes, elements, left_out)
@@ -457,17 +553,19 @@ class WindowReading:
         pid = int(app.processIdentifier())
         previous = self._states.get((session, pid))
         root = ax.AXUIElementCreateApplication(pid)
-        window = self._pick_window(root, None, prefer_id=previous.window_id if previous else 0)
+        window, target_pid = self._pick_window_with_owner(
+            root, None, app=app, prefer_id=previous.window_id if previous else 0)
+        target_root = root if target_pid == pid else ax.AXUIElementCreateApplication(target_pid)
         start = time.monotonic()
         time.sleep(SETTLE_MIN)
-        last, busy = self._quick_signature(root, window)
+        last, busy = self._quick_signature(target_root, window)
         while True:
             elapsed = time.monotonic() - start
             if elapsed >= (BUSY_MAX if busy else SETTLE_MAX):
                 break
             _check_cancelled()
             time.sleep(0.2)
-            current, busy = self._quick_signature(root, window)
+            current, busy = self._quick_signature(target_root, window)
             if current == last and not busy:
                 break
             last = current

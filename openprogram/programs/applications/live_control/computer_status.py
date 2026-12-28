@@ -93,12 +93,20 @@ def _app(executor: Any, query: str) -> dict[str, Any]:
         raise ValueError("application unavailable or refused")
     if app is None:
         return {"running": False}
-    windows = comp._window_counts().get(pid, 0)
+    assoc = getattr(comp, "associated_pids", None)
+    raw_pids = assoc(app) if callable(assoc) else None
+    pids = tuple(raw_pids) if isinstance(raw_pids, (list, tuple, set)) and raw_pids else (pid,)
+    counts = comp._window_counts()
+    windows = sum(counts.get(p, 0) for p in pids)
     on_desktop = bool(executor._windows_of(pid))
     _, ax, _, _ = _frameworks()
-    root = ax.AXUIElementCreateApplication(pid)
-    ax.AXUIElementSetMessagingTimeout(root, 0.3)
-    responded = bool(comp._attr(root, "AXRole"))
+    responded = False
+    for target_pid in pids:
+        root = ax.AXUIElementCreateApplication(target_pid)
+        ax.AXUIElementSetMessagingTimeout(root, 0.3)
+        if comp._attr(root, "AXRole"):
+            responded = True
+            break
     if app.isTerminated() or _screen_locked():
         raise ValueError("application status changed")
     return {"running": True, "pid": pid, "finished_launching": bool(app.isFinishedLaunching()), "windows": windows,

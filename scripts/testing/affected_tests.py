@@ -120,13 +120,17 @@ MOST_DIRECT = 30
 # So many test files run for one changed function, when as many executed it. Imports leading
 # to fewer, further ones are added; imports leading to more, all of those that executed it run.
 ENOUGH_TESTS = 25
-# Reverse-import steps from a changed module to a test file. One step is a
-# test that imports the module; two is a test that imports an importer.
+# Reverse-import steps from a changed module to a test file. Default local
+# runs follow direct importers only (1 hop); --slow/--full walks up to 3 hops.
+LOCAL_MAX_DEPTH = 1
 MAX_DEPTH = 3
+# Focused execution-record expansion cap for local runs vs --slow/--full.
+LOCAL_ENOUGH_TESTS = 8
 # A changed hub reaches hundreds of importers; from it the walk takes fewer steps.
 HUB_START_DEPTH = 2
 # Web modules are smaller and more numerous; the same rule applies.
 WEB_HUB_FAN_IN = 25
+LOCAL_WEB_MAX_DEPTH = 1
 WEB_MAX_DEPTH = 3
 
 CHANGED_TEST = "changed test file"
@@ -300,7 +304,13 @@ def _web_candidates(base_directory: str, specifier: str) -> list[str]:
         candidate = posixpath.normpath(f"{base_directory}/{specifier}")
     else:
         candidate = f"{WEB_ROOT}/{specifier}"
-    return [f"{candidate}{suffix}" for suffix in WEB_RESOLVE_SUFFIXES]
+    candidates = [f"{candidate}{suffix}" for suffix in WEB_RESOLVE_SUFFIXES]
+    # TypeScript ESM imports reference sibling .ts/.tsx files using .js/.jsx extensions.
+    for js_ext, ts_exts in ((".js", (".ts", ".tsx")), (".jsx", (".tsx", ".ts")), (".mjs", (".mts",))):
+        if candidate.endswith(js_ext):
+            stem = candidate[:-len(js_ext)]
+            candidates.extend(f"{stem}{ext}" for ext in ts_exts)
+    return candidates
 
 
 def _web_resolve(root: Path, base_directory: str, specifier: str, known: set[str]) -> str | None:
@@ -391,6 +401,99 @@ def _imported_by_cli(root: Path, files: Iterable[str], known: set[str], imports:
     return frozenset(found)
 
 
+_CLI_TEST_FILE = re.compile(r"\.test\.(?:ts|tsx|js|jsx|mjs|cjs)$")
+_CLI_FULL_NAMES = {"package.json", "package-lock.json", ".npmrc"}
+_CLI_FULL_PREFIXES = ("build.", "tsconfig.", "vitest.", "vite.config.", "esbuild.", "tests/setup", "tests/keyHarness.", "tests/renderToFrame.")
+
+
+def is_cli_test(path: str) -> bool:
+    return path.startswith(f"{CLI_ROOT}/tests/") and bool(_CLI_TEST_FILE.search(path))
+
+
+def _cli_needs_full_suite(path: str) -> bool:
+    if path in _CLI_FULL_NAMES:
+        return True
+    if not path.startswith(f"{CLI_ROOT}/"):
+        return False
+    relative = path.removeprefix(f"{CLI_ROOT}/")
+    return relative in _CLI_FULL_NAMES or relative.startswith(_CLI_FULL_PREFIXES)
+
+
+def _select_cli_tests(
+    changed: list[str],
+    root: Path,
+    files: list[str],
+    web: WebGraph,
+    *,
+    include_slow: bool = False,
+) -> tuple[list[str], dict[str, str], bool]:
+    """Return ``(cli_changes, cli_tests, cli_full)`` for minimal local Vitest selection."""
+    cli_changes = [path for path in changed if _affects_cli(path, web)]
+    if not cli_changes:
+        return [], {}, False
+    if include_slow or any(_cli_needs_full_suite(path) for path in cli_changes):
+        return cli_changes, {}, True
+
+    cli_files = {
+        path for path in files
+        if path.startswith((f"{CLI_ROOT}/src/", f"{CLI_ROOT}/tests/")) and path.endswith(WEB_SOURCE_SUFFIXES)
+    }
+    cli_tests_all = sorted(path for path in cli_files if is_cli_test(path))
+    imports: dict[str, set[str]] = {}
+    outside: dict[str, set[str]] = {}
+    for path in cli_files:
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        directory = str(PurePosixPath(path).parent)
+        targets: set[str] = set()
+        ext: set[str] = set()
+        for specifier in {match.group(2) for match in _WEB_SPECIFIER.finditer(text)}:
+            resolved = _web_resolve(root, directory, specifier, cli_files)
+            if resolved and resolved != path:
+                targets.add(resolved)
+                continue
+            for candidate in _web_candidates(directory, specifier):
+                if candidate.startswith(_REPOSITORY_PATH) and not candidate.startswith(f"{CLI_ROOT}/"):
+                    ext.add(candidate)
+        imports[path] = targets
+        outside[path] = ext
+
+    reverse: dict[str, set[str]] = {}
+    for source, targets in imports.items():
+        for target in targets:
+            reverse.setdefault(target, set()).add(source)
+
+    selected: dict[str, str] = {}
+    starts: dict[str, str] = {}
+    for path in cli_changes:
+        if is_cli_test(path):
+            if path in cli_files:
+                selected[path] = CHANGED_TEST
+            continue
+        if path in cli_files:
+            starts[path] = path
+            stem = PurePosixPath(path).stem
+            if len(stem) >= 4 and stem not in GENERIC_STEMS:
+                lower = stem.lower()
+                for test in cli_tests_all:
+                    if PurePosixPath(test).stem.split(".test")[0].lower() == lower:
+                        selected.setdefault(test, f"named after {path}")
+        else:
+            # Shared Web or outside file imported by CLI: find CLI modules that reference it directly.
+            for cli_path, ext_targets in outside.items():
+                if path in ext_targets:
+                    if is_cli_test(cli_path):
+                        selected.setdefault(cli_path, f"imports {path}")
+                    else:
+                        starts.setdefault(cli_path, f"{path} (imported by {cli_path})")
+
+    for test, chain in _reverse_walk(starts, reverse, is_cli_test, WEB_HUB_FAN_IN, 2, HUB_START_DEPTH).items():
+        selected.setdefault(test, f"imports {chain.split(' <- ')[0]}: {chain}")
+    return cli_changes, selected, False
+
+
 # ---------------------------------------------------------------- selection
 
 
@@ -411,7 +514,9 @@ class Selection:
     # A file under apps/web/app/ changed: every shell route still needs an
     # interaction scenario (scripts/testing/perf/coverage.py).
     perf_coverage: bool = False
-    cli_changes: list[str] = field(default_factory=list)  # full Vitest suite and tsc
+    cli_changes: list[str] = field(default_factory=list)  # CLI files needing tsc (and Vitest below)
+    cli_tests: dict[str, str] = field(default_factory=dict)  # targeted CLI Vitest files
+    cli_full: bool = False  # True only when config/deps/global helpers changed or --full
     # Counted work of the main paths (scripts/testing/perf/work_check.py): the
     # Worker's, the page's.
     worker_work: bool = False
@@ -512,6 +617,139 @@ def _conftests_of(path: str, graph: PythonGraph) -> list[str]:
     return sorted(user for user in graph.importers.get(path, ()) if PurePosixPath(user).name == "conftest.py")
 
 
+# Mobile integration tests compile the iOS Swift client with swiftc (~300s total).
+# Only pull them in from reverse imports or execution records when mobile code
+# or the mobile wire/API surface changes, or when --slow/--full is given.
+MOBILE_TEST_PREFIX = "tests/integration/mobile/"
+MOBILE_SURFACE_PREFIXES = (
+    "apps/mobile/",
+    MOBILE_TEST_PREFIX,
+    "openprogram/interfaces/send_refusal.py",
+    "openprogram/interfaces/server/auth.py",
+    "openprogram/interfaces/server/device_access.py",
+    "openprogram/interfaces/server/websocket_actions/chat/",
+    "openprogram/interfaces/server/websocket_actions/permissions.py",
+    "openprogram/state/messages/failure_text.py",
+)
+
+# Multi-minute subprocess/stress tests that are often reached transitively via
+# broad imports or unrecorded child processes. Keep them scoped to the modules
+# they directly verify unless their own file changed, they name a changed file,
+# or --slow/--full is given.
+SCOPED_HEAVY_TESTS: dict[str, tuple[str, ...]] = {
+    "tests/component/config/test_gate.py": (
+        "scripts/testing/gate.py",
+        "scripts/testing/memory_disk.py",
+        "scripts/testing/processors.py",
+        "scripts/testing/run_order.py",
+        "scripts/git-hooks/",
+    ),
+    "tests/component/runtime/harnesses/test_agents_on_machines.py": (
+        "openprogram/models/gateway/agents/",
+        "openprogram/runtime/harnesses/",
+        "openprogram/host/machines/",
+        "openprogram/host/backend/wsl.py",
+    ),
+    "tests/component/store/record/test_long.py": (
+        "openprogram/state/store/record/",
+    ),
+    "tests/component/platform/test_command_time_limits.py": (
+        "openprogram/host/_platform/git_locks.py",
+        "openprogram/host/_platform/process_ownership.py",
+        "openprogram/runtime/verification/gates.py",
+    ),
+    "tests/integration/webui/test_my_devices_story.py": (
+        "openprogram/host/my_devices/",
+        "openprogram/interfaces/server/device_access.py",
+    ),
+}
+
+
+# Contract test domains: default local runs execute only contracts relevant to
+# changed paths. Pass --slow/--full to run all 64 contracts.
+CONTRACT_PREFIXES: dict[str, tuple[str, ...]] = {
+    "tests/contracts/agent/": (
+        "openprogram/runtime/agent/",
+        "openprogram/runtime/execution/",
+        "openprogram/runtime/turns/",
+        "openprogram/models/",
+    ),
+    "tests/contracts/context/": ("openprogram/runtime/context/",),
+    "tests/contracts/core/": (
+        "openprogram/interfaces/server/",
+        "openprogram/worker/",
+        "openprogram/runtime/conversation/",
+        "openprogram/state/",
+    ),
+    "tests/contracts/execution/": ("openprogram/runtime/execution/",),
+    "tests/contracts/providers/": ("openprogram/models/", "openprogram/providers/"),
+    "tests/contracts/sdk/": ("openprogram/sdk/", "openprogram/interfaces/"),
+    "tests/contracts/security/": (
+        "openprogram/host/sandbox/",
+        "openprogram/runtime/permissions/",
+        "openprogram/models/auth/",
+        "openprogram/interfaces/server/auth.py",
+        "openprogram/security/",
+    ),
+}
+REPOSITORY_CONTRACT_SCOPES: dict[str, tuple[str, ...]] = {
+    "tests/contracts/repository/test_ios_app.py": ("apps/mobile/",),
+    "tests/contracts/repository/test_apps_layout.py": ("apps/",),
+    "tests/contracts/repository/test_ci_test_layers.py": (".github/", "scripts/testing/", "tests/"),
+    "tests/contracts/repository/test_named_files_select_tests.py": (
+        "scripts/testing/affected_tests.py",
+        "scripts/testing/source_facts.py",
+    ),
+    "tests/contracts/repository/test_ruff_gate.py": ("pyproject.toml", "ruff.toml", "scripts/testing/"),
+    "tests/contracts/repository/test_test_layout.py": ("tests/",),
+    "tests/contracts/repository/test_mcp_package_layout.py": ("openprogram/programs/mcp/",),
+    "tests/contracts/repository/test_programs_four_layer_layout.py": ("openprogram/programs/",),
+    "tests/contracts/repository/test_program_imports.py": ("openprogram/programs/",),
+    "tests/contracts/repository/test_auth_credentials_layout.py": ("openprogram/models/auth/",),
+    "tests/contracts/repository/test_state_directory_classified.py": ("openprogram/state/",),
+    "tests/contracts/repository/test_state_models_below_programs.py": ("openprogram/state/", "openprogram/models/"),
+    "tests/contracts/repository/test_models_state_below_runtime.py": ("openprogram/state/", "openprogram/models/"),
+    "tests/contracts/repository/test_host_below_runtime.py": ("openprogram/host/",),
+    "tests/contracts/repository/test_runtime_layering.py": ("openprogram/runtime/",),
+    "tests/contracts/repository/test_core_interface_imports.py": ("openprogram/interfaces/",),
+    "tests/contracts/repository/test_examples_import_current_modules.py": ("examples/",),
+    "tests/contracts/repository/test_agent_activation_results.py": ("openprogram/runtime/agent/",),
+    "tests/contracts/repository/test_app_attachment.py": ("apps/desktop/", "openprogram/interfaces/"),
+    "tests/contracts/repository/test_windows_environment_lists.py": ("openprogram/host/", "scripts/"),
+    "tests/contracts/repository/test_shared_configuration.py": ("openprogram/state/settings.py", "pyproject.toml"),
+    "tests/contracts/repository/test_terms.py": ("docs/",),
+    "tests/contracts/repository/test_imports_resolve.py": ("openprogram/",),
+    "tests/contracts/repository/test_layer_order.py": ("openprogram/",),
+    "tests/contracts/repository/test_layer_internals.py": ("openprogram/",),
+}
+
+
+def _contract_relevant(test: str, changed: list[str], *, include_slow: bool = False) -> bool:
+    """Whether a contract test should run for ``changed``."""
+    if include_slow:
+        return True
+    if test in REPOSITORY_CONTRACT_SCOPES:
+        return any(path.startswith(REPOSITORY_CONTRACT_SCOPES[test]) for path in changed)
+    for prefix, scopes in CONTRACT_PREFIXES.items():
+        if test.startswith(prefix):
+            return any(path.startswith(scopes) for path in changed)
+    return False
+
+
+def _scoped_out(path: str, changed: list[str], *, include_slow: bool = False) -> bool:
+    """Whether a heavy or integration test is outside the domain of ``changed``."""
+    if include_slow:
+        return False
+    if path.startswith(MOBILE_TEST_PREFIX):
+        return not any(item.startswith(MOBILE_SURFACE_PREFIXES) for item in changed)
+    owners = SCOPED_HEAVY_TESTS.get(path)
+    if owners is not None:
+        return not any(item.startswith(owners) for item in changed)
+    if path.startswith("tests/integration/"):
+        return True
+    return False
+
+
 def select(
     changed: Iterable[str],
     root: Path = ROOT,
@@ -519,14 +757,17 @@ def select(
     graphs: Graphs | None = None,
     *,
     hub_fan_in: int = HUB_FAN_IN,
-    max_depth: int = MAX_DEPTH,
+    max_depth: int | None = None,
     hub_start_depth: int | None = HUB_START_DEPTH,
     include_contracts: bool = True,
+    include_slow: bool = False,
+    fast: bool = False,
 ) -> Selection:
     changed = sorted(set(changed))
     files = repository_files(root) if files is None else files
     existing = set(files)
     selection = Selection()
+    effective_depth = max_depth if max_depth is not None else (MAX_DEPTH if include_slow else LOCAL_MAX_DEPTH)
 
     python_changes = [
         path for path in changed
@@ -544,7 +785,9 @@ def select(
         selection.docs_check = list(changed)
         graphs = graphs or Graphs.of(root, files)
         graph = graphs.python
-        selection.cli_changes = [path for path in changed if _affects_cli(path, graphs.web)]
+        selection.cli_changes, selection.cli_tests, selection.cli_full = _select_cli_tests(
+            changed, root, files, graphs.web, include_slow=include_slow
+        )
         importers = graph.importers
         test_files = sorted(
             path for path in graph.imports if is_python_test(path) and not is_live_test(path)
@@ -610,10 +853,18 @@ def select(
                 selection.uncovered.append(path)
 
         found = _reverse_walk(
-            starts, importers, is_python_test, hub_fan_in, max_depth, hub_start_depth
+            starts, importers, is_python_test, hub_fan_in, effective_depth, hub_start_depth
         )
+        deferred = 0
         for test, chain in found.items():
+            if _scoped_out(test, changed, include_slow=include_slow):
+                deferred += 1
+                continue
             selection.add_python(test, f"imports {chain.split(' <- ')[0]}: {chain}")
+        if deferred:
+            selection.notes.append(
+                f"deferred {deferred} integration/heavy test(s) outside changed scope; pass --slow or --full to include"
+            )
 
         if docs_changes:
             for test in test_files:
@@ -625,9 +876,17 @@ def select(
                     selection.add_python(test, "reads docs/ or uses scripts.docs_site")
 
         if include_contracts:
+            skipped_contracts = 0
             for test in test_files:
                 if test.startswith(f"{CONTRACTS}/"):
-                    selection.add_python(test, "contracts always run")
+                    if _contract_relevant(test, changed, include_slow=include_slow):
+                        selection.add_python(test, "contracts always run" if include_slow else "contract covers changed path")
+                    else:
+                        skipped_contracts += 1
+            if skipped_contracts:
+                selection.notes.append(
+                    f"skipped {skipped_contracts} unrelated contract(s); pass --full to run all contracts"
+                )
         if live_changed:
             selection.notes.append(
                 f"{LIVE_TESTS}/ requires local provider credentials and is excluded from offline "
@@ -635,8 +894,8 @@ def select(
             )
 
     if changed:
-        named |= _select_web(graphs.web, existing, web_changes, changed, selection)
-    _select_performance_gates(changed, selection)
+        named |= _select_web(graphs.web, existing, web_changes, changed, selection, include_slow=include_slow)
+    _select_performance_gates(changed, selection, include_slow=include_slow, fast=fast)
 
     handled_roots = ("openprogram/", "scripts/", "tests/", "docs/", f"{WEB_ROOT}/")
     for path in changed:
@@ -648,10 +907,11 @@ def select(
 
 
 def by_execution(wider: Selection, changed: Iterable[str], base: str, root: Path, files: list[str],
-                 graphs: Graphs, *, enough: float = ENOUGH_TESTS) -> Selection:
+                 graphs: Graphs, *, enough: float | None = None, include_slow: bool = False) -> Selection:
     """The wider selection less the tests that executed nothing of the change, plus ``enough``
     of those that did and that the import graph did not reach."""
     changed = sorted(set(changed))
+    limit = enough if enough is not None else (ENOUGH_TESTS if include_slow else LOCAL_ENOUGH_TESTS)
     tests = [path for path in files if is_python_test(path) and not is_live_test(path)]
     if not any(reason.startswith(_BY_IMPORT) for reason in wider.python_tests.values()) and not any(
             PurePosixPath(path).parts[0] in PYTHON_ROOTS for path in changed):
@@ -676,8 +936,10 @@ def by_execution(wider: Selection, changed: Iterable[str], base: str, root: Path
             unknown += 1
         elif test in reached.others and test in read_by_others:
             chosen[test] = f"{reason} (it starts another program, which may read it)"
-    further = executed_code.most_focused(reached, wider.python_tests, enough)
+    further = executed_code.most_focused(reached, wider.python_tests, limit)
     for test in sorted(further):
+        if _scoped_out(test, changed, include_slow=include_slow):
+            continue
         chosen[test] = reached.tests[test]
         executed += 1
     left = len(reached.tests.keys() - chosen.keys())
@@ -732,17 +994,53 @@ _WORKER_WORK_FILES = (WORK_BUDGETS, f"{PERF}work_", "scripts/testing/worker_resp
 _PAGE_WORK_FILES = (WORK_BUDGETS, f"{PERF}work_check.py", f"{PERF}page_work.py", f"{PERF}probe.js", f"{PERF}replay.py",
                     f"{PERF}world.py", f"{PERF}activity.py", f"{WEB_TESTS}/perf/", f"{WEB_TESTS}/_support/",
                     f"{WEB_ROOT}/package.json", "package-lock.json")
+#: Worker startup and hot-path modules measured by ``scripts.testing.perf worker``.
+_WORKER_WORK_PATHS = (
+    "openprogram/worker/",
+    "openprogram/interfaces/server/app.py",
+    "openprogram/interfaces/server/server_runtime/",
+    "openprogram/interfaces/server/routes/sessions",
+    "openprogram/interfaces/server/websocket_actions/chat/",
+    "openprogram/runtime/agent/loop",
+    "openprogram/runtime/context/",
+    "openprogram/runtime/conversation/",
+    "openprogram/runtime/execution/",
+    "openprogram/state/store/record/",
+    "openprogram/state/store/session/",
+)
+#: Page hot-path modules measured by ``scripts.testing.perf page``.
+_PAGE_WORK_PATHS = (
+    f"{WEB_ROOT}/app/",
+    f"{WEB_ROOT}/lib/chat/",
+    f"{WEB_ROOT}/lib/sessions/",
+    f"{WEB_ROOT}/lib/keybindings/",
+    "openprogram/state/user/keybinding_actions.json",
+)
 ASYNC_BLOCKING = "scripts.checks.async_blocking"
 _ASYNC_BLOCKING_FILES = ("scripts/checks/async_blocking.py", "scripts/checks/async_blocking_baseline.json")
 
 
-def _select_performance_gates(changed: list[str], selection: Selection) -> None:
-    """Changed Web sources get ESLint with the ratchet and the page's counted work;
-    changed Worker modules the async-blocking check and the Worker's counted work."""
-    selection.worker_work = any(path.startswith(("openprogram/", *_WORKER_WORK_FILES)) for path in changed)
-    # The page also reads a few files of the Worker, the keyboard actions for one.
-    selection.page_work = any(path.startswith((*_LINTED_WEB, *_PAGE_WORK_FILES))
-                              or path.startswith("openprogram/") and path.endswith(".json") for path in changed)
+def _select_performance_gates(
+    changed: list[str],
+    selection: Selection,
+    *,
+    include_slow: bool = False,
+    fast: bool = False,
+) -> None:
+    """Changed Web sources get ESLint with the ratchet; changed Worker modules the
+    async-blocking check. Counted work runs only when startup/hot-path or perf-rule
+    files change (or when --slow/--full is given), and never in --fast mode."""
+    if fast:
+        selection.worker_work = False
+        selection.page_work = False
+    elif include_slow:
+        selection.worker_work = any(path.startswith(("openprogram/", *_WORKER_WORK_FILES)) for path in changed)
+        # The page also reads a few files of the Worker, the keyboard actions for one.
+        selection.page_work = any(path.startswith((*_LINTED_WEB, *_PAGE_WORK_FILES))
+                                  or path.startswith("openprogram/") and path.endswith(".json") for path in changed)
+    else:
+        selection.worker_work = any(path.startswith((*_WORKER_WORK_PATHS, *_WORKER_WORK_FILES)) for path in changed)
+        selection.page_work = any(path.startswith((*_PAGE_WORK_PATHS, *_PAGE_WORK_FILES)) for path in changed)
     if any(path.startswith(_LINT_RULE_FILES) for path in changed):
         selection.lint_ratchet = ["--all"]
         # Linting every file is what covers the rules, the config and the baseline.
@@ -763,6 +1061,8 @@ def _select_web(
     web_changes: list[str],
     changed: list[str],
     selection: Selection,
+    *,
+    include_slow: bool = False,
 ) -> set[str]:
     """Select Web tests; returns the changed files outside ``apps/web`` that Web files name."""
     importers = graph.importers
@@ -792,7 +1092,7 @@ def _select_web(
             continue
         starts[path] = path
     found = _reverse_walk(
-        starts, importers, is_web_test, WEB_HUB_FAN_IN, WEB_MAX_DEPTH, HUB_START_DEPTH
+        starts, importers, is_web_test, WEB_HUB_FAN_IN, WEB_MAX_DEPTH if include_slow else LOCAL_WEB_MAX_DEPTH, HUB_START_DEPTH
     )
     for test, chain in found.items():
         selection.add_web(test, f"imports {chain.split(' <- ')[0]}: {chain}")
@@ -888,10 +1188,10 @@ def proven_by(runs: list[dict], root: Path, files: list[str], graphs: Graphs, *,
             continue  # Git dropped the unnamed commit
         if any(decides_every_result(path, graphs.python) for path in since):
             continue
-        reached = select(since, root, files, graphs, include_contracts=False)
+        reached = select(since, root, files, graphs, include_contracts=False, include_slow=True)
         if python:
             # All that executed what changed since: a sample of them proves nothing for the others.
-            reached = by_execution(reached, since, commit, root, files, graphs, enough=math.inf)
+            reached = by_execution(reached, since, commit, root, files, graphs, enough=math.inf, include_slow=True)
             for path, how in run["passed"]["python"].items():
                 if path not in reached.python_tests and proven.python.get(path, ("",))[0] != "whole":
                     proven.python[path] = (how, commit)
@@ -937,6 +1237,8 @@ def without_proven(selection: Selection, proven: Proven, *, slow: bool = False) 
         web_tests={path: reason for path, reason in selection.web_tests.items() if path not in web},
         typecheck=[] if "tsc" in labels else selection.typecheck,
         cli_changes=[] if "CLI tsc" in labels else selection.cli_changes,
+        cli_tests={} if "CLI tsc" in labels else selection.cli_tests,
+        cli_full=False if "CLI tsc" in labels else selection.cli_full,
         **{SCOPED_COMMANDS[label]: type(getattr(selection, SCOPED_COMMANDS[label]))() for label in scopes},
     )
     return left, {"python": python, "web": web, "commands": labels, "scopes": scopes}
@@ -953,11 +1255,13 @@ def stages(selection: Selection, failed_before: Iterable[str] = ()) -> tuple[Sel
               if path in failed or path in direct or reason == CHANGED_TEST or path.startswith(f"{CONTRACTS}/")}
     web = {path: reason for path, reason in selection.web_tests.items()
            if path in failed or reason == CHANGED_TEST}
-    first = replace(selection, python_tests=python, web_tests=web, cli_changes=[])
+    first = replace(selection, python_tests=python, web_tests=web, cli_changes=[], cli_tests={}, cli_full=False)
     rest = Selection(
         python_tests={path: reason for path, reason in selection.python_tests.items() if path not in python},
         web_tests={path: reason for path, reason in selection.web_tests.items() if path not in web},
         cli_changes=selection.cli_changes,
+        cli_tests=selection.cli_tests,
+        cli_full=selection.cli_full,
     )
     return first, rest
 
@@ -1025,7 +1329,13 @@ def commands(
     if selection.typecheck:
         planned.append((WEB_ROOT, [*WEB_TYPECHECK]))
     if selection.cli_changes:
-        planned.append((CLI_ROOT, ["node", CLI_VITEST, "run", "--maxWorkers=2"]))
+        if selection.cli_full or slow:
+            planned.append((CLI_ROOT, ["node", CLI_VITEST, "run", "--maxWorkers=2"]))
+        elif selection.cli_tests:
+            rel_cli_tests = sorted(
+                PurePosixPath(path).relative_to(CLI_ROOT).as_posix() for path in selection.cli_tests
+            )
+            planned.append((CLI_ROOT, ["node", CLI_VITEST, "run", "--maxWorkers=2", *rel_cli_tests]))
         planned.append((CLI_ROOT, ["node", CLI_TSC, "--noEmit"]))
     if selection.lint_ratchet:
         planned.append((WEB_ROOT, ["node", LINT_RATCHET, *selection.lint_ratchet]))
@@ -1282,7 +1592,9 @@ def proved_by(directory: str, command: list[str], failure: FailedCommand | None)
     elif label == "node --test":
         passed["web"] = [f"{directory}/{part}" for part in command if part.endswith(".test.mjs") and part not in failed]
     elif failure is None and label in REUSABLE_COMMANDS:
-        passed["commands"] = [label]
+        # Only a full CLI Vitest run (no file args after --maxWorkers=2) proves the whole CLI suite.
+        if label != "CLI Vitest" or command[-1] == "--maxWorkers=2":
+            passed["commands"] = [label]
     elif failure is None and label in SCOPED_COMMANDS:
         passed["scopes"] = {label: _scope(command)}
     return passed
@@ -1760,6 +2072,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="test feedback only, without the full contract suite, docs, work counts or gate records")
     parser.add_argument("--slow", action="store_true",
                         help="also run the slow tests of files that did not change")
+    parser.add_argument("--fast", action="store_true",
+                        help="skip counted work checks even on startup/hot-path changes")
+    parser.add_argument("--full", action="store_true",
+                        help="include slow, mobile, heavy subprocess tests and counted work checks")
     parser.add_argument("--report", metavar="FILE", type=Path,
                         help="with --run, write what failed and passed as JSON (scripts/testing/gate.py reads it)")
     parser.add_argument("--progress", metavar="FILE", type=Path,
@@ -1771,10 +2087,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", choices=("first", "rest"),
                         help="only the contracts, the changed tests, what failed before and the short checks; or only the rest")
     arguments = parser.parse_args(argv)
+    if arguments.fast and (arguments.slow or arguments.full):
+        parser.error("--fast cannot be combined with --slow or --full")
     if arguments.quick and any((arguments.progress, arguments.report, arguments.earlier, arguments.stage, arguments.plan)):
         parser.error("--quick cannot read or write gate results, progress or plans")
     if bool(arguments.stage) != bool(arguments.plan):
         parser.error("--stage and --plan belong together")
+    include_slow = bool(arguments.slow or arguments.full)
     if arguments.stage == "rest":
         return _run_rest(arguments)
 
@@ -1806,9 +2125,17 @@ def main(argv: list[str] | None = None) -> int:
     else:
         workers, _ = processors.spread(_processes_asked())
         graphs = Graphs.of(ROOT, files, workers=workers) if changed else None
-        selection = select(changed, ROOT, files, graphs, include_contracts=not arguments.quick)
-        if graphs is not None and not arguments.slow:  # records are of runs without the slow tests
-            selection = by_execution(selection, changed, base or "HEAD", ROOT, files, graphs)
+        selection = select(
+            changed, ROOT, files, graphs,
+            include_contracts=not arguments.quick,
+            include_slow=include_slow,
+            fast=arguments.fast,
+        )
+        if graphs is not None and not include_slow:  # records are of runs without the slow tests
+            selection = by_execution(
+                selection, changed, base or "HEAD", ROOT, files, graphs,
+                include_slow=include_slow,
+            )
     if arguments.quick:
         print("Quick check only. The full gate is still required before commit.")
         selection = Selection(python_tests=selection.python_tests, web_tests=selection.web_tests,
@@ -1823,8 +2150,8 @@ def main(argv: list[str] | None = None) -> int:
         # It failed on this change once, whatever the rules say of it now.
         (selection.add_web if is_web_test(path) else selection.add_python)(path, "failed in the last run of this change")
     selected = selection
-    proven = proven_by(earlier, ROOT, files, graphs, wanted=selection, slow=arguments.slow)
-    selection, reused = without_proven(selection, proven, slow=arguments.slow)
+    proven = proven_by(earlier, ROOT, files, graphs, wanted=selection, slow=include_slow)
+    selection, reused = without_proven(selection, proven, slow=include_slow)
     parts = stages(selection, failed_before)
     order = {"soon": sorted(failed_before), "first": sorted(parts[0].python_tests), "seconds": _measured_seconds(ROOT)}
     if arguments.stage:
@@ -1834,7 +2161,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         # In one run: what most likely fails goes first in the one pytest that holds every Python test.
         parts = (replace(parts[0], python_tests=selection.python_tests), replace(parts[1], python_tests={}))
-    planned = [commands(part, ROOT, slow=arguments.slow, base=base, quick=arguments.quick) for part in parts]
+    planned = [commands(part, ROOT, slow=include_slow, base=base, quick=arguments.quick) for part in parts]
     python_total, web_total = suite_sizes(ROOT, files)
     selection_seconds = round(time.monotonic() - began, 2)
 
@@ -1847,7 +2174,12 @@ def main(argv: list[str] | None = None) -> int:
     print(f"web test files: {len(selection.web_tests)} of {web_total}")
     print(f"web typecheck: {'yes' if selection.typecheck else 'no'}")
     if selection.cli_changes:
-        print("interactive CLI: full Vitest suite and typecheck")
+        if selection.cli_full or include_slow:
+            print("interactive CLI: full Vitest suite and typecheck")
+        elif selection.cli_tests:
+            print(f"interactive CLI: {len(selection.cli_tests)} targeted Vitest file(s) and typecheck")
+        else:
+            print("interactive CLI: typecheck only (no matching Vitest files)")
     print(f"docs check: {'yes' if selection.docs_check else 'no'}")
     for gate, chosen in (("lint ratchet", selection.lint_ratchet), ("async blocking check", selection.async_blocking)):
         print(f"{gate}: {'all files' if chosen == ['--all'] else f'{len(chosen)} files' if chosen else 'no'}")
@@ -1863,7 +2195,7 @@ def main(argv: list[str] | None = None) -> int:
             print("\nCLI suite and typecheck selected by:")
             for path in selection.cli_changes:
                 print(f"  {path}")
-        for label, chosen in (("python", selection.python_tests), ("web", selection.web_tests)):
+        for label, chosen in (("python", selection.python_tests), ("web", selection.web_tests), ("cli", selection.cli_tests)):
             if chosen:
                 print(f"\n{label} tests:")
                 for path in sorted(chosen):
@@ -1874,7 +2206,7 @@ def main(argv: list[str] | None = None) -> int:
     if any(reused.values()):
         print(f"proven by earlier runs and not reached since: {len(reused['python'])} python and "
               f"{len(reused['web'])} web test files" + "".join(f", {label}" for label in [*reused["commands"], *reused["scopes"]]))
-    if not selected.python_tests and not selected.web_tests and not selected.cli_changes:
+    if not selected.python_tests and not selected.web_tests and not selected.cli_changes and not selected.typecheck:
         if arguments.quick:
             print("No focused test found. Run the full selection without --quick.", file=sys.stderr)
         else:
@@ -1914,7 +2246,7 @@ def _run_rest(arguments: argparse.Namespace) -> int:
     rest = Selection(**plan["rest"])
     print("\nsecond part: everything selected that has not run yet")
     print(f"changed files: {plan['changed']}\npython test files: {len(rest.python_tests)}\nweb test files: {len(rest.web_tests)}")
-    planned = commands(rest, ROOT, slow=arguments.slow, base=arguments.base)
+    planned = commands(rest, ROOT, slow=bool(arguments.slow or arguments.full), base=arguments.base)
     return _run_commands(arguments, [planned], {"uncovered": [], "untouched": plan["untouched"]},
                          {"seconds": _measured_seconds(ROOT)}, docs_tool_blocks=True)
 

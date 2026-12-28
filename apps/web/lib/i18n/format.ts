@@ -60,7 +60,7 @@ const dates = new Map<string, Intl.DateTimeFormat>();
 const numbers = new Map<string, Intl.NumberFormat>();
 
 /** The time `at` names; null when it names none, as the number 0. */
-function timeOf(at: At): Date | null {
+export function timeOf(at: At): Date | null {
   if (!at || (typeof at === "number" && at < 0)) return null;
   if (typeof at === "number") at = new Date(at < 1e12 ? at * 1000 : at);
   // With a clock and no zone, the text is read as local time.

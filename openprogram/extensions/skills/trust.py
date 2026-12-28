@@ -4,24 +4,31 @@ A pin names one text by its SHA-256. Three kinds of source have them:
 
 * ``project`` — the text comes with a repository and is held to the rule for
   every file of a project that gives instructions
-  (``state.safeguards.project_files``): only the person agrees to it, on the
+  (``state.safeguards.project_files``): when folder review is enabled
+  (``tools.review_new_folders=True``), only the person agrees to it, on the
   Skills page, with ``openprogram skills trust`` or ``openprogram projects
   trust``, or in the review of the folder's files; never opening, installing
-  or the ``warn`` mode below.
+  or the ``warn`` mode below. When folder review is off, project skills are
+  not refused.
 * ``remote-cache`` — pinned when it is installed or updated, which the
   person asks for; one installed before pins existed is pinned as it is
   first opened.
 * ``openprogram:<id>`` — pinned when that Library is taken in.
 
-A text that differs from its pin is not opened. With
-``OPENPROGRAM_EXTENSION_PIN_MODE=warn`` the last two kinds still are.
+``OPENPROGRAM_EXTENSION_PIN_MODE`` defaults to ``warn``, logging a warning and
+still opening the last two kinds on mismatch. Setting
+``OPENPROGRAM_EXTENSION_PIN_MODE=strict`` refuses a text that differs from its
+pin.
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
 from openprogram.state.safeguards import project_files
+
+_log = logging.getLogger(__name__)
 
 
 def _store():
@@ -47,13 +54,20 @@ def refusal(skill: Any, sha256: str, *, first_opening: bool = False) -> str | No
         return None
     if skill.source == "project":
         return project_files.refusal("skill", skill.name, skill.path, sha256)
+    mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "warn").strip().lower() or "warn"
+    if mode == "off":
+        return None
     ok, reason = _store().verify_pin(
         "skill", pin_key(skill), sha256,
         auto_pin_missing=first_opening and skill.source == "remote-cache",
         source=skill.source,
     )
-    mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "strict").strip().lower() or "strict"
-    return None if ok or mode == "warn" else reason
+    if ok:
+        return None
+    if mode == "strict":
+        return reason
+    _log.warning("skill %s supply-chain warning: %s", getattr(skill, "name", ""), reason)
+    return None
 
 
 def may_open(skill: Any) -> bool:

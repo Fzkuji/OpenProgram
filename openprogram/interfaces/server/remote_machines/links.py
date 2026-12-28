@@ -951,7 +951,7 @@ async def _run(machine_id: str, stop: asyncio.Event, wake: asyncio.Event) -> Non
         machine = _machine(machine_id)
         if machine is None:
             return
-        routes, token = credential(machine)
+        routes, token = await asyncio.to_thread(credential, machine)
         reason = Both("not paired", "尚未配对")
         revoked = False
         if token and routes:

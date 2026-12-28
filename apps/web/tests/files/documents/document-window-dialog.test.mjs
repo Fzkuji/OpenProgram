@@ -282,3 +282,31 @@ test("BROW-04: OfficeSurface hides its editor host while the content is shown in
   assert.match(src, /hidden=\{withContent\}/, "Office host div must be hidden when the content stands in for the editor");
   assert.match(src, /display:\s*withContent\s*\?\s*"none"/, "Office host sets display:none when the content stands in for the editor");
 });
+
+test("a late oversized read cannot offer its download for another project file", async () => {
+  const draftStore = { get: async () => null };
+  let finish;
+  const response = new Promise(resolve => { finish = resolve; });
+  const source = new DocumentController({ projectId: "p1", path: "large & old.docx", draftStore, fetchImpl: async () => (await response).clone() });
+  const denied = new DocumentController({ projectId: "p1", path: "other.docx", draftStore,
+    fetchImpl: async () => new Response(null, { status: 403 }) });
+  const windowFor = (file) => h(DocumentWindow, { projectId: "p1", path: file.identity.path });
+  const view = await render(windowFor(source));
+  const link = () => view.container.querySelector('a[download]');
+  try {
+    await view.rerender(windowFor(denied));
+    await view.act(async () => {
+      finish(Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 }));
+      await assert.rejects(source.load(), { status: 413 });
+    });
+    assert.equal(link(), null);
+    await view.rerender(windowFor(source));
+    assert.equal(link().getAttribute("href"), "/files/raw?project_id=p1&path=large%20%26%20old.docx");
+    assert.equal(link().getAttribute("download"), source.identity.path);
+    await view.rerender(windowFor(denied));
+    assert.equal(link(), null);
+  } finally {
+    await view.unmount();
+    for (const file of [source, denied]) documentControllers.delete(documentIdentityKey(file.identity));
+  }
+});

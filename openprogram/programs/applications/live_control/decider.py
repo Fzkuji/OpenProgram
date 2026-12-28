@@ -252,7 +252,7 @@ class StructuredDecider:
         complete_fn = self._complete_fn
         if complete_fn is None:
             from openprogram.models.providers.streaming.stream import complete_simple as complete_fn
-        reply = await complete_fn(model, ctx, SimpleStreamOptions(max_tokens=250, temperature=0.0))
+        reply = await complete_fn(model, ctx, SimpleStreamOptions(max_tokens=250, temperature=0.0, reasoning="off"))
         raw_text = "".join(b.text for b in reply.content if getattr(b, "type", "") == "text").strip()
         if raw_text.startswith("```"):
             raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.S)

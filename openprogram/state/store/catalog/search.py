@@ -39,6 +39,8 @@ LONGEST_SEARCH = 3.0
 # One page of an update: it is read inside one visit, and written in one transaction.
 _NODES = 500
 _CHARACTERS = 4_000_000
+#: Maximum bind parameters per IN (...) chunk (comfortably below SQLite's limit).
+_SQLITE_CHUNK = 400
 #: A search looks at so many candidates in one visit, because a record at rest is locked meanwhile.
 _VISIT = 50
 #: The cursor stands behind every node with its stamp.
@@ -50,6 +52,10 @@ _SAID = "SELECT created, conversation, node FROM piece WHERE called=0"
 _CONTENTLESS = sqlite3.sqlite_version_info >= (3, 43)
 # The text a hit comes with: so many characters before and after the place.
 _BEFORE, _AFTER = 300, 700
+#: A single conversation with at most this many pieces is read directly instead of scanning a large vocab.
+_SINGLE_CONVERSATION_PIECES = 250
+#: An index with more than this many total pieces avoids global vocab scans for one small conversation.
+_LARGE_INDEX_PIECES = 5_000
 
 
 class Hit(NamedTuple):
@@ -101,6 +107,14 @@ class _Row(NamedTuple):
     conversation: int
     node: int
     called: int             # 1 for a call
+
+
+class _Conversation(NamedTuple):
+    """A single conversation resolved in the index."""
+
+    number: int
+    id: str
+    pieces: int             # capped at `_SINGLE_CONVERSATION_PIECES + 1`
 
 
 class _Limit:
@@ -227,14 +241,26 @@ class Search(Derived):
 
     def _pieces_of(self, number: int, nodes: list[int]) -> dict[int, set[int]]:
         """What is indexed of these nodes: the bodies, and the last part of the text."""
+        if not nodes:
+            return {}
+
         def get(db: sqlite3.Connection) -> dict[int, set[int]]:
             have: dict[int, set[int]] = {}
-            for n in nodes:
-                parts = {part for part, in db.execute(
-                    "SELECT part FROM piece WHERE conversation=?1 AND node=?2 AND part<0 UNION ALL "
-                    "SELECT max(part) FROM piece WHERE conversation=?1 AND node=?2 AND part>=0", (number, n))} - {None}
-                if parts:
-                    have[n] = parts
+            for offset in range(0, len(nodes), _SQLITE_CHUNK):
+                chunk = nodes[offset:offset + _SQLITE_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                for node, part in db.execute(
+                    f"SELECT node, part FROM piece WHERE conversation=? AND node IN ({marks}) AND part<0",
+                    (number, *chunk),
+                ):
+                    have.setdefault(node, set()).add(part)
+                for node, part in db.execute(
+                    f"SELECT node, max(part) FROM piece WHERE conversation=? AND node IN ({marks}) AND part>=0 "
+                    "GROUP BY node",
+                    (number, *chunk),
+                ):
+                    if part is not None:
+                        have.setdefault(node, set()).add(part)
             return have
         return self.ask(get)
 
@@ -263,9 +289,21 @@ class Search(Derived):
 
     @staticmethod
     def _remove(w: Transaction, where: str, values: tuple[Any, ...]) -> None:
-        for id, ran in w.sql(f"SELECT id, called FROM piece WHERE {where}", values).fetchall():
-            w.sql(f"DELETE FROM {'ran' if ran else 'said'} WHERE rowid=?", (id,))
-            w.sql("DELETE FROM piece WHERE id=?", (id,))
+        rows = w.sql(f"SELECT id, called FROM piece WHERE {where}", values).fetchall()
+        if not rows:
+            return
+        said_ids = [id for id, ran in rows if not ran]
+        ran_ids = [id for id, ran in rows if ran]
+        all_ids = [id for id, _ in rows]
+        for table, ids in (("said", said_ids), ("ran", ran_ids)):
+            for offset in range(0, len(ids), _SQLITE_CHUNK):
+                chunk = ids[offset:offset + _SQLITE_CHUNK]
+                marks = ",".join("?" * len(chunk))
+                w.sql(f"DELETE FROM {table} WHERE rowid IN ({marks})", tuple(chunk))
+        for offset in range(0, len(all_ids), _SQLITE_CHUNK):
+            chunk = all_ids[offset:offset + _SQLITE_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            w.sql(f"DELETE FROM piece WHERE id IN ({marks})", tuple(chunk))
 
     def forget(self, id: str, *, wait: float = WAIT) -> None:
         """Take out a conversation: it was deleted, or its record was replaced by a backup and is indexed anew."""
@@ -333,43 +371,93 @@ class Search(Derived):
         over = _Limit(cancelled)
         hits: list[Hit] = []
         try:
+            scoped = self._conversation_info(conversation, over) if conversation is not None else None
+            if conversation is not None and (scoped is None or scoped.pieces == 0):
+                return Found([], not over())
             for candidates in (self._with_words, self._with_pieces):
                 if candidates == self._with_words and asked.phrase is None:
                     continue
-                answer = candidates(asked, conversation, over)
+                answer = candidates(asked, scoped, over)
                 # Without a word to look for, such as in `!!`, the texts are read.
-                rows, names = answer or self._all_said(conversation, over)
+                rows, names = answer or self._all_said(scoped, over)
                 matching = judged(asked, rows, names, accept, over)
                 skipped = sum(1 for _hit in islice(matching, offset))
                 hits = list(islice(matching, limit))
                 if skipped or hits or over.reached:
+                    break
+                if candidates == self._with_words and _pass_one_exhaustive(asked):
                     break
                 asked = replace(asked, phrase=None)
         except _Cancelled:
             over.reached = True
         return Found(hits, not (over.reached or over.partial))
 
-    def _with_words(self, query: Query, conversation: str | None, over: _Limit) -> "_Answer | None":
+    def _conversation_info(self, conversation: str, over: _Limit) -> _Conversation | None:
+        rows = self._ask("SELECT number FROM conversation WHERE id=?", (conversation,), over)
+        if not rows:
+            return None
+        number = rows[0][0]
+        counted = self._ask("SELECT count(*) FROM (SELECT 1 FROM piece WHERE conversation=? LIMIT ?)",
+                            (number, _SINGLE_CONVERSATION_PIECES + 1), over)
+        return _Conversation(number, conversation, counted[0][0] if counted else 0)
+
+    def _is_large_index(self, over: _Limit) -> bool:
+        counted = self._ask("SELECT count(*) FROM (SELECT 1 FROM piece LIMIT ?)", (_LARGE_INDEX_PIECES + 1,), over)
+        return bool(counted and counted[0][0] > _LARGE_INDEX_PIECES)
+
+    def _conversation_pieces(self, conversation: _Conversation, over: _Limit) -> "_Answer":
+        rows = self._ask(
+            "SELECT DISTINCT created, conversation, node, called FROM piece WHERE conversation=? "
+            "ORDER BY created DESC, conversation, node DESC",
+            (conversation.number,),
+            over,
+        )
+        return [_Row(*row) for row in rows], {conversation.number: conversation.id}
+
+    def _with_words(self, query: Query, conversation: _Conversation | None, over: _Limit) -> "_Answer | None":
         """Candidates with the words of the query, the last one perhaps longer."""
         return self._candidates(query, conversation, over, {})
 
-    def _with_pieces(self, query: Query, conversation: str | None, over: _Limit) -> "_Answer | None":
+    def _with_pieces(self, query: Query, conversation: _Conversation | None, over: _Limit) -> "_Answer | None":
         """Candidates with words that hold the words of the query, or end or begin with them."""
+        asked_by_table = {table: sorted(pieces(query, cut=table == "ran")) for table in ("said", "ran")}
+        if (conversation is not None
+                and conversation.pieces <= _SINGLE_CONVERSATION_PIECES
+                and any(asked_by_table.values())
+                and self._is_large_index(over)):
+            return self._conversation_pieces(conversation, over)
         lookups: dict[str, dict[str, list[str]]] = {}
-        for table in ("said", "ran"):
-            asked = sorted(pieces(query, cut=table == "ran"))
+        for table, asked in asked_by_table.items():
+            if not asked:
+                lookups[table] = {}
+                continue
             holding: dict[str, list[str]] = {piece: [] for piece in asked}
             for group in (asked[at:at + 100] for at in range(0, len(asked), 100)):
                 columns = ",".join(f"instr(term, ?{at})" for at in range(1, len(group) + 1))
-                for term, *found in self._ask(f"SELECT term, {columns} FROM {table}_words WHERE "  # noqa: S608
-                                              f"{columns.replace(',instr', ' OR instr')}", group, over):
-                    for piece, place in zip(group, found):
-                        if place and len(holding[piece]) <= MOST_WORDS:
-                            holding[piece].append(term)
+                statement = (f"SELECT term, {columns} FROM {table}_words WHERE "  # noqa: S608
+                             f"{columns.replace(',instr', ' OR instr')}")
+
+                def collect(cursor: sqlite3.Cursor, *, _group: list[str] = group,
+                            _holding: dict[str, list[str]] = holding) -> None:
+                    active = [(index, _holding[piece]) for index, piece in enumerate(_group, 1)]
+                    for row in cursor:
+                        term = row[0]
+                        saturated = False
+                        for index, terms in active:
+                            if row[index]:
+                                terms.append(term)
+                                if len(terms) > MOST_WORDS:
+                                    saturated = True
+                        if saturated:
+                            active = [(index, terms) for index, terms in active if len(terms) <= MOST_WORDS]
+                            if not active:
+                                break
+
+                self._ask(statement, group, over, collect)
             lookups[table] = holding
         return self._candidates(query, conversation, over, lookups)
 
-    def _candidates(self, query: Query, conversation: str | None, over: _Limit,
+    def _candidates(self, query: Query, conversation: _Conversation | None, over: _Limit,
                     lookups: dict[str, dict[str, list[str]]]) -> "_Answer | None":
         values: list[Any] = []
         messages, calls = (_select(query, query.tree, table, lookups[table].__getitem__ if lookups else None, values)
@@ -385,29 +473,36 @@ class Search(Derived):
             selects.append(f"SELECT created, conversation, node, 1 AS called FROM ({calls})")
         return self._answer(" UNION ".join(selects), values, conversation, over)
 
-    def _all_said(self, conversation: str | None, over: _Limit) -> "_Answer":
+    def _all_said(self, conversation: _Conversation | None, over: _Limit) -> "_Answer":
         """Everything that was said, newest first; it is read until the time is over."""
         return self._answer(f"SELECT DISTINCT created, conversation, node, 0 AS called FROM ({_SAID})", [], conversation, over)
 
-    def _answer(self, select: str, values: list[Any], conversation: str | None, over: _Limit) -> "_Answer":
+    def _answer(self, select: str, values: list[Any], conversation: _Conversation | None, over: _Limit) -> "_Answer":
         where = ""
         if conversation is not None:
-            where, values = "WHERE conversation=(SELECT number FROM conversation WHERE id=?)", [*values, conversation]
+            where, values = "WHERE conversation=?", [*values, conversation.number]
         rows = self._ask(f"SELECT created, conversation, node, called FROM ({select}) {where} "
                          "ORDER BY created DESC, conversation, node DESC", values, over)
-        return [_Row(*row) for row in rows], dict(self._ask("SELECT number, id FROM conversation", (), over))
+        names = ({conversation.number: conversation.id} if conversation is not None
+                 else dict(self._ask("SELECT number, id FROM conversation", (), over)))
+        return [_Row(*row) for row in rows], names
 
-    def _ask(self, statement: str, values: Iterable[Any], over: _Limit) -> list[tuple[Any, ...]]:
+    def _ask(self, statement: str, values: Iterable[Any], over: _Limit,
+             take: Callable[[sqlite3.Cursor], Any] | None = None) -> Any:
         """One question to the index, which ends when the search is cancelled."""
-        def get(db: sqlite3.Connection) -> list[tuple[Any, ...]]:
+        def get(db: sqlite3.Connection) -> Any:
             db.set_progress_handler(over.cancelled, 20_000)
+            cursor: sqlite3.Cursor | None = None
             try:
-                return db.execute(statement, list(values)).fetchall()
+                cursor = db.execute(statement, list(values))
+                return cursor.fetchall() if take is None else take(cursor)
             except sqlite3.OperationalError as error:
                 if error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
                     raise _Cancelled from None
                 raise
             finally:
+                if cursor is not None:
+                    cursor.close()
                 db.set_progress_handler(None, 0)
         return self.ask(get)
 
@@ -535,6 +630,13 @@ def _wanted(rows: list[_Row], names: dict[int, str], accept: Callable[[str], boo
             accepted[number] = number in names and (accept is None or accept(names[number]))
         if accepted[number]:
             yield row
+
+
+def _pass_one_exhaustive(query: Query) -> bool:
+    """Whether Pass 1 already checked every match Pass 2 could find."""
+    if query.pattern or query.phrase is None or not isinstance(query.tree, str) or "\u0345" in query.tree:
+        return False
+    return not pieces(query, cut=False) and not pieces(query, cut=True)
 
 
 def _select(query: Query, tree: Tree, table: str, lookup: Lookup | None, values: list[Any]

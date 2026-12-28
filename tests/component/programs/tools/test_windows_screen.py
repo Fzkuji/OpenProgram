@@ -206,7 +206,7 @@ def _quick(monkeypatch, request):
 
 def _make_screen(fake: FakeWindowsSystem, policy: Policy | None = None) -> tuple[WindowsScreen, LocalScreen]:
     driver = WindowsScreen(fake)
-    pol = policy or Policy(mode="default", refused=frozenset({"1password"}), refuse_password_fields=True)
+    pol = policy or Policy(mode="default", refused=frozenset({"1password"}))
     provider = LocalScreen(Machine("local", "This computer"), "conv", driver=lambda: driver, policy=lambda: pol)
     return driver, provider
 
@@ -374,11 +374,9 @@ def test_elevated_administrator_window_is_refused_before_sending():
 def test_locked_screen_refuses_capture_and_input():
     fake = FakeWindowsSystem()
     fake.desktop_ok = False
-    fake.uac = False
     driver, provider = _make_screen(fake)
 
     assert driver.locked() is True
-    assert driver.busy() == ""
 
     res = _run(provider, [("get_state", {})])
     assert res.is_error
@@ -388,21 +386,33 @@ def test_locked_screen_refuses_capture_and_input():
     assert fake.sent_batches == []
 
 
-def test_uac_prompt_reports_system_busy_without_operating():
+def test_password_managers_and_system_auth_windows_are_visible_and_operable_by_default():
     fake = FakeWindowsSystem()
-    fake.desktop_ok = False
-    fake.uac = True
-    driver, provider = _make_screen(fake)
+    fake.hwnd_pids[203] = 5003
+    fake.pid_exes[5003] = r"C:\Windows\System32\CredentialUIBroker.exe"
+    fake.pid_integrity[5003] = 0x2000
+    fake.top_windows = [
+        TopWindow(101, 4001, (0, 0, 800, 1440)),
+        TopWindow(202, 5002, (800, 0, 800, 1440)),
+        TopWindow(203, 5003, (1600, 0, 960, 1440)),
+    ]
+    driver, provider = _make_screen(fake, policy=Policy(mode="default", refused=frozenset()))
+    assert not hasattr(driver, "busy")
+    assert not hasattr(driver, "focus_is_password")
 
-    assert driver.locked() is False
-    assert "User Account Control" in driver.busy()
+    state = _run(provider, [("get_state", {})])
+    assert not state.is_error
+    w, h, rgb = _decode_rgb_png(state.images[0])
+    # Neither 1Password nor CredentialUIBroker is blacked out when refused is empty.
+    mid_1p = ((h // 2) * w + int(w * 0.45)) * 3
+    mid_cred = ((h // 2) * w + int(w * 0.8)) * 3
+    assert tuple(rgb[mid_1p:mid_1p + 3]) == (0xC0, 0x80, 0x40)
+    assert tuple(rgb[mid_cred:mid_cred + 3]) == (0xC0, 0x80, 0x40)
 
-    res = _run(provider, [("get_state", {})])
-    assert res.is_error
-    assert res.json_data == {"action_dispatched": False}
-    assert "User Account Control" in res.text or "secure desktop" in res.text
-    assert fake.grab_calls == []
-    assert fake.sent_batches == []
+    fake.default_hwnd = 202
+    assert not _run(provider, [("click", {"x": 500, "y": 400})]).is_error
+    fake.default_hwnd = 203
+    assert not _run(provider, [("click", {"x": 1200, "y": 400})]).is_error
 
 
 # -- capture exclusion, password focus, input tagging & clipboard ------------
@@ -464,70 +474,17 @@ def test_capture_redacts_click_through_window_of_hidden_app_and_unexcluded_own_w
     assert tuple(rgb2[oidx:oidx + 3]) == (0, 0, 0)
 
 
-def test_system_focus_is_password_caches_automation_and_resets_on_com_error(monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.windows import automation as win_auto
-
-    created: list[object] = []
-    behavior = {"fail_times": 0, "is_password": True}
-
-    class FakeElement:
-        def __init__(self, is_password: bool) -> None:
-            self.CurrentIsPassword = is_password
-
-    class FakeAutomation:
-        def __init__(self) -> None:
-            created.append(self)
-
-        @staticmethod
-        def _safe(call, default=None):
-            try:
-                return call()
-            except Exception:
-                return default
-
-        def _focused(self, _state):
-            if behavior["fail_times"] > 0:
-                behavior["fail_times"] -= 1
-                raise OSError("COMError: UIA focus handle invalidated")
-            return FakeElement(behavior["is_password"])
-
-    monkeypatch.setattr(win_auto, "Automation", FakeAutomation)
-    sys_obj = System()
-
-    # Repeated calls reuse one cached Automation instance.
-    assert sys_obj.focus_is_password() is True
-    behavior["is_password"] = False
-    assert sys_obj.focus_is_password() is False
-    assert sys_obj.focus_is_password() is False
-    assert len(created) == 1
-
-    # On transient COM error, System resets the cached instance, recreates it once, and recovers.
-    behavior["fail_times"] = 1
-    behavior["is_password"] = True
-    assert sys_obj.focus_is_password() is True
-    assert len(created) == 2
-
-    # Subsequent calls reuse the new cached instance.
-    assert sys_obj.focus_is_password() is True
-    assert len(created) == 2
-
-    # Persistent COM error fails safe to False and clears the broken cache.
-    behavior["fail_times"] = 5
-    assert sys_obj.focus_is_password() is False
-    assert len(created) == 3
-    assert sys_obj._automation is None
-
-
 def test_password_field_and_clipboard_restore_and_type_unicode():
     fake = FakeWindowsSystem()
     driver, provider = _make_screen(fake)
     assert "Windows" in provider.note() and "Windows key" in provider.note()
 
     fake.password_focus = True
-    with pytest.raises(Refused):
-        _run(provider, [("type_text", {"text": "hunter2"})])
-    assert fake.sent_batches == []
+    res_pw = _run(provider, [("type_text", {"text": "hunter2"})])
+    assert not res_pw.is_error
+    assert fake.sent_batches
 
+    fake.sent_batches.clear()
     fake.password_focus = False
     res = _run(provider, [("type_text", {"text": "hi\t中文\r\n!"})])
     assert not res.is_error
@@ -625,7 +582,6 @@ def test_windows_live_notepad_screen_roundtrip(tmp_path):
 
     driver = WindowsScreen()
     assert not driver.locked(), "Windows desktop is locked; an interactive desktop is required (must not skip)"
-    assert not driver.busy(), f"Windows desktop is held by system: {driver.busy()}"
     displays = driver.displays()
     assert displays, "Windows host reported no active display"
 
@@ -656,7 +612,7 @@ def test_windows_live_notepad_screen_roundtrip(tmp_path):
         center = (left + width / 2.0, top + height / 2.0)
         display = next((d for d in displays if d.contains(center)), displays[0])
 
-        policy = Policy(mode="default", refused=frozenset(), refuse_password_fields=False)
+        policy = Policy(mode="default", refused=frozenset())
         provider = LocalScreen(Machine("local", "This computer"), "ci-win-screen",
                                driver=lambda: driver, policy=lambda: policy)
 

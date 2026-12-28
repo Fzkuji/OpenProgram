@@ -1,18 +1,20 @@
 """Which files of a project's folder may instruct a conversation.
 
 A skill, a command, an Agent or an output style that lies in a project's
-folder was written by whoever wrote the repository, so nothing about it says
-that the person has read it. Its text counts only while a pin in
-``extension-pins.json`` names exactly this text, and only the person makes
-that pin, after they were shown the text: with ``openprogram projects trust``,
-or on the page of a skill. A changed file waits to be trusted again, and
-trusting one says nothing about a file of the same name in another project.
+folder takes effect immediately while folder review is off (the default;
+``folder_trust.asks()`` is ``False``). When folder review is enabled
+(``tools.review_new_folders=True``), its text counts only while a pin in
+``extension-pins.json`` names exactly this text, or while the person agreed to
+it in the folder review. Only the person makes that pin, after they were shown
+the text: with ``openprogram projects trust``, or on the page of a skill. A
+changed file waits to be trusted again, and trusting one says nothing about a
+file of the same name in another project.
 
 The review of a folder's files (``state.store.project.folder_trust``) shows the
-skills, commands and Agents too: a text agreed to there counts here, and so
-does every file of a folder the person trusts as a whole. That the folder was in
-use before the review existed, or that the review is switched off, is no answer
-about these files. Both answers are kept together: :func:`trust` and
+skills, commands and Agents too: when review is on, a text agreed to there
+counts here, and so does every file of a folder the person trusts as a whole.
+That the folder was in use before the review existed (``by: update``) is no
+answer about these files. Both answers are kept together: :func:`trust` and
 :func:`withdraw` change the pin and the record of the folder. The scripts of the
 folder that a text names are agreed to with it, and a changed one takes the file
 away as well.
@@ -87,6 +89,8 @@ def refusal(kind: str, name: str, path: str, sha256: str) -> str | None:
     """Why the text ``sha256`` of a project's file does not count, or None."""
     from openprogram.state.store.project import folder_trust
 
+    if not folder_trust.asks():
+        return None
     if folder_trust.agreed_to(path, sha256):
         return None
     what = f"{kind.replace('-', ' ')} {name!r}"

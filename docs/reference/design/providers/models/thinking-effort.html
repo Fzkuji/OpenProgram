@@ -48,13 +48,13 @@
 <tr><th scope="row">2</th><td><code translate="no">model_overrides</code> in <code translate="no">provider.json</code> <code translate="no">thinking</code></td><td>Opus 4.5: 3 levels</td></tr>
 <tr><th scope="row">3</th><td>Provider-wide <code translate="no">effort_map</code> or <code translate="no">budget_map</code></td><td>DeepSeek V4: 5 levels</td></tr>
 <tr><th scope="row">4</th><td>No spec: OpenAI-compatible fallback, <code translate="no">effort_string</code> with low, medium, high</td><td>groq, mistral, openrouter</td></tr>
-<tr><th scope="row">5</th><td>Reasoning model still without levels: built-in ladder of <code translate="no">minimal</code> (not on gpt-5.5), low, medium, high, <code translate="no">xhigh</code> if supported, max</td><td>an override with an empty map</td></tr>
+<tr><th scope="row">5</th><td>Reasoning model still without levels and no explicit empty map: built-in ladder of <code translate="no">minimal</code> (not on gpt-5.5), low, medium, high, <code translate="no">xhigh</code> if supported, max</td><td>provider without thinking spec</td></tr>
 </tbody>
 </table>
-<p class="note">A model with <code translate="no">reasoning=false</code> has no levels and no picker.</p>
+<p class="note">A model with <code translate="no">reasoning=false</code>, <code translate="no">wire_format: "none"</code>, or an explicit empty <code translate="no">effort_map: {}</code> has no levels and no picker.</p>
 <ul>
 <li>A provider that thinks on its own (<code translate="no">wire_format: "always"</code>) has no levels either. MiniMax thinks the same under any budget, any effort or none, so nothing is sent and levels from Fetch or a saved row are dropped.</li>
-<li>A <code translate="no">-coding-plan</code> provider without a directory reads its region sibling's spec, as its endpoints do (<code translate="no">minimax-cn-coding-plan</code> → <code translate="no">minimax-cn</code>).</li>
+<li>Aliases in <code translate="no">_THINKING_ALIASES</code> (<code translate="no">openai</code> → <code translate="no">openai-responses</code>, <code translate="no">xai</code> → <code translate="no">xai-subscription</code>, <code translate="no">gemini-subscription</code> → <code translate="no">google</code>) and <code translate="no">api</code> fallback when a provider spec has <code translate="no">_fallback</code> keep lookups aligned with the wire API; <code translate="no">-coding-plan</code> providers read their region sibling (<code translate="no">minimax-cn-coding-plan</code> → <code translate="no">minimax-cn</code>).</li>
 </ul>
 
 <h2 id="translate-reasoning">Level to API value</h2>
@@ -68,8 +68,8 @@
 <tr><th scope="row">Level in the override's map</th><td>that value</td></tr>
 <tr><th scope="row">Provider map's value for the level is in the override's values</th><td>that value, so Anthropic's <code translate="no">minimal</code> becomes <code translate="no">low</code></td></tr>
 <tr><th scope="row">Otherwise under an override</th><td>the default effort if the map has it, else the map's first value</td></tr>
-<tr><th scope="row"><code translate="no">effort_string</code></th><td>provider <code translate="no">effort_map</code>, else <code translate="no">default_effort</code></td></tr>
-<tr><th scope="row"><code translate="no">budget_tokens</code></th><td>provider <code translate="no">budget_map</code>, else <code translate="no">8192</code></td></tr>
+<tr><th scope="row"><code translate="no">effort_string</code></th><td>provider <code translate="no">effort_map</code>, else nearest ladder key (stronger then weaker), else <code translate="no">default_effort</code></td></tr>
+<tr><th scope="row"><code translate="no">budget_tokens</code></th><td>provider <code translate="no">budget_map</code>, else nearest ladder key (stronger then weaker), else <code translate="no">8192</code></td></tr>
 </tbody>
 </table>
 <p class="note">The framework passes depth and lets the API choose token use. Gemini and older Anthropic models need a count, hence <code translate="no">budget_map</code>.</p>
@@ -103,11 +103,13 @@
 <table class="stack">
 <thead><tr><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Levels</th><th scope="col">Source</th></tr></thead>
 <tbody>
-<tr><th scope="row">anthropic</th><td>claude-opus-4-8, claude-fable-5</td><td>low to max (5)</td><td>override</td></tr>
+<tr><th scope="row">anthropic</th><td>claude-opus-4-7, 4-8, 5, 5-5, claude-sonnet-5, 5-5, claude-fable-5</td><td>low to max (5)</td><td>override</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-sonnet-4-6</td><td>low, medium, high, max</td><td>override</td></tr>
 <tr><th scope="row">anthropic</th><td>claude-opus-4-5</td><td>low, medium, high</td><td>override</td></tr>
 <tr><th scope="row">deepseek</th><td>v4-flash, v4-pro</td><td>minimal, low, medium, high, max</td><td>provider map</td></tr>
-<tr><th scope="row">openai-codex</th><td>gpt-5.5</td><td>low, medium, high, xhigh, max (sent as xhigh)</td><td>override</td></tr>
+<tr><th scope="row">openai, openai-codex</th><td>gpt-5.5, gpt-6.x</td><td>low to max (Responses adds minimal; max sent as xhigh; per-model off)</td><td>alias / provider map</td></tr>
+<tr><th scope="row">google, gemini-subscription, google-gemini-cli</th><td>gemini-3 Pro / Flash</td><td>low, high (default high) / minimal to high</td><td>Gemini 3 rules</td></tr>
+<tr><th scope="row">xai, xai-subscription</th><td>grok-4.6 / grok-4.5</td><td>low to xhigh / low to high</td><td>alias / override</td></tr>
 <tr><th scope="row">minimax, minimax-cn, their coding plans</th><td>all</td><td>none: thinks on its own</td><td>provider spec</td></tr>
 <tr><th scope="row">openrouter</th><td>models with reasoning</td><td>low, medium, high</td><td>fallback</td></tr>
 </tbody>

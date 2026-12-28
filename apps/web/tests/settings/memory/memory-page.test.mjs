@@ -20,7 +20,6 @@ installLoader({
       "  onDelete && h('button', { type: 'button', 'data-stub': 'delete-removed', onClick: () => onDelete({ removed: true }) }, 'delete removed'));",
     ].join("\n"),
     "/components/ui/confirm-dialog.tsx": "export const confirmAction = async () => true;",
-    "/lib/format-utils/toast.ts": "export const showToast = () => {};",
     "/components/ui/toggle-group.tsx": [
       "import { createElement as h, createContext, useContext } from 'react';",
       "const Group = createContext(null);",

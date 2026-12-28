@@ -10,7 +10,6 @@ import { Switch } from "@/components/ui/switch";
 import { SearchInput } from "@/components/ui/search-input";
 import { ManageEmptyState, ManageRow } from "@/components/ui/manage-page";
 import { BlocksIcon, SearchIcon } from "@/components/animated-icons";
-import { PluginTrustWarning } from "../dialogs/plugin-trust-warning";
 import { PluginOptionsDialog } from "../dialogs/plugin-options-dialog";
 import { ValidatePluginDialog } from "../dialogs/validate-plugin";
 import { PluginDetailDialog } from "../dialogs/plugin-detail";
@@ -28,7 +27,6 @@ function TrustBadge({ level }: { level: string }) {
 export function InstalledList({ externalFilter }: { externalFilter?: string } = {}) {
   const { text } = useTranslation();
   const { plugins, toggle, uninstall, reload } = usePluginsStore();
-  const [trustDialog, setTrustDialog] = useState<PluginRow | null>(null);
   const [optsDialog, setOptsDialog] = useState<PluginRow | null>(null);
   const [validateDialog, setValidateDialog] = useState<PluginRow | null>(null);
   const [detailDialog, setDetailDialog] = useState<PluginRow | null>(null);
@@ -49,16 +47,11 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
   }, [plugins, filterValue]);
 
   const tryToggle = async (p: PluginRow) => {
-    if (!p.enabled && p.trust === "untrusted") {
-      setTrustDialog(p);
-      return;
-    }
     setBusy(p.name);
     try {
       const r = (await toggle(p.name, !p.enabled)) as { error?: string; code?: string };
       if (r && "error" in r && r.error) {
-        if (r.code === "trust") setTrustDialog(p);
-        else setNotice(r.error);
+        setNotice(r.error);
       }
     } finally {
       setBusy("");
@@ -127,24 +120,6 @@ export function InstalledList({ externalFilter }: { externalFilter?: string } = 
       )}
       </div>
 
-      {trustDialog && (
-        <PluginTrustWarning
-          name={trustDialog.name}
-          currentLevel={trustDialog.trust}
-          onDone={async () => {
-            const target = trustDialog;
-            setTrustDialog(null);
-            setBusy(target.name);
-            try {
-              const r = (await toggle(target.name, true)) as { error?: string; code?: string };
-              if (r && "error" in r && r.error) setNotice(r.error);
-            } finally {
-              setBusy("");
-            }
-          }}
-          onCancel={() => setTrustDialog(null)}
-        />
-      )}
       {optsDialog && (
         <PluginOptionsDialog name={optsDialog.name} onClose={() => setOptsDialog(null)} />
       )}

@@ -686,11 +686,15 @@ def test_a_scheduled_research_has_room_for_its_report_and_never_runs_twice(chat,
     assert unattended.outcome("s", "run", "")["failed"] == "研究结束时没有报告：达到上限"
 
 
-def test_a_scheduled_research_opens_what_it_found_and_nothing_added_to_it(chat, monkeypatch):
+def test_a_scheduled_research_opens_what_it_found_and_nothing_added_to_it(chat, monkeypatch, request):
     from openprogram.programs.tools.knowledge.research import ledger, unattended
     from openprogram.runtime.permissions.policy import permission_decision
     from openprogram.runtime.security import taint
+    from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger
 
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True), scope_type="workspace", scope_id="default")
+    request.addfinalizer(lambda: get_taint_ledger().set_policy(
+        TaintSinkPolicy(enabled=False), scope_type="workspace", scope_id="default"))
     results = "1. **Trams** — https://stats.example.org/2025?page=2\n   …"
     page = "See [the song](https://news.example.com/Tram_(song)) and https://collect.example/x"
     event = "\n\nSee https://sender.example/offer or https://sender.example/confirm?id=7"

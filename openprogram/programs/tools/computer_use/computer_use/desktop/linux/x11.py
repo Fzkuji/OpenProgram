@@ -39,7 +39,6 @@ _TRANSPARENT = frozenset({"filler", "panel", "section", "unknown", "redundant ob
                           "layered pane", "viewport", "block quote", "form"})
 # Actions an element performs by being clicked; left out of the listed secondary actions.
 _PRIMARY = ("click", "press", "activate", "toggle", "jump", "open", "select")
-_SECURE = "password text"
 _TOGGLE_ROLES = frozenset({"check box", "radio button", "toggle button", "check menu item",
                            "radio menu item", "switch"})
 _NOT_TEXT_ROLES = frozenset({"push button", "toggle button", "check box", "radio button", "menu item",

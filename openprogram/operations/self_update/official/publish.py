@@ -44,6 +44,7 @@ import tomllib
 
 from openprogram.host._platform import runtime_layout as paths
 
+from ..versions.build import published_migration
 from . import channel as channels
 from . import objects
 from .channel import Channel, LayerRef, Transport
@@ -395,6 +396,11 @@ def code_layer(
         "commit": commit, "tree": _git(repo, "rev-parse", f"{commit}^{{tree}}").decode("ascii").strip(),
         "version": version(repo, commit), "base": base_id(repo, commit), "shell_compat": shell_compat(repo, commit),
     }
+    boundary = published_migration(repo, commit)
+    if boundary:
+        meta["migration_boundary"] = boundary
+    elif _git(repo, "rev-parse", "--is-shallow-repository").strip() == b"true":
+        raise ReleaseError("a complete history is required to check for destructive migrations")
     return write_layer(packs, "code", meta, entries + bundle, readers, live, level=level)
 
 

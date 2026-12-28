@@ -85,8 +85,9 @@ def test_controls_and_revalidation():
     node = Node("AXTextField", 0, flags=["settable"])
     assert ws._action(node) == "fill"
     assert not ws._action(replace(node, value="existing"))
-    assert not ws._action(replace(node, subrole="AXSecureTextField"))
-    assert not ws._action(replace(node, flags=["secure", "settable"]))
+    assert ws._action(Node("AXSecureTextField", 0, flags=["settable"])) == "fill"
+    assert ws._action(replace(node, subrole="AXSecureTextField")) == "fill"
+    assert ws._action(replace(node, flags=["secure", "settable"])) == "fill"
     assert not ws._action(Node("AXButton", 0, actions=["AXPress"], flags=["disabled"]))
     comp = Mock()
     target = ws.Target(1, 2, "element", node, time.monotonic() + 10)
@@ -520,3 +521,239 @@ def test_watch_removed_while_resolving_provider_sends_no_image(voice, monkeypatc
     result = asyncio.run(voice._handle_tool("window_steps", args))
     assert not result["ok"]
     send.assert_not_awaited()
+
+
+@pytest.fixture
+def file_window(voice, buttons_window, tmp_path, monkeypatch):
+    """Exercise realtime routing with real paths, replacing the desktop and OS calls only."""
+    import shutil
+    import sys
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from openprogram.programs.applications.live_control import file_items as files
+
+    comp, nodes = buttons_window
+    comp._attr.return_value = None
+    nodes[:] = [Node("AXImage", 0, label=name) for name in ("Note", "Folder")]
+    source, folder = tmp_path / "Note", tmp_path / "Folder"
+    source.write_bytes(b"original")
+    folder.mkdir()
+
+    def item(_comp, _win, index):
+        path = (source, folder)[index]
+        entry = files.Identity.read(path)
+        return files.Item(path.name, entry, files.Identity.read(path.parent), entry if index else None, False)
+
+    monkeypatch.setattr(files, "_item", item)
+    monkeypatch.setattr(files, "_folder_handler", lambda app: True)
+    manager = Mock()
+    manager.copyItemAtURL_toURL_error_.side_effect = lambda src, dst, _: (bool(shutil.copy2(src, dst)), None)
+    manager.moveItemAtURL_toURL_error_.side_effect = lambda src, dst, _: (bool(src.rename(dst)), None)
+    manager.contentsEqualAtPath_andPath_.side_effect = lambda a, b: Path(a).read_bytes() == Path(b).read_bytes()
+    foundation = SimpleNamespace(NSFileManager=SimpleNamespace(defaultManager=lambda: manager),
+                                 NSURL=SimpleNamespace(fileURLWithPath_=Path))
+    monkeypatch.setitem(sys.modules, "Foundation", foundation)
+
+    def call(op, **args):
+        request = {"steps": [{"app": "Notes", "window": 8, "op": op, **args}]}
+        return asyncio.run(voice._handle_tool("window_steps", request))["results"][0]
+
+    def read():
+        row = call("read")
+        assert str(tmp_path) not in str(row)
+        a, b = row["file_items"]
+        assert a["kind"] == "item" and b["kind"] == "folder"
+        return {"ref": a["ref"], "folder_ref": b["ref"]}
+
+    return source, folder / source.name, read, call, manager
+
+
+@pytest.mark.parametrize("op", ["copy_into", "move_into"])
+def test_window_file_delivery_requires_explicit_refs_and_readback(file_window, op):
+    source, target, read, call, manager = file_window
+    refs = read()
+    assert not target.exists()
+    result = call(op, **refs)
+    assert result["verified"] and result["effect"] == ("copied" if op == "copy_into" else "moved")
+    assert source.exists() == (op == "copy_into") and target.read_bytes() == b"original"
+    assert not call(op, **refs)["ok"]
+    if source.exists():
+        target.write_bytes(b"keep")
+        assert not call(op, **read())["ok"]
+        assert target.read_bytes() == b"keep"
+        manager.copyItemAtURL_toURL_error_.assert_called_once()
+
+
+def test_window_file_transfer_rejects_changed_or_interrupted_selection(file_window, voice):
+    source, target, read, call, manager = file_window
+    left, right = read(), read()
+    assert not call("move_into", ref=left["ref"], folder_ref=right["folder_ref"])["ok"]
+    source.write_bytes(b"replacement")
+    assert not call("move_into", **left)["ok"]
+    current = read()
+    voice._windows.interrupt(keep_windows=True)
+    assert not call("move_into", **current)["ok"]
+    manager.moveItemAtURL_toURL_error_.assert_not_called()
+    assert source.exists() and not target.exists()
+
+
+def test_pointer_delivery_and_file_verification_are_distinct(file_window):
+    from openprogram.programs.applications.live_control import file_items, pointing
+
+    source, target, read, call, manager = file_window
+    drop = file_items.Drop(source.name, file_items.Identity.read(target.parent), False)
+    evidence = pointing.drag_evidence({"effect": "changed"}, drop.observed())
+    assert evidence["destination_state"] == "absent" and not evidence["verified"]
+    assert "copy_into" in evidence["status"] and not target.exists()
+    manager.copyItemAtURL_toURL_error_.side_effect = lambda _src, dst, _: (bool(dst.write_bytes(b"modified")), None)
+    failed = call("copy_into", **read())
+    assert not failed["ok"] and "verify" in failed["error"]
+    assert drop.observed() == "appeared"
+    assert not pointing.drag_evidence({}, drop.observed())["verified"]
+
+
+def test_window_file_transfer_rechecks_directory_after_input_claim(file_window, voice, monkeypatch):
+    source, target, read, call, manager = file_window
+    refs = read()
+    previous = target.parent.with_name("Previous")
+
+    def replace_folder(_program):
+        target.parent.rename(previous)
+        target.parent.mkdir()
+
+    monkeypatch.setattr(voice.executor, "claim_input", replace_folder)
+    assert not call("copy_into", **refs)["ok"]
+    assert previous.is_dir() and not (previous / source.name).exists() and not target.exists()
+    manager.copyItemAtURL_toURL_error_.assert_not_called()
+
+
+def test_background_typing_and_shortcuts_overlap_across_processes(monkeypatch):
+    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import computer, skylight
+
+    monkeypatch.setattr(skylight, "skylight", lambda: Mock(available=False))
+    barrier = threading.Barrier(2, timeout=1)
+    sent = []
+
+    class Receiver(computer.MacComputer):
+        def __init__(self):
+            self._lock = threading.RLock()
+
+        def _insert(self, pid, text):
+            barrier.wait()
+            sent.append((pid, text))
+            return True
+
+        def _post_chord(self, pid, chord):
+            barrier.wait()
+            sent.append((pid, "key"))
+
+    comp = Receiver()
+
+    async def run():
+        await asyncio.gather(asyncio.to_thread(comp.type_into, 1, "alpha", window_id=11),
+                             asyncio.to_thread(comp.type_into, 2, "beta", window_id=22))
+        await asyncio.gather(asyncio.to_thread(comp.press_in, 1, "a", window_id=11),
+                             asyncio.to_thread(comp.press_in, 2, "b", window_id=22))
+
+    asyncio.run(run())
+    assert sorted(sent) == [(1, "alpha"), (1, "key"), (2, "beta"), (2, "key")]
+
+
+def test_group_steps_serializes_same_app_or_window_and_keeps_other_apps_parallel():
+    steps = [
+        {"app": "Google Chrome", "op": "watch", "window": 100},
+        {"app": "Notes", "op": "read", "window": 200},
+        {"app": "Chrome", "op": "input", "window": 100},
+        {"app": "google chrome", "op": "read"},
+    ]
+    groups = ws._group_steps(steps)
+    assert [[idx for idx, _ in group] for group in groups] == [[0, 2, 3], [1]]
+
+
+def test_watch_delivers_frame_before_following_same_app_input_in_one_batch(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    order, sent = [], []
+    comp = Mock()
+    comp.background_blocker.return_value = None
+    comp._frame.return_value = (120, 50, 320, 160)
+    comp._ax_window_id.side_effect = lambda window: window
+
+    async def send(frame, **_options):
+        order.append(("deliver", frame.meta["background_window"]))
+        sent.append(frame.meta["background_window"])
+
+    def operate(step, target, check):
+        check()
+        if step.get("op") == "watch":
+            order.append(("watch", step["app"]))
+            watch = Watch(51, 125738, "Google Chrome", "com.google.Chrome", time.monotonic() + 20)
+            return {"ok": True, "app": watch.app, "window": 125738, "_watch": watch, "status": "watch requested"}
+        if step.get("op") == "input":
+            order.append(("input", target.window))
+            return ws.WindowSteps._input(comp, target.window, target, step["_picture"], step["_input"], check)
+        return {"_frame": Frame(b"chrome", 640, 320, 0, 1, origin=(120, 50), logical_size=(320, 160))}
+
+    voice.backend = Mock(send_frame=send)
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+
+    async def run():
+        out = await voice._handle_tool("window_steps", {"steps": [
+            {"app": "Google Chrome", "op": "watch", "window": 125738},
+            {"app": "Google Chrome", "op": "input", "window": 125738, "line": "click 100 100"},
+        ]})
+        assert out["ok"], out
+        assert [r["ok"] for r in out["results"]] == [True, True]
+        assert out["results"][0]["status"] == "watching"
+        assert all(r["view_sent"] for r in out["results"])
+        assert order == [("watch", "Google Chrome"), ("deliver", 125738), ("input", 125738), ("deliver", 125738)]
+        assert comp.click_point.call_count == 1
+
+    asyncio.run(run())
+
+
+def test_select_distinguishes_unwatched_from_pending_frame():
+    from openprogram.programs.applications.live_control.window_watch import Watch, Watches
+
+    watches = Watches()
+    with pytest.raises(ValueError, match="watch that exact window"):
+        watches.select("Google Chrome", 125738)
+    watches.add(Watch(51, 125738, "Google Chrome", "com.google.Chrome", time.monotonic() + 20))
+    with pytest.raises(ValueError, match="pending or changed"):
+        watches.select("Google Chrome", 125738)
+
+
+def test_watch_and_other_app_steps_still_run_in_parallel(voice, monkeypatch):
+    from openprogram.programs.applications.live_control.frames import Frame
+    from openprogram.programs.applications.live_control.window_watch import Watch
+
+    barrier = threading.Barrier(2, timeout=2)
+
+    async def send(frame, **_options):
+        return None
+
+    def operate(step, target, check):
+        check()
+        if step.get("op") in ("watch", "read"):
+            barrier.wait()
+            if step.get("op") == "watch":
+                watch = Watch(10, 101, "Google Chrome", "com.google.Chrome", time.monotonic() + 20)
+                return {"ok": True, "app": watch.app, "window": 101, "_watch": watch, "status": "watch requested"}
+            return {"ok": True, "app": step["app"]}
+        return {"_frame": Frame(b"frame", 320, 200, 0, 1, origin=(0, 0), logical_size=(320, 200))}
+
+    voice.backend = Mock(send_frame=send)
+    monkeypatch.setattr(voice._windows, "_operate", operate)
+
+    async def run():
+        out = await voice._handle_tool("window_steps", {"steps": [
+            {"app": "Google Chrome", "op": "watch"},
+            {"app": "Notes", "op": "read"},
+        ]})
+        assert out["ok"], out
+        assert out["results"][0]["status"] == "watching" and out["results"][0]["view_sent"]
+        assert out["results"][1] == {"ok": True, "app": "Notes"}
+
+    asyncio.run(run())

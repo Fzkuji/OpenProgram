@@ -5,15 +5,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-def test_codex_permission_settings_defaults_to_auto(tmp_path, monkeypatch):
+def test_codex_permission_settings_defaults_to_bypass(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.codex.engine import permission_settings
     from openprogram.state import paths
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     default = permission_settings(None)
-    assert default["approvalPolicy"] == "on-request"
-    assert default["sandbox"] == "workspace-write"
-    assert default["approvalsReviewer"] == "auto_review"
+    assert default["approvalPolicy"] == "never"
+    assert default["sandbox"] == "danger-full-access"
+
+    auto = permission_settings("auto")
+    assert auto["approvalPolicy"] == "on-request"
+    assert auto["sandbox"] == "workspace-write"
+    assert auto["approvalsReviewer"] == "auto_review"
 
     unknown = permission_settings("not-a-real-mode")
     assert unknown["sandbox"] == "workspace-write"

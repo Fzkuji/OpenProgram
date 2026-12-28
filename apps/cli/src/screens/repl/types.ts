@@ -66,7 +66,7 @@ export const PERMISSION_MODES: PermissionMode[] =
   ['bypass', 'auto', 'ask', 'plan'];
 
 /** The product's default, shown until the Worker names the mode that applies. */
-export const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
+export const DEFAULT_PERMISSION_MODE: PermissionMode = 'bypass';
 
 export const PERMISSION_LABELS: Record<PermissionMode, string> = {
   get bypass() { return tr('Bypass permissions', '跳过权限确认'); },

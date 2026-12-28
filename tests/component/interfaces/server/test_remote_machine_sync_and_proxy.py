@@ -469,3 +469,45 @@ def test_merge_machine_entries_keeps_both_lists_until_the_next_snapshot(clean_re
     links._store("alias", "sessions", [{"id": "stale"}])
     links._store("studio", "sessions", [{"id": "here"}])
     assert [row["id"] for row in links.remote_session_rows(set())] == ["here"]
+
+
+@pytest.mark.anyio
+async def test_remote_machine_run_reads_credential_off_the_event_loop(clean_remote_state, monkeypatch):
+    import threading
+
+    loop_thread = threading.get_ident()
+    cred_threads: list[int] = []
+    entered = threading.Event()
+    release = threading.Event()
+    sibling_ran = False
+    stop = asyncio.Event()
+    wake = asyncio.Event()
+
+    machine = SimpleNamespace(id="studio", enabled=True)
+    monkeypatch.setattr(links, "_name_by_address", lambda _mid: None)
+    monkeypatch.setattr(links, "_machine", lambda _mid: machine)
+    monkeypatch.setattr(links, "_note", lambda *_a, **_k: None)
+
+    def blocking_credential(_machine):
+        cred_threads.append(threading.get_ident())
+        entered.set()
+        assert release.wait(2.0), "credential() blocked the event loop so the sibling task never ran"
+        return ["https://studio.example.ts.net"], "opd1.token"
+
+    async def fake_open_best_socket(_routes, _token, *, preferred=""):
+        stop.set()
+        raise RuntimeError("stop after first credential read")
+
+    monkeypatch.setattr(peer, "credential", blocking_credential)
+    monkeypatch.setattr(links, "open_best_socket", fake_open_best_socket)
+
+    async def sibling():
+        nonlocal sibling_ran
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        sibling_ran = True
+        release.set()
+
+    await asyncio.gather(links._run("studio", stop, wake), sibling())
+    assert sibling_ran is True
+    assert cred_threads and cred_threads[0] != loop_thread

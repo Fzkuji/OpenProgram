@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { ChevronDown } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
@@ -10,11 +10,11 @@ import { MachineIcon, useMachineName } from "@/components/machines/machine-icon"
 import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
 import { isCompacting } from "@/lib/chat/run/run-operation";
 import { runningConversations, subscribeRunningConversations } from "@/lib/chat/run/running-conversations";
-import { MINUTES, useNow } from "@/lib/clock/use-now";
+import { AGO, watchNow } from "@/lib/clock/use-now";
 import { ELAPSED_CADENCE, formatElapsed } from "@/lib/format-utils/elapsed";
 import { decodeHtmlEntities, stripPreviewMarkdown } from "@/lib/format-utils/inline-text";
 import { useTranslation } from "@/lib/i18n";
-import { agoText, type Text } from "@/lib/i18n/format";
+import { agoText, timeOf, type Text } from "@/lib/i18n/format";
 import { LOCAL_ID, ensureMachines, findMachine, useMachines } from "@/lib/machines/store";
 import { agentName, gatewayModel, listedModel } from "@/lib/models/harnesses";
 import { wsRequest } from "@/lib/net/ws/ws-request";
@@ -197,6 +197,19 @@ function doingIn(now: AssistantBlock[] | null | undefined, activity: AppActivity
   return blocks || compacting ? doingWords(doingOf(blocks ?? [], { compacting }), text) : "";
 }
 
+/** The clock can tick without changing a label such as "1 mo ago". */
+function useDetailTime(text: Text, running: boolean, at: number | undefined): string {
+  const from = timeOf(at)?.getTime();
+  const cadence = running ? ELAPSED_CADENCE : AGO;
+  const subscribe = useCallback((notify: () => void) =>
+    from === undefined ? () => {} : watchNow(cadence, from, notify), [cadence, from]);
+  const read = () => {
+    if (from === undefined) return "";
+    return running ? formatElapsed(Math.max(0, Date.now() - from) / 1000, text) : agoText(text, at);
+  };
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 function Details({ id, folded, low }: { id: string; folded: boolean; low: boolean }) {
   const { t, text } = useTranslation();
   const nameOf = useMachineName();
@@ -222,16 +235,13 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
   });
   const model = useModelName(conv);
   const started = running ? task?.started_at ?? data?.started_at ?? activity?.since : undefined;
-  const now = useNow(running && started ? ELAPSED_CADENCE : MINUTES, started ? started * 1000 : 0);
+  const time = useDetailTime(text, running, running ? started : conv && activityTs(conv));
   if (!conv) return null;
 
   // One that waits says that and its question; only one that works is doing something.
   const doing = state === "working" ? doingIn(data?.now, activity, isCompacting(task), text) : "";
   const took = !running && data?.started_at && data.completed_at && data.completed_at - data.started_at >= 1
     ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
-  const time = running
-    ? started ? formatElapsed(Math.max(0, now / 1000 - started), text) : ""
-    : agoText(text, activityTs(conv), now);
   const local = !conv.machine_id || conv.machine_id === LOCAL_ID;
   const agent = conv.harness ? agentName(conv.harness) ?? conv.harness : "";
   // A chat synced from an app is that app's too, while it runs there.

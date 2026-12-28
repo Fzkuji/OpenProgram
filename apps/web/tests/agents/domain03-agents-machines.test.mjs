@@ -144,7 +144,7 @@ test("TASK-10 & TASK-22: ModelPicker uses provider ModelMark icons and widened T
     loading: false,
     inherited: { provider: "anthropic", id: "claude-sonnet" },
     models: [
-      { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet", thinking_levels: ["low", "medium", "high"], default_thinking_level: "medium" },
+      { provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet", thinking_levels: ["off", "low", "medium", "high", "xhigh"], default_thinking_level: "xhigh" },
       { provider: "deepseek", id: "deepseek-r1", name: "DeepSeek R1", thinking_levels: ["medium", "high"] },
     ],
   };
@@ -158,6 +158,12 @@ test("TASK-10 & TASK-22: ModelPicker uses provider ModelMark icons and widened T
   const effortSelect = view.container.querySelector("#agent-effort");
   assert.match(effortSelect.className, /w-auto/, "layout=rows effort trigger is not locked to max-w-48");
   assert.match(effortSelect.className, /min-w-48/);
+  const effortLabels = [...effortSelect.querySelectorAll("option")].map((opt) => opt.textContent);
+  assert.equal(effortLabels[0], "Inherit model default (XHigh)");
+  assert.ok(effortLabels.includes("Off"), "off renders formatted label Off");
+  assert.ok(effortLabels.includes("XHigh"), "xhigh renders formatted label XHigh");
+  assert.ok(!effortLabels.includes("xhigh"), "raw lowercase xhigh is not rendered");
+  assert.ok(!effortLabels.includes("off"), "raw lowercase off is not rendered");
   assert.ok(view.container.querySelector('[data-model-mark="anthropic"]'), "trigger renders provider brand mark");
 
   const pickerBtn = view.container.querySelector("#agent-model-picker");

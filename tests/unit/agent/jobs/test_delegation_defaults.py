@@ -53,11 +53,11 @@ def test_defaults_are_the_documented_ones(config):
     from openprogram.runtime.jobs import chain_budgets as depth
     from openprogram.runtime.jobs.resource_governance.limits import running_agents_default
 
-    assert delegation_watch.tree_cap_usd() == 2.0
+    assert delegation_watch.tree_cap_usd() == 20.0
     assert delegation_watch.stall_seconds() == 600
     assert delegation_watch.max_run_seconds() == 7200
-    assert depth.max_spawn_depth() == 1
-    assert depth.max_hops() == 4 and depth.max_sends_per_hour() == 20
+    assert depth.max_spawn_depth() == 3
+    assert depth.max_hops() == 8 and depth.max_sends_per_hour() == 60
     assert running_agents_default() == 6
 
 
@@ -84,7 +84,7 @@ def test_settings_change_the_bounds_and_zero_turns_one_off(config):
 def test_a_tree_past_its_spend_stops_its_running_helpers(config, monkeypatch):
     jobs = [_job("j1"), _job("j2")]
     monkeypatch.setattr(delegation_watch, "tree_jobs", lambda sid, turn: jobs)
-    ledger = _Ledger({"j1": ["1.50"], "j2": ["0.60"]})
+    ledger = _Ledger({"j1": ["15.00"], "j2": ["6.00"]})
     entries = [(j.id, "p1", 0.0, 100.0) for j in jobs]
     cancelled, _ = _check(jobs, now=101, ledger=ledger, entries=entries)
     assert sorted(cancelled) == [("j1", delegation_watch.TREE_COST_REASON),
@@ -94,15 +94,15 @@ def test_a_tree_past_its_spend_stops_its_running_helpers(config, monkeypatch):
 def test_a_tree_under_its_spend_keeps_running(config, monkeypatch):
     jobs = [_job("j1")]
     monkeypatch.setattr(delegation_watch, "tree_jobs", lambda sid, turn: jobs)
-    cancelled, _ = _check(jobs, now=1, ledger=_Ledger({"j1": ["1.99"]}),
+    cancelled, _ = _check(jobs, now=1, ledger=_Ledger({"j1": ["19.99"]}),
                           entries=[("j1", "p1", 0.0, 1.0)])
     assert cancelled == []
 
 
 def test_a_spawn_past_the_tree_spend_is_refused(config, monkeypatch):
     monkeypatch.setattr(delegation_watch, "tree_jobs", lambda sid, turn: [_job("j1")])
-    assert delegation_watch.spawn_refusal("p1", "a1", ledger=_Ledger({"j1": ["2.00"]})) is not None
-    assert delegation_watch.spawn_refusal("p1", "a1", ledger=_Ledger({"j1": ["0.10"]})) is None
+    assert delegation_watch.spawn_refusal("p1", "a1", ledger=_Ledger({"j1": ["20.00"]})) is not None
+    assert delegation_watch.spawn_refusal("p1", "a1", ledger=_Ledger({"j1": ["19.99"]})) is None
 
 
 def test_only_agent_jobs_are_watched():

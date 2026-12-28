@@ -73,6 +73,7 @@ from ...shared.request_body import prebuilt
 from ...shared.simple_options import (
     apply_on_payload,
     claude_sampling_refused,
+    claude_disabled_thinking_type,
     claude_supports_adaptive_thinking,
     claude_supports_threshold_compaction,
 )
@@ -1274,6 +1275,15 @@ async def stream_simple(
             max_tokens = eff_max
             if eff_budget > 0:
                 params["thinking"] = {"type": "enabled", "budget_tokens": eff_budget}
+    elif (
+        _first_party
+        and (model.provider or "anthropic") == "anthropic"
+        and getattr(model, "reasoning", False)
+        and str(opts.reasoning or "").strip().lower() in ("off", "none")
+    ):
+        off_type = claude_disabled_thinking_type(model.id)
+        if off_type:
+            params["thinking"] = {"type": off_type}
 
     if opts.response_format is not None:
         params.setdefault("output_config", {})["format"] = {

@@ -142,6 +142,58 @@ def test_nobody_waits_for_a_reader_that_stays(record: Record) -> None:
     assert sorted(os.listdir(record.folder)) == ["record.lock", "record.sqlite"]
 
 
+def test_a_pure_read_rest_skips_writer_and_fold(record: Record, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pure read leaves a 0-byte -wal file; resting it must close readers without opening a writer or folding."""
+    user(record, "u", "x")
+    assert record.rest() is True
+    assert sorted(os.listdir(record.folder)) == ["record.lock", "record.sqlite"]
+
+    assert record.read(lambda db: db.execute("SELECT count(*) FROM node").fetchone()[0]) == 1
+    assert record._writer_connection is None
+    assert len(record._readers) == 1
+    assert os.path.exists(record._journal) and os.path.getsize(record._journal) == 0
+
+    folds_before = record._folds()
+    called: list[str] = []
+    real_writer, real_fold, real_count = record._writer, record._fold, record._count_fold
+    monkeypatch.setattr(record, "_writer", lambda: called.append("writer") or real_writer())
+    monkeypatch.setattr(record, "_fold", lambda mode: called.append(f"fold:{mode}") or real_fold(mode))
+    monkeypatch.setattr(record, "_count_fold", lambda: called.append("count") or real_count())
+
+    # Without an external reader, closing the last reader with NO_CKPT_ON_CLOSE=False unlinks the empty
+    # -wal/-shm files directly without opening a writer, running PRAGMAs, or bumping the fold count.
+    assert record.rest() is True
+    assert called == []
+    assert record._folds() == folds_before
+    assert record._readers == [] and record._writer_connection is None and record._gate is None
+    assert sorted(os.listdir(record.folder)) == ["record.lock", "record.sqlite"]
+
+    # Even with an external concurrent reader open, an empty journal needs no checkpoint or fold count bump.
+    assert record.read(lambda db: db.execute("SELECT count(*) FROM node").fetchone()[0]) == 1
+    assert os.path.exists(record._journal) and os.path.getsize(record._journal) == 0
+    with _open_read(record):
+        assert record.rest() is True
+    assert called == []
+    assert record._folds() == folds_before
+    assert record._readers == [] and record._writer_connection is None and record._gate is None
+
+    # A non-empty journal written by another handle still opens a writer, folds, and removes the journal.
+    other = Record(record.folder)
+    user(other, "v", "y")
+    other.close()
+    assert os.path.getsize(record._journal) > 0
+    assert record.rest() is True
+    assert "writer" in called and "fold:TRUNCATE" in called and "count" in called
+    assert sorted(os.listdir(record.folder)) == ["record.lock", "record.sqlite"]
+
+    # An unsure flush state still forces a fold even if the journal is empty.
+    called.clear()
+    record._unsure = True
+    assert record.rest() is True
+    assert "writer" in called and "fold:TRUNCATE" in called
+    assert record._unsure is False
+
+
 def test_a_fold_that_a_reader_holds_up_is_not_tried_at_each_write(record: Record) -> None:
     record.LONGEST_JOURNAL = record._fold_from = 100_000
     folds = []

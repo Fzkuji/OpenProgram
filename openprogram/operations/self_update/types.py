@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import math
 import os
 import re
@@ -171,13 +171,18 @@ def _validate_update_id(value: str) -> str:
 def _validate_changed_path(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("changed path must be a string")
-    path = PurePosixPath(value)
     if (
         not value
-        or path.is_absolute()
-        or str(path) != value
+        or value[0] == "/"
+        or value[-1] == "/"
         or "\\" in value
-        or any(part in {"", ".", ".."} for part in path.parts)
+        or "\x00" in value
+        or "//" in value
+        or value in (".", "..")
+        or "/./" in value
+        or "/../" in value
+        or value.startswith(("./", "../"))
+        or value.endswith(("/.", "/.."))
     ):
         raise ValueError(
             f"changed path must be a normalized relative POSIX path: {value!r}"

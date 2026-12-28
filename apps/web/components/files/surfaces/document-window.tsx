@@ -9,7 +9,7 @@ import { dateText } from "@/lib/i18n/format";
 import { platformKeys } from "@/lib/shortcut-keys";
 import { useEffectEvent } from "@/lib/hooks/use-effect-event";
 import { EditorArea, FileViewer, NumberedCode } from "../file-viewer";
-import { getOrCreateDocumentController } from "@/lib/files/document/document-controller";
+import { canDownloadDisk, getOrCreateDocumentController } from "@/lib/files/document/document-controller";
 import { documentNotice, documentReadOutcome, noticeTells } from "@/lib/files/document/document-notice";
 import { isTextBlob, UNKNOWN_ENCODING, type DocumentHistoryEntry, type DocumentHistoryPage } from "@/lib/files/document/document-types";
 import styles from "./document-window.module.css";
@@ -659,7 +659,7 @@ export function DocumentWindow({ projectId, path, sessionId, readOnly = false, s
     size: currentBytes?.size ?? 0, mtime: state.snapshot.mtime ?? 0, revision: state.snapshot.revision } : null;
   const showModeSwitch = !isOffice && (isHtml || isSvg || (!fixedText && (isText || isRaster)));
   const canConvertPng = !readOnly && isRaster && format.ext !== "png" && !selected;
-  const canDownload = Boolean(state.snapshot || isMedia);
+  const canDownload = isMedia || (state.identity === controller.identity && canDownloadDisk(state));
   const dirtyOrSaving = !readOnly && !isPdf && (state.status === "saving" || state.status === "dirty");
 
   return <div ref={host} className={styles.window} data-document-window="true" onKeyDown={(event) => {

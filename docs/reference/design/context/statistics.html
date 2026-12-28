@@ -12,6 +12,9 @@
 
 <p>If a conversation has no saved tool descriptions, the estimate uses the registered descriptions. Viewing the estimate does not start another harness to discover its tools. Actual model requests still use the live descriptions.</p>
 
+<p>For a context window of 16,384 tokens or fewer, assembly shortens the generated repository map to at most 1,600 characters plus an ellipsis before recording the prompt. Budgeting uses the supplied prompt unchanged, including on resume. Before each model request the runtime checks its size again with the current messages, tools and output reserve.</p>
+<p>The usage tracker keeps conversation totals and each branch’s latest counts together. Within one Worker, a conversation has one writer. While it saves a snapshot, another branch can queue a newer one. The writer saves the latest snapshot next. Other conversations can save independently.</p>
+
 <h2 id="categories">Mutually exclusive categories</h2>
 <p>The raw estimate includes <code translate="no">history_by_role</code>. Its user, assistant, tool result and other counts sum to the local history estimate. They use the same tokenizer pass and contain no text. The user share includes the input blocks the model sees. A summary rendered as a user message counts there too.</p>
 <p><code translate="no">history_by_turn</code> partitions the same total at the latest rendered user message. It counts the earlier prefix, that user's input, then assistant messages, tool results and other input. This exposes how much the latest request and its evidence cost. Neither view infers intent from user text.</p>

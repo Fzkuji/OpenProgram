@@ -107,11 +107,17 @@ async function client({ samples, warmup, gap, index }) {
   const socket = new window.EventTarget();
   const decoder = createHistoryFragmentDecoder();
   const pending = [];
+  const visibility = [];
+  let focused;
   socket.readyState = WebSocket.OPEN;
   socket.send = raw => {
     const request = JSON.parse(raw);
     if (request.action === "load_session") pending.push(request);
-    else if (request.action === "list_projects" || request.action === "session_worktrees") {
+    else if (request.action === "set_window_hidden") {
+      // The visible window has one pane and no parallel reads. The delayed
+      // announcement can arrive during a sample or between visits to it.
+      visibility.push({ request, focused, current: useSessionStore.getState().currentSessionId });
+    } else if (request.action === "list_projects" || request.action === "session_worktrees") {
       const session_id = request.session_id;
       const reference = request.request_id ? { request_id: request.request_id, action: request.action } : {};
       const answer = request.action === "list_projects"
@@ -125,6 +131,7 @@ async function client({ samples, warmup, gap, index }) {
   flushSync(() => root.render(h(QueryClientProvider, { client: queries }, h(MessageList))));
   const store = () => useSessionStore.getState();
   const focus = id => {
+    focused = id;
     store().setCurrentConv(id);
   };
   async function deliver(id, page, first) {
@@ -228,6 +235,11 @@ async function client({ samples, warmup, gap, index }) {
   setSocket(null);
   assert.deepEqual(pending, []);
   assert.deepEqual(unexpected, []);
+  for (const { request, focused, current } of visibility) {
+    assert.ok(focused);
+    assert.equal(current, focused);
+    assert.deepEqual(request, { action: "set_window_hidden", hidden: false, shown: [focused] });
+  }
   parentPort.postMessage(results);
 }
 

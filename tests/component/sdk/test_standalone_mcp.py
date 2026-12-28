@@ -426,7 +426,8 @@ def test_standalone_mcp_permissions_allow_and_tools_deny(
     runtime = _fake_runtime()
     search_args = {"query": "retrieval", "source": "local", "max_results": 1}
     try:
-        # 1. Default (allow=None) in clean standalone "auto" env -> blocked with allow= hint.
+        # 1. Default (allow=None) in clean standalone "auto" env runs non-destructive MCP tools
+        # without an AUTO_UNTRUSTED_MCP prompt; explicit "ask" mode still blocks with allow= hint.
         with connect("research") as tools:
             assert all(
                 not getattr(t.execute, "_openprogram_caller_trusted", False)
@@ -437,11 +438,10 @@ def test_standalone_mcp_permissions_allow_and_tools_deny(
             assert agent("search", stream_fn=stream_fn) == "done"
             assert len(results) == 1
             is_err, text = results[0]
-            assert is_err is True
-            assert "[blocked by mode]" in text
-            assert "connect(..., allow=" in text
+            assert is_err is False
+            assert json.loads(text)["source"] == "local"
 
-            # Also verify standalone "ask" / no-approver path includes connect(..., allow=) hint.
+            # Verify standalone "ask" / no-approver path includes connect(..., allow=) hint.
             ask_req = TurnRequest(
                 session_id="standalone-ask",
                 user_text="",
@@ -455,11 +455,12 @@ def test_standalone_mcp_permissions_allow_and_tools_deny(
                 stream_fn_ask, results_ask = make_stream_fn("research__search_papers", search_args)
                 assert agent("search", stream_fn=stream_fn_ask) == "done"
                 assert results_ask[0][0] is True
+                assert "[blocked by mode]" in results_ask[0][1]
                 assert "connect(..., allow=" in results_ask[0][1]
             finally:
                 reset_turn_request(tok)
 
-        # 2. allow=[...] trusts only matching tools.
+        # 2. allow=[...] trusts only matching tools (untrusted tools still block in ask mode).
         with connect("research", allow=["research__search_*"]) as tools:
             by_name = {t.name: t for t in tools}
             assert getattr(by_name["research__search_papers"].execute, "_openprogram_caller_trusted", False) is True
@@ -471,13 +472,25 @@ def test_standalone_mcp_permissions_allow_and_tools_deny(
             assert results_ok[0][0] is False
             assert json.loads(results_ok[0][1])["source"] == "local"
 
-            stream_fn_unallowed, results_unallowed = make_stream_fn(
-                "research__check_citations",
-                {"draft_path": "/tmp/missing.md", "papers_path": "/tmp/papers.json"},
+            ask_req = TurnRequest(
+                session_id="standalone-ask-partial",
+                user_text="",
+                agent_id="standalone",
+                source="python",
+                permission_mode="ask",
+                **standalone_owner_authority(profile_model=True),
             )
-            assert agent("check", stream_fn=stream_fn_unallowed) == "done"
-            assert results_unallowed[0][0] is True
-            assert "connect(..., allow=" in results_unallowed[0][1]
+            tok = set_turn_request(ask_req)
+            try:
+                stream_fn_unallowed, results_unallowed = make_stream_fn(
+                    "research__check_citations",
+                    {"draft_path": "/tmp/missing.md", "papers_path": "/tmp/papers.json"},
+                )
+                assert agent("check", stream_fn=stream_fn_unallowed) == "done"
+                assert results_unallowed[0][0] is True
+                assert "connect(..., allow=" in results_unallowed[0][1]
+            finally:
+                reset_turn_request(tok)
 
         # 3. allow=True succeeds, and tools_deny still overrides allow.
         with connect("research", allow=True) as tools:

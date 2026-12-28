@@ -619,9 +619,14 @@ def stream_simple_openai_codex_responses(
     base = build_base_options(model, options, api_key)
     base_dict = base.model_dump() if hasattr(base, "model_dump") else dict(base)
     reasoning = getattr(options, "reasoning", None) if options else None
-    if reasoning:
+    if reasoning in ("off", "none"):
+        from openprogram.models.providers.settings.thinking_spec import off_wire_value
+        reasoning_effort = off_wire_value(
+            model.provider or "openai-codex", model.id, getattr(model, "api", None))
+    elif reasoning:
         from openprogram.models.providers.settings.thinking_spec import translate_reasoning
-        reasoning_effort = translate_reasoning(model.provider or "openai-codex", model.id, reasoning)
+        reasoning_effort = translate_reasoning(
+            model.provider or "openai-codex", model.id, reasoning, api=getattr(model, "api", None))
     else:
         reasoning_effort = None
 

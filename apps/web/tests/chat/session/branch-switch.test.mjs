@@ -230,3 +230,220 @@ test("a switch without an answer reads what the Worker shows", async (t) => {
   assert.equal((await done).ok, false);
   assert.equal(reads().length, 2);
 });
+
+for (const how of Object.keys(switches))
+test(`${how}: a current read of a different checkout target holds the queue until explicitly accepted`, async (t) => {
+  const notices = [];
+  const note = event => notices.push(event.detail);
+  window.addEventListener("op:toast", note);
+  t.after(() => window.removeEventListener("op:toast", note));
+  enqueue("for A");
+  store().setRunningTaskFor(sid, { session_id: sid, msg_id: "m-A", execution_id: "e-A", branch_id: "A" });
+  await switches[how]("B");
+  await receive(loaded("A", reads().at(-1)));
+  assert.deepEqual(chats(), []);
+  assert.deepEqual(queue(), ["for A"]);
+  assert.equal(selectedSendBranch(sid), undefined);
+  assert.equal(store().transcriptReadStatus[sid], "error");
+  assert.equal(send("too early"), false);
+  const action = notices.find(item => item.sessionId === sid && item.action).action;
+  const count = reads().length;
+  action.run();
+  assert.equal(reads().length, count + 1);
+  assert.equal(selectedSendBranch(sid), undefined);
+  assert.deepEqual(chats(), []);
+  await receive(loaded("A", reads().at(-1)));
+  assert.deepEqual(chats(), [["for A", "A", "ask"]]);
+  assert.deepEqual(queue(), []);
+  action.run();
+  assert.equal(reads().length, count + 1, "the old notice no longer owns the switch");
+});
+
+for (const [name, settings] of Object.entries({
+  omitted: undefined, empty: {}, missingMode: { permission_version: 1 }, missingVersion: { permission_mode: "ask" },
+  invalidMode: { permission_mode: "unknown", permission_version: 1 }, invalidVersion: { permission_mode: "ask", permission_version: -1 },
+}))
+test(`unconfirmed checkout holds sends until a valid read, including version zero (${name})`, async () => {
+  await switches.WebSocket("B");
+  await receive(loaded("B", reads().at(-1), { settings }));
+  assert.equal(store().transcriptReadStatus[sid], "error");
+  assert.equal(send("too early"), false);
+  assert.deepEqual(chats(), []);
+  requestSessionLoad({ action: "load_session", session_id: sid });
+  await receive(loaded("B", reads().at(-1), { settings: { permission_mode: "ask", permission_version: 0 } }));
+  assert.equal(send("for B"), true);
+  assert.deepEqual(chats(), [["for B", "B", "inherit"]]);
+});
+
+test("a normal refresh follows a branch selected on another device", async () => {
+  requestSessionLoad({ action: "load_session", session_id: sid });
+  await receive(loaded("B", reads().at(-1)));
+  assert.deepEqual(shown(), ["B", "bypass", 1]);
+});
+
+test("a stale transcript cannot leave an unconfirmed checkout marked ready", async () => {
+  await switches.WebSocket("B");
+  const stale = loaded("B", reads().at(-1));
+  stale.data.window.revision = 0;
+  await receive(stale);
+  assert.equal(selectedSendBranch(sid), undefined);
+  assert.equal(store().transcriptReadStatus[sid], "error");
+  requestSessionLoad({ action: "load_session", session_id: sid });
+  await receive(loaded("B", reads().at(-1)));
+  assert.equal(selectedSendBranch(sid), "B");
+});
+
+test("a permission broadcast without a branch cannot override the checkout reply", async () => {
+  await switches.WebSocket("B");
+  await receive({ type: "permission_changed", data: { session_id: sid, mode: "bypass", version: 10 } });
+  await receive(loaded("B", reads().at(-1), { settings: { permission_mode: "ask", permission_version: 1 } }));
+  assert.equal(send("hello"), true);
+  assert.deepEqual(chats(), [["hello", "B", "ask"]]);
+});
+
+test("a permission broadcast without a branch cannot confirm an empty checkout reply", async () => {
+  await switches.WebSocket("B");
+  await receive({ type: "permission_changed", data: { session_id: sid, mode: "bypass", version: 10 } });
+  await receive(loaded("B", reads().at(-1), { settings: {} }));
+  assert.equal(selectedSendBranch(sid), undefined);
+  assert.equal(send("too early"), false);
+  assert.deepEqual(chats(), []);
+});
+
+test("a legacy permission broadcast applies normally and can name a checkout by active branch", async () => {
+  await receive({ type: "permission_changed", data: { session_id: sid, mode: "plan", version: 10 } });
+  assert.deepEqual(shown(), ["A", "plan", 10]);
+  await switches.WebSocket("B");
+  await receive({ type: "permission_changed", data: { session_id: sid, active_branch_id: "B", mode: "plan", version: 2 } });
+  await receive(loaded("B", reads().at(-1)));
+  assert.deepEqual(shown(), ["B", "plan", 2]);
+});
+
+for (const how of Object.keys(switches))
+test(`${how}: a same branch checkout cannot silently release another branch's queue`, async () => {
+  await switches[how]("B");
+  await receive(loaded("B", reads().at(-1)));
+  enqueue("for B");
+  store().setRunningTaskFor(sid, { session_id: sid, msg_id: "m-B", execution_id: "e-B", branch_id: "B" });
+  await switches[how]("A");
+  await receive(loaded("A", reads().at(-1)));
+  await switches[how]("A");
+  await receive(loaded("B", reads().at(-1)));
+  assert.deepEqual(chats(), []);
+  assert.deepEqual(queue(), ["for B"]);
+  assert.equal(selectedSendBranch(sid), undefined);
+  assert.equal(store().transcriptReadStatus[sid], "error");
+});
+
+test("a same branch checkout requires fresh settings and keeps local Fast choices and newer permissions", async () => {
+  store().setComposerSettings({ fastByModel: { m: true } }, sid);
+  await switches.WebSocket("A");
+  await receive(loaded("A", reads().at(-1), { settings: {} }));
+  assert.equal(selectedSendBranch(sid), undefined);
+  requestSessionLoad({ action: "load_session", session_id: sid });
+  await receive(loaded("A", reads().at(-1), { settings: { permission_mode: "bypass", permission_version: 2 } }));
+  assert.equal(selectedSendBranch(sid), "A");
+  assert.deepEqual(shown(), ["A", "ask", 9]);
+  assert.deepEqual(store().composerSettingsBySession[sid].fastByModel, { m: true });
+});
+
+for (const repeat of [true, false])
+test(`checkout notice after ${repeat ? "another checkout of the same target" : "a permission update"}`, async (t) => {
+  const notices = [];
+  const note = event => notices.push(event.detail);
+  window.addEventListener("op:toast", note);
+  t.after(() => window.removeEventListener("op:toast", note));
+  enqueue("for A");
+  await switches.WebSocket("B");
+  await receive(loaded("A", reads().at(-1)));
+  const action = notices.find(item => item.sessionId === sid && item.action).action;
+  const count = reads().length;
+  if (repeat) await switches.WebSocket("B");
+  else await receive({ type: "permission_changed", data: {
+    session_id: sid, branch_id: "B", active_branch_id: "A", mode: "ask", version: 2,
+  } });
+  action.run();
+  action.run();
+  assert.equal(reads().length, count + 1);
+  assert.deepEqual(chats(), []);
+  await receive(loaded(repeat ? "B" : "A", reads().at(-1)));
+  assert.deepEqual(chats(), repeat ? [] : [["for A", "A", "ask"]]);
+  assert.equal(selectedSendBranch(sid), repeat ? "B" : "A");
+});
+
+for (const [total, refresh] of [[2, false], [3, false], [4, false], [4, true]]) for (const runtime of [false, true])
+test(`${runtime ? "run" : "message"} version arrows work again when recovery keeps the same row (${total} versions${refresh ? ", refresh during POST" : ""})`, async (t) => {
+  const { selectRow } = await import("../../../lib/session-store/index.ts");
+  const Row = runtime
+    ? (await import("../../../components/chat/messages/runtime/runtime-block.tsx")).RuntimeBlock
+    : (await import("../../../components/chat/messages/bubbles/message-actions.tsx")).MessageActions;
+  const index = total === 4 ? 2 : 1;
+  const posts = [];
+  const firstPost = Promise.withResolvers();
+  const fetch = globalThis.fetch;
+  globalThis.fetch = window.fetch = async (url, init) => {
+    if (!String(url).endsWith("/api/chat/checkout")) return fetch(url, init);
+    posts.push(JSON.parse(init.body));
+    if (posts.length === 1) await firstPost.promise;
+    return Response.json({ active_branch_id: "B" });
+  };
+  const notices = [];
+  const note = (event) => { if (event.detail.sessionId === sid) notices.push(event.detail); };
+  window.addEventListener("op:toast", note);
+  t.after(() => {
+    window.removeEventListener("op:toast", note);
+    globalThis.fetch = window.fetch = fetch;
+  });
+  const readA = () => {
+    const frame = loaded("A", reads().at(-1));
+    Object.assign(frame.data.turns[0].rows[0], {
+      siblingTotal: total, siblingIndex: index, nextSiblingId: "row-B",
+      ...(index > 1 ? { prevSiblingId: "row-Z" } : {}),
+      ...(runtime ? { role: "assistant", display: "runtime", function: "demo",
+        contextTree: { name: "demo", status: "done", output: "Answer A", children: [] } } : {}),
+    });
+    return receive(frame);
+  };
+  requestSessionLoad({ action: "load_session", session_id: sid });
+  await readA();
+  const row = await render(createElement(function VersionRow() {
+    const msg = useSessionStore(selectRow(sid, "row-A"));
+    return msg && createElement(Row, { msg, sessionIdOverride: sid });
+  }));
+  const next = () => row.container.querySelector('[data-nav="next"]');
+  const prev = () => row.container.querySelector('[data-nav="prev"]');
+  async function checkArrowsLocked() {
+    assert.equal(next().disabled, true);
+    assert.equal(prev().disabled, true);
+    await row.act(async () => { prev().click(); next().click(); await settle(); });
+    assert.equal(posts.length, 1);
+  }
+  try {
+    assert.equal(next().disabled, false);
+    await row.act(async () => { next().click(); await settle(); });
+    assert.deepEqual(posts, [{ session_id: sid, msg_id: "row-B" }]);
+    await checkArrowsLocked();
+    if (refresh) {
+      await row.act(async () => {
+        requestSessionLoad({ action: "load_session", session_id: sid });
+        await readA();
+        await settle();
+      });
+      await checkArrowsLocked();
+    }
+    await row.act(async () => { firstPost.resolve(); await settle(); });
+    await row.act(readA);
+    assert.equal(selectedSendBranch(sid), undefined);
+    await checkArrowsLocked();
+    await row.act(async () => { notices.find((item) => item.action).action.run(); await readA(); });
+    assert.equal(selectedSendBranch(sid), "A");
+    assert.equal(!!row.container.querySelector("#runtime_pending"), false);
+    assert.equal(row.container.querySelector(".message-nav-label").textContent.trim(), `${index} / ${total}`);
+    assert.equal(next().disabled, false);
+    await row.act(async () => { next().click(); await settle(); });
+    assert.equal(posts.length, 2);
+    await row.act(() => receive(loaded("B", reads().at(-1))));
+    assert.equal(selectedSendBranch(sid), "B");
+    assert.deepEqual(chats(), []);
+  } finally { await row.unmount(); }
+});

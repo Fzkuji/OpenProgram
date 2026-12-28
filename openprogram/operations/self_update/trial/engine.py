@@ -93,7 +93,7 @@ class _Run:
         self.workspace: Workspace = workspace_for(self.layout, self.record.request.update_id).create()
         self.manifest = version_store.read_manifest(self.layout, request.candidate)
         self.old_manifest = version_store.read_manifest(self.layout, request.previous)
-        self.destructive = self.manifest.get("destructive_migration")
+        self.destructive = version_store.destructive_migration(self.old_manifest, self.manifest)
         self.evidence = request.store.root / self.record.request.update_id / "trial"
         self.evidence.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
         self.port = sandbox.free_port()

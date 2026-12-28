@@ -191,7 +191,7 @@ def test_install_reaches_the_shared_hooks_from_a_worktree(repository: Path) -> N
 @pytest.fixture
 def publishable(repository: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (repository / "scripts/publishing").mkdir()
-    for name in ("publish-github.sh", "retired_accounts.py"):
+    for name in ("publish-github.sh", "retired_accounts.py", "migration_trailers.py"):
         shutil.copy2(ROOT / "scripts/publishing" / name, repository / "scripts/publishing" / name)
     monkeypatch.setenv("OPENPROGRAM_DOCS_PYTHON", sys.executable)
     assert _git(repository, "add", ".").returncode == 0

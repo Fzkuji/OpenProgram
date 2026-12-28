@@ -207,6 +207,33 @@ def test_full_access_allows_without_asking(dsh):
     assert answer["result"]["outcome"]["optionId"] == "allow-once"
 
 
+def test_external_turn_with_deny_rule_starts_and_mediates_refusal(dsh, monkeypatch):
+    from openprogram.runtime.harnesses.execution import external_turn
+    from openprogram.runtime.permissions.approvals import live
+
+    def must_not_prompt(*_a, **_k):
+        raise AssertionError("denied tool call must not open a live approval card")
+
+    monkeypatch.setattr(live, "ask_live_approval", must_not_prompt)
+    dsh.script([[STREAM[1], {"permission": "c1"}, STREAM[2]]])
+    req = _request(mode="auto")
+    req.permission_rules = PermissionRules(deny=["bash(ls)"])
+    frames: list[dict] = []
+    blocks: list[dict] = []
+    turn = external_turn(req)
+    assert turn is not None
+    _, _, calls = turn.run_turn(
+        req=req, history=[], on_event=frames.append, cancel_event=threading.Event(),
+        assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=blocks, execution_context=None,
+    )
+    assert calls[0]["outcome"] == "not_started"
+    [result] = [f["data"]["event"] for f in frames if f["data"].get("type") == "stream_event"
+                and f["data"]["event"]["type"] == "tool_result"]
+    assert result["stored_details"]["reason_code"] == "RULE_DENY"
+    [answer] = [row for row in dsh.log("in") if "result" in row and row.get("id", 0) >= 900]
+    assert answer["result"]["outcome"]["optionId"] == "reject-once"
+
+
 def test_stop_cancels_the_prompt_and_keeps_what_came(dsh):
     from openprogram.runtime.harnesses.deepseek.engine import DeepSeekHarnessEngine
     cancel = threading.Event()

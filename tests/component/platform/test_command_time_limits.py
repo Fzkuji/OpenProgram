@@ -15,10 +15,11 @@ from pathlib import Path
 import pytest
 
 from openprogram.host._platform.process_ownership import run_with_deadline
+from tests.support.copies import copy_folder, prepared
 
 # How long each command below would run, and what the time limits must stay under.
-_LONG = 20
-_SOON = 11
+_LONG = 6
+_SOON = 5
 _needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
 
@@ -44,7 +45,7 @@ def _launcher(seconds: float) -> list[str]:
 def test_the_limit_ends_a_program_behind_a_launcher():
     began = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as raised:
-        run_with_deadline(_launcher(_LONG), timeout=3, text=True)
+        run_with_deadline(_launcher(_LONG), timeout=0.6, text=True)
     assert time.monotonic() - began < _SOON
     if os.name == "nt":  # What the command had written so far.
         assert raised.value.output.strip() == "working"
@@ -80,10 +81,10 @@ def test_the_limit_of_a_git_command_ends_git(tmp_path):
 
     waiting = ("-c", f"alias.wait=!sleep {_LONG}", "wait")
     began = time.monotonic()
-    code, _out, error = folder_git._git(str(tmp_path), *waiting, timeout=1)
+    code, _out, error = folder_git._git(str(tmp_path), *waiting, timeout=0.4)
     assert code == 1 and "timed out" in error
     with pytest.raises(subprocess.TimeoutExpired):
-        merge_train._git(tmp_path, *waiting, timeout=1)
+        merge_train._git(tmp_path, *waiting, timeout=0.4)
     assert time.monotonic() - began < _SOON
     assert manager._run_git("--version", cwd=str(tmp_path))[0] == 0
 
@@ -94,7 +95,7 @@ def test_the_limit_of_a_development_deployment_ends_git(tmp_path):
 
     began = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        dev_deploy._git(tmp_path, "-c", f"alias.wait=!sleep {_LONG}", "wait", timeout=1)
+        dev_deploy._git(tmp_path, "-c", f"alias.wait=!sleep {_LONG}", "wait", timeout=0.4)
     assert time.monotonic() - began < _SOON
 
 
@@ -103,8 +104,8 @@ def test_a_git_command_ended_at_its_limit_does_nothing_more(tmp_path):
     from openprogram.interfaces.server.websocket_actions.turn_files.diff import _git_output
 
     with pytest.raises(TimeoutError):
-        _git_output(tmp_path, "-c", "alias.late=!sleep 4; echo done > late.txt", "late", timeout=1.5)
-    time.sleep(5)
+        _git_output(tmp_path, "-c", "alias.late=!sleep 1.0; echo done > late.txt", "late", timeout=0.3)
+    time.sleep(1.2)
     assert not (tmp_path / "late.txt").exists()
 
 
@@ -112,42 +113,46 @@ def test_a_git_command_ended_at_its_limit_does_nothing_more(tmp_path):
 def test_a_stopped_checkout_does_nothing_more(tmp_path):
     from openprogram.state.store.project import project_store
 
-    def git(*arguments):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments],
-                       cwd=tmp_path, check=True, capture_output=True)
-
-    git("init", "-q")
-    (tmp_path / "a.txt").write_text("a\n")
-    git("add", "a.txt")
-    git("commit", "-q", "-m", "a")
-    hook = tmp_path / ".git" / "hooks" / "post-checkout"
+    folder = _repository(tmp_path / "repo")
+    hook = folder / ".git" / "hooks" / "post-checkout"
     hook.parent.mkdir(exist_ok=True)
-    hook.write_text("#!/bin/sh\nsleep 5\necho done > late.txt\n", newline="\n")
+    hook.write_text("#!/bin/sh\nsleep 1.0\necho done > late.txt\n", newline="\n")
     hook.chmod(0o755)
-    git("config", "core.hooksPath", str(hook.parent))
+    subprocess.run(["git", "config", "core.hooksPath", str(hook.parent)], cwd=folder, check=True, capture_output=True)
     stop = threading.Event()
-    threading.Timer(2, stop.set).start()
-    with pytest.raises(project_store.WorktreeStopped):
-        project_store._checkout_files(tmp_path, None, stop)
-    time.sleep(5)
-    assert not (tmp_path / "late.txt").exists()
+    timer = threading.Timer(0.3, stop.set)
+    timer.start()
+    try:
+        with pytest.raises(project_store.WorktreeStopped):
+            project_store._checkout_files(folder, None, stop)
+    finally:
+        timer.cancel()
+    time.sleep(1.2)
+    assert not (folder / "late.txt").exists()
+
+
+def _build_base_repo(folder: Path) -> None:
+    repo = folder / "repo"
+    repo.mkdir()
+    for arguments in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@example.invalid"]):
+        subprocess.run(["git", *arguments], cwd=repo, check=True, capture_output=True)
+    (repo / "a.txt").write_text("a\n")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "-m", "a"], cwd=repo, check=True, capture_output=True)
 
 
 def _repository(folder: Path, *config: str) -> Path:
     """A repository with a committed ``a.txt`` that has changed since."""
-    folder.mkdir()
-    for arguments in (["init", "-q"], *(["config", *item.split("=", 1)] for item in
-                                        ("user.name=t", "user.email=t@example.invalid", *config))):
-        subprocess.run(["git", *arguments], cwd=folder, check=True, capture_output=True)
-    (folder / "a.txt").write_text("a\n")
-    subprocess.run(["git", "add", "a.txt"], cwd=folder, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-q", "-m", "a"], cwd=folder, check=True, capture_output=True)
+    copy_folder(prepared(_build_base_repo)[0] / "repo", folder)
+    for item in config:
+        key, value = item.split("=", 1)
+        subprocess.run(["git", "config", key, value], cwd=folder, check=True, capture_output=True)
     return folder
 
 
-def _stages(folder: Path, name: str = "b.txt") -> bool:
+def _stages(folder: Path, name: str = "b.txt", *git_options: str) -> bool:
     (folder / name).write_text("b\n")
-    return subprocess.run(["git", "add", name], cwd=folder, capture_output=True).returncode == 0
+    return subprocess.run(["git", *git_options, "add", name], cwd=folder, capture_output=True).returncode == 0
 
 
 @pytest.fixture
@@ -170,12 +175,12 @@ def test_a_status_ended_at_its_limit_leaves_the_index_free(slow_status, monkeypa
 
     if runner == "review":
         with pytest.raises(TimeoutError):
-            _git_output(slow_status, "status", "--porcelain", timeout=2)
+            _git_output(slow_status, "status", "--porcelain", timeout=0.6)
     elif runner == "project":
         with pytest.raises(ProjectStoreError):
-            ProjectGit(slow_status)._run("status", "--porcelain", timeout=2)
+            ProjectGit(slow_status)._run("status", "--porcelain", timeout=0.6)
     else:
-        monkeypatch.setattr(manager, "_GIT_TIMEOUT_SECS", 2)
+        monkeypatch.setattr(manager, "_GIT_TIMEOUT_SECS", 0.6)
         assert manager._run_git("status", "--porcelain", cwd=str(slow_status))[0] == -1
     assert not (slow_status / ".git" / "index.lock").exists()
     assert _stages(slow_status)
@@ -192,20 +197,24 @@ def test_an_add_ended_at_its_limit_leaves_the_index_free(tmp_path, monkeypatch, 
     (folder / "a.txt").write_text("c\n")
     if runner == "review":
         with pytest.raises(TimeoutError):
-            _git_output(folder, "--literal-pathspecs", "add", "--all", "--", "a.txt", timeout=2)
+            _git_output(folder, "--literal-pathspecs", "add", "--all", "--", "a.txt", timeout=0.6)
     else:
-        monkeypatch.setattr(manager, "_GIT_TIMEOUT_SECS", 2)
+        monkeypatch.setattr(manager, "_GIT_TIMEOUT_SECS", 0.6)
         assert manager._run_git("-C", str(folder), "add", "a.txt", cwd=str(tmp_path))[0] == -1
     assert not (folder / ".git" / "index.lock").exists()
-    assert _stages(folder)
+    # Skip re-running the unrelated slow clean filter on a.txt when verifying index usability.
+    assert _stages(folder, "b.txt", "-c", "filter.slow.clean=cat")
 
 
 @_needs_git
-def test_a_file_with_a_slow_filter_is_staged(tmp_path):
+def test_a_file_with_a_slow_filter_is_staged(tmp_path, monkeypatch):
     """Reading the changes has a limit of 8 s; a filter may need longer to store a large file."""
+    from openprogram.interfaces.server.websocket_actions.turn_files import diff
     from openprogram.interfaces.server.websocket_actions.turn_files.stage import stage_change
 
-    folder = _repository(tmp_path / "top", "filter.slow.clean=sleep 9; cat")
+    assert diff._git_output.__kwdefaults__["timeout"] == 8.0
+    monkeypatch.setitem(diff._git_output.__kwdefaults__, "timeout", 0.4)
+    folder = _repository(tmp_path / "top", "filter.slow.clean=sleep 1.0; cat")
     (folder / ".gitattributes").write_text("a.txt filter=slow\n")
     (folder / "a.txt").write_text("c\n")
     assert stage_change(folder, "unstaged", {"rel": "a.txt", "op": "modify"}, None, (None, None)) == {"status": "ready"}
@@ -223,7 +232,7 @@ def test_a_fetch_ended_at_its_limit_leaves_no_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     fetch = ["git", "fetch", "--depth", "1", remote.as_uri(), "HEAD"]
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_deadline(fetch, cwd=folder, timeout=3)
+        run_with_deadline(fetch, cwd=folder, timeout=0.6)
     assert not (folder / ".git" / "shallow.lock").exists()
 
 
@@ -244,7 +253,7 @@ def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_pat
     holder: list[subprocess.Popen] = []
 
     def take_the_lock() -> None:
-        time.sleep(0.5)
+        time.sleep(0.15)
         holder.append(subprocess.Popen(["git", "add", "a.txt"], cwd=folder))
 
     other = threading.Thread(target=take_the_lock)
@@ -255,10 +264,10 @@ def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_pat
     try:
         if runner == "deadline":
             with pytest.raises(subprocess.TimeoutExpired):
-                run_with_deadline(["git", "apply", "--cached", str(patch)], cwd=folder, timeout=3)
+                run_with_deadline(["git", "apply", "--cached", str(patch)], cwd=folder, timeout=0.8)
         else:
             with pytest.raises(TimeoutError):
-                _git_output(folder, "apply", "--cached", str(patch), timeout=3)
+                _git_output(folder, "apply", "--cached", str(patch), timeout=0.8)
         other.join()
         assert holder[0].poll() is None and lock.exists()
     finally:
@@ -273,11 +282,11 @@ def test_the_lock_a_running_git_holds_outlives_a_command_ended_beside_it(tmp_pat
 @pytest.mark.skipif(os.name == "nt", reason="Windows cannot ask a process to end")
 def test_a_git_that_does_not_end_when_asked_is_killed(tmp_path):
     program = tmp_path / "git"
-    program.write_text(f"#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.2; done\n")
+    program.write_text("#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.2; done\n")
     program.chmod(0o755)
     began = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        run_with_deadline([str(program), "add", "a.txt"], cwd=tmp_path, timeout=1)
+        run_with_deadline([str(program), "add", "a.txt"], cwd=tmp_path, timeout=0.4)
     assert time.monotonic() - began < _SOON
 
 
@@ -409,7 +418,7 @@ def test_the_limit_of_the_typescript_check_ends_it(tmp_path):
     folder.mkdir(parents=True)
     _program(folder, "tsc", f"import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep({_LONG})'])")
     began = time.monotonic()
-    gates.tsc_check_verifier([str(edited)], timeout_s=1)
+    gates.tsc_check_verifier([str(edited)], timeout_s=0.4)
     assert time.monotonic() - began < _SOON
 
 
@@ -450,7 +459,7 @@ def test_the_limit_of_a_credential_helper_ends_it(tmp_path):
 
     began = time.monotonic()
     with pytest.raises(RuntimeError, match="timed out"):
-        asyncio.run(credential_process._run_helper(_helper_config(tmp_path, 1)))
+        asyncio.run(credential_process._run_helper(_helper_config(tmp_path, 0.4)))
     assert time.monotonic() - began < _SOON
 
 
@@ -459,14 +468,14 @@ def test_a_cancelled_call_ends_its_credential_helper(tmp_path):
 
     config = _helper_config(tmp_path, 60)
     late = tmp_path / "late.txt"
-    _program(tmp_path, "token", f"import time; time.sleep(5); open({str(late)!r}, 'w').close()")
+    _program(tmp_path, "token", f"import time; time.sleep(1.0); open({str(late)!r}, 'w').close()")
 
     async def cancelled() -> None:
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(credential_process._run_helper(config), 1)
+            await asyncio.wait_for(credential_process._run_helper(config), 0.3)
 
     asyncio.run(cancelled())
-    time.sleep(6)
+    time.sleep(1.3)
     assert not late.exists()
 
 
@@ -481,8 +490,8 @@ def test_the_limit_of_a_check_ends_what_it_left_in_the_background(tmp_path):
     command = (f"cmd /c 'start /b \"\" \"{python}\" \"{waiting}\"'" if os.name == "nt"
                else f"'{python}' '{waiting}' & exit 0")
     began = time.monotonic()
-    result = checks.run_one(str(tmp_path), checks.Check(cmd=command), 4)
-    assert time.monotonic() - began < _SOON + 3
+    result = checks.run_one(str(tmp_path), checks.Check(cmd=command), 1)
+    assert time.monotonic() - began < _SOON + 1
     assert result.timeout and not result.ok
 
 

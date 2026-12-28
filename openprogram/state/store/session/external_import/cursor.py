@@ -224,53 +224,94 @@ def _workspace_folders(home: Path) -> dict[str, str]:
 _listed: dict[tuple[str, str], tuple[tuple, Optional[Conversation]]] = {}
 
 
+def _sql_json_truthy(path: str) -> str:
+    """SQLite predicate matching Python ``bool(chat.get(...))`` for one JSON field."""
+    return (
+        f"(CASE json_type(value, '{path}') "
+        f"WHEN 'true' THEN 1 "
+        f"WHEN 'object' THEN json_extract(value, '{path}') != '{{}}' "
+        f"WHEN 'array' THEN json_array_length(value, '{path}') > 0 "
+        f"WHEN 'text' THEN length(json_extract(value, '{path}')) > 0 "
+        f"WHEN 'integer' THEN json_extract(value, '{path}') != 0 "
+        f"WHEN 'real' THEN json_extract(value, '{path}') != 0 "
+        f"ELSE 0 END)"
+    )
+
+
+_OWN_COMPOSER_WHERE = (
+    "key >= 'composerData:' AND key < 'composerData;' "
+    "AND json_valid(value) "
+    "AND json_type(value) = 'object' "
+    f"AND NOT {_sql_json_truthy('$.subagentInfo')} "
+    f"AND NOT {_sql_json_truthy('$.isBestOfNSubcomposer')} "
+    f"AND NOT {_sql_json_truthy('$.isArchived')} "
+    f"AND ({_sql_json_truthy('$.fullConversationHeadersOnly')} OR {_sql_json_truthy('$.conversation')}) "
+    f"AND {_sql_json_truthy('$.composerId')}"
+)
+
+
+def _editor_conversation(db: Path, raw: Any) -> Optional[Conversation]:
+    chat = _json(raw)
+    if not isinstance(chat, dict) or not chat.get("composerId") or not _is_own(chat):
+        return None
+    cid = str(chat["composerId"])
+    title = _title(chat.get("name"))
+    if not title:
+        first = next((h for h in chat.get("fullConversationHeadersOnly") or []
+                      if isinstance(h, dict) and h.get("type") == 1), {})
+        preview = str((first.get("grouping") or {}).get("textPreview") or "").strip()
+        title = preview.splitlines()[0][:80] if preview else ""
+    return Conversation(cid, db, _chat_folder(chat), title, _editor_updated(chat))
+
+
 def _editor_conversations(home: Path) -> list[Conversation]:
-    """The editor's chats. Cursor writes its store all the time it runs, so a listing reads
-    every chat's size and ``lastUpdatedAt`` only, and the whole chat of those that moved."""
+    """The editor's chats. Cursor writes its store all the time it runs, so a listing filters
+    out provably non-own chats in SQL, reads candidate chats' size and ``lastUpdatedAt`` only,
+    and streams the whole chat of those that moved one row at a time."""
     db = home / EDITOR_DB
     if not db.is_file():
         return []
+    store = str(db)
+    updates: list[tuple[str, tuple, Optional[Conversation]]] = []
+    pending_folders: list[Conversation] = []
     try:
         con = _connect(db)
         try:
             # A range on the key's index: LIKE would read every message of every chat.
-            marks = con.execute("SELECT key, length(value), json_extract(value, '$.lastUpdatedAt'), "
-                                "json_extract(value, '$.isArchived') FROM cursorDiskKV "
-                                "WHERE key >= 'composerData:' AND key < 'composerData;' AND json_valid(value)").fetchall()
-            moved = [key for key, size, updated, archived in marks
-                     if (_listed.get((str(db), key)) or ((),))[0] != (size, updated, archived)]
-            values: dict[str, Any] = {}
+            marks = con.execute(
+                "SELECT key, length(value), json_extract(value, '$.lastUpdatedAt'), "
+                f"json_extract(value, '$.isArchived') FROM cursorDiskKV WHERE {_OWN_COMPOSER_WHERE}"
+            ).fetchall()
+            mark_by_key = {key: (size, updated, archived) for key, size, updated, archived in marks}
+            moved = [key for key, mark in mark_by_key.items()
+                     if (_listed.get((store, key)) or ((),))[0] != mark]
             for at in range(0, len(moved), 500):
                 part = moved[at:at + 500]
-                values.update(con.execute(f"SELECT key, value FROM cursorDiskKV WHERE key IN ({','.join('?' * len(part))})",
-                                          part).fetchall())
+                rows = con.execute(
+                    f"SELECT key, value FROM cursorDiskKV WHERE key IN ({','.join('?' * len(part))})",
+                    part,
+                )
+                for key, raw in rows:
+                    found = _editor_conversation(db, raw)
+                    del raw
+                    if found is not None and found.cwd is None:
+                        pending_folders.append(found)
+                    updates.append((key, mark_by_key[key], found))
         finally:
             con.close()
     except sqlite3.Error:
         _log.debug("Cursor's store %s not read", db, exc_info=True)
         return []
-    chats = {key: c for key, c in ((k, _json(v)) for k, v in values.items())
-             if isinstance(c, dict) and c.get("composerId") and _is_own(c)}
-    folders = _workspace_folders(home) if any(not _chat_folder(c) for c in chats.values()) else {}
-    for key, size, updated, archived in marks:
-        if key not in values:
-            continue
-        chat = chats.get(key)
-        found = None
-        if chat is not None:
-            cid = str(chat["composerId"])
-            title = _title(chat.get("name"))
-            if not title:
-                first = next((h for h in chat.get("fullConversationHeadersOnly") or []
-                              if isinstance(h, dict) and h.get("type") == 1), {})
-                preview = str((first.get("grouping") or {}).get("textPreview") or "").strip()
-                title = preview.splitlines()[0][:80] if preview else ""
-            found = Conversation(cid, db, _chat_folder(chat) or folders.get(cid), title, _editor_updated(chat))
-        _listed[(str(db), key)] = ((size, updated, archived), found)
-    present = {key for key, *_ in marks}
-    for gone in [k for k in _listed if k[0] == str(db) and k[1] not in present]:
+    if pending_folders:
+        folders = _workspace_folders(home)
+        for conv in pending_folders:
+            conv.cwd = folders.get(conv.id)
+    for key, mark, found in updates:
+        _listed[(store, key)] = (mark, found)
+    present = set(mark_by_key)
+    for gone in [k for k in _listed if k[0] == store and k[1] not in present]:
         _listed.pop(gone)
-    return [c for (store, _), (_, c) in _listed.items() if store == str(db) and c is not None]
+    return [c for (listed_store, _), (_, c) in _listed.items() if listed_store == store and c is not None]
 
 
 def _chat_folder(chat: dict[str, Any]) -> Optional[str]:

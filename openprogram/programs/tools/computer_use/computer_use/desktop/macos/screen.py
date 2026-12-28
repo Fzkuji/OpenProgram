@@ -51,7 +51,6 @@ _HOLD_MODIFIERS: dict[str, tuple[str, int, int]] = {
 OWN_PREFIX = "ai.openprogram."
 # The menu bar and other system chrome belong to this owner; a point there goes to the front application.
 _WINDOW_SERVER = "Window Server"
-_SECURE = "AXSecureTextField"
 # Window levels: the Dock's, and the menu bar's with its status items.
 _DOCK_LAYER = 20
 _MENU_BAR_LAYERS = frozenset({24, 25})
@@ -168,7 +167,7 @@ class MacScreen:
     def __init__(self, *, event_tag: int = SYNTHETIC_EVENT_USER_DATA) -> None:
         self._lock = threading.Lock()
         self._event_tag = int(event_tag)
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._held: dict[str, tuple[int, int]] = {}
         self._held_mouse: tuple[tuple[float, float], str] | None = None
         self._abort = threading.Event()
@@ -289,25 +288,6 @@ class MacScreen:
             if code == 0 and str(title or "") == OVERLAY_TITLE:
                 return None
         return self._owner(int(pid))
-
-    def secure_input(self) -> bool:
-        """Whether secure keyboard entry is on: a password field has focus somewhere on this Mac."""
-        _, _, cg, _ = _frameworks()
-        info = cg.CGSessionCopyCurrentDictionary() or {}
-        return bool(info.get("kCGSSessionSecureInputPID"))
-
-    def focus_is_password(self) -> bool:
-        """Whether the element with keyboard focus, system-wide, is a password field."""
-        _, ax, _, _ = _frameworks()
-        system = ax.AXUIElementCreateSystemWide()
-        code, element = ax.AXUIElementCopyAttributeValue(system, "AXFocusedUIElement", None)
-        if code != 0 or element is None:
-            return False
-        for name in ("AXRole", "AXSubrole"):
-            code, value = ax.AXUIElementCopyAttributeValue(element, name, None)
-            if code == 0 and str(value or "") == _SECURE:
-                return True
-        return False
 
     def pointer(self) -> tuple[float, float]:
         provider = getattr(self, "_pointer_provider", None)
@@ -502,11 +482,8 @@ class MacScreen:
         try:
             cg = self._cg()
             if held_mouse is not None:
+                # The user's pointer may already be over another window when they take over.
                 pt, btn = held_mouse
-                try:
-                    pt = self.pointer()
-                except Exception:
-                    _log.debug("pointer lookup failed during MacScreen.release_all", exc_info=True)
                 _, up, code, _ = self._mouse_kinds(cg, btn)
                 self._mouse(cg, up, pt, code, flags=0, click_state=1, include_held=False)
             for _flag, keycode in keys_to_release:
@@ -551,45 +528,62 @@ class MacScreen:
         with self._lock:
             self._holding(cg, flags, gesture)
 
-    def drag(self, start: tuple[float, float], end: tuple[float, float], seconds: float) -> None:
+    def drag(self, start: tuple[float, float], end: tuple[float, float], seconds: float, *,
+             check: Callable[[], None] | None = None) -> None:
+        """Dispatch one gesture. Recheck the target under the input lock, including after the initial move."""
         cg = self._cg()
         left = cg.kCGMouseButtonLeft
         distance = math.hypot(end[0] - start[0], end[1] - start[1])
         steps = max(2, min(MAX_DRAG_STEPS, int(distance / 12) + 1))
         self._abort.clear()
         with self._lock:
+            if check:
+                check()
             if self._abort.is_set():
                 return
             self._mouse(cg, cg.kCGEventMouseMoved, start, left)
             time.sleep(0.03)
+            if check:
+                check()
             if self._abort.is_set():
                 return
             self._mouse(cg, cg.kCGEventLeftMouseDown, start, left, click_state=1)
+            last = start
             with self._state_lock:
                 self._held_mouse = (start, "left")
             try:
+                if self._abort.is_set():
+                    return
                 time.sleep(0.12)
                 for step in range(1, steps + 1):
+                    if check:
+                        check()
                     if self._abort.is_set():
                         break
                     t = step / steps
                     point = (start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t)
-                    self._mouse(cg, cg.kCGEventLeftMouseDragged, point, left, click_state=1)
+                    # Publish the point and post its event together. An input callback can
+                    # release the button during the post, before we return to the loop.
                     with self._state_lock:
-                        if self._held_mouse is not None:
-                            self._held_mouse = (point, "left")
+                        if self._held_mouse is None or self._abort.is_set():
+                            break
+                        self._held_mouse = (point, "left")
+                        self._mouse(cg, cg.kCGEventLeftMouseDragged, point, left, click_state=1)
+                        last = point
                     if self._abort.is_set():
                         break
                     time.sleep(max(0.012, seconds / steps))
                 if not self._abort.is_set():
                     time.sleep(0.08)
+                    if check:
+                        check()
             finally:
                 # The button never stays down, also when the drag was cancelled halfway.
                 with self._state_lock:
                     still_down = self._held_mouse is not None
                     self._held_mouse = None
                 if still_down:
-                    self._mouse(cg, cg.kCGEventLeftMouseUp, end, left, click_state=1)
+                    self._mouse(cg, cg.kCGEventLeftMouseUp, last, left, click_state=1)
 
     def _display_scale(self, point: tuple[float, float] | None) -> float:
         try:

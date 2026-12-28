@@ -6,6 +6,7 @@ import json
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+import pytest
 
 from openprogram.interfaces.cli.parser import build_parser
 from openprogram.interfaces.sdk.client import AsyncOpenProgram
@@ -26,6 +27,7 @@ from openprogram.interfaces.server.routes.settings.system import (
 from openprogram.runtime.conversation.peer_agents.team_coordinator import reset_team_coordinators
 from openprogram.runtime.permissions.authority import owner_authority
 from openprogram.state.store.project.work_board import close_work_boards
+from tests.support.state_backend import own_state_backend  # noqa: F401
 
 
 async def _call_asgi(
@@ -79,6 +81,7 @@ async def _call_asgi(
         return status, hdrs, text
 
 
+@pytest.mark.usefixtures("own_state_backend")
 def test_readyz_and_inflight_drain_middleware(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
     reset_drain_state()

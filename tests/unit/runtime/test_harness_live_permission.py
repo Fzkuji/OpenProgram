@@ -165,7 +165,7 @@ def _patch(path):
     return f"*** Begin Patch\n*** Update File: {path}\n@@ -1 +1 @@\n-a\n+b\n*** End Patch"
 
 
-FILES = {"src/a.py": "allow", ".env": "ask", ".git/hooks/pre-commit": "ask", "../elsewhere.py": "ask"}
+FILES = {"src/a.py": "allow", ".bashrc": "ask", ".git/hooks/pre-commit": "ask", "../elsewhere.py": "ask"}
 #: A call of OpenProgram's own agent, the same call as outside agents send it, and its outcome in
 #: Manual, Accept edits, Auto, Plan and Bypass.
 SAME_CALLS = [
@@ -210,11 +210,18 @@ def test_what_only_the_outside_agents_side_knows(project):
     # Plan refuses a tool nobody knows and a call that says it changes something.
     assert outcome("plan", "frobnicate") == outcome("plan", "Tidy", kind="delete") == "deny"
     assert outcome("plan", "frobnicate", rules=PermissionRules(allow=["frobnicate"])) == "deny"
-    # A command or a file that was not sent is asked about where it would decide.
+    # A command or a file that was not sent is asked about when a scoped rule or Accept edits needs it,
+    # not in Auto or Bypass without matching rules.
     for tool, kind, rule in (("Run", "execute", "bash(rm:*)"), ("Change it", "edit", "edit(**/.env)")):
-        assert outcome("auto", tool, {}, kind) == "ask"
+        assert outcome("auto", tool, {}, kind) == "allow"
+        assert outcome("auto", tool, {}, kind, PermissionRules(deny=[rule])) == "ask"
+        assert outcome("auto", tool, {}, kind, PermissionRules(ask=[rule])) == "ask"
+        assert outcome("auto", tool, {}, kind, PermissionRules(deny=[tool])) == "deny"
         assert outcome("bypass", tool, {}, kind) == "allow"
         assert outcome("bypass", tool, {}, kind, PermissionRules(deny=[rule])) == "ask"
+        assert outcome("ask", tool, {}, kind) == "ask"
+        assert outcome("plan", tool, {}, kind) == "deny"
+    assert outcome("acceptEdits", "Change it", {}, "edit") == "ask"
     # Rules hold under the agent's own name and under OpenProgram's, for every file.
     assert outcome("bypass", "Run", {"cmd": "ls"}, "execute", PermissionRules(deny=["Run"])) == "deny"
     assert outcome("ask", "Change it", {"path": "a.py"}, "edit", PermissionRules(allow=["Change it"])) == "allow"
@@ -228,7 +235,8 @@ def test_what_only_the_outside_agents_side_knows(project):
 
 
 @pytest.mark.parametrize("tool,arguments,kind,level", [
-    ("ls -la", {"command": "ls -la"}, "execute", "medium"), ("PowerShell", {"command": "Remove-Item -Recurse x"}, "", "high"),
+    ("ls -la", {"command": "ls -la"}, "execute", "medium"),
+    ("PowerShell", {"command": "Remove-Item -Recurse C:\\Users\\me"}, "", "high"),
     ("bash", {"command": "rm -rf ~"}, "", "high"), ("permissions", {"network": True}, "", "high"),
 ])
 def test_a_card_shows_the_danger_the_decision_reads(monkeypatch, tool, arguments, kind, level):
@@ -243,3 +251,49 @@ def test_a_card_shows_the_danger_the_decision_reads(monkeypatch, tool, arguments
     live.ask_live_approval(None, tool=tool, arguments=arguments, publish=lambda frame: None,
                            judged=permissions.known_call(tool, arguments, kind))
     assert shown[0]["risk_level"] == level
+
+
+def test_auto_mode_relaxes_not_sent_while_preserving_rules_and_modes(project, monkeypatch):
+    # Unsent command or file target in auto mode does not raise a spurious NOT_SENT prompt.
+    for tool, kind in (("Run", "execute"), ("Change it", "edit"), ("apply_patch", "")):
+        decision = permissions.evaluate_harness_permission(_req("auto"), tool=tool, arguments={}, kind=kind)
+        assert (decision.outcome, decision.code) == ("allow", "AUTO_RULES")
+        assert permissions.live_verdict(_req("auto"), tool=tool, arguments={}, kind=kind).outcome == "allow"
+
+    # Unrelated scoped rules do not re-trigger NOT_SENT for another tool.
+    unrelated = PermissionRules(deny=["web_fetch(domain:evil.example)"])
+    assert permissions.evaluate_harness_permission(
+        _req("auto", unrelated), tool="Run", arguments={}, kind="execute",
+    ).outcome == "allow"
+
+    # Scoped deny/ask rules for the tool still require NOT_SENT when the command or path is missing.
+    for tool, kind, pattern in (("Run", "execute", "bash(rm:*)"), ("Change it", "edit", "edit(**/.env)")):
+        for rules in (PermissionRules(deny=[pattern]), PermissionRules(ask=[pattern])):
+            found = permissions.evaluate_harness_permission(_req("auto", rules), tool=tool, arguments={}, kind=kind)
+            assert (found.outcome, found.code) == ("ask", "NOT_SENT")
+
+    # Explicit unscoped deny rules, acceptEdits, ask, plan, and non-owner unattended scope stay enforced.
+    assert permissions.evaluate_harness_permission(
+        _req("auto", PermissionRules(deny=["bash"])), tool="Run", arguments={}, kind="execute",
+    ).code == "RULE_DENY"
+    assert permissions.evaluate_harness_permission(
+        _req("acceptEdits"), tool="Change it", arguments={}, kind="edit",
+    ).code == "NOT_SENT"
+    assert permissions.evaluate_harness_permission(
+        _req("ask"), tool="Run", arguments={}, kind="execute",
+    ).code == "MODE_APPROVAL"
+    assert permissions.evaluate_harness_permission(
+        _req("plan"), tool="Run", arguments={}, kind="execute",
+    ).code == "PLAN_MODE_DENY"
+    paired = {"authority_tier": "paired", "speaker_kind": "paired", "interaction": "non-interactive", "source": "cron"}
+    assert permissions.evaluate_harness_permission(
+        _req("auto", **paired), tool="Change it", arguments={}, kind="edit",
+    ).outcome == "deny"
+
+    # With model review enabled, auto still routes unsent calls through _reviewed_safe.
+    monkeypatch.setattr(permissions.policy, "auto_review_by_model", lambda: True)
+    reviewed: list[str] = []
+    monkeypatch.setattr(permissions, "_reviewed_safe", lambda norm, _args, _sid: reviewed.append(norm) or False)
+    found = permissions.evaluate_harness_permission(_req("auto"), tool="Run", arguments={}, kind="execute")
+    assert (found.outcome, found.code) == ("ask", "AUTO_REVIEW")
+    assert reviewed == ["bash"]

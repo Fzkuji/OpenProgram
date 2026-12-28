@@ -33,9 +33,7 @@ function App(){
 }createRoot(document.getElementById('root')).render(<App/>);`,resolveDir:process.cwd()+'/apps/web',loader:'tsx'},
 bundle:true,jsx:'automatic',format:'iife',outfile:process.argv[1],plugins:[{name:'fixture',setup(b){
 b.onResolve({filter:/^\.\.\/file-management$/},()=>({path:'size',namespace:'fixture'}));
-b.onResolve({filter:/^@\/lib\/i18n$/},()=>({path:'i18n',namespace:'fixture'}));
-b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='i18n'?
-'export const useTranslation=()=>({text:en=>en,locale:"en"});':
+b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:
 'export * from "@/components/files/file-management"; export const peekFolderSize=()=>undefined; export const useFolderSize=()=>({value:{bytes:16912,state:"cached",complete:true}});',loader:'js',resolveDir:process.cwd()+'/apps/web'}));
 }}]}).catch(e=>{console.error(e);process.exit(1)});
 """

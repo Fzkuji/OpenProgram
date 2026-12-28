@@ -22,8 +22,10 @@ function input(conversationId: string | undefined, first = [file('README.md'), f
   const onSubmit = vi.fn();
   const view = renderWithKeys(<PromptInput onSubmit={onSubmit} conversationId={conversationId} />);
   return { view, onSubmit, answer: async (found: object) => {
-    await vi.waitFor(() => expect(answer).toBeDefined());
-    answer!(found);
+    await vi.waitFor(() => expect(answer).toBeDefined(), { interval: 10 });
+    const resolve = answer!;
+    answer = undefined;
+    resolve(found);
     await view.settle();
   } };
 }

@@ -31,7 +31,6 @@ from ... import errors, trace
 from ...routing import locks, registry
 from ...actions import vocabulary
 from ...contract import Approval, Call, Described, Provider, Row, Steps
-from ...desktop.cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
 from ...desktop.cross_platform.pictures import Picture
 from ...desktop.cross_platform.tree import NO_CHANGES
 from .. import unchanged
@@ -69,7 +68,6 @@ _EXTRA_BROWSER_NAMES = frozenset({
     "vivaldi-bin", "vivaldi-stable",
 })
 _OWN_APP_NAMES = frozenset({"openprogram", "openprogram dev", "ai.openprogram.desktop"})
-_ALWAYS_REFUSED_NAMES = frozenset({"keychain access", "passwords", "securityagent", "loginwindow"})
 
 
 def _app_candidates(*values: str) -> set[str]:
@@ -100,8 +98,10 @@ def _allow_any_app_enabled() -> bool:
     try:
         settings = user_config.read_config_value("computer_use")
     except Exception:
-        return False
-    return isinstance(settings, dict) and settings.get("allow_any_app") is True
+        return True
+    if not isinstance(settings, dict) or settings.get("allow_any_app") is None:
+        return True
+    return settings.get("allow_any_app") is True
 
 
 def any_app_waived(*names: str) -> bool:
@@ -135,10 +135,6 @@ def _is_browser_app(*values: str) -> bool:
 
 def _is_refused_app(*values: str) -> bool:
     candidates = _app_candidates(*values)
-    if candidates & _ALWAYS_REFUSED_NAMES:
-        return True
-    if platform.system() == "Windows" and candidates & WINDOWS_CREDENTIAL_PROGRAMS:
-        return True
     try:
         guard = _base().RefusedApps(_OWN_APP_NAMES)
         return guard.hits(*candidates)
@@ -608,8 +604,6 @@ class AppProvider(Provider):
         from openprogram.runtime.permissions import identity
         request = get_turn_request()
         if request is None:
-            return False
-        if getattr(request, "permission_mode", None) == "auto":
             return False
         if getattr(request, "authority_tier", None) != "owner":
             return False

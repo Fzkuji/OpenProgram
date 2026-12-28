@@ -66,7 +66,7 @@
 <tr><th scope="row">在调用方的循环上</th><td>其余全部：凭据、适配器和 SDK、重试、空闲上限、期限、用量记录、工具、嵌套的 <code translate="no">exec</code>。任何循环都可以发送请求，发送后随即结束的循环也可以</td></tr>
 <tr><th scope="row">交接</th><td><code translate="no">Inbox</code> 收集一次网络读取得到的全部内容，只唤醒读取方一次。落后超过 1 MiB 的读取方只会让自己的连接暂停</td></tr>
 <tr><th scope="row">哪些请求共用</th><td>服务器相同、账号相同（请求头中凭据的摘要）、到达方式相同（代理、TLS 和 socket 设置）。凡是用 <code translate="no">http_client.connection_options()</code> 创建的异步 HTTP 客户端都在内，包括网关</td></tr>
-<tr><th scope="row">同一主机</th><td>所有账号合计最多同时 100 个请求，下一个等待。最多保留 8 条空闲连接</td></tr>
+<tr><th scope="row">同一主机</th><td>所有账号合计最多同时 100 个请求，下一个等待。最多保留 8 条空闲连接。通过 <code translate="no">get_shared_async_client</code> 发出的同源请求在切换账号或连接路径后仍共用同一并发限制。所有在途和排队的请求都结束，且没有可复用的连接时，释放该来源的并发限制。旧连接路径上的请求也计算在内。</td></tr>
 <tr><th scope="row">域名</th><td>在线程上解析，并且只在打开连接时解析</td></tr>
 <tr><th scope="row">回复结束</th><td>SDK 读到 <code translate="no">[DONE]</code> 就停止，但响应体仍会读到末尾，因为 HTTP/1.1 只有这样才保留连接。读取方提前离开时最多再读 100 毫秒，之后关闭连接</td></tr>
 <tr><th scope="row">停止</th><td>服务器在 250 毫秒内看到连接关闭，还没有发出响应头或第一个事件时也一样。每个连接同时只承载一个请求（HTTP/1.1），因此其他请求不受影响</td></tr>

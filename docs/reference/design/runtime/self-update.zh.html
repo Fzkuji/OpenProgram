@@ -412,6 +412,7 @@ writer=controller</pre>
 <dt>工具链</dt><dd><code translate="no">node_modules</code> 在最后一次用到它的构建 3 天后删，npm 和 uv 的缓存 30 天后删。<code translate="no">build-home</code> 在建立 30 天后删。之后的构建需要什么再取什么：<code translate="no">node_modules</code>（1.2 GB）从 npm 缓存装回来约 8 秒。</dd>
 <dt>中断的更新</dt><dd>崩溃或断电会留下更新正在使用的文件夹：<code translate="no">versions/</code> 和 <code translate="no">bases/</code> 下的 <code translate="no">.staging-*</code>，<code translate="no">work/</code> 下的 <code translate="no">.build-*</code> 和 <code translate="no">.frontend-*</code>，以及 <code translate="no">.fetch-*</code>。一天后删除。</dd>
 <dt>时机</dt><dd>更新结束后，以及 worker 启动时在后台进行。名额被占时不运行。</dd>
+<dt>并发清理</dt><dd>每个安装目录使用独立的文件锁。从组装基础运行时到版本封存，构建进程持有这把锁。自动回收在同一把锁内制定并执行删除计划，手动清理下载也需要该锁。遇到占用时，两种清理都跳过本次操作。构建进程在试跑前释放锁，进程退出时锁也会释放。</dd>
 </dl>
 
 <h2 id="launcher">Launcher 和 Shell</h2>
@@ -448,7 +449,7 @@ writer=controller</pre>
 </table>
 <dl class="pairs">
 <dt>恢复页</dt><dd>worker <a href="#silent-worker">一直无应答</a>、无切换和迁移、版本不在观察期或没有备选时显示。列出和设置页相同的版本，编号来自 <code translate="no">version-numbers.json</code>，不含从未提交的候选。选择后写 <code translate="no">writer=shell</code>。可重新播种代码，绝不覆盖非空 <code translate="no">repo/</code>；有更新的 App 时提供“下载”。不依赖 Python 和 worker。</dd>
-<dt id="silent-worker">worker 无应答</dt><dd><code translate="no">/healthz</code> 失败满 120 秒；worker 进程还在时为 10 分钟。进程还在的，20 秒后等待页就说明这一点，并提供<strong>重启后台进程</strong>。满 10 分钟时，不是由这个 App 启动的存活 worker 先被重启一次，并重新计时。</dd>
+<dt id="silent-worker">worker 无应答</dt><dd><code translate="no">/healthz</code> 失败满 120 秒；worker 进程还在时为 10 分钟。进程还在的，20 秒后等待页就说明这一点，并提供<strong>重启后台进程</strong>。因版本不同而重启时，App 在版本检查结束后才提供这个按钮。即使一直没有健康响应，版本检查最多也只等待 60 秒。满 10 分钟时，不是由这个 App 启动的存活 worker 先被重启一次，并重新计时。</dd>
 <dt>停止 worker</dt><dd>在恢复页移动 <code translate="no">current</code> 或完整 App 更新重启切换到新外壳之前。POSIX：<code translate="no">SIGTERM</code>，等 8 秒让它按顺序退出，然后 <code translate="no">SIGKILL</code>。Windows：写 worker 会读取的 <code translate="no">worker.stop</code> 请求，等 8 秒让它按顺序退出，然后 <code translate="no">taskkill /T /F</code>。20 秒后 worker 仍在则什么都不改。</dd>
 <dt><code translate="no">shell_compat</code></dt><dd>一个范围：shell 声明 min 和 max，每个新 shell 接受上一个 compat。<code translate="no">spawnWorker</code> 以及恢复和撤销列表按它过滤。</dd>
 <dt>切换期间</dt><dd><code translate="no">appInstallInProgress()</code> 在所有平台读 <code translate="no">switching</code>：pid 存活且在期限内时 shell 等待，不启动也不重启。</dd>
@@ -464,7 +465,7 @@ writer=controller</pre>
 <tr><th scope="row">结构和配置</th><td>改动只增不减；旧代码容忍未知的表、列和键</td></tr>
 <tr><th scope="row">SQLite 读者下限</th><td>存储在 <code translate="no">PRAGMA user_version</code> 旁保存 <code translate="no">min_reader_schema</code>（<code translate="no">state/store/reader_floor.py</code>），只有比代码已知更新时才拒绝。运行状态不需要：旧读者跳过未知的表和列。</td></tr>
 <tr><th scope="row">迁移中的存储</th><td>把自己的 pid 和启动时间写进 <code translate="no">boot/&lt;id&gt;.migrating</code> 一次，结束时删掉；读的人检查那个进程是否还在运行（<code translate="no">versions/store.py</code> 的 <code translate="no">migrating_process</code>）</td></tr>
-<tr><th scope="row">破坏性迁移</th><td>需要 trailer，在激活第 6 步备份，并写入结果、回退结果和 <code translate="no">versions list</code></td></tr>
+<tr><th scope="row">破坏性迁移</th><td>本地 trailer 或新的<a href="../distribution/automatic-updates.zh.html#official-replay">官方声明</a>要求在激活第 6 步备份。本地声明也会显示在 <code translate="no">versions list</code> 中</td></tr>
 </tbody>
 </table>
 

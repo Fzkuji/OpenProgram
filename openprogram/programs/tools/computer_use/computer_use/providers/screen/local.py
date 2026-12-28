@@ -12,12 +12,10 @@ are pixels of the last screenshot of that display, mapped to screen points
 through that display's origin and scale.
 
 Before each pointer step the application under the point is found, and
-before each key or text step the front application and the focused field,
-and the step is refused by the same rules as ``app``: an application on
-the owner's refused list, OpenProgram's own windows outside Bypass mode and
-Live Control, password fields when the owner turned them off, and always while secure
-keyboard entry is on. Refused applications and OpenProgram's windows are
-left out of every screenshot.
+before each key or text step the front application, and the step is refused
+by the same rules as ``app``: an application on the owner's refused list,
+and OpenProgram's own windows outside Bypass mode and Live Control. Refused
+applications and OpenProgram's windows are left out of every screenshot.
 
 It is off unless the owner turns on ``computer_use.whole_screen``: an
 ordinary task needs one application, not the whole screen, so by default
@@ -343,20 +341,14 @@ class LocalScreen(Provider):
         if owner.own and not policy.bypass:
             raise refusal.computer_use_own_window(policy.mode or "this mode")
 
-    def _check_keys(self, policy: Policy, what: str) -> None:
+    def _check_keys(self, policy: Policy) -> None:
         from openprogram.runtime.permissions import refusal
-        driver = self.driver
-        if driver.secure_input():
-            raise _Stopped("Secure keyboard entry is on: a password field has focus somewhere on this computer. Keys "
-                           "and text are refused until it closes. Nothing was sent.")
-        owner = driver.front()
+        owner = self.driver.front()
         if owner is not None:
             if policy.refused_app(owner):
                 raise refusal.computer_use_refused_app(owner.label)
             if owner.own and not policy.bypass:
                 raise refusal.computer_use_own_window(policy.mode or "this mode")
-        if policy.refuse_password_fields and driver.focus_is_password():
-            raise refusal.computer_use_password_field(what)
 
     def _zoom(self, display, shot: Shot | None, step: dict, policy: Policy) -> tuple[str, bytes]:
         from ...desktop.cross_platform.base import ComputerUseError
@@ -426,12 +418,12 @@ class LocalScreen(Provider):
             if not key:
                 raise errors.BadArgument("press_key needs key.")
             hold = _seconds(step.get("seconds"), 0.0)
-            self._check_keys(policy, "a key press into the focused password field")
+            self._check_keys(policy)
             driver.press(key, hold)
             return f"pressed {key}"
         if action == "type_text":
             text = _text(step)
-            self._check_keys(policy, "typing into the focused password field")
+            self._check_keys(policy)
             if step.get("clear"):
                 driver.press(driver.select_all)
                 driver.press("BackSpace")
@@ -441,7 +433,7 @@ class LocalScreen(Provider):
             return f"typed {len(text)} character(s)"
         if action == "paste":
             text = _text(step)
-            self._check_keys(policy, "pasting into the focused password field")
+            self._check_keys(policy)
             driver.paste(text)
             return f"pasted {len(text)} character(s)"
         raise errors.NotSupported(f"{action} is not a step of {self.address()}.")

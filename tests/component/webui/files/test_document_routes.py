@@ -479,9 +479,15 @@ def test_document_stat_uses_attachment_roots(documents, monkeypatch, tmp_path):
 
 def test_instructions_the_owner_saves_take_effect(documents, monkeypatch):
     from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     client, root, _, _ = documents
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     (root / "AGENTS.md").write_bytes(b"")
     assert put(client, "AGENTS.md", b"", b"Be brief.").status_code == 200
     assert folder_trust.allows(root / "AGENTS.md")

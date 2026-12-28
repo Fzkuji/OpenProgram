@@ -1,13 +1,13 @@
 <title>工具权限</title>
 <meta name="description" content="工具调用的模式、规则、身份限制、审批、Sandbox、删掉的文件、macOS 权限和拒绝信息。">
 <h1>工具权限</h1>
-<p>开箱即用时，调用不经询问直接执行，其中危险的由固定规则判定并询问你。</p>
+<p>开箱即用时，调用在 Bypass permissions 下直接执行；切到 Auto 后由固定规则判定并在危险操作时询问你。</p>
 <h2 id="modes">模式</h2>
 <table class="grid">
 <thead><tr><th scope="col">模式</th><th scope="col">不需要判定</th><th scope="col">其他调用</th><th scope="col">会改动内容的工具</th></tr></thead>
 <tbody>
-<tr><th scope="row">Auto（默认）</th><td class="run">执行</td><td class="run">执行</td><td class="ask">执行；危险时询问你</td></tr>
-<tr><th scope="row">Bypass permissions</th><td class="run">执行</td><td class="run">执行</td><td class="run">执行</td></tr>
+<tr><th scope="row">Bypass permissions（默认）</th><td class="run">执行</td><td class="run">执行</td><td class="run">执行</td></tr>
+<tr><th scope="row">Auto</th><td class="run">执行</td><td class="run">执行</td><td class="ask">执行；危险时询问你</td></tr>
 <tr><th scope="row">Manual</th><td class="run">执行</td><td class="ask">询问你</td><td class="ask">询问你</td></tr>
 <tr><th scope="row">Plan</th><td class="run">执行</td><td class="ask">询问你</td><td class="deny">拒绝</td></tr>
 </tbody></table>
@@ -16,14 +16,14 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead>
 <tbody>
 <tr><th scope="row">选择</th><td>Web、App：输入框底部。终端：<code translate="no">/permissions</code>；<code translate="no">Shift+Tab</code> 按 Auto、Manual、Plan、Bypass permissions 的顺序循环。</td></tr>
-<tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Auto。每一轮都用它，有人看着与否都一样。</td></tr>
+<tr><th scope="row">生效顺序</th><td>当前分支自己的模式，其次项目默认模式，其次全局设置 <code translate="no">tools.default_permission_mode</code>，最后 Bypass permissions。每一轮都用它，有人看着与否都一样。</td></tr>
 <tr><th scope="row">Bypass permissions</th><td>存储值是 <code translate="no">bypass</code>，<code translate="no">--permission</code> 和项目设置文件写的就是这个词。不覆盖显式 deny 或 ask 规则、<a href="#agent-替你发出的消息">暂存的消息</a>、插件限制和身份限制。OpenProgram 保留独立的沙箱设置。Codex 的“完全访问”会关闭 Codex 自己的沙箱。</td></tr>
-<tr><th scope="row">网页或文件里有疑似注入的措辞</th><td>模型会在内容前看到一条提示。权限不变，除非打开 <code translate="no">security.injection_keywords_escalate</code>：这时对话算作读到过可疑内容，下面两行才适用。读到的内容里有密钥、外部文字被原样带进对外调用，这两种情况始终处理。</td></tr>
-<tr><th scope="row">读到可疑网页或文件内容后的 Auto</th><td>使用模型审查时，抓取网页或只是抓取的命令会带着那段内容交给审查模型判断；按规则判定时抓取会问你。往外发送东西的命令（请求体、文件、远程 shell）和代你发出的消息会问你。</td></tr>
-<tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。把密钥发出去仍然会被拒绝。</td></tr>
-<tr><th scope="row">在 Claude Code、Codex 等外部 agent 里运行的对话</th><td>Auto：直接运行哪些、询问哪些，与 OpenProgram 自己的 agent 相同；agent 没有写明命令或文件时也会问你。绕过权限：只有你的规则会询问；有针对命令或文件的拒绝或询问规则，而 agent 没有写明命令或文件时，也会询问。agent 工作途中改的模式从它的下一次请求起生效，切到绕过权限会收回正在等待的卡片。</td></tr>
-<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内的编辑和普通命令直接运行。已知危险的命令（sudo、递归删除、强制推送、丢弃 Git 里全部未提交的改动、<code translate="no">terraform destroy</code> 或 <code translate="no">DROP DATABASE</code>、把网上内容直接交给 shell 执行、格式化磁盘、以管理员身份启动程序、删除注册表项、删除远端分支或仓库、发布软件包、关机）、对工作目录外的文件或受保护文件（<code translate="no">.env</code>、<code translate="no">.git</code>、shell 启动文件）的改动、破坏性的外部服务工具、安装启用或卸载插件、丢弃工作树、<code translate="no">framework</code> 的删除操作会问你。补丁或文档翻译写入的每个文件、键入终端的命令都按此判断。</td></tr>
-<tr><th scope="row">带模型审查的 Auto</th><td>把 <code translate="no">tools.auto_mode_review</code> 设为 <code translate="no">model</code> 时，规则定不下来的调用交给模型审查，审查无法进行时拒绝该调用。</td></tr>
+<tr><th scope="row">注入措辞与污点防火墙</th><td>默认关闭（<code translate="no">TaintSinkPolicy.enabled = false</code>）。仅在组织或工作区显式启用后，可疑内容才附加提示；开启 <code translate="no">security.injection_keywords_escalate</code> 时提升权限，密钥外发按策略执行。</td></tr>
+<tr><th scope="row">读到可疑内容后的 Auto</th><td>仅在启用污点跟踪时生效：抓取类调用交审查（规则模式下询问），外发上传与代发消息会询问。</td></tr>
+<tr><th scope="row">读到可疑内容后的绕过权限</th><td>不再询问。显式启用污点策略且开启 <code translate="no">enforce_in_bypass</code> 时，密钥外发仍被拒绝。</td></tr>
+<tr><th scope="row">外部 Agent（Claude Code、Codex、ACP）</th><td>Auto 与 OpenProgram 规则一致；未写明命令或文件时，仅当存在针对命令或文件的拒绝/询问规则才询问。绕过权限仅按规则询问。轮次中改模式从下一次请求生效，切到绕过权限收回待审批卡片。</td></tr>
+<tr><th scope="row">Auto</th><td>按固定规则判定，不调用模型：读取、工作目录内编辑（含 <code translate="no">.env</code>、<code translate="no">.mcp.json</code>、<code translate="no">.ripgreprc</code> 与 <code translate="no">.vscode</code>/<code translate="no">.idea</code>/<code translate="no">.openprogram</code>/<code translate="no">.claude</code>）、普通命令与工作区清理（子目录 <code translate="no">rm -rf</code>、<code translate="no">find -delete</code>、<code translate="no">git clean -f</code>、<code translate="no">git stash drop</code>、<code translate="no">git checkout</code>/<code translate="no">restore</code>）直接运行。灾难性或外部不可逆命令（整盘/主目录删除、格式化、<code translate="no">dd if=</code>、curl 管道执行、<code translate="no">sudo</code>、强制推送、<code translate="no">git reset --hard</code>、<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>、<code translate="no">npm publish</code>、关机）、受保护路径（<code translate="no">.ssh</code>、<code translate="no">.aws</code>、<code translate="no">.git</code>、shell 启动文件）、<code translate="no">destructiveHint</code> 工具、插件变更与丢弃工作树会询问。</td></tr>
+<tr><th scope="row">带模型审查的 Auto</th><td><code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，规则未决定的调用交模型审查；不可用时拒绝。</td></tr>
 <tr><th scope="row">Manual</th><td>首次操作某个应用时询问，可以在本对话内允许。</td></tr>
 <tr><th scope="row">Plan</th><td>会改动内容的工具同时对模型隐藏，允许和询问规则也放不过去。批准 <code translate="no">exit_plan_mode</code> 后回到之前选择的模式。</td></tr>
 <tr><th scope="row">接受编辑</th><td>旧模式。保存为它的对话继续使用，只在它是当前模式时作为第五行出现。</td></tr>
@@ -32,7 +32,7 @@
 <ol>
 <li><strong>谁在说话。</strong> 除所有者之外的人不论什么模式都<a href="#what-identity-limits">受限</a>。对你本人永远不触发。</li>
 <li><strong>只读引用。</strong> 写入没标为可写的<a href="references.zh.html">引用</a>一律拒绝，不论什么模式。</li>
-<li><strong>策略和防火墙。</strong> 所在组织的策略（如果有），以及防止密钥外发的检查。</li>
+<li><strong>组织策略与企业防护（默认关闭）。</strong> 组织预设、ABAC、污点防火墙和 MCP 固定默认关闭，未配置时直接跳过。</li>
 <li><strong>你的规则。</strong> 默认为空。全局、项目和对话规则合并，<code translate="no">deny</code> 优先于 <code translate="no">ask</code>，再优先于 <code translate="no">allow</code>。deny 在所有模式下生效。Plan 的检查在 deny 之后、ask 和 allow 之前。用 <code translate="no">program</code> 工具运行程序时，规则写其中任一个名字都有效。</li>
 <li><strong>模式。</strong></li>
 </ol>
@@ -119,7 +119,7 @@
 <li>在 Windows 上，写给 <code translate="no">git</code> 的拒绝或询问规则也适用于 <code translate="no">git.exe</code>、<code translate="no">git.cmd</code>、该程序的完整路径，以及 <code translate="no">cmd /c</code> 或 <code translate="no">powershell -Command</code> 里的命令。允许规则只匹配命令原文。</li>
 <li>PowerShell 命令含有变量或脚本块、又可能删除、移动或复制文件时，写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的拒绝或询问规则会让 OpenProgram 先询问。</li>
 <li>在 Windows 上，路径规则同时适用于 <code translate="no">C:\Users\me</code>、Git Bash 的写法 <code translate="no">/c/Users/me</code>，以及本机共享的写法，例如 <code translate="no">\\localhost\C$\Users\me</code>。命令在 Git Bash 里运行时，<code translate="no">/tmp/x</code> 就是命令用这个名字访问的、位于你的临时文件夹里的文件。</li>
-<li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：<code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、带 <code translate="no">/MIR</code>、<code translate="no">/PURGE</code> 或 <code translate="no">/MOVE</code> 的 <code translate="no">robocopy</code>、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
+<li>在 Windows 上，Auto 对 PowerShell 和命令提示符命令的判定与 POSIX 命令相同：整盘或主目录递归删除（针对驱动器或主目录的 <code translate="no">Remove-Item -Recurse</code>、<code translate="no">rd /s</code>、<code translate="no">robocopy /MIR</code>）、<code translate="no">Format-Volume</code>、<code translate="no">irm … | iex</code>、<code translate="no">reg delete</code> 与 <code translate="no">Start-Process -Verb RunAs</code>，写在 <code translate="no">cmd /c</code>、<code translate="no">powershell -Command</code> 和 <code translate="no">-EncodedCommand</code> 里也一样。</li>
 </ul>
 </details>
 <h2 id="websites">网站</h2>

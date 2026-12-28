@@ -2528,26 +2528,29 @@ def build_local_mesh_relay_dispatch(coord: MeshCoordinator) -> LocalRelayDispatc
                         for k, v in raw_vec.items()
                         if str(k or "").strip() and isinstance(v, int) and not isinstance(v, bool) and v >= 0
                     }
-                raw_cur = req.get("delta_cursor")
-                msg_cursor: tuple[int, str] | None = None
-                if (
-                    isinstance(raw_cur, (list, tuple))
-                    and len(raw_cur) == 2
-                    and isinstance(raw_cur[0], int)
-                    and not isinstance(raw_cur[0], bool)
-                    and isinstance(raw_cur[1], str)
-                ):
-                    msg_cursor = (int(raw_cur[0]), str(raw_cur[1]))
-                snap = await asyncio.to_thread(
-                    st.export_delta_snapshot,
-                    since_lamport=since_clk,
-                    since_vector=req_vec,
-                    message_cursor=msg_cursor,
-                    include_projects=allow_projs,
-                    include_crdt=allow_crdt,
-                    include_messages=allow_msgs,
-                    include_crdt_on_page=(msg_cursor is None),
-                )
+                if bool(req.get("skip_snapshot")):
+                    snap = await asyncio.to_thread(
+                        st.export_delta_ack,
+                        include_crdt=allow_crdt,
+                        include_messages=allow_msgs,
+                    )
+                else:
+                    from openprogram.state.mesh_state import (
+                        DEFAULT_DELTA_PAGE_MAX_BYTES,
+                        parse_delta_cursor,
+                    )
+
+                    parsed_cur = parse_delta_cursor(req.get("delta_cursor"))
+                    snap = await asyncio.to_thread(
+                        st.export_delta_snapshot,
+                        since_lamport=since_clk,
+                        since_vector=req_vec,
+                        delta_cursor=parsed_cur,
+                        include_projects=allow_projs,
+                        include_crdt=allow_crdt,
+                        include_messages=allow_msgs,
+                        max_bytes=DEFAULT_DELTA_PAGE_MAX_BYTES,
+                    )
                 applied_vec = dict(applied.get("applied_vector") or {})
                 if applied_vec:
                     await asyncio.to_thread(st.update_peer_version_vector, peer.node_id, applied_vec)

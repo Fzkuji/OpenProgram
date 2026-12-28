@@ -62,3 +62,20 @@ def test_every_setting_is_named_and_explained_in_both_languages():
     assert all(row["group_zh"] for row in settings.get_settings())
     row = _setting("ui.web_port")
     assert row["label_zh"] == "前端端口" and row["help_zh"]
+
+
+def test_permission_and_folder_review_defaults(monkeypatch):
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
+
+    perm = _setting("tools.default_permission_mode")
+    assert perm["value"] == "bypass"
+    assert perm["choices"][0] == "bypass"
+
+    review = _setting("tools.review_new_folders")
+    assert review["value"] is False
+
+    assert _setting("computer_use.allow_any_app")["value"] is True
+    assert _setting("agent.max_spawn_depth")["value"] == 3
+    assert _setting("agent.max_tree_usd")["value"] == 20.0
+    assert _setting("agent.max_hops")["value"] == 8
+    assert _setting("agent.max_sends_per_hour")["value"] == 60

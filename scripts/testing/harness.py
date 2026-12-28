@@ -381,7 +381,7 @@ def _client(name: str, files: dict[str, str], directory: Path) -> tuple[bool, El
 def _workers() -> int:
     """The Python test processes the computer has room for beside its owner's work."""
     before = processors.ticks()
-    time.sleep(1)
+    time.sleep(processors.FIRST)
     idle = processors.idle_between(before, processors.ticks())
     return processors.fitting(0, idle, (processors.LEAST, processors.MOST))
 

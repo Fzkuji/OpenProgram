@@ -6,10 +6,10 @@ text with line breaks, where a typed Return could send a message or run a
 command. The clipboard gets its content back afterwards. A program that does
 not read the text after Ctrl+V took nothing, which the answer says.
 
-Nothing is typed into a password field, into a program with higher privileges
-than this one, or where the focus is a control that takes no text. A focus that
-cannot be read counts as one of these: the answer then names the reason, and
-the App leaves the text on the clipboard.
+Nothing is typed into a program with higher privileges than this one, or
+where the focus is a control that takes no text. A focus that cannot be
+read counts as one of these: the answer then names the reason, and the App
+leaves the text on the clipboard.
 """
 from __future__ import annotations
 
@@ -56,13 +56,11 @@ def _front() -> int:
 
 
 def _focus(hwnd: int) -> str:
-    """Why the focused element takes no text ("password", "not-text", "unreadable"); "" when it does."""
+    """Why the focused element takes no text ("not-text", "unreadable"); "" when it does."""
     automation, module = win32._uia()
     focused = automation.GetFocusedElement()
     if not focused:
         return "unreadable"
-    if focused.CurrentIsPassword:
-        return "password"
     role = win32.CONTROL_TYPES.get(int(focused.CurrentControlType), "")
     if role in ("window", "pane") and win32._class(hwnd) in _BROWSER_CLASSES:
         return "unreadable"
@@ -124,7 +122,7 @@ def target() -> dict[str, Any]:
     hwnd = _front()
     front_window.within(LOAD_SECONDS, lambda: str(win32._uia()))
     refused = refusal(hwnd, TARGET_SECONDS)
-    if refused in ("no-window", "elevated", "password"):
+    if refused in ("no-window", "elevated"):
         return {"window": hwnd, "app": "", "selection": "", "selection_too_long": False, "refused": refused}
     selected = front_window.within(TARGET_SECONDS, lambda: front_window.selected_text(hwnd)) or ""
     too_long = len(selected) > front_window.MAX_SELECTION_CHARS

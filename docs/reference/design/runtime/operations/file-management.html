@@ -93,7 +93,7 @@
 <tr><th scope="row">Animated or 16-bit PNG, BMP, GIF, TIFF</th><td>Yes</td><td>Read-only; a save never rasterizes silently</td></tr>
 <tr><th scope="row">PSD</th><td>Composite and layer list</td><td>Read-only until a lossless round trip is verified</td></tr>
 <tr><th scope="row">Audio, video, Archives</th><td>Local HTML players; in-place ZIP/TAR tree preview</td><td>Read-only</td></tr>
-<tr><th scope="row">Corrupt, encrypted, oversized, unsupported</th><td>Explicit status and download</td><td>None</td></tr>
+<tr><th scope="row">Corrupt, encrypted, oversized, unsupported</th><td>Show the error and keep the original available for download. When the project file exceeds the 64 MiB document limit, the window still offers the authorized disk download without loading an editor snapshot.</td><td>None</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
@@ -322,6 +322,7 @@
 <tr><th scope="row">History period</th><td>Continuous editing about five minutes apart. Switching documents, ending editing or recovery also closes a period. Restart reads records, never current files.</td></tr>
 <tr><th scope="row">Rich editors</th><td>Independent of tabs: views hide while exporting engines live, and engines release only after the newest content reaches durable drafts. Office iframes survive React remounts and DOM moves. Rename and recovery await final export; failure keeps editor and draft. Preview and edit share one instance; history instances cannot write. Rename disables editing and reopens the new path after success.</td></tr>
 <tr><th scope="row">Closing</th><td>Never waits: the tab goes at once and the pane stays mounted out of sight until the export is saved. A native editor is exported only for changes it reported: closing, refreshing or replacing one nobody changed never writes the file. Edits not yet exported are asked about first: Save, Don't Save or Cancel.</td></tr>
+<tr><th scope="row">Saving spreadsheets</th><td>Closing a spreadsheet commits any cell still being edited. Undoing a saved edit also requires a save. The editor compares the current history point with the one captured before the last successful export, even when a different edit reuses its index.</td></tr>
 <tr><th scope="row">Interrupted save</th><td>A save renames the current file before the new one takes its name. A document that a save left renamed gets its name back when the worker starts, and when the document or its history is opened or saved. Content another program wrote into the renamed file is kept.</td></tr>
 <tr><th scope="row">Incomplete reads</th><td>An engine that reads a file with slides or sheets missing would, on export, write back only what it kept. So a writable PPTX or XLSX editor is not bound to the document until one export, made as it opens and never kept, lists as many slides or sheets as the file (<code translate="no">apps/web/lib/documents/office-fidelity.ts</code>). One that lists fewer is not opened: an error names both counts and the file is left as it is.</td></tr>
 <tr><th scope="row">Measured</th><td>ONLYOFFICE read a 10-slide deck written by python-pptx as 0 slides and, on close, replaced the file with an empty one</td></tr>

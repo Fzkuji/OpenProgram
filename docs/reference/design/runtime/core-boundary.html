@@ -11,7 +11,7 @@
 <tbody>
 <tr><th scope="row"><a href="agent/unified-agent.html">Agent and Context</a></th><td>Configured calls, history selection, cancellation. <code translate="no">from openprogram import Agent, Context</code> loads no loop, no context engine and no control plane.</td></tr>
 <tr><th scope="row"><a href="dag/overview.html">Session record</a></th><td>Nodes whose content and edges are written once (<code translate="no">user</code>, <code translate="no">llm</code>, <code translate="no">code</code>) joined by <code translate="no">predecessor</code> and <code translate="no">caller</code>: <code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
-<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>The only way Agent and Context read and write a session: <code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
+<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>Agent and Context read and write session nodes through the interface in <code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
 <tr><th scope="row"><a href="#record">Visibility</a></th><td>Which nodes a call can see: <code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
 <tr><th scope="row"><a href="#tool-call">Tool call</a></th><td>Hooks, limits, approval and screening around every call: <code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
 </tbody>
@@ -225,7 +225,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">State</th></tr></thead>
 <tbody>
-<tr><th scope="row">Everything above</th><td>In the code and covered by the contract tests</td></tr>
+<tr><th scope="row">Nodes and calls</th><td>The contract tests above cover node access, visibility and tool calls. <code translate="no">NodeStore.store</code> still exposes the host session store. <code translate="no">session_database.py</code> uses it to find the current database.</td></tr>
+<tr><th scope="row">Durable steps</th><td><code translate="no">durable_steps.py</code> still uses the execution store’s private transaction interface to validate the current attempt and publish a recovery checkpoint.</td></tr>
 <tr><th scope="row">Choosing a loop</th><td>Absent. <code translate="no">agent_loop</code> is called by name in <code translate="no">loop/driver.py</code> and <code translate="no">turn_runtime/loop_runner.py</code>; no setting, Agent or session selects another, and two versions cannot run side by side.</td></tr>
 <tr><th scope="row">Other context engines</th><td>Only <code translate="no">default</code> is registered. Settings do not show <code translate="no">context.engine</code>, and an Agent profile has no field for it.</td></tr>
 <tr><th scope="row">Host code above the core</th><td>Jobs, rewind, merge and self-update still read a session through private parts of the session store</td></tr>

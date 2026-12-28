@@ -1095,7 +1095,7 @@ def test_the_in_process_turn_has_no_one_to_ask():
 
     request = TurnRequest(session_id="s", user_text="x", agent_id="main", source="cli",
                           **print_turn.non_interactive_owner())
-    assert request.permission_mode == "auto"
+    assert request.permission_mode == "bypass"
     assert request.authority_tier == "owner"
     assert not can_approve(request)
     assert nobody_answers(request)

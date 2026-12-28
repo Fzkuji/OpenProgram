@@ -479,20 +479,44 @@ def mark(provider: str, credential_id: str, status: str, *, until_ms: int = 0,
          code: str = "", message: str = "", message_zh: str = "") -> Optional[Credential]:
     """Set a credential's status (and how long it lasts) and announce it.
     ``message`` is stored with every secret in it removed, and beside it the
-    same in Chinese where there is one."""
+    same in Chinese where there is one. Repeated calls with the same effective
+    ``(status, cooldown_until_ms, error code)`` do not emit duplicate events."""
     now = _now_ms()
+    effective_until = until_ms if status in ("cooling", "quota") else 0
+    effective_code = code or status
+    changed_state = False
+    existing: Optional[Credential] = None
 
-    def _set(row: Credential) -> None:
+    def _set(pool: CredentialPool):
+        nonlocal changed_state, existing
+        row = pool.find(credential_id)
+        if row is None:
+            return UNCHANGED
+        existing = row
+        clean_msg = without_secrets(row, message)
+        clean_msg_zh = without_secrets(row, message_zh) if message_zh else ""
+        prev = row.last_error if isinstance(row.last_error, dict) else {}
+        prev_code = prev.get("code")
+        prev_msg = prev.get("message")
+        prev_msg_zh = prev.get("message_zh") or ""
+        changed_state = (
+            row.status != status
+            or row.cooldown_until_ms != effective_until
+            or prev_code != effective_code
+        )
+        if not changed_state and prev_msg == clean_msg and prev_msg_zh == clean_msg_zh:
+            return UNCHANGED
         row.status = status
-        row.cooldown_until_ms = until_ms if status in ("cooling", "quota") else 0
-        row.last_error = {"code": code or status, "message": without_secrets(row, message),
-                          **({"message_zh": without_secrets(row, message_zh)} if message_zh else {}), "at": now}
+        row.cooldown_until_ms = effective_until
+        row.last_error = {"code": effective_code, "message": clean_msg,
+                          **({"message_zh": clean_msg_zh} if clean_msg_zh else {}), "at": now}
         row.updated_at_ms = now
+        return row
 
-    cred = get_store().update(provider, credential_id, _set)
-    if cred is not None:
-        _changed(canonical_provider(provider), credential_id, status=status, until_ms=until_ms)
-    return cred
+    cred = get_store().mutate(provider, _set)
+    if cred is not None and changed_state:
+        _changed(canonical_provider(provider), credential_id, status=status, until_ms=effective_until)
+    return cred if cred is not None else existing
 
 
 def rate_limited(provider: str, credential_id: str, *, sent_at_ms: int,

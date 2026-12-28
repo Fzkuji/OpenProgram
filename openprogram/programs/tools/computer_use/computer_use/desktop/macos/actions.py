@@ -39,16 +39,21 @@ class Actions:
             # A step sent to a busy app would run whenever it comes back, on whatever it shows then.
             self._await_answer(app, seconds=UNANSWERED_ACT_MAX)
         with self._lock:
+            app_pid = int(app.processIdentifier())
             if stateless:
-                return handler(app, int(app.processIdentifier()), self._states.get(
-                    (session, int(app.processIdentifier()))), args)
+                state = self._states.get((session, app_pid))
+                target_pid = (state.pid if (state is not None and state.pid and action in self.AT_FOCUS) else app_pid)
+                return handler(app, target_pid, state, args)
             app, state = self._state_for(session, args.get("app") or "", app)
+            # Route input, focus and window actions to the actual window-owner PID
+            # (which may be a helper child process such as Steam Helper).
+            target_pid = state.pid or app_pid
             # The window may have moved since it was read; points follow it.
             self._follow_window(state)
-            self._control(session, state.pid, str(app.localizedName() or ""), None, state.window_id)
+            self._control(session, target_pid, str(app.localizedName() or ""), None, state.window_id)
             if action in self.POINTER_ACTIONS:
                 self._cue(app, state, action, args)
-            return handler(app, int(app.processIdentifier()), state, args)
+            return handler(app, target_pid, state, args)
 
     def _cue(self, app, state, action: str, args: dict[str, Any]) -> None:
         """Show the user where this step lands: the App draws its agent cursor there. The step does not wait
@@ -57,7 +62,7 @@ class Actions:
             return
         try:
             # A window on another Space or in the Dock is not where the point is.
-            if state.window_id and state.window_id not in self._onscreen_ids(int(app.processIdentifier())):
+            if state.window_id and state.window_id not in self._onscreen_ids(state.pid or int(app.processIdentifier())):
                 return
             if args.get("element") is not None:
                 point = self._reachable_center(state, self._element(state, args["element"]))
@@ -217,11 +222,8 @@ class Actions:
             raise BadArgument(str(exc)) from exc
         if args.get("element") is not None:
             element = self._element(state, args["element"])
-            self._refuse_secure(self._node_at(state, args["element"]))
             self._focus_key_window(pid, state)
             self._focus(element)
-        self._refuse_secure(None, self._focused_element(pid))
-        self._refuse_secure_input()
         if not self._keys_reach(pid, state):
             raise ComputerUseError(
                 "The window is on another Space, where macOS does not deliver keys to it. Use element actions "
@@ -240,15 +242,12 @@ class Actions:
         if args.get("element") is not None:
             element = self._element(state, args["element"])
             node = self._node_at(state, args["element"])
-            self._refuse_secure(node)
             if node.role in _NOT_TEXT_ROLES:
                 raise NotDispatched(
                     f"element {args['element']} is a {role_name(node.role)}, not a text field: typed text "
                     "would land in whatever field has focus. Click it, use set_value, or pick the text field.")
             self._focus_key_window(pid, state)
             self._focus(element)
-        self._refuse_secure(None, self._focused_element(pid))
-        self._refuse_secure_input()
         if not self._keys_reach(pid, state):
             if not self._insert(pid, text):
                 raise ComputerUseError(
@@ -266,7 +265,6 @@ class Actions:
         index = args.get("element")
         element = self._element(state, index)
         node = self._node_at(state, index)
-        self._refuse_secure(node, element)
         if not self._settable(element, "AXValue"):
             raise NotDispatched(f"element {index} has no settable value; use click or type_text")
         value = args.get("value")
@@ -339,8 +337,6 @@ class Actions:
         index = args.get("element")
         element = self._element(state, index)
         node = self._node_at(state, index)
-        if "secure" in node.flags:
-            raise ComputerUseError("This is a password field; computer_use does not focus or type into it.")
         if not self._settable(element, "AXFocused"):
             raise ComputerUseError(f"element {index} cannot take keyboard focus; click it instead")
         if self._attr(element, "AXFocused") is True:

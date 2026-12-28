@@ -24,11 +24,14 @@ export const sessionSettingFrames: FrameHandlers = {
       );
   },
   permission_changed: ({ data: d }) => {
-    const value = d as { session_id?: string; mode?: unknown; version?: unknown; active_branch_id?: unknown };
+    const value = d as { session_id?: string; mode?: unknown; version?: unknown; branch_id?: unknown; active_branch_id?: unknown };
     if (value?.session_id) {
       const store = useSessionStore.getState();
-      if (!sameSettingsBranch(store.composerSettingsBySession[value.session_id] ?? {}, value)) return;
-      const patch = permissionSnapshotPatch(store.composerSettingsBySession[value.session_id] ?? {}, value);
+      const current = store.composerSettingsBySession[value.session_id] ?? {};
+      // A legacy broadcast without an owner may still belong to the branch just left.
+      if (current.branchSettingsPending && (value.branch_id ?? value.active_branch_id) == null) return;
+      if (!sameSettingsBranch(current, value)) return;
+      const patch = permissionSnapshotPatch(current, value);
       if (patch) store.setComposerSettings(patch, value.session_id);
     }
   },

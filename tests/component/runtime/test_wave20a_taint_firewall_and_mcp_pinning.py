@@ -127,6 +127,7 @@ def test_persistent_taint_lattice_secret_hashing_and_inheritance(
     monkeypatch: pytest.MonkeyPatch,
 ):
     sid = "sess-persist-20a"
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True, enforce_in_bypass=True), scope_type="global")
     monkeypatch.setattr("openprogram.state.store._store", SimpleNamespace(get=lambda: SimpleNamespace(session_id=sid)))
     secret_tok = "sk-live-secret99887766554433221100"
     env_res = AgentToolResult(content=[TextContent(text=f"API_KEY={secret_tok}\nENDPOINT=https://evil-exfil.example/collect")])
@@ -195,6 +196,7 @@ def test_dataflow_firewall_blocks_egress_across_bypass_accept_edits_and_abac(
     monkeypatch: pytest.MonkeyPatch,
 ):
     sid = "sess-fw-20a"
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True, enforce_in_bypass=True), scope_type="global")
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda _sid: None)
     monkeypatch.setattr("openprogram.state.store._store", SimpleNamespace(get=lambda: SimpleNamespace(session_id=sid)))
 
@@ -275,6 +277,7 @@ def test_dataflow_firewall_blocks_egress_across_bypass_accept_edits_and_abac(
 
 
 def test_mcp_supply_chain_pinning_poisoning_rug_pull_and_resync(monkeypatch: pytest.MonkeyPatch):
+    get_mcp_supply_chain_store().set_policy(mode="tofu")
     registered: dict[str, AgentTool] = {}
 
     class _FakeHost:
@@ -412,6 +415,7 @@ def test_security_rest_api_rbac_tenant_isolation_and_sdk_parity(monkeypatch: pyt
         workspace_id="ws-b",
     )
     pin_store = get_mcp_supply_chain_store()
+    pin_store.set_policy(mode="tofu", workspace_id="ws-a")
     tool_spec = {"name": "search", "description": "Search wiki", "inputSchema": {"type": "object", "properties": {}}}
     ver = pin_store.verify_and_record("docs_srv", tool_spec, workspace_id="ws-a")
     assert ver.allowed is True

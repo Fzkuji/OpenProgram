@@ -55,7 +55,8 @@ def test_the_selection_comes_with_its_text_and_where_its_lines_are(desktop, monk
     assert front_window.selected_text(42) == "one\ntwo\nthree"
     assert front_window.selection_boxes(42) == [(1.0, 2.0, 30.0, 4.0), (1.0, 6.0, 20.0, 4.0)]
     element.CurrentIsPassword = True
-    assert (front_window.selected_text(42), front_window.selection_boxes(42)) == ("", [])
+    assert front_window.selected_text(42) == "one\ntwo\nthree"
+    assert front_window.selection_boxes(42) == [(1.0, 2.0, 30.0, 4.0), (1.0, 6.0, 20.0, 4.0)]
 
 
 def test_an_application_that_fails_or_hangs_has_no_selection(desktop, monkeypatch):

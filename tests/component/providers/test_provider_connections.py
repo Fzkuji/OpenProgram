@@ -251,6 +251,18 @@ def test_an_unused_one_is_closed_after_the_idle_time_with_nobody_asking(serve, m
     _ask(server)
     assert server.connections[0].left.wait(5)
     assert not owner()._places
+    assert not owner()._slots
+
+
+def test_origin_limit_stays_only_for_the_server_with_a_reusable_connection(serve):
+    kept = serve()
+    _ask(kept)
+    limit, = owner()._slots.values()
+    for _ in range(3):
+        server = serve(headers={"Connection": "close"})
+        assert "message_stop" in _ask(server)
+        assert server.connections[0].left.wait(5)
+    assert list(owner()._slots.values()) == [limit]
 
 
 def test_one_given_up_after_it_was_chosen_costs_the_request_nothing(serve, monkeypatch):
@@ -406,6 +418,40 @@ def test_a_reply_under_way_outlives_the_removal_of_its_credential(serve):
         release.set()
         assert "message_stop" in reply.result(10)
     assert server.connections[0].left.wait(5)
+
+
+def test_origin_limit_covers_the_request_and_its_waiter_after_credential_removal(serve, monkeypatch):
+    monkeypatch.setattr(connections, "MAX_CONNECTIONS_PER_HOST", 1)
+    release = [threading.Event(), threading.Event()]
+
+    def answer(number, _body):
+        if number < len(release):
+            release[number].wait(10)
+        return tls.anthropic("ok")
+
+    server = serve(answer)
+    row = _key("old")
+    get_store().add_credential(row)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(_ask, server, "old")
+            assert _until(lambda: len(server.requests) == 1)
+            place, = owner()._places.values()
+            second = pool.submit(_ask, server, "old")
+            assert _until(lambda: len(place.running) == 2)
+            get_store().remove_credential("anthropic", row.id)
+            assert _until(lambda: not owner()._places)
+            for i, reply in enumerate((first, second)):
+                assert _until(lambda: len(server.requests) == i + 1)
+                with pytest.raises(httpx.PoolTimeout):
+                    _ask(server, "new", timeout=httpx.Timeout(2, pool=0.05))
+                release[i].set()
+                assert "message_stop" in reply.result(5)
+        finally:
+            for event in release:
+                event.set()
+    assert len(server.requests) == 2
+    assert not owner()._slots
 
 
 def test_the_connection_a_request_counted_on_can_go_before_it_starts(serve, monkeypatch):
@@ -655,7 +701,9 @@ def test_nothing_is_left_when_the_process_ends_its_connections(serve):
     for key in "abc":
         _ask(server, key)
     assert len(server.open) == 3
+    active = owner()
     provider_loop.shutdown()
+    assert not active._slots
     assert _until(lambda: not server.open)
     assert THREAD not in {thread.name for thread in threading.enumerate()}
 

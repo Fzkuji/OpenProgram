@@ -14,8 +14,8 @@ Db = sqlite3.Connection
 
 NODE = ",".join(NODE_COLUMNS)
 _CALL = ",".join(f"c.{column}" for column in NODE_COLUMNS)
-_PARTS = (f"SELECT p.idx, p.type, p.form, p.text, p.attrs, {_CALL} "
-          "FROM part p LEFT JOIN node c ON c.n=p.ref WHERE p.node=? ")
+_PARTS = (f"p.idx, p.type, p.form, p.text, p.attrs, {_CALL} "
+          "FROM part p LEFT JOIN node c ON c.n=p.ref")
 #: From a message back to its first one, or to ``?2``. SQLite yields it row by row.
 CHAIN = """WITH RECURSIVE chain(n, predecessor, hidden) AS (
   SELECT n, predecessor, hidden FROM node WHERE n=?1 UNION ALL
@@ -65,22 +65,25 @@ def parts(db: Db, files: Files, node: Node, *, with_bodies: bool = False, seen: 
     if after is not None:
         where += "AND p.idx>? "
         values.append(after)
-    rows = db.execute(_PARTS + where + "ORDER BY p.idx DESC" + (" LIMIT ?" if last is not None else ""),
+    rows = db.execute(f"SELECT {_PARTS} WHERE p.node=? " + where + "ORDER BY p.idx DESC" + (" LIMIT ?" if last is not None else ""),
                       (*values, last) if last is not None else values).fetchall()
-    found: list[Part] = []
-    for row in reversed(rows):
-        idx, type, form, text, attrs = row[:5]
-        part = Part(idx, type, None if form in (None, "open") else files.value(form, text), files.facts(attrs) or {},
-                    open=form == "open")
-        if row[5] is not None:
-            part.node = node_of(row[5:])
-        found.append(part)
-    _fill(db, files, node.n, found, with_bodies, seen)
+    found = [_part(files, row) for row in reversed(rows)]
+    _fill_parts(db, files, node.n, found)
+    _fill_calls(db, files, node.n, found, with_bodies, seen)
     return found
 
 
-def _fill(db: Db, files: Files, n: int, found: list[Part], with_bodies: bool, seen: bool) -> None:
-    """What parts need from other tables; asked only when there is such a part."""
+def _part(files: Files, row: tuple[Any, ...]) -> Part:
+    idx, type, form, text, attrs = row[:5]
+    part = Part(idx, type, None if form in (None, "open") else files.value(form, text), files.facts(attrs) or {},
+                open=form == "open")
+    if row[5] is not None:
+        part.node = node_of(row[5:])
+    return part
+
+
+def _fill_parts(db: Db, files: Files, n: int, found: list[Part]) -> None:
+    """What live text, files and steering messages need from other tables."""
     if any(part.open for part in found):
         live = streamed(db, n)
         for part in found:
@@ -96,7 +99,15 @@ def _fill(db: Db, files: Files, n: int, found: list[Part], with_bodies: bool, se
         if part.type == "steer" and part.node is not None and part.text is None:
             part.text = "".join(unpack_text(files, form, text) for form, text in db.execute(
                 "SELECT form, text FROM part WHERE node=? AND type='text' ORDER BY idx", (part.node.n,)))
-    calls = {part.node.n: part.node for part in found if part.type == "call" and part.node is not None}
+
+
+def _calls(found: list[Part]) -> dict[int, Node]:
+    """Only the last reference to each call in a reply carries its payload."""
+    return {part.node.n: part.node for part in found if part.type == "call" and part.node is not None}
+
+
+def _fill_calls(db: Db, files: Files, n: int, found: list[Part], with_bodies: bool, seen: bool) -> None:
+    calls = _calls(found)
     for id, size in _sizes(db, sorted(calls)):
         if id // SIDES in calls:
             calls[id // SIDES].sizes[id % SIDES] = size
@@ -109,6 +120,46 @@ def _fill(db: Db, files: Files, n: int, found: list[Part], with_bodies: bool, se
             rows.setdefault(id // SIDES, []).append((id % SIDES, form, data))
         for number, cells in rows.items():
             calls[number].bodies = _values(files, cells, seen)
+
+
+def contents(db: Db, files: Files, numbers: list[int], messages: set[int]) -> Iterator[tuple[dict[int, Any], list[Part]]]:
+    """A short batch of whole nodes in requested order. Only messages have parts.
+
+    Keep raw cells until decoding so repeated references have independent
+    values. Read exactly the requested keys, even on sparse branches.
+    """
+    rows: dict[int, list[tuple[Any, ...]]] = {}
+    wanted = set(numbers)
+    if messages:
+        marks = ",".join("?" * len(messages))
+        for row in db.execute(f"SELECT p.node, {_PARTS} WHERE p.node IN ({marks}) ORDER BY p.node, p.idx", tuple(messages)):
+            owner, part = row[0], row[1:]
+            rows.setdefault(owner, []).append(part)
+            kind, ref = part[1], part[5]
+            if kind == "call" and ref is not None:
+                wanted.add(ref)
+
+    cells: dict[int, list[tuple[int, str, Any]]] = {}
+    sizes: dict[int, dict[int, int]] = {}
+    # One reply can refer to more calls than SQLite accepts parameters.
+    for piece in in_pieces(sorted(wanted), 500):
+        values = ",".join(["(?)"] * len(piece))
+        for key, form, data, size in db.execute(
+                f"WITH wanted(n) AS (VALUES {values}) SELECT b.id, b.form, b.data, b.size "
+                f"FROM wanted CROSS JOIN body b WHERE b.id BETWEEN n*{SIDES} AND n*{SIDES}+{SIDES - 1}", piece):
+            n, side = divmod(key, SIDES)
+            cells.setdefault(n, []).append((side, form, data))
+            if side in (INPUT, OUTPUT):
+                sizes.setdefault(n, {})[side] = size
+
+    for number in numbers:
+        found = [_part(files, row) for row in rows.get(number, ())]
+        if found:
+            _fill_parts(db, files, number, found)
+            for ref, call in _calls(found).items():
+                call.sizes.update(sizes.get(ref, {}))
+                call.bodies = _values(files, cells.get(ref, ()), seen=False)
+        yield _values(files, cells.get(number, ()), seen=False), found
 
 
 def _sizes(db: Db, numbers: list[int]) -> Iterator[tuple[int, int]]:

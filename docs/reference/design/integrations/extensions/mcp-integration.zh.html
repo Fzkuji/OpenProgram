@@ -131,7 +131,7 @@
 <tr><th scope="row">启动中关闭</th><td>启动被取消并排空；客户端、supervisor、回调资源和注册都释放；不会迟到注册</td></tr>
 <tr><th scope="row">所有者删除或停用排队中的服务</th><td>保持缺失或停用；没有新进程或工具；管理操作的替换优先于启动快照</td></tr>
 <tr><th scope="row">同时对一个服务发出多个请求</th><td>以最后一个为准。它立即取得这个名称及其工具，等该名称之前的服务全部停止后再启动自己的服务（<code translate="no">registry._replace</code>），因此不会遗留进程</td></tr>
-<tr><th scope="row">自有 OAuth 回调被取消</th><td>释放 socket、线程和等待者，不伪造 code；正常的 code 和 state 校验不变</td></tr>
+<tr><th scope="row"><code translate="no">registry.restart_server</code> 的 OAuth 回调</th><td>先监听，再显示链接或打开浏览器。浏览器启动时也能接收回调或手动粘贴的地址。结果按 <code translate="no">state</code> 匹配。端口被占用时报告 <code translate="no">needs_reauth</code>，不弹出登录页。取消时只释放本次登录的监听资源和等待者，不伪造授权码。</td></tr>
 </tbody>
 </table>
 <details>
@@ -237,7 +237,7 @@
 <li>跨重启持久化：带绝对 <code translate="no">expires_at</code> 的 token；动态客户端注册，复用回环端口，重新认证时提供已注册的 <code translate="no">redirect_uri</code>；发现的服务元数据，冷启动刷新能到达真实 token 端点。</li>
 <li>过期 token 后台续期。MCP 客户端、网关和 worker 的定期续期共用一把锁（<code translate="no">FileTokenStorage.renewing</code>），因为一个 refresh token 可能只能使用一次。token 端点返回 429 或 5xx 算作连接失败，稍后重试；刷新被拒表现为 <code translate="no">error_kind="needs_reauth"</code>。</li>
 <li>只有在有人从 App 或 CLI 连接该服务器时才打开浏览器授权。没有人等待的连接立即以 <code translate="no">needs_reauth</code> 结束：工作进程启动时的连接、插件的或导入的服务器（<code translate="no">oauth_flow.unattended</code>）、重连，以及工具调用或定时运行在已打开的连接上发出的请求（<code translate="no">SignInNeeded</code>）。</li>
-<li>用户登录所用的时间不计入 <code translate="no">timeout_seconds</code>，另有 240 秒的时限。登录期间，该服务器的状态带有 <code translate="no">sign_in_url</code>，<code translate="no">/api/mcp/auth/pending</code> 也列出该页面，供没有浏览器的工作进程使用。</li>
+<li>登录在 <code translate="no">timeout_seconds</code> 之外另有至少 240 秒。用户可通过 <code translate="no">sign_in_url</code> 或 <code translate="no">/api/mcp/auth/pending</code> 获取链接，手动打开。</li>
 <li>被拒绝或未完成的登录以 <code translate="no">needs_reauth</code> 结束，不再重试，因为重试会再次打开浏览器。</li>
 <li>重新登录期间，token 文件保留现在的登录（<code translate="no">former</code>）；取消、被拒绝或重启后会恢复它。</li>
 <li>保存的 token 属于一个地址和一个客户端 ID（<code translate="no">FileTokenStorage.keep_only_for</code>）；换成其他地址或客户端时会被删除。</li>

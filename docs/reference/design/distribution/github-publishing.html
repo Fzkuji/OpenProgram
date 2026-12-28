@@ -117,6 +117,8 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <li>Upload the code layer: <code translate="no">publish-updates.py run --commit &lt;main&gt;</code>, with <code translate="no">--release</code> on a code-only tag, never on an installer release. A call with nothing to sync still does this, so a failed upload heals.</li>
 <li>With <code translate="no">--tag</code>, tag the pushed commit, push the tag and dispatch <code translate="no">docs-pages.yml</code>; the release then goes on as <a href="#sync-and-release">its row</a> says.</li>
 </ol>
+<p>Both this sync and <code translate="no">scripts/local-instances/update-stable.py</code> read <code translate="no">Destructive-Migration</code> trailers from every new commit, including merged branches. The local install retains the migration names. The public commit carries only <code translate="no">Destructive-Migration: declared</code>, keeping private text local.</p>
+<p>The previous source must match the parent’s tree and be an ancestor of the new source. A local install after an official update follows <code translate="no">Official-Commit</code> to the published commit’s <code translate="no">Local-Source</code>. Without a verified source the scan covers all reachable history. Incomplete shallow history also requests protection.</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">A tag run refuses, before anything moves</th><th scope="col">When</th></tr></thead>

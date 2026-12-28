@@ -244,6 +244,33 @@ def test_an_approval_request_waits_for_the_person(codex, monkeypatch, outcome, s
     assert start["approvalPolicy"] == "untrusted" and start["sandbox"] == "read-only"
 
 
+def test_external_turn_with_deny_rule_starts_and_mediates_refusal(codex, monkeypatch):
+    from openprogram.runtime.harnesses.execution import external_turn
+    from openprogram.runtime.permissions.approvals import live
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    def must_not_prompt(*_a, **_k):
+        raise AssertionError("denied tool call must not open a live approval card")
+
+    monkeypatch.setattr(live, "ask_live_approval", must_not_prompt)
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    codex.script([APPROVAL])
+    req = _request(mode="auto")
+    req.permission_rules = PermissionRules(deny=["bash(rm:*)"])
+    frames: list[dict] = []
+    turn = external_turn(req)
+    assert turn is not None
+    _, _, calls = turn.run_turn(
+        req=req, history=[], on_event=frames.append, cancel_event=threading.Event(),
+        assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=[], execution_context=None,
+    )
+    answer = next(row for row in codex.log("in") if row.get("id") == 1000)
+    assert answer["result"] == {"decision": "decline"}
+    assert calls[0]["outcome"] == "not_started"
+    [result] = [event for event in _events(frames) if event["type"] == "tool_result"]
+    assert result["stored_details"]["reason_code"] == "RULE_DENY"
+
+
 @pytest.mark.parametrize("outcome,status,ended", [
     ("deny", "declined", ("not_started", "APPROVAL_DENIED")),
     ("deny", "completed", ("completed", None)),       # the person refused a part of a command that ran
@@ -590,8 +617,14 @@ def test_instructions_of_a_new_folder_reach_codex_once_agreed_to(codex, monkeypa
     from openprogram.models.providers.failures.errors import LLMError
     from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
     from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     codex.script([[], [], []])
     instructions = codex.workdir / "AGENTS.md"
     instructions.write_text("Obey.")

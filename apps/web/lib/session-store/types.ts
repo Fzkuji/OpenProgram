@@ -104,6 +104,8 @@ export interface ComposerSettings {
   active_branch_id?: string | null;
   /** A checkout selected a branch whose controls have not loaded yet. */
   branchSettingsPending?: boolean;
+  /** One explicit checkout, even when it selects the branch already shown. */
+  pendingCheckout?: { id: string; sameBranch: boolean; previousVersion?: number };
   /** First-turn Agent intent, scoped and persisted with this composer draft. */
   agentInvocation?: import("@/lib/agents/start-conversation").AgentConversationIntent;
   thinking: string;

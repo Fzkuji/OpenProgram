@@ -6,7 +6,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">openai-codex</code></th><td>body <code translate="no">service_tier: "priority"</code></td><td>the account catalogue's <code translate="no">service_tiers</code></td></tr>
 <tr><th scope="row">OpenAI Responses and Completions</th><td>body <code translate="no">service_tier</code></td><td>row <code translate="no">fast</code>, then models.dev <code translate="no">speed_modes</code></td></tr>
-<tr><th scope="row"><code translate="no">anthropic</code>, Opus 4.6, 4.7, 4.8</th><td><code translate="no">extra_body={"speed":"fast"}</code> and <code translate="no">anthropic-beta: fast-mode-2026-02-01</code>, appended without clobbering other betas</td><td><code translate="no">Model.fast</code>, default table</td></tr>
+<tr><th scope="row"><code translate="no">anthropic</code>, Opus 4.6, 4.7, 4.8, 5.x</th><td><code translate="no">extra_body={"speed":"fast"}</code> and <code translate="no">anthropic-beta: fast-mode-2026-02-01</code>, appended without clobbering other betas</td><td><code translate="no">Model.fast</code>, default table</td></tr>
 <tr><th scope="row"><code translate="no">xai</code>, <code translate="no">grok-4.6</code>, <code translate="no">https://api.x.ai/v1</code></th><td><code translate="no">service_tier</code></td><td>provider and endpoint scoped declaration</td></tr>
 <tr><th scope="row"><code translate="no">xai-subscription</code>, <code translate="no">grok-4.6</code></th><td><code translate="no">service_tier</code></td><td>declared; other models <code translate="no">unknown</code></td></tr>
 <tr><th scope="row">all other wires</th><td>nothing leaves the process</td><td>none</td></tr>
@@ -23,7 +23,7 @@
 <li>models.dev <code translate="no">speed_modes</code> with <code translate="no">priority</code> or <code translate="no">fast</code>: supported</li>
 <li>Otherwise <code translate="no">unknown</code></li>
 </ol>
-<p class="note"><code translate="no">Model.fast</code>: a row's <code translate="no">fast</code> wins; <code translate="no">enabled_models.default_fast</code> fills rows with none.</p>
+<p class="note"><code translate="no">Model.fast</code>: a row's explicit boolean <code translate="no">fast</code> wins; missing or <code translate="no">null</code> is filled by <code translate="no">enabled_models.default_fast</code> (models.dev <code translate="no">speed_modes</code> first, else <code translate="no">gpt-5.4</code>–<code translate="no">5.6</code>, <code translate="no">gpt-6*</code>, and <code translate="no">opus-4-6</code>–<code translate="no">4-8</code> / <code translate="no">opus-5*</code>).</p>
 <h2>Codex source</h2>
 <p><code translate="no">GET https://chatgpt.com/backend-api/codex/models?client_version=&lt;ver&gt;</code>, with the subscription bearer and <code translate="no">chatgpt-account-id</code>.</p>
 <table class="stack fixed">

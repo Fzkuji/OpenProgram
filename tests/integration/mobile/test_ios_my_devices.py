@@ -311,11 +311,16 @@ def questions(phone: Phone) -> list[str]:  # noqa: F811
 
 def settled(phone: Phone, *of: Computer) -> None:  # noqa: F811
     """Everything the phone and the computers had to say to each other was said."""
-    count = -1
-    while count != (count := sum(len(computer.said) for computer in of)):
-        for _ in range(3):
-            shown(phone)
-            time.sleep(0.05)
+    count = sum(len(computer.said) for computer in of)
+    quiet = 0
+    while quiet < 2:
+        shown(phone)
+        time.sleep(0.015)
+        now = sum(len(computer.said) for computer in of)
+        if now == count:
+            quiet += 1
+        else:
+            count, quiet = now, 0
 
 
 def test_the_phone_signs_and_checks_as_the_computers_do(again, computers):  # noqa: F811
@@ -638,7 +643,7 @@ def test_the_development_version_is_not_told_to_update(again, computers):  # noq
 
 
 def test_a_computer_that_hears_of_the_phone_after_the_phone_asked_lets_it_in(again, computers):  # noqa: F811
-    omen, mac, phone = both(again, computers, join="0.5")
+    omen, mac, phone = both(again, computers, join="0.2")
     omen.share(mac)
     mac.refuses_join = {"error": "not_in_list"}
     omen.add_with_card(mac.me, mac.origin)

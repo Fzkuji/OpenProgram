@@ -75,6 +75,7 @@ with OpenProgram() as op:
 <tr><th scope="row"><code translate="no">question.answer(value)</code>、<code translate="no">question.decline()</code></th><td>Agent 提的问题；<code translate="no">run()</code> 里用 <code translate="no">on_question=</code></td></tr>
 </tbody></table>
 <p class="note">在这里回答的审批在 App 里也算已回答，反过来也一样。第一个回答生效，之后的回答会抛出 <code translate="no">CommandRejected</code>。</p>
+<p>等待回答时，读取 <code translate="no">session.messages()</code> 可能让 Worker 再次发送同一问题或审批。当前回合或 Program 运行只展示一次。请求内容有变时，请重新核对。回答失败时，SDK 会报告错误，由你决定是否再次回答。</p>
 <h2 id="stop">停止一轮</h2>
 <pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
 ...

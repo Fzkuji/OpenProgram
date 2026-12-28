@@ -64,8 +64,11 @@ def parent_turn(tmp_path, monkeypatch):
     same shape the dispatcher sets up. Deliveries are captured at
     run_agent_turn_async (the only dispatch path); captured kwargs are
     exposed as ``store.async_calls``."""
+    from openprogram.runtime.jobs import runner as runner_mod
     from openprogram.state.store.session.session_store import SessionStore
 
+    # A previous test's runner can still own the ledger of an expired store.
+    runner_mod.shutdown_runner()
     s = SessionStore(tmp_path / "sessions-git")
     monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: s)
     monkeypatch.setattr("openprogram.state.store.default_store", lambda: s)
@@ -90,7 +93,6 @@ def parent_turn(tmp_path, monkeypatch):
     # Every message is admitted as a Job; build the runner on the empty store
     # and stop it with the test.
     monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
-    from openprogram.runtime.jobs import runner as runner_mod
     runner = runner_mod.get_runner()
 
     # Fake run_agent_turn_async — capture the submission, nothing runs.

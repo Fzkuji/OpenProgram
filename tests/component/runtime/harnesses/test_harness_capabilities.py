@@ -24,6 +24,8 @@ from openprogram.runtime.permissions.modes import PermissionRules
 
 ENGINES = harness_providers()
 STEER = {"codex-harness", "claude-code-harness", "antigravity-harness"}
+ENGINE_ONLY_APPROVALS = {"cursor-harness", "antigravity-harness"}
+MEDIATED_APPROVALS = tuple(provider for provider in ENGINES if provider not in ENGINE_ONLY_APPROVALS)
 
 
 def _request(provider, **overrides):
@@ -169,20 +171,66 @@ def test_unrestricted_choices_and_scheduler_limits_still_dispatch_once(provider,
 
 
 @pytest.mark.parametrize("provider", ENGINES)
-@pytest.mark.parametrize("requirement", ["sandbox", "deny", "ask", "checkpoint"])
+@pytest.mark.parametrize("requirement", ["sandbox", "checkpoint"])
 def test_hidden_tools_and_native_checkpoint_requirements_are_rejected(provider, requirement, dispatched):
     req = _request(provider)
     options = {}
     if requirement == "sandbox":
         req.sandbox_enabled = True
-    elif requirement == "checkpoint":
-        options["continuation"] = SimpleNamespace(resolved_snapshot={"model": {"provider": provider, "id": "model"}})
     else:
-        req.permission_rules = PermissionRules(**{requirement: ["Bash"]})
-    said = {"sandbox": "Sandbox is on", "deny": "permission rules", "ask": "permission rules"}.get(requirement, requirement)
+        options["continuation"] = SimpleNamespace(resolved_snapshot={"model": {"provider": provider, "id": "model"}})
+    said = {"sandbox": "Sandbox is on"}.get(requirement, requirement)
     with pytest.raises(LLMError, match=said) as exc:
         _run(req, **options)
     assert not dispatched and not exc.value.retryable
+
+
+@pytest.mark.parametrize("provider", sorted(ENGINE_ONLY_APPROVALS))
+@pytest.mark.parametrize("rule_kind", ["deny", "ask"])
+@pytest.mark.parametrize("from_owner_policy", [False, True])
+def test_engine_only_harnesses_reject_deny_and_ask_permission_rules(
+    provider, rule_kind, from_owner_policy, dispatched, monkeypatch,
+):
+    from openprogram.runtime.permissions import rule
+    from openprogram.runtime.permissions.approvals import lifecycle
+
+    rules = PermissionRules(**{rule_kind: ["Bash"]})
+    if from_owner_policy:
+        monkeypatch.setattr(lifecycle, "permission_state", lambda *_a, **_k: {"principal_id": "other"})
+        monkeypatch.setattr(rule, "load_merged_rules", lambda *_a, **_k: rules)
+        req = _request(provider, authority_tier="owner", interaction="interactive", principal_id="owner")
+    else:
+        req = _request(provider, permission_rules=rules)
+    with pytest.raises(LLMError, match="permission rules") as exc:
+        _run(req)
+    assert not dispatched and not exc.value.retryable
+
+
+@pytest.mark.parametrize("provider", sorted(ENGINE_ONLY_APPROVALS))
+def test_engine_only_harnesses_still_dispatch_with_allow_only_rules(provider, dispatched):
+    req = _request(provider, permission_rules=PermissionRules(allow=["Bash"]))
+    text, _, _ = _run(req)
+    assert text == "answer" and [call["req"] for call in dispatched] == [req]
+
+
+@pytest.mark.parametrize("provider", MEDIATED_APPROVALS)
+@pytest.mark.parametrize("rule_kind", ["deny", "ask"])
+@pytest.mark.parametrize("from_owner_policy", [False, True])
+def test_interactive_approval_harnesses_dispatch_with_deny_and_ask_permission_rules(
+    provider, rule_kind, from_owner_policy, dispatched, monkeypatch,
+):
+    from openprogram.runtime.permissions import rule
+    from openprogram.runtime.permissions.approvals import lifecycle
+
+    rules = PermissionRules(**{rule_kind: ["Bash"]})
+    if from_owner_policy:
+        monkeypatch.setattr(lifecycle, "permission_state", lambda *_a, **_k: {"principal_id": "other"})
+        monkeypatch.setattr(rule, "load_merged_rules", lambda *_a, **_k: rules)
+        req = _request(provider, authority_tier="owner", interaction="interactive", principal_id="owner")
+    else:
+        req = _request(provider, permission_rules=rules)
+    text, _, _ = _run(req)
+    assert text == "answer" and [call["req"] for call in dispatched] == [req]
 
 
 def test_inherited_sandbox_cannot_be_relaxed_by_helper(dispatched):

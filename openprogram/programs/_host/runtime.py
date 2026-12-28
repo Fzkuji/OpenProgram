@@ -554,7 +554,7 @@ def function(
         clamped into ``[timeout_min, timeout_max]`` and used as both
         the framework's wait_for budget and the function-body value.
 
-      cache + cache_ttl: memoize results keyed on (name, args).
+      cache + cache_ttl: memoize successful results for this definition.
 
       check_fn: no-arg callable; returns False to mark the function
         unavailable (e.g. missing optional dep). Distinct from
@@ -654,6 +654,7 @@ def function(
             return fn
 
     actual_name = name or fn.__name__
+    registration = object() if cache else None
     sig = inspect.signature(fn)
     doc_desc, _ = _parse_docstring(fn.__doc__ or "")
     actual_description = description or doc_desc or fn.__name__
@@ -809,10 +810,10 @@ def function(
         if denial is not None:
             return _clear_tool_call(denial)
 
-        # Cache check (after timeout clamp — clamp is part of the cache key).
+        # Look up after timeout clamping and sandbox checks, before user code can mutate args.
         if cache:
-            key = _cache_key(actual_name, args)
-            hit = _cache_get(key)
+            cache_key = _cache_key(actual_name, args, registration=registration)
+            hit = _cache_get(cache_key)
             if hit is not None:
                 return _clear_tool_call(hit)
 
@@ -850,7 +851,7 @@ def function(
         )
 
         if cache and not result.is_error:
-            _cache_set(_cache_key(actual_name, args), result, cache_ttl)
+            _cache_set(cache_key, result, cache_ttl)
 
         return _clear_tool_call(result)
 

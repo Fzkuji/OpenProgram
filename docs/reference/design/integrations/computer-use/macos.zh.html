@@ -21,7 +21,7 @@
 <tbody>
 <tr><th scope="row">真实指针事件</th><td>必须真实的指针事件（坐标点击、拖动、滚轮）按开源 cua-driver 确立的做法发送：
 <ol>
-<li>向目标进程序列号发送一条聚焦但不置顶的记录。</li>
+<li>普通电脑操作的坐标点击可在目标进程内部指定接收输入的窗口。</li>
 <li>一个 <code translate="no">mouseMoved</code> 预备事件。</li>
 <li>事件本身，带点击状态、按钮、subtype 3、目标 pid、窗口 id 和点击组。</li>
 <li><code translate="no">CGEventSetWindowLocation</code>，点相对窗口左上角（<code translate="no">window_location</code>：屏幕点减窗口原点，单位为点，与 KWWK computer-use-core 和 cua-driver 相同）。</li>
@@ -33,7 +33,7 @@
 <tr><th scope="row">效果</th><td>结果是应用把这次点击当成用户点击来处理，而真实光标留在原地、前台应用不变。</td></tr>
 </tbody>
 </table>
-<p>应用处理 mouse-down 时 AppKit 仍会把被点的窗口排到同层最前，所以坐标点击和拖拽之前先记下压在目标上方且与之重叠的其他应用窗口（前台应用自己的窗口除外），结束后按从深到浅的顺序对它们 <code translate="no">AXRaise</code>，窗口叠放顺序因此还原。</p>
+<p>应用收到按下事件后，AppKit 可能调整窗口顺序。普通电脑操作的坐标点击会记录重叠窗口并用 <code translate="no">AXRaise</code> 还原顺序。实时控制把点击和拖拽直接发送到目标窗口，不请求激活，也不重新排列其他窗口。接收应用仍可能自行调整窗口。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
@@ -109,7 +109,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项</th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">拒绝的目标</th><td>工具从不向 <code translate="no">AXSecureTextField</code> 元素输入，macOS 报告安全键盘输入（<code translate="no">kCGSSessionSecureInputPID</code>）期间也不输入，并拒绝以钥匙串访问、密码、loginwindow、SecurityAgent 和 OpenProgram 自身的 bundle 为目标。</td></tr>
+<tr><th scope="row">拒绝的目标</th><td>工具拒绝在 <code translate="no">computer_use.refused_apps</code> 中列出的应用，以及在会显示审批卡片的模式下拒绝 OpenProgram 自身的 bundle（Bypass 模式和实时控制可操作 OpenProgram 自己的窗口）。</td></tr>
 <tr><th scope="row">拒绝方式</th><td>拒绝以错误返回并请用户来做这一步；任何审批范围都不能覆盖它。</td></tr>
 </tbody>
 </table>

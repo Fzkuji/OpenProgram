@@ -144,13 +144,13 @@ selected = selector.choose("Classify this message.", {"A": "Question", "B": "Sta
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">设置</th><th scope="col">限制</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td><code translate="no">1</code>：你的 Agent 可以启动助手，助手亲自完成工作</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td><code translate="no">3</code>：助手可按需向下委派，最多三层</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_running_agents</code></th><td>一个对话同时运行 <code translate="no">6</code> 个助手，其余等待</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>一次请求委派出去的全部工作共 <code translate="no">2</code> 美元，超出后其助手停止</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>一次请求委派出去的全部工作共 <code translate="no">20</code> 美元，超出后其助手停止</td></tr>
 <tr><th scope="row"><code translate="no">agent.stall_minutes</code></th><td>安静 <code translate="no">10</code> 分钟后报告助手卡住</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_agent_hours</code></th><td>助手运行 <code translate="no">2</code> 小时后停止</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>一条消息最多被转交 <code translate="no">4</code> 次</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>一个对话每小时发送 <code translate="no">20</code> 条消息</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>一条消息最多被转交 <code translate="no">8</code> 次</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>一个对话每小时发送 <code translate="no">60</code> 条消息</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>一条链上的消息数；默认关闭</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>一个回合可创建的 Agent 数；默认关闭</td></tr>
 </tbody>

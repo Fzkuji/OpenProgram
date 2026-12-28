@@ -17,58 +17,95 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from openprogram.host.my_devices import key as own
 from openprogram.interfaces.server.device_access import DEVICE_TOKEN_PREFIX
-from tests.support.computers import Phone, computers, one_way_in_each, together, until
+from tests.support.computers import Computer, Phone, computers, one_way_in_each, together, until
 
 
-def test_three_computers_with_one_off_while_joining_and_while_removing(tmp_path):
-    with computers(tmp_path, "Mac", "Omen", "Mini") as (_, mac, omen, mini):
-        mac.use(omen.code(mine=True))
-        together(mac, omen)
-
-        # Mac is off while Mini joins by Omen, and Omen is off when Mac is back: Mac and Mini never met.
-        mac.off()
-        mini.use(omen.code(mine=True))
-        together(mini, omen, off=(mac,))
-        omen.off()
-        mac.on()
-        together(mac, mini, off=(omen,))
-        omen.on()
-        together(mac, omen, mini)
-        until(lambda: one_way_in_each(mac, omen, mini), what="one entry for each")
-        assert [(news["t"], news["on"] == mac.device("Omen")["key"]) for news in mac.view()["news"]] == [("added", True)]
-
-        # Pairing again changes nothing, and leaves one entry on both sides.
-        facts = mac.device("Omen")["added"]
-        mac.use(omen.code(mine=True))
-        together(mac, omen, mini)
-        until(lambda: one_way_in_each(mac, omen, mini), what="still one entry for each")
-        assert mac.device("Omen")["added"] == facts
-
-        # Mini is off while Mac removes Omen: it lets nobody in for long once it has heard.
-        mini.off()
-        mac.edit(do="remove", key=mac.device("Omen")["key"])
-        until(lambda: omen.view()["removed_by"] and not omen.opens(), omen, what="Omen knows that it is out")
-        assert mac.device("Omen")["unaware"] == ["Mini"] and mac.opens() == []
-        mini.on()
-        together(mac, mini)
-        until(lambda: mac.device("Omen")["unaware"] == [] and one_way_in_each(mac, mini), mac, mini, what="Mini has heard")
-        # Omen keeps what it had until its person has read who removed it.
-        assert omen.device("Mac")["key"] == omen.view()["removed_by"] and omen.opens() == []
-        omen.edit(do="leave")
-        assert not omen.view()["removed_by"] and omen.machines() == [] == omen.rows()
-
-        # Paired once more by hand it is back everywhere.
-        omen.use(mini.code(mine=True))
-        together(mac, omen, mini)
-
-        for one in (mac, omen, mini):
-            private = json.loads((one.folder / "state" / "web" / "device-key.json").read_text())["private"]
-            shown = one.log() + json.dumps(one.view()) + (one.folder / "state" / "web" / "my-devices.json").read_text()
-            assert private not in shown and DEVICE_TOKEN_PREFIX not in shown
+def _current_device(other: Computer, name: str, *, key: str = "") -> dict:
+    shown = other.view()["devices"]
+    if key:
+        return next((device for device in shown if device["key"] == key), {"in": False})
+    matching = [device for device in shown if device["name"] == name]
+    return next((device for device in matching if device["in"]), matching[0] if matching else {"in": False})
 
 
-def test_two_groups_become_one_and_find_each_other_at_new_addresses(tmp_path):
-    with computers(tmp_path, "Mac", "Omen", "Mini", "Book") as (_, mac, omen, mini, book):
+def _reset_computer(one: Computer) -> None:
+    if one._process.poll() is not None:
+        one.on()
+    one.edit(do="start_again")
+    assert one.machines() == [] and one.rows() == [] and one.list() == set()
+
+
+@pytest.fixture(scope="module")
+def _story_pool(tmp_path_factory):
+    root = tmp_path_factory.mktemp("my_devices_story")
+    with computers(root, "Mac", "Omen", "Mini") as (_, mac, omen, mini):
+        yield mac, omen, mini
+
+
+@pytest.fixture
+def story_computers(_story_pool):
+    for one in _story_pool:
+        _reset_computer(one)
+    try:
+        yield _story_pool
+    finally:
+        for one in _story_pool:
+            _reset_computer(one)
+
+
+def test_three_computers_with_one_off_while_joining_and_while_removing(story_computers):
+    mac, omen, mini = story_computers
+    mac.use(omen.code(mine=True))
+    together(mac, omen)
+
+    # Mac is off while Mini joins by Omen, and Omen is off when Mac is back: Mac and Mini never met.
+    mac.off()
+    mini.use(omen.code(mine=True))
+    together(mini, omen, off=(mac,))
+    omen.off()
+    mac.on()
+    together(mac, mini, off=(omen,))
+    omen.on()
+    together(mac, omen, mini)
+    until(lambda: one_way_in_each(mac, omen, mini), what="one entry for each")
+    omen_key = _current_device(mac, "Omen")["key"]
+    assert [(news["t"], news["on"] == omen_key) for news in mac.view()["news"]] == [("added", True)]
+
+    # Pairing again changes nothing, and leaves one entry on both sides.
+    facts = _current_device(mac, "Omen", key=omen_key)["added"]
+    mac.use(omen.code(mine=True))
+    together(mac, omen, mini)
+    until(lambda: one_way_in_each(mac, omen, mini), what="still one entry for each")
+    assert _current_device(mac, "Omen", key=omen_key)["added"] == facts
+
+    # Mini is off while Mac removes Omen: it lets nobody in for long once it has heard.
+    mini.off()
+    mac.edit(do="remove", key=omen_key)
+    until(lambda: omen.view()["removed_by"] and not omen.opens(), omen, what="Omen knows that it is out")
+    assert _current_device(mac, "Omen", key=omen_key)["unaware"] == ["Mini"] and mac.opens() == []
+    mini.on()
+    together(mac, mini)
+    until(lambda: _current_device(mac, "Omen", key=omen_key)["unaware"] == [] and one_way_in_each(mac, mini), mac, mini, what="Mini has heard")
+    # Omen keeps what it had until its person has read who removed it.
+    assert _current_device(omen, "Mac")["key"] == omen.view()["removed_by"] and omen.opens() == []
+    omen.edit(do="leave")
+    assert not omen.view()["removed_by"] and omen.machines() == [] == omen.rows()
+
+    # Paired once more by hand it is back everywhere.
+    omen.use(mini.code(mine=True))
+    together(mac, omen, mini)
+
+    for one in (mac, omen, mini):
+        private = json.loads((one.folder / "state" / "web" / "device-key.json").read_text())["private"]
+        shown = one.log() + json.dumps(one.view()) + (one.folder / "state" / "web" / "my-devices.json").read_text()
+        assert private not in shown and DEVICE_TOKEN_PREFIX not in shown
+
+
+def test_two_groups_become_one_and_find_each_other_at_new_addresses(story_computers, tmp_path):
+    mac, omen, mini = story_computers
+    book = Computer(tmp_path, "Book")
+    try:
+        book._started()
         mac.use(omen.code(mine=True))
         mini.use(book.code(mine=True))
         together(mac, omen)
@@ -88,7 +125,7 @@ def test_two_groups_become_one_and_find_each_other_at_new_addresses(tmp_path):
         for one in those:
             one.move()
             until(lambda one=one: all(
-                [way["url"] for way in other.device(one.name)["ways"]] == one.addresses for other in those),
+                [way["url"] for way in _current_device(other, one.name)["ways"]] == one.addresses for other in those),
                 *those, what=f"all know where {one.name} is")
         # A connection that is open stays; the next one is made at the new address.
         for one in those:
@@ -100,40 +137,52 @@ def test_two_groups_become_one_and_find_each_other_at_new_addresses(tmp_path):
             {url for item in one.machines() for url in (item["connection"]["url"], *item["connection"].get("routes", ()))} == {
                 other.addresses[0] for other in those if other is not one} for one in those),
             what="the earlier addresses are forgotten")
+    finally:
+        if book._process.poll() is None:
+            book.off()
 
 
-def test_the_phone_is_the_middle_and_what_is_not_mine_stays_out(tmp_path):
-    with computers(tmp_path, "Omen", "Mac", "Guest") as (one, omen, mac, guest), contextlib.closing(Phone()) as phone:
-        dev = one("Mac", profile="dev")
-        phone.pair(omen)
-        until(lambda: omen.list() == {"Omen", "iPhone"} and phone.held, omen, what="the phone is in Omen's list")
-        phone.pair(mac)
-        until(lambda: mac.name in phone.cards and "list" in phone.told.get(mac.name, {}), mac, what="Mac says who it is")
-        assert mac.list() == set(), "it starts no list for a phone that has one"
-        phone.bring(mac, through=omen)
-        # The two computers never met.
-        together(mac, omen)
-        assert mac.list() == omen.list() == {"Omen", "Mac", "iPhone"}
+def test_the_phone_is_the_middle_and_what_is_not_mine_stays_out(story_computers, tmp_path):
+    mac, omen, _mini = story_computers
+    guest = Computer(tmp_path, "Guest")
+    dev = Computer(tmp_path, "Mac", profile="dev")
+    try:
+        guest._started()
+        dev._started()
+        with contextlib.closing(Phone()) as phone:
+            phone.pair(omen)
+            until(lambda: omen.list() == {"Omen", "iPhone"} and phone.held, omen, what="the phone is in Omen's list")
+            phone.pair(mac)
+            until(lambda: mac.name in phone.cards and "list" in phone.told.get(mac.name, {}), mac, what="Mac says who it is")
+            assert mac.list() == set(), "it starts no list for a phone that has one"
+            phone.bring(mac, through=omen)
+            # The two computers never met.
+            together(mac, omen)
+            assert mac.list() == omen.list() == {"Omen", "Mac", "iPhone"}
 
-        # A code for this computer only.
-        guest.use(mac.code(mine=False))
-        until(lambda: guest.opens() == ["Mac"] and mac.device("Guest").get("row_ids"), guest, mac, what="Guest opens Mac")
-        guest_row, = [row for row in mac.rows() if row["label"] == "OpenProgram on Guest"]
-        assert guest_row["mine"] is False
-        assert [device["name"] for device in guest.view()["devices"] if device["name"] not in ("Guest", "Mac")] == []
+            # A code for this computer only.
+            guest.use(mac.code(mine=False))
+            until(lambda: guest.opens() == ["Mac"] and mac.device("Guest").get("row_ids"), guest, mac, what="Guest opens Mac")
+            guest_row, = [row for row in mac.rows() if row["label"] == "OpenProgram on Guest"]
+            assert guest_row["mine"] is False
+            assert [device["name"] for device in guest.view()["devices"] if device["name"] not in ("Guest", "Mac")] == []
 
-        # The development version of Mac is another device, which keeps no list.
-        dev.use(mac.code(mine=True))
-        until(lambda: dev.opens() == ["Mac"], what="the development version opens Mac")
-        assert dev.view() | {"request_id": "", "action": ""} == {
-            "devices": [], "questions": [], "news": [], "removed_by": "", "request_id": "", "action": ""}
-        assert mac.list() == omen.list() == {"Omen", "Mac", "iPhone"} and guest.list() == set()
-        assert omen.opens() == ["Mac"], "neither of the two is known to Omen"
+            # The development version of Mac is another device, which keeps no list.
+            dev.use(mac.code(mine=True))
+            until(lambda: dev.opens() == ["Mac"], what="the development version opens Mac")
+            assert dev.view() | {"request_id": "", "action": ""} == {
+                "devices": [], "questions": [], "news": [], "removed_by": "", "request_id": "", "action": ""}
+            assert mac.list() == omen.list() == {"Omen", "Mac", "iPhone"} and guest.list() == set()
+            assert omen.opens() == ["Mac"], "neither of the two is known to Omen"
 
-        # What the phone removes is out everywhere, itself included.
-        phone.say(omen, "my_devices_edit", do="remove", key=phone.key)
-        until(lambda: mac.list() == omen.list() == {"Omen", "Mac"}, mac, omen, what="the phone is out")
-        assert not [row for one in (mac, omen) for row in one.rows() if row["kind"] == "phone"]
+            # What the phone removes is out everywhere, itself included.
+            phone.say(omen, "my_devices_edit", do="remove", key=phone.key)
+            until(lambda: mac.list() == omen.list() == {"Omen", "Mac"}, mac, omen, what="the phone is out")
+            assert not [row for one in (mac, omen) for row in one.rows() if row["kind"] == "phone"]
+    finally:
+        for extra in (guest, dev):
+            if extra._process.poll() is None:
+                extra.off()
 
 
 def _joins(omen, private: str) -> int:
@@ -154,30 +203,31 @@ def _joins(omen, private: str) -> int:
                 card={"b": own.b64(card.encode()), "s": sign("card", card)}, facts=[]).status_code
 
 
-def test_a_copy_of_a_computer_is_of_no_use_once_it_has_left_the_list(tmp_path):
-    with computers(tmp_path, "Mac", "Omen") as (_, mac, omen):
-        def key_file() -> str:
-            return json.loads((mac.folder / "state" / "web" / "device-key.json").read_text())["private"]
+def test_a_copy_of_a_computer_is_of_no_use_once_it_has_left_the_list(story_computers):
+    mac, omen, _mini = story_computers
 
-        def signs_in(token: str) -> int:
-            return httpx.get(mac.url + "/api/auth/devices", headers={"Authorization": f"Bearer {token}"},
-                             trust_env=False).status_code
+    def key_file() -> str:
+        return json.loads((mac.folder / "state" / "web" / "device-key.json").read_text())["private"]
 
-        mac.use(omen.code(mine=True))
-        together(mac, omen)
-        copied = [(key_file(), mac.token)]
-        assert _joins(omen, copied[0][0]) == 200, "until then a copy is as good as the computer"
-        mac.edit(do="start_again")
-        mac.use(omen.code(mine=True))
-        together(mac, omen)
-        copied.append((key_file(), mac.token))
-        # Removed and paired again, without a word to the notice on it.
-        omen.edit(do="remove", key=mac.device("Mac")["key"], lost=True)
-        until(lambda: mac.view()["removed_by"], mac, what="Mac knows that it is out")
-        omen.use(mac.code(mine=True))
-        together(mac, omen)
-        assert [(_joins(omen, private), signs_in(token)) for private, token in copied] == [(403, 401)] * 2
-        assert signs_in(mac.token) == 200
+    def signs_in(token: str) -> int:
+        return httpx.get(mac.url + "/api/auth/devices", headers={"Authorization": f"Bearer {token}"},
+                         trust_env=False).status_code
+
+    mac.use(omen.code(mine=True))
+    together(mac, omen)
+    copied = [(key_file(), mac.token)]
+    assert _joins(omen, copied[0][0]) == 200, "until then a copy is as good as the computer"
+    mac.edit(do="start_again")
+    mac.use(omen.code(mine=True))
+    together(mac, omen)
+    copied.append((key_file(), mac.token))
+    # Removed and paired again, without a word to the notice on it.
+    omen.edit(do="remove", key=mac.device("Mac")["key"], lost=True)
+    until(lambda: mac.view()["removed_by"], mac, what="Mac knows that it is out")
+    omen.use(mac.code(mine=True))
+    together(mac, omen)
+    assert [(_joins(omen, private), signs_in(token)) for private, token in copied] == [(403, 401)] * 2
+    assert signs_in(mac.token) == 200
 
 
 @pytest.mark.parametrize("its_link", [True, False])

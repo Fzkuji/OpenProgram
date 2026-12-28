@@ -60,6 +60,158 @@ _OUTBOUND_ENC_PREFIX = "encv1:"
 _OUTBOUND_TOKEN_AAD = b"openprogram-mesh-peer-token-v1"
 _STATIC_ED25519_AAD = b"openprogram-mesh-static-ed25519-v1"
 _MAX_LAMPORT_SKEW = 1_000_000
+_log = logging.getLogger(__name__)
+DEFAULT_DELTA_PAGE_MAX_BYTES = 655_360  # 640 KiB, safely below 1 MiB HTTP mesh body limit
+_MIN_DELTA_PAGE_MAX_BYTES = 1_024
+_DELTA_CURSOR_RESERVE_BYTES = 512
+_TRUNCATED_MESH_MARKER = "\n...[truncated for mesh sync]"
+_DELTA_CURSOR_PHASES = frozenset({"revocations", "projects", "sessions", "crdt", "messages"})
+
+
+def _json_encoded_bytes(obj: Any) -> int:
+    """Measure UTF-8 JSON size using standard separators (upper bound for httpx)."""
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _truncate_str_to_json_bytes(
+    text: str,
+    max_json_bytes: int,
+    *,
+    marker: str = _TRUNCATED_MESH_MARKER,
+) -> str:
+    if _json_encoded_bytes(text) <= max_json_bytes:
+        return text
+    if max_json_bytes <= 2:
+        return ""
+    eff_marker = marker if _json_encoded_bytes(marker) <= max_json_bytes else ""
+    lo, hi = 0, len(text)
+    best = eff_marker
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = text[:mid] + eff_marker
+        if _json_encoded_bytes(candidate) <= max_json_bytes:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _bound_message_item(msg: dict[str, Any], max_item_bytes: int) -> dict[str, Any]:
+    if _json_encoded_bytes(msg) <= max_item_bytes:
+        return msg
+    reply_present = msg.get("reply_text") is not None
+    skeleton = {**msg, "content": "", "reply_text": "" if reply_present else None}
+    overhead = _json_encoded_bytes(skeleton)
+    avail = max(32, max_item_bytes - overhead)
+    content = str(msg.get("content") or "")
+    if not reply_present:
+        return {**msg, "content": _truncate_str_to_json_bytes(content, avail)}
+    reply = str(msg.get("reply_text") or "")
+    c_bytes = _json_encoded_bytes(content)
+    r_bytes = _json_encoded_bytes(reply)
+    if c_bytes <= avail // 2:
+        c_budget = c_bytes
+        r_budget = max(16, avail - c_budget)
+    elif r_bytes <= avail // 2:
+        r_budget = r_bytes
+        c_budget = max(16, avail - r_budget)
+    else:
+        c_budget = max(16, avail // 2)
+        r_budget = max(16, avail - c_budget)
+    return {
+        **msg,
+        "content": _truncate_str_to_json_bytes(content, c_budget),
+        "reply_text": _truncate_str_to_json_bytes(reply, r_budget),
+    }
+
+
+def _bound_catalog_item(kind: str, item: dict[str, Any], max_item_bytes: int) -> dict[str, Any]:
+    if _json_encoded_bytes(item) <= max_item_bytes:
+        return item
+    bounded = dict(item)
+    if kind in ("project", "session") and bounded.get("metadata"):
+        bounded["metadata"] = {}
+        if _json_encoded_bytes(bounded) <= max_item_bytes:
+            return bounded
+    if kind == "session":
+        skeleton = {**bounded, "title": "", "last_message_preview": ""}
+        avail = max(32, max_item_bytes - _json_encoded_bytes(skeleton))
+        bounded["title"] = _truncate_str_to_json_bytes(str(bounded.get("title") or ""), max(16, avail // 2))
+        bounded["last_message_preview"] = _truncate_str_to_json_bytes(
+            str(bounded.get("last_message_preview") or ""),
+            max(16, avail - _json_encoded_bytes(bounded["title"])),
+        )
+        return bounded
+    if kind == "project":
+        skeleton = {**bounded, "name": ""}
+        avail = max(16, max_item_bytes - _json_encoded_bytes(skeleton))
+        bounded["name"] = _truncate_str_to_json_bytes(str(bounded.get("name") or ""), avail)
+        return bounded
+    if kind == "revocation":
+        skeleton = {**bounded, "reason": ""}
+        avail = max(16, max_item_bytes - _json_encoded_bytes(skeleton))
+        bounded["reason"] = _truncate_str_to_json_bytes(str(bounded.get("reason") or ""), avail)
+        return bounded
+    return bounded
+
+
+def parse_delta_cursor(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize a delta pagination cursor (legacy ``[ts, cid]`` or structured dict)."""
+    if raw is None:
+        return None
+    if (
+        isinstance(raw, (list, tuple))
+        and len(raw) == 2
+        and isinstance(raw[0], int)
+        and not isinstance(raw[0], bool)
+        and raw[0] >= 0
+        and isinstance(raw[1], str)
+        and len(raw[1]) <= 256
+    ):
+        return {"phase": "messages", "after": [int(raw[0]), str(raw[1])]}
+    if not isinstance(raw, dict):
+        return None
+    phase = raw.get("phase")
+    if not isinstance(phase, str) or phase not in _DELTA_CURSOR_PHASES:
+        return None
+    if phase in ("revocations", "projects", "sessions"):
+        off = raw.get("offset", 0)
+        if isinstance(off, bool) or not isinstance(off, int) or off < 0 or off > 100_000:
+            return None
+        return {"phase": phase, "offset": int(off)}
+    after = raw.get("after")
+    if after is None:
+        return {"phase": phase, "after": None}
+    if phase == "crdt":
+        if (
+            isinstance(after, (list, tuple))
+            and len(after) == 3
+            and isinstance(after[0], int)
+            and not isinstance(after[0], bool)
+            and after[0] >= 0
+            and isinstance(after[1], str)
+            and len(after[1]) <= 256
+            and isinstance(after[2], str)
+            and len(after[2]) <= 256
+        ):
+            return {"phase": "crdt", "after": [int(after[0]), str(after[1]), str(after[2])]}
+        return None
+    if phase == "messages":
+        if (
+            isinstance(after, (list, tuple))
+            and len(after) == 2
+            and isinstance(after[0], int)
+            and not isinstance(after[0], bool)
+            and after[0] >= 0
+            and isinstance(after[1], str)
+            and len(after[1]) <= 256
+        ):
+            return {"phase": "messages", "after": [int(after[0]), str(after[1])]}
+        return None
+    return None
+
+
 MAX_OUTBOX_ATTEMPTS = 20
 MAX_OUTBOX_ROWS = 2000
 MAX_OUTBOX_TTL_S = 86400.0
@@ -2692,16 +2844,24 @@ class MeshStateStore:
         limit: int = 500,
         include_crdt: bool = True,
         include_messages: bool = True,
+        max_bytes: int | None = DEFAULT_DELTA_PAGE_MAX_BYTES,
     ) -> dict[str, Any]:
         """Export bounded CRDT and message records belonging to *bucket_ids* for partitioned repair."""
         eff_buckets = max(4, min(128, int(num_buckets)))
         wanted = {int(b) for b in bucket_ids if not isinstance(b, bool) and isinstance(b, int) and 0 <= int(b) < eff_buckets}
         eff_limit = max(1, min(1000, int(limit)))
+        eff_max_bytes = (
+            max(_MIN_DELTA_PAGE_MAX_BYTES, _safe_int(max_bytes, DEFAULT_DELTA_PAGE_MAX_BYTES))
+            if max_bytes is not None
+            else None
+        )
         if not wanted:
             return {"crdt": [], "messages": [], "truncated": False}
         crdt_out: list[dict[str, Any]] = []
         msgs_out: list[dict[str, Any]] = []
         truncated = False
+        used_bytes = 64
+        max_item_bytes = max(256, eff_max_bytes - used_bytes) if eff_max_bytes is not None else None
         with self._lock:
             if include_crdt:
                 for r in self._store.fetchall(
@@ -2714,17 +2874,32 @@ class MeshStateStore:
                     if len(crdt_out) >= eff_limit:
                         truncated = True
                         break
-                    crdt_out.append(
-                        CRDTEntry(
-                            namespace=ns,
-                            key=k,
-                            value=json.loads(str(r["value_json"])),
-                            lamport_ts=int(r["lamport_ts"]),
-                            origin_node_id=str(r["origin_node_id"]),
-                            deleted=bool(int(r["deleted"])),
-                            updated_at=float(r["updated_at"]),
-                        ).to_dict()
-                    )
+                    entry_dict = CRDTEntry(
+                        namespace=ns,
+                        key=k,
+                        value=json.loads(str(r["value_json"])),
+                        lamport_ts=int(r["lamport_ts"]),
+                        origin_node_id=str(r["origin_node_id"]),
+                        deleted=bool(int(r["deleted"])),
+                        updated_at=float(r["updated_at"]),
+                    ).to_dict()
+                    if eff_max_bytes is not None:
+                        sz = _json_encoded_bytes(entry_dict) + 2
+                        assert max_item_bytes is not None
+                        if sz > max_item_bytes:
+                            _log.warning(
+                                "mesh anti-entropy skipping oversized CRDT entry %s/%s (%d bytes > %d)",
+                                ns,
+                                k,
+                                sz,
+                                max_item_bytes,
+                            )
+                            continue
+                        if used_bytes + sz > eff_max_bytes and (crdt_out or msgs_out):
+                            truncated = True
+                            break
+                        used_bytes += sz
+                    crdt_out.append(entry_dict)
             if include_messages:
                 rem = eff_limit - len(crdt_out)
                 for r in self._store.fetchall(
@@ -2737,7 +2912,7 @@ class MeshStateStore:
                     if rem <= 0 or len(msgs_out) >= rem:
                         truncated = True
                         break
-                    msgs_out.append({
+                    msg_dict = {
                         "client_msg_id": cid,
                         "session_id": sid,
                         "owner_node_id": str(r["owner_node_id"]),
@@ -2747,8 +2922,47 @@ class MeshStateStore:
                         "status": str(r["status"]),
                         "reply_text": r["reply_text"],
                         "lamport_ts": int(r["lamport_ts"]),
-                    })
+                    }
+                    if eff_max_bytes is not None:
+                        assert max_item_bytes is not None
+                        msg_dict = _bound_message_item(msg_dict, max_item_bytes)
+                        sz = _json_encoded_bytes(msg_dict) + 2
+                        if used_bytes + sz > eff_max_bytes and (crdt_out or msgs_out):
+                            truncated = True
+                            break
+                        used_bytes += sz
+                    msgs_out.append(msg_dict)
         return {"crdt": crdt_out, "messages": msgs_out, "truncated": truncated}
+
+    def export_delta_ack(
+        self,
+        *,
+        include_crdt: bool = True,
+        include_messages: bool = True,
+    ) -> dict[str, Any]:
+        """Return a lightweight sync acknowledgement carrying clocks, vector, and anti-entropy root."""
+        ident = self.get_identity()
+        local_vec = self.local_version_vector()
+        ae_summary = self.compute_anti_entropy_buckets(
+            include_crdt=include_crdt,
+            include_messages=include_messages,
+        )
+        return {
+            "source_node_id": ident.node_id,
+            "mesh_id": ident.mesh_id,
+            "display_name": ident.display_name,
+            "lamport_clock": ident.lamport_clock,
+            "next_clock": ident.lamport_clock,
+            "next_cursor": None,
+            "has_more": False,
+            "version_vector": local_vec,
+            "anti_entropy_root": ae_summary["root_hash"],
+            "projects": [],
+            "sessions": [],
+            "messages": [],
+            "crdt": [],
+            "revocations": [],
+        }
 
     def export_delta_snapshot(
         self,
@@ -2756,15 +2970,22 @@ class MeshStateStore:
         since_lamport: int = 0,
         since_vector: Mapping[str, int] | None = None,
         message_cursor: tuple[int, str] | None = None,
+        delta_cursor: Any = None,
         include_projects: bool = True,
         include_crdt: bool = True,
         include_messages: bool = True,
         include_crdt_on_page: bool = True,
         message_limit: int = 500,
+        max_bytes: int | None = DEFAULT_DELTA_PAGE_MAX_BYTES,
     ) -> dict[str, Any]:
         ident = self.get_identity()
         eff_since = max(0, _safe_int(since_lamport, 0))
         eff_limit = max(1, min(1000, _safe_int(message_limit, 500)))
+        eff_max_bytes = (
+            max(_MIN_DELTA_PAGE_MAX_BYTES, _safe_int(max_bytes, DEFAULT_DELTA_PAGE_MAX_BYTES))
+            if max_bytes is not None
+            else None
+        )
         clean_vec: dict[str, int] | None = None
         if since_vector is not None:
             clean_vec = {
@@ -2772,15 +2993,45 @@ class MeshStateStore:
                 for k, v in since_vector.items()
                 if str(k or "").strip()
             }
+
+        parsed_cursor = parse_delta_cursor(delta_cursor)
+        if parsed_cursor is None and message_cursor is not None:
+            parsed_cursor = {
+                "phase": "messages",
+                "after": [int(message_cursor[0]), str(message_cursor[1])],
+            }
+        start_phase = str(parsed_cursor["phase"]) if parsed_cursor is not None else "revocations"
+        start_offset = int(parsed_cursor.get("offset", 0)) if parsed_cursor is not None else 0
+        crdt_after: tuple[int, str, str] | None = None
+        if parsed_cursor is not None and start_phase == "crdt" and parsed_cursor.get("after") is not None:
+            raw_ca = parsed_cursor["after"]
+            crdt_after = (int(raw_ca[0]), str(raw_ca[1]), str(raw_ca[2]))
+        msg_after: tuple[int, str] | None = None
+        if parsed_cursor is not None and start_phase == "messages" and parsed_cursor.get("after") is not None:
+            raw_ma = parsed_cursor["after"]
+            msg_after = (int(raw_ma[0]), str(raw_ma[1]))
+
+        want_revs = start_phase == "revocations"
+        want_projs = include_projects and start_phase in ("revocations", "projects")
+        want_sess = include_projects and start_phase in ("revocations", "projects", "sessions")
+        want_crdt = include_crdt and (
+            start_phase == "crdt"
+            or (start_phase in ("revocations", "projects", "sessions") and include_crdt_on_page)
+        )
+
         with self._lock:
             projs = (
-                self._store.fetchall("SELECT * FROM mesh_projects ORDER BY updated_at DESC LIMIT 200")
-                if include_projects
+                self._store.fetchall(
+                    "SELECT * FROM mesh_projects ORDER BY updated_at DESC, mesh_project_id ASC LIMIT 200"
+                )
+                if want_projs
                 else []
             )
             sess = (
-                self._store.fetchall("SELECT * FROM mesh_sessions ORDER BY updated_at DESC LIMIT 500")
-                if include_projects
+                self._store.fetchall(
+                    "SELECT * FROM mesh_sessions ORDER BY updated_at DESC, session_id ASC LIMIT 500"
+                )
+                if want_sess
                 else []
             )
             if include_messages:
@@ -2793,16 +3044,16 @@ class MeshStateStore:
                         for r in raw_msgs
                         if int(r["lamport_ts"]) > clean_vec.get(str(r["origin_node_id"]), 0)
                     ]
-                    if message_cursor is not None:
-                        c_ts, c_cid = int(message_cursor[0]), str(message_cursor[1])
+                    if msg_after is not None:
+                        c_ts, c_cid = msg_after
                         filtered_msgs = [
                             r
                             for r in filtered_msgs
                             if (int(r["lamport_ts"]), str(r["client_msg_id"])) > (c_ts, c_cid)
                         ]
                     msg_rows = filtered_msgs[: eff_limit + 1]
-                elif message_cursor is not None:
-                    c_ts, c_cid = int(message_cursor[0]), str(message_cursor[1])
+                elif msg_after is not None:
+                    c_ts, c_cid = msg_after
                     msg_rows = self._store.fetchall(
                         "SELECT * FROM mesh_messages "
                         "WHERE (lamport_ts > ? OR (lamport_ts = ? AND client_msg_id > ?)) "
@@ -2816,121 +3067,274 @@ class MeshStateStore:
                     )
             else:
                 msg_rows = []
-            if clean_vec is not None:
-                all_revs = self._store.fetchall("SELECT * FROM mesh_revocations ORDER BY lamport_ts ASC")
-                revs = [
-                    r
-                    for r in all_revs
-                    if int(r["lamport_ts"]) > clean_vec.get(str(r["revoked_by_node_id"]), 0)
-                ]
-            else:
-                revs = self._store.fetchall(
-                    "SELECT * FROM mesh_revocations WHERE lamport_ts > ?",
-                    (eff_since,),
-                )
-            crdt_rows: list[dict[str, Any]] = []
-            if include_crdt and include_crdt_on_page:
+            if want_revs:
                 if clean_vec is not None:
-                    raw_crdt = self._store.fetchall("SELECT * FROM mesh_kv_crdt ORDER BY lamport_ts ASC")
-                    for r in raw_crdt:
-                        if int(r["lamport_ts"]) > clean_vec.get(str(r["origin_node_id"]), 0):
-                            crdt_rows.append(
-                                CRDTEntry(
-                                    namespace=str(r["namespace"]),
-                                    key=str(r["key"]),
-                                    value=json.loads(str(r["value_json"])),
-                                    lamport_ts=int(r["lamport_ts"]),
-                                    origin_node_id=str(r["origin_node_id"]),
-                                    deleted=bool(int(r["deleted"])),
-                                    updated_at=float(r["updated_at"]),
-                                ).to_dict()
-                            )
-                else:
-                    crdt_rows = [
-                        e.to_dict() for e in self.list_crdt(since_lamport=eff_since, include_deleted=True)
+                    all_revs = self._store.fetchall(
+                        "SELECT * FROM mesh_revocations ORDER BY lamport_ts ASC, node_id ASC"
+                    )
+                    revs = [
+                        r
+                        for r in all_revs
+                        if int(r["lamport_ts"]) > clean_vec.get(str(r["revoked_by_node_id"]), 0)
                     ]
-        has_more = len(msg_rows) > eff_limit
-        msgs = msg_rows[:eff_limit]
-        next_cursor = (
-            [int(msgs[-1]["lamport_ts"]), str(msgs[-1]["client_msg_id"])]
-            if has_more and msgs
-            else None
-        )
-        next_clock = (
-            max((int(r["lamport_ts"]) for r in msgs), default=eff_since)
-            if has_more
-            else ident.lamport_clock
-        )
+                else:
+                    revs = self._store.fetchall(
+                        "SELECT * FROM mesh_revocations WHERE lamport_ts > ? ORDER BY lamport_ts ASC, node_id ASC",
+                        (eff_since,),
+                    )
+            else:
+                revs = []
+            crdt_candidates: list[dict[str, Any]] = []
+            if want_crdt:
+                if clean_vec is not None:
+                    raw_crdt = self._store.fetchall(
+                        "SELECT * FROM mesh_kv_crdt ORDER BY lamport_ts ASC, namespace ASC, key ASC"
+                    )
+                    for r in raw_crdt:
+                        if int(r["lamport_ts"]) <= clean_vec.get(str(r["origin_node_id"]), 0):
+                            continue
+                        key_tuple = (int(r["lamport_ts"]), str(r["namespace"]), str(r["key"]))
+                        if crdt_after is not None and key_tuple <= crdt_after:
+                            continue
+                        crdt_candidates.append(
+                            CRDTEntry(
+                                namespace=str(r["namespace"]),
+                                key=str(r["key"]),
+                                value=json.loads(str(r["value_json"])),
+                                lamport_ts=int(r["lamport_ts"]),
+                                origin_node_id=str(r["origin_node_id"]),
+                                deleted=bool(int(r["deleted"])),
+                                updated_at=float(r["updated_at"]),
+                            ).to_dict()
+                        )
+                else:
+                    raw_crdt = self._store.fetchall(
+                        "SELECT * FROM mesh_kv_crdt WHERE lamport_ts > ? ORDER BY lamport_ts ASC, namespace ASC, key ASC",
+                        (eff_since,),
+                    )
+                    for r in raw_crdt:
+                        key_tuple = (int(r["lamport_ts"]), str(r["namespace"]), str(r["key"]))
+                        if crdt_after is not None and key_tuple <= crdt_after:
+                            continue
+                        crdt_candidates.append(
+                            CRDTEntry(
+                                namespace=str(r["namespace"]),
+                                key=str(r["key"]),
+                                value=json.loads(str(r["value_json"])),
+                                lamport_ts=int(r["lamport_ts"]),
+                                origin_node_id=str(r["origin_node_id"]),
+                                deleted=bool(int(r["deleted"])),
+                                updated_at=float(r["updated_at"]),
+                            ).to_dict()
+                        )
+
         local_vec = self.local_version_vector()
         ae_summary = self.compute_anti_entropy_buckets(
             include_crdt=include_crdt,
             include_messages=include_messages,
         )
-        return {
+
+        envelope: dict[str, Any] = {
             "source_node_id": ident.node_id,
             "mesh_id": ident.mesh_id,
             "display_name": ident.display_name,
             "lamport_clock": ident.lamport_clock,
-            "next_clock": next_clock,
-            "next_cursor": next_cursor,
-            "has_more": has_more,
+            "next_clock": ident.lamport_clock,
+            "next_cursor": None,
+            "has_more": False,
             "version_vector": local_vec,
             "anti_entropy_root": ae_summary["root_hash"],
-            "projects": [
-                {
-                    "mesh_project_id": str(r["mesh_project_id"]),
-                    "owner_node_id": str(r["owner_node_id"]),
-                    "project_id": str(r["project_id"]),
-                    "name": str(r["name"]),
-                    "workdir": r["workdir"],
-                    "repo_fingerprint": r["repo_fingerprint"],
-                    "metadata": json.loads(str(r["metadata_json"] or "{}")),
-                    "session_count": int(r["session_count"]),
-                    "updated_at": float(r["updated_at"]),
-                    "deleted": bool(int(r["deleted"])),
-                }
-                for r in projs
-            ],
-            "sessions": [
-                {
-                    "session_id": str(r["session_id"]),
-                    "owner_node_id": str(r["owner_node_id"]),
-                    "mesh_project_id": r["mesh_project_id"],
-                    "title": str(r["title"]),
-                    "status": str(r["status"]),
-                    "last_message_preview": str(r["last_message_preview"]),
-                    "message_count": int(r["message_count"]),
-                    "metadata": json.loads(str(r["metadata_json"] or "{}")),
-                    "updated_at": float(r["updated_at"]),
-                    "deleted": bool(int(r["deleted"])),
-                }
-                for r in sess
-            ],
-            "messages": [
-                {
-                    "client_msg_id": str(r["client_msg_id"]),
-                    "session_id": str(r["session_id"]),
-                    "owner_node_id": str(r["owner_node_id"]),
-                    "origin_node_id": str(r["origin_node_id"]),
-                    "role": str(r["role"]),
-                    "content": str(r["content"]),
-                    "status": str(r["status"]),
-                    "reply_text": r["reply_text"],
-                    "lamport_ts": int(r["lamport_ts"]),
-                }
-                for r in msgs
-            ],
-            "crdt": crdt_rows,
-            "revocations": [
-                {
-                    "node_id": str(r["node_id"]),
-                    "revoked_by_node_id": str(r["revoked_by_node_id"]),
-                    "reason": str(r["reason"]),
-                    "lamport_ts": int(r["lamport_ts"]),
-                }
-                for r in revs
-            ],
+            "projects": [],
+            "sessions": [],
+            "messages": [],
+            "crdt": [],
+            "revocations": [],
         }
+
+        revs_out: list[dict[str, Any]] = []
+        projs_out: list[dict[str, Any]] = []
+        sess_out: list[dict[str, Any]] = []
+        crdt_out: list[dict[str, Any]] = []
+        msgs_out: list[dict[str, Any]] = []
+        has_more = False
+        next_cursor: Any = None
+
+        rev_dicts = [
+            {
+                "node_id": str(r["node_id"]),
+                "revoked_by_node_id": str(r["revoked_by_node_id"]),
+                "reason": str(r["reason"]),
+                "lamport_ts": int(r["lamport_ts"]),
+            }
+            for r in revs
+        ]
+        proj_dicts = [
+            {
+                "mesh_project_id": str(r["mesh_project_id"]),
+                "owner_node_id": str(r["owner_node_id"]),
+                "project_id": str(r["project_id"]),
+                "name": str(r["name"]),
+                "workdir": r["workdir"],
+                "repo_fingerprint": r["repo_fingerprint"],
+                "metadata": json.loads(str(r["metadata_json"] or "{}")),
+                "session_count": int(r["session_count"]),
+                "updated_at": float(r["updated_at"]),
+                "deleted": bool(int(r["deleted"])),
+            }
+            for r in projs
+        ]
+        sess_dicts = [
+            {
+                "session_id": str(r["session_id"]),
+                "owner_node_id": str(r["owner_node_id"]),
+                "mesh_project_id": r["mesh_project_id"],
+                "title": str(r["title"]),
+                "status": str(r["status"]),
+                "last_message_preview": str(r["last_message_preview"]),
+                "message_count": int(r["message_count"]),
+                "metadata": json.loads(str(r["metadata_json"] or "{}")),
+                "updated_at": float(r["updated_at"]),
+                "deleted": bool(int(r["deleted"])),
+            }
+            for r in sess
+        ]
+        more_msgs_beyond_limit = len(msg_rows) > eff_limit
+        msg_dicts = [
+            {
+                "client_msg_id": str(r["client_msg_id"]),
+                "session_id": str(r["session_id"]),
+                "owner_node_id": str(r["owner_node_id"]),
+                "origin_node_id": str(r["origin_node_id"]),
+                "role": str(r["role"]),
+                "content": str(r["content"]),
+                "status": str(r["status"]),
+                "reply_text": r["reply_text"],
+                "lamport_ts": int(r["lamport_ts"]),
+            }
+            for r in msg_rows[:eff_limit]
+        ]
+
+        if eff_max_bytes is None:
+            revs_out = rev_dicts[start_offset:] if start_phase == "revocations" else []
+            projs_out = proj_dicts[start_offset:] if start_phase == "projects" else proj_dicts
+            sess_out = sess_dicts[start_offset:] if start_phase == "sessions" else sess_dicts
+            crdt_out = crdt_candidates
+            msgs_out = msg_dicts
+            has_more = more_msgs_beyond_limit
+            if has_more and msgs_out:
+                next_cursor = [int(msgs_out[-1]["lamport_ts"]), str(msgs_out[-1]["client_msg_id"])]
+        else:
+            base_bytes = _json_encoded_bytes(envelope)
+            reserve = min(_DELTA_CURSOR_RESERVE_BYTES, max(128, max(0, eff_max_bytes - base_bytes) // 8))
+            used_bytes = base_bytes + reserve
+            max_item_bytes = max(256, eff_max_bytes - used_bytes)
+            page_has_items = False
+
+            if want_revs:
+                r_start = start_offset if start_phase == "revocations" else 0
+                for idx in range(r_start, len(rev_dicts)):
+                    item = _bound_catalog_item("revocation", rev_dicts[idx], max_item_bytes)
+                    sz = _json_encoded_bytes(item) + 2
+                    if used_bytes + sz > eff_max_bytes and page_has_items:
+                        has_more = True
+                        next_cursor = {"phase": "revocations", "offset": idx}
+                        break
+                    revs_out.append(item)
+                    used_bytes += sz
+                    page_has_items = True
+
+            if not has_more and want_projs:
+                p_start = start_offset if start_phase == "projects" else 0
+                for idx in range(p_start, len(proj_dicts)):
+                    item = _bound_catalog_item("project", proj_dicts[idx], max_item_bytes)
+                    sz = _json_encoded_bytes(item) + 2
+                    if used_bytes + sz > eff_max_bytes and page_has_items:
+                        has_more = True
+                        next_cursor = {"phase": "projects", "offset": idx}
+                        break
+                    projs_out.append(item)
+                    used_bytes += sz
+                    page_has_items = True
+
+            if not has_more and want_sess:
+                s_start = start_offset if start_phase == "sessions" else 0
+                for idx in range(s_start, len(sess_dicts)):
+                    item = _bound_catalog_item("session", sess_dicts[idx], max_item_bytes)
+                    sz = _json_encoded_bytes(item) + 2
+                    if used_bytes + sz > eff_max_bytes and page_has_items:
+                        has_more = True
+                        next_cursor = {"phase": "sessions", "offset": idx}
+                        break
+                    sess_out.append(item)
+                    used_bytes += sz
+                    page_has_items = True
+
+            if not has_more and want_crdt:
+                last_crdt_key: tuple[int, str, str] | None = crdt_after
+                for c_dict in crdt_candidates:
+                    c_key = (int(c_dict["lamport_ts"]), str(c_dict["namespace"]), str(c_dict["key"]))
+                    sz = _json_encoded_bytes(c_dict) + 2
+                    if sz > max_item_bytes:
+                        _log.warning(
+                            "mesh delta skipping oversized CRDT entry %s/%s (%d bytes > %d)",
+                            c_key[1],
+                            c_key[2],
+                            sz,
+                            max_item_bytes,
+                        )
+                        last_crdt_key = c_key
+                        continue
+                    if used_bytes + sz > eff_max_bytes and page_has_items:
+                        has_more = True
+                        next_cursor = {
+                            "phase": "crdt",
+                            "after": [last_crdt_key[0], last_crdt_key[1], last_crdt_key[2]]
+                            if last_crdt_key is not None
+                            else None,
+                        }
+                        break
+                    crdt_out.append(c_dict)
+                    used_bytes += sz
+                    page_has_items = True
+                    last_crdt_key = c_key
+
+            if not has_more and include_messages:
+                stopped_early = False
+                for m_raw in msg_dicts:
+                    m_dict = _bound_message_item(m_raw, max_item_bytes)
+                    sz = _json_encoded_bytes(m_dict) + 2
+                    if used_bytes + sz > eff_max_bytes and page_has_items:
+                        has_more = True
+                        stopped_early = True
+                        if msgs_out:
+                            next_cursor = [int(msgs_out[-1]["lamport_ts"]), str(msgs_out[-1]["client_msg_id"])]
+                        else:
+                            next_cursor = {
+                                "phase": "messages",
+                                "after": [msg_after[0], msg_after[1]] if msg_after is not None else None,
+                            }
+                        break
+                    msgs_out.append(m_dict)
+                    used_bytes += sz
+                    page_has_items = True
+                if not stopped_early and more_msgs_beyond_limit and msgs_out:
+                    has_more = True
+                    next_cursor = [int(msgs_out[-1]["lamport_ts"]), str(msgs_out[-1]["client_msg_id"])]
+
+        next_clock = (
+            max((int(r["lamport_ts"]) for r in msgs_out), default=eff_since)
+            if has_more
+            else ident.lamport_clock
+        )
+        envelope["next_clock"] = next_clock
+        envelope["next_cursor"] = next_cursor
+        envelope["has_more"] = has_more
+        envelope["projects"] = projs_out
+        envelope["sessions"] = sess_out
+        envelope["messages"] = msgs_out
+        envelope["crdt"] = crdt_out
+        envelope["revocations"] = revs_out
+        return envelope
 
     def apply_delta_snapshot(
         self,
@@ -3911,6 +4315,7 @@ def reset_mesh_state_store() -> None:
 __all__ = [
     "ALL_PEER_PERMISSIONS",
     "CRDTEntry",
+    "DEFAULT_DELTA_PAGE_MAX_BYTES",
     "DEFAULT_PEER_PERMISSIONS",
     "OWNER_AUTHORITY_PERMISSION",
     "MESH_TOKEN_PREFIX",
@@ -3918,6 +4323,7 @@ __all__ = [
     "MeshPeer",
     "MeshStateStore",
     "get_mesh_state_store",
+    "parse_delta_cursor",
     "register_mesh_store",
     "reset_mesh_state_store",
     "resolve_mesh_store_for_owner",

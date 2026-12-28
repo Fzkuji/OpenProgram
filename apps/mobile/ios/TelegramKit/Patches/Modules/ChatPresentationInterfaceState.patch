@@ -1,34 +1,21 @@
-The tabs of the chats stand at the left until the person moves them; what the app
-kept of its former place, the top, is not read. Nothing else differs from
-Telegram's file.
+Read the previous app's bottom selection once. It saved the left position
+automatically even if the person never moved the tabs. Use Telegram's default
+for that case. Telegram writes only its own key.
 
 --- a/Sources/ChatPresentationInterfaceState.swift
 +++ b/Sources/ChatPresentationInterfaceState.swift
-@@ -455,7 +455,8 @@
-         }
-         
+@@ -457,3 +457,4 @@
          private enum CodingKeys: String, CodingKey {
--            case topicListPanelLocation
-+            // Not Telegram's key: the app kept its former default, the top, for every chat that was opened.
-+            case topicListPanelLocation = "topicListPanelPlace"
+             case topicListPanelLocation
++            case previousLocation = "topicListPanelPlace"
          }
-         
-         public var topicListPanelLocation: TopicListPanelLocation
-@@ -466,7 +467,7 @@
-         
+@@ -467,4 +468,9 @@
          public init(from decoder: any Decoder) throws {
              let container = try decoder.container(keyedBy: CodingKeys.self)
--            self.topicListPanelLocation = TopicListPanelLocation(rawValue: try container.decode(Int32.self, forKey: .topicListPanelLocation)) ?? .top
-+            self.topicListPanelLocation = TopicListPanelLocation(rawValue: try container.decode(Int32.self, forKey: .topicListPanelLocation)) ?? .side
++            if !container.contains(.topicListPanelLocation) {
++                let previous = try container.decodeIfPresent(Int32.self, forKey: .previousLocation)
++                self.topicListPanelLocation = previous == TopicListPanelLocation.bottom.rawValue ? .bottom : .top
++                return
++            }
+             self.topicListPanelLocation = TopicListPanelLocation(rawValue: try container.decode(Int32.self, forKey: .topicListPanelLocation)) ?? .top
          }
-         
-         public func encode(to encoder: any Encoder) throws {
-@@ -698,7 +699,7 @@
-         self.alwaysShowGiftButton = false
-         self.disallowedGifts = nil
-         self.persistentData = PersistentPeerData(
--            topicListPanelLocation: .top
-+            topicListPanelLocation: .side
-         )
-         self.removePaidMessageFeeData = nil
-         self.viewForumAsMessages = false

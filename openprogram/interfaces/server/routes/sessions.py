@@ -161,9 +161,13 @@ def _resolve_harness_and_model_fast(
     from openprogram.state.store.session.branch_config import config_for_branch
 
     source_doc = meta if isinstance(meta, dict) else row
-    try:
-        cfg = config_for_branch(source_doc, source_doc.get("active_branch_id"))
-    except Exception:  # noqa: BLE001
+    refs = source_doc.get("branch_refs")
+    if isinstance(refs, dict) and refs:
+        try:
+            cfg = config_for_branch(source_doc, source_doc.get("active_branch_id"))
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    else:
         cfg = {}
     model = str(
         cfg.get("model_override")
@@ -188,22 +192,34 @@ def _resolve_harness_and_model_fast(
     return _OPENPROGRAM, model
 
 
-def _project_paths_by_session() -> dict[str, str]:
-    paths: dict[str, str] = {}
+def _project_path_maps() -> tuple[dict[str, str], dict[str, str], set[str]]:
+    by_session: dict[str, str] = {}
+    by_project: dict[str, str] = {}
+    known_projects: set[str] = set()
     try:
         from openprogram.state.store.project import project_store as ps
 
         projects = ps.list_projects()
         owned = ps.conversations_by_project(projects)
         for proj in projects:
+            proj_id = str(getattr(proj, "id", "") or "")
+            if proj_id:
+                known_projects.add(proj_id)
             if getattr(proj, "is_default", False) or not getattr(proj, "path", None):
                 continue
+            proj_path = str(proj.path)
+            if proj_id:
+                by_project[proj_id] = proj_path
             for sid in owned.get(proj.id, ()):
                 if sid:
-                    paths.setdefault(str(sid), str(proj.path))
+                    by_session.setdefault(str(sid), proj_path)
     except Exception:  # noqa: BLE001
         _log.debug("project paths lookup skipped", exc_info=True)
-    return paths
+    return by_session, by_project, known_projects
+
+
+def _project_paths_by_session() -> dict[str, str]:
+    return _project_path_maps()[0]
 
 
 def _nonterminal_sessions() -> set[str]:
@@ -232,6 +248,8 @@ def list_sessions_summary(
     """List sessions with ``harness``, ``model``, ``status``, ``queued``, and ``workdir``
     using index/meta reads only (never cold-opening ``nodes.jsonl``)."""
     from openprogram.runtime.conversation.peer_agents import inbox
+    from openprogram.state.store.catalog.catalog import Catalog
+    from openprogram.state.store.record.documents import INBOX
 
     kwargs: dict[str, Any] = {"limit": max(1, int(limit))}
     if scope == "archived":
@@ -244,7 +262,7 @@ def list_sessions_summary(
     status_filter = (status or "").strip().lower()
     query_filter = (query or "").strip().casefold()
 
-    proj_paths = _project_paths_by_session()
+    proj_paths, proj_paths_by_id, known_projects = _project_path_maps()
     busy_exec_sessions = _nonterminal_sessions()
     is_turn_running_fn = None
     if live_worker:
@@ -255,16 +273,30 @@ def list_sessions_summary(
         except Exception:  # noqa: BLE001
             is_turn_running_fn = None
 
+    catalog = getattr(db, "catalog", None)
+    has_catalog = isinstance(catalog, Catalog)
+    older_ids: set[str] = set()
+    inbox_candidates: set[str] | None = None
+    if has_catalog:
+        try:
+            older_ids = set(catalog.older_rows())
+            inbox_candidates = set(catalog.with_document(INBOX, open=True)) | older_ids
+        except Exception:  # noqa: BLE001
+            has_catalog = False
+
     out_rows: list[dict[str, Any]] = []
     for row in rows:
         sid = str(row.get("id") or "")
         if not sid:
             continue
-        needs_meta = (
-            bool(harness_filter or query_filter)
-            or ("harness" not in row and "model_override" not in row)
-            or sid not in proj_paths
-        )
+        if has_catalog:
+            needs_meta = sid in older_ids
+        else:
+            needs_meta = (
+                bool(harness_filter or query_filter)
+                or ("harness" not in row and "model_override" not in row)
+                or sid not in proj_paths
+            )
         meta = _fast_session_meta(db, sid, row) if needs_meta else row
         sess_harness, sess_model = _resolve_harness_and_model_fast(db, row, meta)
         if harness_filter and sess_harness != harness_filter:
@@ -288,20 +320,26 @@ def list_sessions_summary(
             else (row.get("imported_from") if isinstance(row.get("imported_from"), dict) else {})
         )
         bound_proj_path = proj_paths.get(sid) or ""
-        if not bound_proj_path and meta.get("project_id"):
-            try:
-                from openprogram.state.store.project import project_store as ps
+        proj_id = str(meta.get("project_id") or row.get("project_id") or "")
+        if not bound_proj_path and proj_id:
+            if proj_id in known_projects:
+                bound_proj_path = proj_paths_by_id.get(proj_id, "")
+            else:
+                try:
+                    from openprogram.state.store.project import project_store as ps
 
-                proj = ps.get_project(str(meta["project_id"]))
-                if proj is not None and not getattr(proj, "is_default", False) and proj.path:
-                    bound_proj_path = str(proj.path)
-            except Exception:  # noqa: BLE001
-                bound_proj_path = ""
+                    proj = ps.get_project(proj_id)
+                    if proj is not None and not getattr(proj, "is_default", False) and proj.path:
+                        bound_proj_path = str(proj.path)
+                except Exception:  # noqa: BLE001
+                    bound_proj_path = ""
         raw_workdir = (
             bound_proj_path
             or meta.get("work_dir")
             or row.get("work_dir")
             or (imported.get("cwd") if isinstance(imported, dict) else None)
+            or meta.get("imported_cwd")
+            or row.get("imported_cwd")
             or ""
         )
         workdir = _compact_workdir(raw_workdir)
@@ -316,6 +354,11 @@ def list_sessions_summary(
                 sess_harness.casefold(),
                 sess_model.casefold(),
             ]
+            branch_names = row.get("branch_names")
+            if isinstance(branch_names, list):
+                for b_name in branch_names:
+                    if isinstance(b_name, str) and b_name:
+                        haystack.append(b_name.casefold())
             branches_meta = meta.get("branches")
             if isinstance(branches_meta, dict):
                 for b_entry in branches_meta.values():
@@ -324,10 +367,13 @@ def list_sessions_summary(
             if not any(query_filter in item for item in haystack if item):
                 continue
 
-        try:
-            queued = int(inbox.pending_count(sid))
-        except Exception:  # noqa: BLE001
+        if inbox_candidates is not None and sid not in inbox_candidates:
             queued = 0
+        else:
+            try:
+                queued = int(inbox.pending_count(sid))
+            except Exception:  # noqa: BLE001
+                queued = 0
 
         if sess_model and sess_model not in ("default", "auto"):
             if sess_model.startswith(f"{sess_harness}/"):
@@ -1551,18 +1597,20 @@ def register(app) -> None:
         if status and status.strip().lower() not in ("busy", "idle"):
             return _refused(Both(f"Invalid status {status!r}; expected busy or idle",
                                  f"状态 {status!r} 无效，应为 busy 或 idle"), 400)
-        from openprogram.runtime.context.session_database import default_db
+        def _load() -> dict[str, Any]:
+            from openprogram.runtime.context.session_database import default_db
 
-        payload = await asyncio.to_thread(
-            list_sessions_summary,
-            default_db(),
-            scope=scope,
-            harness=harness,
-            status=status,
-            query=query,
-            limit=limit,
-            live_worker=True,
-        )
+            return list_sessions_summary(
+                default_db(),
+                scope=scope,
+                harness=harness,
+                status=status,
+                query=query,
+                limit=limit,
+                live_worker=True,
+            )
+
+        payload = await asyncio.to_thread(_load)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/sessions/cross/branches")

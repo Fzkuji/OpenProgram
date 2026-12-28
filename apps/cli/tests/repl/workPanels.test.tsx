@@ -40,7 +40,7 @@ describe('/running', () => {
       await view.settle();
       expect(worker.of('POST /api/process/p1/stop')[0]?.query).toEqual({ session_id: 'selected' });
       emit({ type: 'changed', topic: 'processes', keys: null });
-      await vi.waitFor(() => expect(screen(view)).toContain('1 running'), 3000);
+      await vi.waitFor(() => expect(screen(view)).toContain('1 running'), { timeout: 3000, interval: 10 });
     } finally { view.unmount(); }
   });
 
@@ -82,7 +82,7 @@ it('/preview starts a command and says when its server answers, also after the p
     await view.type(KEYS.escape);
     await view.settle();
     status = 'ready';
-    await vi.waitFor(() => expect(output(view)).toContain('dev is ready: http://localhost:5173/'), 4000);
+    await vi.waitFor(() => expect(output(view)).toContain('dev is ready: http://localhost:5173/'), { timeout: 4000, interval: 10 });
   } finally { view.unmount(); }
 });
 
@@ -183,7 +183,7 @@ it('/backup asks before a restore and says how it ended', async () => {
     expect(worker.of('POST /api/backups/a.zip/restore')).toHaveLength(0);
     for (const key of [KEYS.enter, KEYS.down, KEYS.enter]) await view.type(key);
     expect(worker.of('POST /api/backups/a.zip/restore')).toHaveLength(1);
-    await vi.waitFor(() => expect(output(view)).toMatch(/Restored a\.zip/), 4000);
+    await vi.waitFor(() => expect(output(view)).toMatch(/Restored a\.zip/), { timeout: 4000, interval: 10 });
   } finally { view.unmount(); }
 });
 

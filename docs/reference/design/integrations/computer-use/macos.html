@@ -21,7 +21,7 @@
 <tbody>
 <tr><th scope="row">Real pointer events</th><td>Pointer events that have to be real (coordinate clicks, drags, wheel) are posted with the recipe the open-source cua-driver established:
 <ol>
-<li>A focus-without-raise record posted to the target process serial number.</li>
+<li>A coordinate click outside Live Control can route focus within the receiving process.</li>
 <li>A <code translate="no">mouseMoved</code> primer.</li>
 <li>The event, stamped with click state, button, subtype 3, target pid, window id and a click group.</li>
 <li><code translate="no">CGEventSetWindowLocation</code> with the point relative to the window's top left (<code translate="no">window_location</code>: the screen point minus the window's origin, in points, as KWWK computer-use-core and cua-driver set it).</li>
@@ -33,7 +33,7 @@
 <tr><th scope="row">Result</th><td>The result is a click the application handles as if the user clicked, while the real cursor stays where it is and the front application does not change.</td></tr>
 </tbody>
 </table>
-<p>AppKit still orders the clicked window to the front of its level when the application handles the mouse-down, so a coordinate click or drag first lists the other applications' windows stacked over the target and overlapping it (the front application's own windows excluded), and afterwards raises them again with <code translate="no">AXRaise</code>, deepest first, which puts the stack back as it was.</p>
+<p>AppKit can reorder windows when an app handles a mouse-down. For ordinary Computer Use coordinate clicks, the driver records overlapping windows and restores them with <code translate="no">AXRaise</code>. Live Control sends clicks and drags directly to the window without requesting activation or restoring the stack. The receiving application can still change its own windows.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col"></th></tr></thead>
 <tbody>
@@ -109,7 +109,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col"></th></tr></thead>
 <tbody>
-<tr><th scope="row">Refused targets</th><td>The tool never types into <code translate="no">AXSecureTextField</code> elements or while macOS reports secure keyboard input (<code translate="no">kCGSSessionSecureInputPID</code>), and refuses to target Keychain Access, Passwords, loginwindow, SecurityAgent and OpenProgram's own bundles.</td></tr>
+<tr><th scope="row">Refused targets</th><td>The tool refuses applications listed in <code translate="no">computer_use.refused_apps</code> and OpenProgram's own bundles in modes that show approval cards (Bypass mode and Live Control operate OpenProgram's own windows).</td></tr>
 <tr><th scope="row">Refusal</th><td>The refusal is returned as an error that asks the user to do the step; no approval scope overrides it.</td></tr>
 </tbody>
 </table>

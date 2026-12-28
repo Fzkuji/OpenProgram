@@ -2,7 +2,7 @@
 
 import type { DocumentController, } from "@/lib/files/document/document-controller";
 import type { RichDocumentEditor } from "@/lib/files/document/document-types";
-import type { EditorKind, EditorSelection } from "./editor-selection";
+import { editorKind, type EditorKind, type EditorSelection } from "./editor-selection";
 import { fidelityCheckable, incompleteRead, type IncompleteRead } from "./office-fidelity";
 import { translateText } from "@/lib/i18n";
 
@@ -182,6 +182,26 @@ export async function createBoundOfficeEditor(options: OfficeEditorOptions): Pro
     if (missing) { await bound.destroy(); throw new IncompleteReadError(missing, options.fileName); }
   }
   if (!options.readonly && !options.exportOnly) {
+    if (selection && editor.invokePlugin && editorKind(options.fileName) === "cell") {
+      const invoke = editor.invokePlugin.bind(editor);
+      const point = async (commit: boolean) => {
+        const answer = await within(pluginStarted, PLUGIN_START)
+          && await within(invoke(selection.plugin, { editor: "cell", checkpoint: true, editable: commit }), PLUGIN_ANSWER);
+        if (!answer || typeof answer !== "object" || !("point" in answer) || typeof answer.point !== "string")
+          throw new Error(translateText("Could not confirm the current cell edit. The spreadsheet is still open.", "无法确认当前单元格的修改，表格仍保持打开。"));
+        return answer.point;
+      };
+      let exported = "start";
+      bound.commitPendingChanges = async () => !editor.getState().readonly && await point(true) !== exported;
+      const save = editor.save.bind(editor);
+      bound.save = async (target, settings) => {
+        // Sample before serialization. A newer edit must not be counted as saved.
+        const current = await point(false);
+        const file = await save(target, settings);
+        exported = current;
+        return file;
+      };
+    }
     try {
       const detach = options.controller.attachRichEditor(bound, generation);
       const destroy = bound.destroy.bind(bound);

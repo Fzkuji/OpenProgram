@@ -385,7 +385,7 @@ Changed devices, as they are now:
                     "token": {"secret": true}}}
   ]
 }</code></pre>
-<p class="note">这台电脑不在列表里。机密按设置名存在状态目录的 <code translate="no">auth/machines/&lt;id&gt;.json</code>，沙箱里的命令读不到；配置里只留一个标记。连接可以把 <code translate="no">via</code> 设成一台有 shell 的机器：它的地址就通过那个 shell 去够。<code translate="no">computer_use.refused_apps</code>、<code translate="no">refuse_password_fields</code> 和 <code translate="no">chrome_extension_token</code> 留在原处。</p>
+<p class="note">这台电脑不在列表里。机密按设置名存在状态目录的 <code translate="no">auth/machines/&lt;id&gt;.json</code>，沙箱里的命令读不到；配置里只留一个标记。连接可以把 <code translate="no">via</code> 设成一台有 shell 的机器：它的地址就通过那个 shell 去够。<code translate="no">computer_use.refused_apps</code> 和 <code translate="no">chrome_extension_token</code> 留在原处。</p>
 
 <h2 id="状态-锁和授权">状态、锁和授权</h2>
 <table class="stack fixed">
@@ -433,7 +433,7 @@ Changed devices, as they are now:
 <thead><tr><th scope="col"><code translate="no">screen</code> 上的步骤</th><th scope="col">何时拒绝</th></tr></thead>
 <tbody>
 <tr><th scope="row">指针</th><td>有一个点落在被拒绝的应用上，或落在 OpenProgram 的窗口上；拖动两端都检查，不带 x,y 的滚动按指针当前位置检查</td></tr>
-<tr><th scope="row">按键或文字</th><td>前台应用被拒绝或就是 OpenProgram；<code translate="no">computer_use.refuse_password_fields</code> 打开时焦点在密码框里；或者安全键盘输入开着</td></tr>
+<tr><th scope="row">按键或文字</th><td>前台应用被拒绝或就是 OpenProgram</td></tr>
 <tr><th scope="row">截图</th><td>不拒绝；被拒绝的应用和 OpenProgram 的窗口不会出现在截图里</td></tr>
 <tr><th scope="row">Bypass 模式下</th><td>OpenProgram 的窗口会出现在截图里，也可以操作；被拒绝的应用仍然排除在外</td></tr>
 </tbody>

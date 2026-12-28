@@ -31,12 +31,13 @@ from __future__ import annotations
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from openprogram.state.files.unchanged import Unchanged
 
-from . import _fast_json, antigravity, bring, claude_code, claude_copies, cursor, deepseek_harness, hermes
+from . import antigravity, bring, claude_code, claude_copies, cursor, deepseek_harness, hermes
 from .bring import Item, _mtime
 from .claude_live import transcripts as live_transcripts
 from .model import ANTIGRAVITY, CLAUDE_CODE, CURSOR, DEEPSEEK_HARNESS, HERMES, ExternalSession
@@ -66,12 +67,38 @@ def claude_app_dir() -> Path:
     return claude_app_dirs()[0]
 
 
-def _read_app_meta(path: Path) -> Optional[dict[str, Any]]:
+@dataclass(frozen=True, slots=True)
+class _AppMeta:
+    """Only the scalar fields ``_claude_items`` uses from a Claude Desktop ``local_*.json`` file."""
+
+    cli_id: str
+    last_activity: float
+    archived: bool
+    title: str
+    model: str
+    cwd: Optional[str]
+
+
+def _read_app_meta(path: Path) -> Optional[_AppMeta]:
     try:
-        meta = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
+        meta = json.loads(path.read_bytes())
+    except (ValueError, UnicodeDecodeError):
         return None
-    return meta if isinstance(meta, dict) and meta.get("cliSessionId") else None
+    if not isinstance(meta, dict) or not meta.get("cliSessionId"):
+        return None
+    try:
+        last_activity = float(meta.get("lastActivityAt") or 0) / 1000
+    except (TypeError, ValueError):
+        last_activity = 0.0
+    cwd = meta.get("cwd")
+    return _AppMeta(
+        cli_id=str(meta["cliSessionId"]),
+        last_activity=last_activity,
+        archived=bool(meta.get("isArchived")),
+        title=str(meta.get("title") or ""),
+        model=str(meta.get("model") or ""),
+        cwd=cwd if isinstance(cwd, str) else None,
+    )
 
 
 #: One conversation of the Claude app, as its list file says.
@@ -80,7 +107,7 @@ _app_meta = Unchanged(_read_app_meta)
 
 def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], archived: set[str]) -> list[Item]:
     dirs = [Path(app_dir)] if isinstance(app_dir, (str, Path)) else [Path(p) for p in app_dir]
-    best: dict[str, tuple[float, dict[str, Any]]] = {}
+    best: dict[str, tuple[float, _AppMeta]] = {}
     for folder in dirs:
         for meta_path in (folder / "claude-code-sessions").glob("*/*/local_*.json"):
             try:
@@ -89,23 +116,23 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
                 continue
             if meta is None:
                 continue
-            cli_id = str(meta["cliSessionId"])
-            recency = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(meta_path))
+            cli_id = meta.cli_id
+            recency = max(meta.last_activity, _mtime(meta_path))
             known = best.get(cli_id)
             if known is None or recency > known[0]:
                 best[cli_id] = (recency, meta)
     items = []
     for cli_id, (_recency, meta) in best.items():
-        if meta.get("isArchived"):
+        if meta.archived:
             archived.add(cli_id)
             continue
         transcript = transcripts.get(cli_id)
         if transcript is None:
             continue
-        title = str(meta.get("title") or "")
-        model = str(meta.get("model") or "")
+        title = meta.title
+        model = meta.model
 
-        def listed(session, title=title, model=model, cwd=meta.get("cwd")) -> ExternalSession:  # noqa: B008 - binds this row's cwd on purpose
+        def listed(session, title=title, model=model, cwd=meta.cwd) -> ExternalSession:
             session.title = title or session.title
             session.cwd = session.cwd or cwd
             session.model = session.model or model
@@ -124,8 +151,8 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
             return news
 
         # The app moves ``lastActivityAt`` when a turn starts; the transcript is written all through it.
-        updated = max(float(meta.get("lastActivityAt") or 0) / 1000, _mtime(transcript))
-        items.append(Item(CLAUDE_CODE, cli_id, title, meta.get("cwd"), updated, read, transcript, transcript,
+        updated = max(meta.last_activity, _mtime(transcript))
+        items.append(Item(CLAUDE_CODE, cli_id, title, meta.cwd, updated, read, transcript, transcript,
                           read_in_parts=read_in_parts, grown=grown))
     return items
 
@@ -188,15 +215,26 @@ def _hermes_items(homes: Optional[list[Path]]) -> list[Item]:
 
 
 def _read_entrypoint(path: Path) -> Optional[str]:
-    with open(path, "rb") as fh:
-        for _, line in zip(range(200), fh):
-            try:
-                record = _fast_json.loads(line)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if (isinstance(record, dict) and record.get("entrypoint")
-                    and record.get("sessionId", path.stem) == path.stem):
-                return str(record["entrypoint"])
+    stem = path.stem
+    with open(path, "rb", buffering=65536) as fh:
+        for _ in range(200):
+            head = fh.readline(claude_code._PEEK_BYTES)
+            if not head:
+                break
+            if head.endswith(b"\n"):
+                raw = head
+            else:
+                if len(head) == claude_code._PEEK_BYTES:
+                    if claude_code._peek_record_type(head) in claude_code._IGNORED_PARSE_TYPES:
+                        _, ended = claude_code._discard_line_tail(fh)
+                        if not ended:
+                            break
+                        continue
+                rest = fh.readline()
+                raw = head + rest if rest else head
+            found = claude_code._extract_entrypoint(raw, stem)
+            if found:
+                return found
     return None
 
 

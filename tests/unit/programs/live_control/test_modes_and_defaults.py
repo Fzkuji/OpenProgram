@@ -25,11 +25,12 @@ from openprogram.state import settings as settings_mod
 from openprogram.state.user import config as user_config
 
 
-def test_live_control_mode_setting_spec_defaults_to_background():
+def test_live_control_startup_choices_keep_background_and_exclude_full_drive():
     spec = next((item for item in settings_mod.SETTINGS if item.key == "live_control.mode"), None)
     assert spec is not None
     assert spec.default == "background"
     choices = spec.choices() if callable(spec.choices) else spec.choices
+    assert "auto" not in choices
     assert "background" in choices
     assert "dry-run" in choices
     assert "drive" not in choices
@@ -135,13 +136,14 @@ def test_guide_mode_realtime_tools_operate_nothing_and_prompts_follow_mode():
         expected.update({"show_app", "app_action"})
     assert {t["name"] for t in realtime_tools_for_mode("drive")} == expected
     if host.system() == "darwin":
-        expected.add("window_steps")
+        expected.update({"window_steps", "act_batch", "observe"})
     assert {t["name"] for t in realtime_tools_for_mode("background")} == expected
     assert "annotate" in voice_prompt("dry-run") and "run_task" not in voice_prompt("dry-run")
     assert "run_task" in voice_prompt("background") and "Guide mode" not in voice_prompt("background")
 
     for mode in ("drive", "background"):
-        assert "show_app" in voice_prompt(mode)
+        assert ("show_app" in voice_prompt(mode)) == (host.system() == "darwin")
+        assert ("window_steps" in voice_prompt(mode)) == (mode == "background" and "window_steps" in expected)
     # RealtimeLiveSession connects with mode-scoped tools & prompt.
     captured: dict[str, object] = {}
 
@@ -257,9 +259,6 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
         def app_key(self, _q):
             return "com.apple.textedit"
 
-        def _refuse_secure_input(self):
-            return None
-
         def _focused_element(self, _pid):
             return object()
 
@@ -340,18 +339,26 @@ def test_executor_background_blocker_sets_needs_drive_only_for_allowed_cases(mon
     assert "system_file_dialog" in (res_dlg_click.error or "")
     assert hid_posts == []
 
-    # 4. Password field -> strictly refused even if file_panel is True; needs_drive=False!
+    # 4. Password field -> allowed when no file dialog blocks; file_panel still returns needs_drive=True.
     fake_comp.focused_role = "AXSecureTextField"
-    res_pw = asyncio.run(ex.execute(Command("type", {"text": "pw"}, 'type "pw"'), frame))
-    assert not res_pw.ok and res_pw.needs_drive is False
-    assert "AXSecureTextField" in (res_pw.error or "")
-
-    # 5. Protected app (1Password) -> strictly refused; needs_drive=False!
+    res_pw_dlg = asyncio.run(ex.execute(Command("type", {"text": "pw"}, 'type "pw"'), frame))
+    assert not res_pw_dlg.ok and res_pw_dlg.needs_drive is True
     fake_comp.file_panel = False
+    res_pw = asyncio.run(ex.execute(Command("type", {"text": "pw"}, 'type "pw"'), frame))
+    assert res_pw.ok and "pw" in fake_comp.posted
+
+    # 5. Password manager (1Password) -> allowed by default; user-configured refused_apps -> refused with needs_drive=False.
     fake_comp.focused_role = "AXTextArea"
     fake_screen.owner = SimpleNamespace(
         pid=9999, bundle="com.1password.1password", name="1Password", label="1Password", own=False
     )
-    res_prot = asyncio.run(ex.execute(Command("click", {"x": 100, "y": 100, "button": "left", "count": 1}, "click 100 100"), frame))
+    res_pw_mgr = asyncio.run(ex.execute(Command("type", {"text": "ok"}, 'type "ok"'), frame))
+    assert res_pw_mgr.ok
+
+    ex_refused = LiveExecutor(mode="background", refused=frozenset({"com.example.secret"}))
+    fake_screen.owner = SimpleNamespace(
+        pid=9998, bundle="com.example.secret", name="SecretApp", label="SecretApp", own=False
+    )
+    res_prot = asyncio.run(ex_refused.execute(Command("click", {"x": 100, "y": 100, "button": "left", "count": 1}, "click 100 100"), frame))
     assert not res_prot.ok and res_prot.needs_drive is False
     assert "protected" in (res_prot.error or "")

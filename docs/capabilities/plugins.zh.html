@@ -21,8 +21,8 @@
 <thead><tr><th scope="col">信任</th><th scope="col">存于 <code translate="no">~/.openprogram/plugin-trust.json</code></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">verified</code></th><td>可以启用。hook 命令在操作系统沙箱里运行；没有沙箱的电脑上在主机 shell 里运行。</td></tr>
-<tr><th scope="row"><code translate="no">community</code></th><td>可以启用；从本地 <code translate="no">path</code> 安装的是 <code translate="no">community</code>。hook 命令只在操作系统沙箱里运行。没有 WSL2 的 Windows 上不运行这些命令，<code translate="no">"shell": "powershell"</code> 的命令在 Windows 上一律不运行；工具调用照常进行，插件的错误信息会说明。在其他系统上，或把 <code translate="no">sandbox.unavailable_policy</code> 设为 <code translate="no">refuse</code> 时，缺少沙箱会让门控 hook 拒绝。</td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code></th><td>未列出插件的默认值。不启用，因为 hook 和 MCP 服务器会运行命令。</td></tr>
+<tr><th scope="row"><code translate="no">community</code></th><td>已安装插件的默认值，可直接启用。hook 命令只在操作系统沙箱里运行。没有 WSL2 的 Windows 上不运行这些命令，<code translate="no">"shell": "powershell"</code> 的命令在 Windows 上一律不运行；工具调用照常进行，插件的错误信息会说明。在其他系统上，或把 <code translate="no">sandbox.unavailable_policy</code> 设为 <code translate="no">refuse</code> 时，缺少沙箱会让门控 hook 拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>仅在显式降级时使用。不启用，因为 hook 和 MCP 服务器会运行命令。</td></tr>
 </tbody></table>
 <p class="note">Web UI 通过插件路由使用同一套管理 API。</p>
 <h2 id="what-a-plugin-may-contain">内容</h2>

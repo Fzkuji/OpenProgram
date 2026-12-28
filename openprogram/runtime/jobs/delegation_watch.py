@@ -10,7 +10,7 @@ right for a limit the owner set on purpose and wrong for a default every
 helper gets, so the defaults here watch from outside and stop a Job the
 cooperative way (cascade cancel), the same way a person's Stop does.
 
-* **Tree spend** (``agent.max_tree_usd``, $2): the helpers started from one
+* **Tree spend** (``agent.max_tree_usd``, $20): the helpers started from one
   turn, and everything they started, share one allowance. A spawn past it
   is refused, and the running ones are stopped with
   ``budget.tree_cost_exhausted``; the conversation gets the usual notice.
@@ -37,7 +37,7 @@ from openprogram.runtime.jobs.types import Job, JobStatus
 
 _log = logging.getLogger(__name__)
 
-MAX_TREE_USD = 2.0
+MAX_TREE_USD = 20.0
 STALL_MINUTES = 10
 MAX_AGENT_HOURS = 2
 TREE_COST_REASON = "budget.tree_cost_exhausted"

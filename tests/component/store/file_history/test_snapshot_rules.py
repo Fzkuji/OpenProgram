@@ -203,7 +203,10 @@ def test_a_file_replaced_by_one_of_the_same_size_and_second_is_not_missed(store,
         _put(project, {name: content})
         os.utime(project / name, ns=(moment, moment))
     _take(project)
-    time.sleep(1.1)  # Git reads a file again that is as new as its index.
+    # Age the private Git index so the next snapshot sees it as older than now without waiting 1.1s.
+    index = snapshots.open_store(project).repository.folder / "index"
+    old = time.time() - 2
+    os.utime(index, (old, old))
     before = _take(project)
     os.replace(project / "a", project / "b")
     if not same_process:
@@ -608,6 +611,7 @@ def test_an_index_git_cannot_read_is_built_anew(store, project):  # noqa: F811
 
 @pytest.mark.parametrize("why", ["no_git", "too_large", "disk_full", "off", "first_copy"])
 def test_without_a_snapshot_the_scan_covers_the_command(store, project, monkeypatch, why):  # noqa: F811
+    release = threading.Event()
     if why == "no_git":
         monkeypatch.setattr(Repository, "_command", lambda _self, args: ["no-such-git", *args])
         monkeypatch.setattr(Repository, "create", lambda self: self.run("init"))
@@ -619,13 +623,17 @@ def test_without_a_snapshot_the_scan_covers_the_command(store, project, monkeypa
         monkeypatch.setattr(snapshots, "mode", lambda: snapshots.SCAN)
     else:
         monkeypatch.setattr(snapshots, "FIRST_SECONDS", 0)
-        monkeypatch.setattr(store_module.ProjectSnapshots, "_copy_first", lambda _self: time.sleep(3))
+        monkeypatch.setattr(store_module.ProjectSnapshots, "_copy_first", lambda _self: release.wait(5))
     _put(project, {"a": b"a", "b": b"b"})
-    with _turn(store, "u1", "a1", "ROOT"):
-        before = helpers.prepare_bash_checkpoint(str(project))
-        assert "scan" in before
-        (project / "a").unlink()
-        helpers.record_bash_mutations(str(project), before)
+    try:
+        with _turn(store, "u1", "a1", "ROOT"):
+            before = helpers.prepare_bash_checkpoint(str(project))
+            assert "scan" in before
+            release.set()
+            (project / "a").unlink()
+            helpers.record_bash_mutations(str(project), before)
+    finally:
+        release.set()
     _rewind_all()
     assert _files(project) == {"a": b"a", "b": b"b"}
 

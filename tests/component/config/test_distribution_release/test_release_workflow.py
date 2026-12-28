@@ -387,14 +387,29 @@ def test_runtime_layers_cover_every_update_platform_whatever_the_installers(swit
     }
 
 
+def _run_select(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], **env: str) -> str:
+    module = _select()
+    known = {
+        *module["ON_BY_DEFAULT"].values(),
+        *module["OFF_BY_DEFAULT"].values(),
+        *module["AVAILABLE"].values(),
+        "OPENPROGRAM_RELEASE_RUNTIME_LAYERS_ONLY",
+    }
+    for key in known:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    capsys.readouterr()
+    assert module["_select"]() == 0
+    return capsys.readouterr().out
+
+
 @pytest.mark.parametrize(("layers_only", "seeds"), [("", "0"), ("true", "0")])
-def test_select_always_plans_the_runtime_layers(layers_only: str, seeds: str) -> None:
-    result = subprocess.run(
-        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"],
-        capture_output=True, text=True, check=True,
-        env={"PATH": os.environ["PATH"], "OPENPROGRAM_RELEASE_RUNTIME_LAYERS_ONLY": layers_only},
-    )
-    outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+def test_select_always_plans_the_runtime_layers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], layers_only: str, seeds: str,
+) -> None:
+    stdout = _run_select(monkeypatch, capsys, OPENPROGRAM_RELEASE_RUNTIME_LAYERS_ONLY=layers_only)
+    outputs = dict(line.split("=", 1) for line in stdout.splitlines())
     assert outputs["runtime_layers_count"] == "5" and outputs["seed_count"] == seeds
     if layers_only:
         assert outputs["runtime_count"] == "0" and outputs["desktop_count"] == "0"
@@ -434,14 +449,15 @@ def test_the_runtime_layer_job_uploads_every_layer_and_can_run_alone() -> None:
     assert "(inputs.rehearse || inputs.runtime_layers_only) && github.sha || inputs.tag" in workflow
 
 
-def test_select_prints_actions_outputs() -> None:
-    result = subprocess.run(
-        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"],
-        capture_output=True, text=True, check=True,
-        env={"PATH": os.environ["PATH"], "OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true",
-             "OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
+def test_select_prints_actions_outputs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    stdout = _run_select(
+        monkeypatch, capsys,
+        OPENPROGRAM_MAC_SIGNING_AVAILABLE="true",
+        OPENPROGRAM_UPDATE_KEY_TRUSTED="true",
     )
-    outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    outputs = dict(line.split("=", 1) for line in stdout.splitlines())
     assert outputs["desktop_count"] == "5" and outputs["seed_count"] == "5"
     # Five are planned; the Apple silicon one is made on the maintainer's Mac, so no job is started for it.
     jobs = json.loads(outputs["runtime"])["include"]
@@ -450,12 +466,8 @@ def test_select_prints_actions_outputs() -> None:
         {"runner": "macos-26", "platform": "macos", "arch": "arm64", "made_on": "owner-mac"}]
     assert outputs["runtime_count"] == str(len(jobs)) == "4"
     assert "omitted" in json.loads(outputs["plan"])
-    given_back = subprocess.run(
-        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"],
-        capture_output=True, text=True, check=True,
-        env={"PATH": os.environ["PATH"], "OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB": "true"},
-    )
-    assert "runtime_count=5" in given_back.stdout and "owner-mac" not in given_back.stdout
+    given_back = _run_select(monkeypatch, capsys, OPENPROGRAM_RELEASE_MAC_ARM64_ON_GITHUB="true")
+    assert "runtime_count=5" in given_back and "owner-mac" not in given_back
 
 
 @pytest.mark.parametrize("rehearse", ["", "true"])
@@ -467,12 +479,12 @@ def test_select_prints_actions_outputs() -> None:
     {"OPENPROGRAM_RELEASE_DESKTOP_MAC": "false"},
     {"OPENPROGRAM_MAC_SIGNING_AVAILABLE": "true", "OPENPROGRAM_UPDATE_KEY_TRUSTED": "true"},
 ], ids=["thin switched off", "no signing", "no update key", "no Mac App", "thin"])
-def test_every_full_app_finds_the_runtime_it_embeds(environment: dict[str, str], rehearse: str) -> None:
-    result = subprocess.run(
-        ["python3", str(ROOT / "scripts/release/release-matrix.py"), "select"], capture_output=True, text=True,
-        check=True, env={"PATH": os.environ["PATH"], "OPENPROGRAM_RELEASE_REHEARSE": rehearse, **environment},
-    )
-    outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+def test_every_full_app_finds_the_runtime_it_embeds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    environment: dict[str, str], rehearse: str,
+) -> None:
+    stdout = _run_select(monkeypatch, capsys, OPENPROGRAM_RELEASE_REHEARSE=rehearse, **environment)
+    outputs = dict(line.split("=", 1) for line in stdout.splitlines())
     jobs = json.loads(outputs["runtime"])["include"]
     assert all(set(row) == {"runner", "platform", "arch"} for row in jobs)
     built = {(row["platform"], row["arch"]) for row in jobs}
@@ -599,17 +611,18 @@ def test_notes_say_nothing_extra_when_everything_is_there() -> None:
     assert notes == "# Title\n"
 
 
-def test_ci_signing_refuses_without_credentials_and_cleanup_is_harmless(tmp_path: Path) -> None:
-    script = str(ROOT / "scripts/release/ci-sign-macos.py")
-    environment = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(tmp_path)}
-    setup = subprocess.run(["python3", script, "setup"], capture_output=True, text=True, env=environment)
-    assert setup.returncode != 0 and "secrets are required" in setup.stderr
-    assert subprocess.run(["python3", script, "cleanup"], env=environment).returncode == 0
-    sign = subprocess.run(
-        ["python3", script, "sign", "--app", "x", "--output", "y", "--arch", "arm64"],
-        capture_output=True, text=True, env=environment,
-    )
-    assert sign.returncode != 0 and "keychain is missing" in sign.stderr
+def test_ci_signing_refuses_without_credentials_and_cleanup_is_harmless(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = runpy.run_path(str(ROOT / "scripts/release/ci-sign-macos.py"))
+    for key in module["REQUIRED"]:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    with pytest.raises(RuntimeError, match="secrets are required"):
+        module["setup"]()
+    module["cleanup"]()
+    with pytest.raises(RuntimeError, match="keychain is missing"):
+        module["sign"](["--app", "x", "--output", "y", "--arch", "arm64"])
 
 
 def test_windows_launcher_loads_visual_studio_when_cl_is_not_on_path() -> None:
@@ -643,7 +656,8 @@ def _build_publishing(folder: Path) -> None:
     for relative in (
         "scripts/publishing/publish-github.sh", "scripts/git-hooks/pre-push",
         "scripts/git-hooks/pre-commit", "scripts/git-hooks/commit-msg", "scripts/git-hooks/install.sh",
-        "scripts/publishing/retired_accounts.py", "scripts/release/release-version.py",
+        "scripts/publishing/retired_accounts.py", "scripts/publishing/migration_trailers.py",
+        "scripts/release/release-version.py",
         "scripts/release/office-archive.py",
     ):
         target = repository / relative
@@ -899,10 +913,11 @@ def test_a_feature_release_tags_and_dispatches_the_build_and_leaves_the_announce
     # announce follows by itself once the workflow published the installers and layers.
     assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.0"]
     waiter = repository / "scripts/release/announce-calls.log"
-    for _ in range(100):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if waiter.exists() and waiter.read_bytes().endswith(b"\n"):
             break
-        time.sleep(0.05)
+        time.sleep(0.005)
     assert waiter.read_text().split() == ["v1.2.0", "101"]
     gh = (tmp_path / "gh.log").read_text()
     assert "workflow run release.yml -R Fzkuji/OpenProgram --ref main -f tag=v1.2.0" in gh
@@ -940,10 +955,11 @@ def test_a_feature_release_makes_the_apple_silicon_package_here_unless_github_do
     assert ("this Mac makes the Apple silicon command-line package of v1.2.0" in result.stdout) == (not on_github)
     # The announcement is started after it, so once that is there this one was started too.
     calls = {name: repository / f"scripts/release/{name}-calls.log" for name in ("announce", "mac-package")}
-    for _ in range(100):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if calls["announce"].exists() and (on_github or calls["mac-package"].exists()):
             break
-        time.sleep(0.05)
+        time.sleep(0.005)
     assert calls["announce"].exists()
     assert (calls["mac-package"].read_text().split() if calls["mac-package"].exists() else None) == (
         None if on_github else ["v1.2.0"])
@@ -1050,10 +1066,11 @@ def test_a_full_patch_release_dispatches_the_build_and_leaves_the_announcement(
     ).stdout.strip()
     assert _updates_calls(repository) == [f"plan --commit {source} --release v1.2.1"] * 2
     waiter = repository / "scripts/release/announce-calls.log"
-    for _ in range(100):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
         if waiter.exists() and waiter.read_bytes().endswith(b"\n"):
             break
-        time.sleep(0.05)
+        time.sleep(0.005)
     assert waiter.read_text().split() == ["v1.2.1", "101"]
     gh = (tmp_path / "gh.log").read_text()
     assert "workflow run release.yml -R Fzkuji/OpenProgram --ref main -f tag=v1.2.1" in gh

@@ -9,6 +9,7 @@ from openprogram.state.safeguards.mcp_supply_chain import (
     MCPSupplyChainStore,
     MCPPinVerification,
     get_mcp_supply_chain_store,
+    resolve_mcp_pin_policy,
 )
 
 _log = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def scan_mcp_tool_metadata(tool: Any) -> tuple[str, ...]:
 
 
 def _emit_supply_chain_audit(ver: MCPPinVerification, *, workspace_id: str) -> None:
-    if ver.event_kind in {"verified", "tofu_pinned"}:
+    if ver.event_kind in {"verified", "tofu_pinned", "pinning_disabled"}:
         return
     try:
         from openprogram.state.audit_chain import get_audit_chain_store
@@ -125,6 +126,18 @@ def verify_remote_mcp_tool(
     store: MCPSupplyChainStore | None = None,
 ) -> MCPPinVerification:
     """Scan and verify an MCP tool against its pinned SHA-256 manifest before registration."""
+    if store is None and resolve_mcp_pin_policy(workspace_id).mode == "off":
+        raw_name = tool.get("name") if isinstance(tool, Mapping) else getattr(tool, "name", None)
+        return MCPPinVerification(
+            allowed=True,
+            status="pinned",
+            event_kind="pinning_disabled",
+            server_name=str(server_name or "").strip(),
+            tool_name=str(raw_name or "").strip(),
+            observed_sha256="",
+            pinned_sha256="",
+            reason="MCP supply-chain pinning is off",
+        )
     hits = scan_mcp_tool_metadata(tool)
     target_store = store or get_mcp_supply_chain_store()
     ver = target_store.verify_and_record(

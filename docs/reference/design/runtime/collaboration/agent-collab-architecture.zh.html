@@ -57,7 +57,7 @@
 <table class="stack">
 <thead><tr><th scope="col">设置，默认 0 表示不限</th><th scope="col">计数</th><th scope="col">超出时</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>新分支的代数，默认 1。只有创建计数。1：worker 不能派生；2：再多一代。</td><td>拒绝该创建并说明原因（"自己完成"）。跳数和消息预算有余时消息仍可用。</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>新分支的代数，默认 3。只有创建计数。1：worker 不能派生；3：最多三层嵌套。</td><td>拒绝该创建并说明原因（"自己完成"）。跳数和消息预算有余时消息仍可用。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>整条链上的创建和 <code translate="no">send_message</code>，含 A、B 互发</td><td>拒绝新投递。<code translate="no">read_conversation</code> 和 <code translate="no">close_agent</code> 不受影响。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>每（会话，轮次）创建的 Agent 数。派生把计数传给子 Agent，父的不变，所以链计数器数不到兄弟。</td><td>拒绝该调用，工具保留：工具列表在轮次开始时冻结。</td></tr>
 </tbody>

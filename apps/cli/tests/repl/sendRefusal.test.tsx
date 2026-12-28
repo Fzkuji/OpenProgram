@@ -106,7 +106,7 @@ describe.each(['request_pending', 'a lost connection', 'an edit left unchanged']
         await view.settle();
         await view.type(KEYS.up + 'e' + KEYS.enter);
       }
-      await vi.waitFor(() => expect(chats()).toHaveLength(2));
+      await vi.waitFor(() => expect(chats()).toHaveLength(2), { interval: 10 });
       const repeat = chats()[1]!;
       expect(repeat.client_request_id).toBe(id);
       for (const frame of framesOf(frames, repeat, first.request_id)) emit(frame);

@@ -68,14 +68,23 @@ def packed(path: Path) -> bool:
     return path.name.endswith(".zst")
 
 
-def read_lines(path: Path) -> list[bytes]:
-    """A rollout's lines as written, each with its newline; a ``.zst`` one unpacked."""
-    data = path.read_bytes()
+def iter_lines(path: Path):
+    """Yield a rollout's lines as written, each with its newline; a ``.zst`` one streamed."""
     if packed(path):
         import zstandard
-        with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data), read_across_frames=True) as reader:
-            data = reader.read()
-    return data.splitlines(keepends=True)
+        with open(path, "rb") as raw:
+            with zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True) as reader:
+                for line in io.BufferedReader(reader):
+                    yield line
+        return
+    with open(path, "rb") as raw:
+        for line in raw:
+            yield line
+
+
+def read_lines(path: Path) -> list[bytes]:
+    """A rollout's lines as written, each with its newline; a ``.zst`` one unpacked."""
+    return list(iter_lines(path))
 
 
 def _meta(line: bytes) -> Optional[dict]:

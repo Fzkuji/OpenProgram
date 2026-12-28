@@ -125,6 +125,7 @@ See [writing workflows](https://openprogram.io/docs/capabilities/workflows/autho
 
 ## News
 
+- **2026-12-28 · [v1.18.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.18.0)** — Simultaneous background multi-app control and faster visual targeting in Live Control, thinking-level and fast-tier updates for GPT-6.x and Claude 5.x models, streamlined personal permission defaults, major runtime performance fixes, desktop worker-switch recovery, and iOS branch-scoped controls.
 - **2026-12-26 · [v1.17.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.17.1)** — Project access restrictions, terminal approvals, branch-specific context usage and concurrent voice tasks.
 - **2026-12-25 · [v1.17.0](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.17.0)** — One list of your own devices, sharing by link, knowledge collections and research with numbered sources, a project board, a protected form for passwords, voice conversations and dictation, and a rewind that also covers what commands changed.
 - **2026-12-24 · [v1.16.1](https://github.com/Fzkuji/OpenProgram/releases/tag/v1.16.1)** — Memory that no longer grows while OpenProgram runs, HEIC pictures, a cloned project that can grant itself no permission, and a rewind that keeps the last copy of a file in more cases.

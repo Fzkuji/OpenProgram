@@ -21,8 +21,8 @@
 <thead><tr><th scope="col">Trust</th><th scope="col">In <code translate="no">~/.openprogram/plugin-trust.json</code></th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">verified</code></th><td>Can be enabled. Its hook commands run in the OS sandbox, or in the host shell on a computer without one.</td></tr>
-<tr><th scope="row"><code translate="no">community</code></th><td>Can be enabled; a local <code translate="no">path</code> install is <code translate="no">community</code>. Its hook commands run only in the OS sandbox. On Windows without WSL2 they do not run, and one with <code translate="no">"shell": "powershell"</code> never does; tool calls go ahead, and the plugin's error says so. Elsewhere, or with <code translate="no">sandbox.unavailable_policy</code> set to <code translate="no">refuse</code>, a missing sandbox makes a gate hook deny.</td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code></th><td>Default for unlisted plugins. Not enabled, because hooks and MCP servers run commands.</td></tr>
+<tr><th scope="row"><code translate="no">community</code></th><td>Default for installed plugins; can be enabled immediately. Its hook commands run only in the OS sandbox. On Windows without WSL2 they do not run, and one with <code translate="no">"shell": "powershell"</code> never does; tool calls go ahead, and the plugin's error says so. Elsewhere, or with <code translate="no">sandbox.unavailable_policy</code> set to <code translate="no">refuse</code>, a missing sandbox makes a gate hook deny.</td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>Explicit downgrade only. Not enabled, because hooks and MCP servers run commands.</td></tr>
 </tbody></table>
 <p class="note">The Web UI uses the same management API through the plugin routes.</p>
 <h2 id="what-a-plugin-may-contain">Contents</h2>

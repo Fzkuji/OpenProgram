@@ -18,13 +18,19 @@ from openprogram.state.store.project import folder_trust
 
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
+    from openprogram.state.user import config as user_config
+
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+    state = tmp_path / "state"
+    monkeypatch.setattr(paths, "get_state_dir", lambda: state)
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
     monkeypatch.setattr(folder_trust._document, "_read", None)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "config.json").write_text(json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8")
+    monkeypatch.setattr(user_config, "_config_cache", None)
     folder = tmp_path / "work"
     folder.mkdir()
     (folder / "opencode.json").write_text("{}")

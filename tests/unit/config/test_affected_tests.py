@@ -78,14 +78,17 @@ def test_graph_resolves_relative_submodule_and_string_imports(tmp_path: Path) ->
 
 def test_selects_tests_through_imports_names_and_contracts(tmp_path: Path) -> None:
     files = _repository(tmp_path)
-    selection = select(["openprogram/runtime/planner.py"], tmp_path, files)
-
-    assert set(selection.python_tests) == {
+    full = select(["openprogram/runtime/planner.py"], tmp_path, files, include_slow=True)
+    assert set(full.python_tests) == {
         "tests/contracts/repository/test_layout.py",
         "tests/unit/runtime/test_engine.py",  # via engine <- support module
         "tests/unit/runtime/test_package.py",  # via the package re-export
         "tests/unit/runtime/test_planner.py",  # named after the module
     }
+    local = select(["openprogram/runtime/planner.py"], tmp_path, files)
+    assert "tests/unit/runtime/test_planner.py" in local.python_tests
+    assert "tests/contracts/repository/test_layout.py" not in local.python_tests
+    assert "tests/unit/runtime/test_engine.py" not in local.python_tests
 
 
 @pytest.mark.parametrize("changed", ["openprogram/other.py", "tests/contracts/repository/data.json"])
@@ -96,9 +99,9 @@ def test_a_contract_still_runs_when_history_excludes_an_import_or_sibling(tmp_pa
     monkeypatch.setattr(affected_tests.executed_code, "reached_by", lambda *args: recorded)
 
     for required in (True, False):
-        wider = select([changed], tmp_path, files, graphs, include_contracts=required)
+        wider = select([changed], tmp_path, files, graphs, include_contracts=required, include_slow=required)
         assert LAYOUT in wider.python_tests
-        chosen = affected_tests.by_execution(wider, [changed], "HEAD", tmp_path, files, graphs)
+        chosen = affected_tests.by_execution(wider, [changed], "HEAD", tmp_path, files, graphs, include_slow=required)
         assert (LAYOUT in affected_tests.stages(chosen)[0].python_tests) == required
 
 
@@ -137,8 +140,8 @@ def test_walk_stops_at_hub_modules(tmp_path: Path) -> None:
     extra["tests/unit/runtime/test_user.py"] = "import openprogram.user_0\n"
     files = _repository(tmp_path, extra)
 
-    through = select(["openprogram/runtime/planner.py"], tmp_path, files, hub_fan_in=10)
-    stopped = select(["openprogram/runtime/planner.py"], tmp_path, files, hub_fan_in=3)
+    through = select(["openprogram/runtime/planner.py"], tmp_path, files, hub_fan_in=10, max_depth=3)
+    stopped = select(["openprogram/runtime/planner.py"], tmp_path, files, hub_fan_in=3, max_depth=3)
 
     assert "tests/unit/runtime/test_user.py" in through.python_tests
     assert "tests/unit/runtime/test_user.py" not in stopped.python_tests
@@ -208,11 +211,13 @@ def test_changed_tests_always_run_and_docs_changes_run_docs_checks(tmp_path: Pat
     assert "tests/unit/runtime/test_planner.py" in changed_test.python_tests
 
     docs = select(["docs/start/index.md"], tmp_path, files)
-    assert set(docs.python_tests) == {
+    assert set(docs.python_tests) == {"tests/unit/config/test_docs.py"}
+    assert docs.docs_check == ["docs/start/index.md"]
+    full_docs = select(["docs/start/index.md"], tmp_path, files, include_slow=True)
+    assert set(full_docs.python_tests) == {
         "tests/unit/config/test_docs.py",
         "tests/contracts/repository/test_layout.py",
     }
-    assert docs.docs_check == ["docs/start/index.md"]
 
 
 def test_web_tests_follow_imports_and_source_paths(tmp_path: Path) -> None:
@@ -227,7 +232,7 @@ def test_web_tests_follow_imports_and_source_paths(tmp_path: Path) -> None:
         ),
     })
 
-    selection = select(["apps/web/lib/a.ts", "apps/web/components/c.tsx"], tmp_path, files)
+    selection = select(["apps/web/lib/a.ts", "apps/web/components/c.tsx"], tmp_path, files, include_slow=True)
 
     assert set(selection.web_tests) == {
         "apps/web/tests/lib/b.test.mjs",
@@ -258,14 +263,26 @@ def test_cli_runs_the_full_locked_suite_and_typecheck_even_for_a_deleted_file(tm
     ]
     for change in changes:
         paths = [change]
-        selection = select(paths, tmp_path, files)
-        planned = commands(selection, tmp_path)
+        selection = select(paths, tmp_path, files, include_slow=True)
+        planned = commands(selection, tmp_path, slow=True)
         assert [item for item in planned if item[0] == "apps/cli"] == [CLI_TEST, CLI_TYPES], paths
         assert not selection.uncovered and selection.docs_check == paths
         assert "tests/contracts/repository/test_layout.py" in selection.python_tests
         assert not any(directory == "apps/web" for directory, _ in planned)
-    mixed = select([*changes, "apps/web/tests/other.test.mjs", "apps/desktop/src/main.ts"], tmp_path, files)
-    planned = commands(mixed, tmp_path)
+    # Minimal default: a single CLI test runs only itself via Vitest; config/dep changes still run full suite.
+    single = select(["apps/cli/tests/repl/turn.test.ts"], tmp_path, files)
+    single_cli = [item for item in commands(single, tmp_path) if item[0] == "apps/cli"]
+    assert single_cli == [
+        ("apps/cli", ["node", "node_modules/vitest/vitest.mjs", "run", "--maxWorkers=2", "tests/repl/turn.test.ts"]),
+        CLI_TYPES,
+    ]
+    cfg = select(["apps/cli/package.json"], tmp_path, files)
+    assert [item for item in commands(cfg, tmp_path) if item[0] == "apps/cli"] == [CLI_TEST, CLI_TYPES]
+    # A deleted/unmatched CLI source runs CLI tsc without invoking the full 79-file suite.
+    deleted = select(["apps/cli/src/deleted.ts"], tmp_path, files)
+    assert [item for item in commands(deleted, tmp_path) if item[0] == "apps/cli"] == [CLI_TYPES]
+    mixed = select([*changes, "apps/web/tests/other.test.mjs", "apps/desktop/src/main.ts"], tmp_path, files, include_slow=True)
+    planned = commands(mixed, tmp_path, slow=True)
     assert mixed.uncovered == ["apps/desktop/src/main.ts"]
     assert planned.count(CLI_TEST) == planned.count(CLI_TYPES) == 1
     assert any(directory == "apps/web" and command[-1] == "tests/other.test.mjs" for directory, command in planned)
@@ -291,17 +308,20 @@ def test_cli_shared_sources_also_keep_their_existing_web_checks(tmp_path):
     for change in ("apps/web/lib/keybindings/core.ts", "apps/web/lib/vim/vim.ts",
                    "apps/web/lib/chat/transcript/model/rows.ts", "apps/web/lib/git/pull-requests.ts",
                    "openprogram/state/user/keybinding_actions.json"):
-        selection = select([change], tmp_path, files)
-        assert CLI_TEST in commands(selection, tmp_path) and not selection.uncovered
+        selection = select([change], tmp_path, files, include_slow=True)
+        assert CLI_TEST in commands(selection, tmp_path, slow=True) and not selection.uncovered
         if change.startswith("apps/web/"):
             assert selection.typecheck == [change]
         if change.endswith("core.ts"):
             assert "apps/web/tests/keys.test.mjs" in selection.web_tests
 
+    # Local default selects only the importing CLI test file (not the full suite).
+    local_pull = select(["apps/web/lib/git/pull-requests.ts"], tmp_path, files)
+    assert ("apps/cli", ["node", "node_modules/vitest/vitest.mjs", "run", "--maxWorkers=2", "tests/pulls.test.ts"]) in commands(local_pull, tmp_path)
 
-    deleted = select(["apps/web/lib/gone.ts"], tmp_path, files)
-    assert CLI_TEST in commands(deleted, tmp_path)
-    assert CLI_TEST not in commands(select(["apps/web/lib/page-only.ts"], tmp_path, files), tmp_path)
+    deleted = select(["apps/web/lib/gone.ts"], tmp_path, files, include_slow=True)
+    assert CLI_TEST in commands(deleted, tmp_path, slow=True)
+    assert CLI_TEST not in commands(select(["apps/web/lib/page-only.ts"], tmp_path, files, include_slow=True), tmp_path, slow=True)
 
 
 def test_cli_only_command_can_run_without_python_or_web_tests(tmp_path, monkeypatch, capsys):
@@ -454,9 +474,12 @@ def test_every_kind_of_change_runs_the_contracts_and_the_docs_check(tmp_path: Pa
         "apps/web/lib/a.ts": "export const a = 1;\n",
     })
     for change in ("apps/web/lib/a.ts", "docs/start/index.html", "AGENTS.md", "openprogram/other.py"):
-        selection = select([change], tmp_path, files)
+        selection = select([change], tmp_path, files, include_slow=True)
         assert "tests/contracts/repository/test_layout.py" in selection.python_tests, change
         assert selection.docs_check == [change]
+        local = select([change], tmp_path, files)
+        assert local.docs_check == [change]
+        assert "tests/contracts/repository/test_layout.py" not in local.python_tests, change
 
     nothing = select([], tmp_path, files)
     assert not nothing.python_tests and not nothing.docs_check
@@ -532,22 +555,82 @@ def test_performance_gates_check_changed_web_sources_and_worker_modules(tmp_path
 
 
 def test_counted_work_is_held_for_what_can_change_it(tmp_path: Path) -> None:
-    files = {"openprogram/a.py": "", "openprogram/keys.json": "", "apps/web/components/a.tsx": "",
-             "apps/web/tests/perf/perf-budgets.json": "{}", "docs/a.html": "", "tests/unit/test_a.py": "",
-             "scripts/testing/perf/work_paths.py": "", "scripts/testing/perf/page_work.py": ""}
+    files = {
+        "openprogram/a.py": "",
+        "openprogram/keys.json": "",
+        "openprogram/worker/main.py": "",
+        "openprogram/state/store/session/store.py": "",
+        "apps/web/components/a.tsx": "",
+        "apps/web/app/page.tsx": "",
+        "apps/web/lib/chat/store.ts": "",
+        "apps/web/tests/perf/perf-budgets.json": "{}",
+        "docs/a.html": "",
+        "tests/unit/test_a.py": "",
+        "scripts/testing/perf/work_paths.py": "",
+        "scripts/testing/perf/page_work.py": "",
+    }
     _write(tmp_path, files)
 
-    def held(path: str, base: str | None = None) -> list[list[str]]:
-        return [command[3:] for _directory, command in commands(select([path], tmp_path, sorted(files)), tmp_path, base=base)
-                if command[1:3] == ["-m", "scripts.testing.perf"]]
+    def held(path: str, base: str | None = None, *, include_slow: bool = False, fast: bool = False) -> list[list[str]]:
+        sel = select([path], tmp_path, sorted(files), include_slow=include_slow, fast=fast)
+        return [command[3:] for _directory, command in commands(sel, tmp_path, base=base)
+                if command[1:3] == ["-m", "scripts.testing.perf"] and command[3] in {"worker", "page"}]
 
-    assert held("openprogram/a.py", "abc") == [["worker", "--base", "abc"]]
+    assert held("openprogram/worker/main.py", "abc") == [["worker", "--base", "abc"]]
+    assert held("openprogram/state/store/session/store.py") == [["worker", "--base", "HEAD"]]
     assert held("scripts/testing/perf/work_paths.py") == [["worker", "--base", "HEAD"]]
-    assert held("apps/web/components/a.tsx") == [["page", "--base", "HEAD"]]
+    assert held("apps/web/app/page.tsx") == [["page", "--base", "HEAD"]]
+    assert held("apps/web/lib/chat/store.ts") == [["page", "--base", "HEAD"]]
     assert held("scripts/testing/perf/page_work.py") == [["page", "--base", "HEAD"]]
-    assert held("openprogram/keys.json") == held("apps/web/tests/perf/perf-budgets.json") == [
-        ["worker", "--base", "HEAD"], ["page", "--base", "HEAD"]]
+    assert held("apps/web/tests/perf/perf-budgets.json") == [["worker", "--base", "HEAD"], ["page", "--base", "HEAD"]]
+    # Non-hot-path modules skip counted work by default, and run it under --slow/--full.
+    assert held("openprogram/a.py", "abc") == []
+    assert held("openprogram/a.py", "abc", include_slow=True) == [["worker", "--base", "abc"]]
+    assert held("apps/web/components/a.tsx") == []
+    assert held("apps/web/components/a.tsx", include_slow=True) == [["page", "--base", "HEAD"]]
+    assert held("openprogram/keys.json") == []
+    assert held("openprogram/keys.json", include_slow=True) == [["worker", "--base", "HEAD"], ["page", "--base", "HEAD"]]
+    # --fast skips counted work even for hot-path modules and budget files.
+    assert held("openprogram/worker/main.py", fast=True) == []
+    assert held("apps/web/tests/perf/perf-budgets.json", fast=True) == []
     assert held("docs/a.html") == held("tests/unit/test_a.py") == []
+
+
+def test_mobile_and_heavy_tests_stay_scoped_unless_relevant_or_full(tmp_path: Path) -> None:
+    files = _repository(tmp_path, {
+        "openprogram/unrelated.py": "VAL = 1\n",
+        "openprogram/interfaces/server/auth.py": "AUTH = 1\n",
+        "openprogram/models/gateway/agents/claude.py": "CLAUDE = 1\n",
+        "apps/mobile/ios/Client.swift": "// swift\n",
+        "tests/integration/mobile/test_ios_send.py": (
+            "from openprogram.unrelated import VAL\n"
+            "from openprogram.interfaces.server.auth import AUTH\n"
+            "SWIFT = 'apps/mobile/ios/Client.swift'\n"
+            "def test_ios(): pass\n"
+        ),
+        "tests/component/runtime/harnesses/test_agents_on_machines.py": (
+            "from openprogram.unrelated import VAL\n"
+            "from openprogram.models.gateway.agents.claude import CLAUDE\n"
+            "def test_agents(): pass\n"
+        ),
+    })
+
+    unrelated = select(["openprogram/unrelated.py"], tmp_path, files, include_contracts=False)
+    assert "tests/integration/mobile/test_ios_send.py" not in unrelated.python_tests
+    assert "tests/component/runtime/harnesses/test_agents_on_machines.py" not in unrelated.python_tests
+    assert any("deferred 2 integration/heavy" in note for note in unrelated.notes)
+
+    full = select(["openprogram/unrelated.py"], tmp_path, files, include_contracts=False, include_slow=True)
+    assert "tests/integration/mobile/test_ios_send.py" in full.python_tests
+    assert "tests/component/runtime/harnesses/test_agents_on_machines.py" in full.python_tests
+
+    # Directly related domain files and mobile app files still select them.
+    wire = select(["openprogram/interfaces/server/auth.py"], tmp_path, files, include_contracts=False)
+    assert "tests/integration/mobile/test_ios_send.py" in wire.python_tests
+    swift = select(["apps/mobile/ios/Client.swift"], tmp_path, files, include_contracts=False)
+    assert "tests/integration/mobile/test_ios_send.py" in swift.python_tests
+    harnesses = select(["openprogram/models/gateway/agents/claude.py"], tmp_path, files, include_contracts=False)
+    assert "tests/component/runtime/harnesses/test_agents_on_machines.py" in harnesses.python_tests
 
 
 def test_counted_work_over_its_budget_is_named_without_its_numbers() -> None:
@@ -1168,11 +1251,11 @@ def test_quick_code_checks_follow_dependencies_and_leave_the_default_gate_intact
     path = "openprogram/runtime/planner.py"
     assert affected_tests.main(["--quick", path]) == 0
     quick = capsys.readouterr().out
-    assert ENGINE in quick and PLANNER in quick and live not in quick
+    assert PLANNER in quick and live not in quick
     assert LAYOUT not in quick and "docs check: no" in quick and "counted work: no" in quick
-    assert affected_tests.main([path]) == 0
-    normal = capsys.readouterr().out
-    assert ENGINE in normal and LAYOUT in normal and "docs check: yes" in normal
+    assert affected_tests.main(["--full", path]) == 0
+    full = capsys.readouterr().out
+    assert ENGINE in full and LAYOUT in full and "docs check: yes" in full
     assert affected_tests.main(["--quick", live]) == 1
     assert "No focused test found" in capsys.readouterr().err
 

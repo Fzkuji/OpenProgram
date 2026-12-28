@@ -728,7 +728,7 @@ class MCPClient:
             return
         self._loop = asyncio.get_running_loop()
         self._starting = True
-        self._supervisor_task = asyncio.create_task(
+        supervisor = self._supervisor_task = asyncio.create_task(
             self._supervisor(),
             name=f"mcp-supervisor:{self.config.name}",
             context=None if self._start_context is None else self._start_context.copy(),
@@ -737,20 +737,24 @@ class MCPClient:
             # Bound the wait so a hung subprocess / unresponsive server
             # doesn't pin worker startup.
             await self._wait_ready()
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            # The supervisor owns the listener. A cancelled connect must not
+            # leave it waiting for consent (or open a page after cancellation).
+            if self._supervisor_task is supervisor:
+                self._shutdown.set()
+                self._supervisor_task = None
+            if not supervisor.done():
+                supervisor.cancel()
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await asyncio.wait_for(supervisor, timeout=2.0)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             self.error = (
                 f"server did not become ready within "
                 f"{self.config.timeout_seconds}s"
             )
             self.error_detail = self.error_detail or self.error
             self.error_kind = self.error_kind or "fatal"
-            self._shutdown.set()
-            task = self._supervisor_task
-            self._supervisor_task = None
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(Exception, asyncio.CancelledError):
-                    await asyncio.wait_for(task, timeout=2.0)
             self._announce()
             return
         finally:
@@ -2218,25 +2222,29 @@ class MCPClient:
             sign_in_seconds = max(_SIGN_IN_SECONDS, self.config.timeout_seconds * 2 + 60)
             open_page = _make_redirect_handler(port)
 
-            waited_state: list[str | None] = [None]
+            # The SDK invokes these hooks in order. Keep the listener, page
+            # and answer in one cancellation scope, even for an instant redirect.
+            sign_in_page: str
 
             async def _redirect_handler(url: str) -> None:
+                nonlocal sign_in_page
                 if unattended.get() or not self._starting:
                     # A tool call, a reconnect or OpenProgram's own start: nobody waits for a page.
                     raise SignInNeeded(SignInNeeded.shown_reason)
-                url = authorization_address(url)
-                waited_state[0] = parse_qs(urlsplit(url).query).get("state", [None])[0]
-                await open_page(url)
-                self._sign_in_over = asyncio.Event()
-                self.sign_in_url = url.strip()
-                self._announce()
+                sign_in_page = authorization_address(url)
 
             async def _callback_handler() -> tuple[str, Optional[str]]:
                 cb = LocalhostCallback(port=port, timeout=sign_in_seconds)
-                cb.expected_state = waited_state[0]
-                self._sign_in_answer = cb
+                cb.expected_state = parse_qs(urlsplit(sign_in_page).query).get("state", [None])[0]
+                self._sign_in_over = asyncio.Event()
                 try:
                     await cb.start()
+                    if not self._starting or self._shutdown.is_set():
+                        raise SignInNeeded(SignInNeeded.shown_reason)
+                    self._sign_in_answer = cb
+                    await open_page(sign_in_page)
+                    self.sign_in_url = sign_in_page.strip()
+                    self._announce()
                     return await cb.wait()
                 except (OSError, RuntimeError) as exc:
                     # Refused, or not finished in time. Not a connection failure:

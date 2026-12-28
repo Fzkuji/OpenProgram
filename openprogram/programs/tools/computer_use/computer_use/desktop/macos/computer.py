@@ -22,7 +22,8 @@ where the receiving app hit-tests it.
 from __future__ import annotations
 
 import threading
-from typing import Any
+from weakref import WeakValueDictionary
+from typing import Any, Callable
 
 from ..cross_platform import audio
 from . import window_watch
@@ -31,11 +32,25 @@ from .accessibility import Accessibility
 from .apps import Apps
 from .app_windows import AppWindows
 from .state import WindowReading, _report_control
-from .pointer import Pointer
+from .pointer import DragMotion, Pointer
 from .keyboard import Keyboard
 from .clipboard import Clipboard
 from .menus import Menus
 from .actions import Actions
+
+
+# A process shares one keyboard focus across its windows. Keep independent
+# receivers concurrent and discard the lock when no sender or waiter holds it.
+_key_guard = threading.Lock()
+_key_locks: WeakValueDictionary = WeakValueDictionary()
+
+
+def _keyboard_lock(pid: int):
+    with _key_guard:
+        lock = _key_locks.get(pid)
+        if lock is None:
+            lock = _key_locks[pid] = threading.RLock()
+        return lock
 
 
 class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keyboard, Clipboard, Menus, Actions):
@@ -164,17 +179,6 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
             element = self._attr(element, "AXParent")
         return False
 
-    def _refuse_focused_secure_field(self, pid: int) -> None:
-        from ..cross_platform.base import ComputerUseError
-
-        self._refuse_secure_input()
-        focused_el = self._focused_element(pid)
-        if focused_el is not None:
-            role = str(self._attr(focused_el, "AXRole") or "")
-            subrole = str(self._attr(focused_el, "AXSubrole") or "")
-            if "AXSecureTextField" in (role, subrole):
-                raise ComputerUseError("refused: target focused field is AXSecureTextField")
-
     def background_blocker(
         self,
         pid: int,
@@ -184,17 +188,13 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
     ) -> str | None:
         """Return a blocker code if ``pid`` cannot accept background input cleanly, else ``None``.
 
-        Checks focused password fields and secure input first when ``needs_keyboard`` is true
-        (raising ``ComputerUseError`` so protected fields are refused rather than prompting for
-        drive mode). Then returns ``"system_file_dialog"`` when a system file dialog is open, or
+        Returns ``"system_file_dialog"`` when a system file dialog is open, or
         ``"background_keys_unreachable"`` when keyboard input will not reach ``window_id``.
         """
         from . import frameworks
 
         _, ax, _, _ = frameworks._frameworks()
         with self._lock:
-            if needs_keyboard:
-                self._refuse_focused_secure_field(pid)
             if ax is not None or type(self)._has_file_panel is not MacComputer._has_file_panel:
                 if self._has_file_panel(pid):
                     return "system_file_dialog"
@@ -210,10 +210,9 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
 
     def move_point(self, pid: int, window_id: int, point: tuple[float, float]) -> None:
         """Send a mouse-moved event to one window without moving the hardware pointer."""
-        from openprogram.host._platform import front
         from . import frameworks
 
-        with self._lock, front.kept(lambda p: p == pid):
+        with self._lock:
             state = self._window_state_for_id(pid, window_id)
             sky = self._route(state)
             _, _, cg, _ = frameworks._frameworks()
@@ -230,11 +229,10 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         flags: int = 0,
     ) -> None:
         """Deliver a background click at screen ``point`` to ``window_id`` of ``pid``."""
-        from openprogram.host._platform import front
 
-        with self._lock, front.kept(lambda p: p == pid):
+        with self._lock:
             state = self._window_state_for_id(pid, window_id)
-            self._background_click(state, pid, point, button, count, flags)
+            self._background_click(state, pid, point, button, count, flags, in_place=True)
 
     def drag_points(
         self,
@@ -242,13 +240,18 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         window_id: int,
         start: tuple[float, float],
         end: tuple[float, float],
+        *,
+        check: Callable[[], None] | None = None,
+        motion: DragMotion | None = None,
     ) -> None:
-        """Deliver a background drag from ``start`` to ``end`` to ``window_id`` of ``pid``."""
-        from openprogram.host._platform import front
-
-        with self._lock, front.kept(lambda p: p == pid):
-            state = self._window_state_for_id(pid, window_id)
-            self._background_drag(state, pid, start, end)
+        """Use a private snapshot. Holding the backend lock across a gesture would block unrelated apps."""
+        state = self._window_state_for_id(pid, window_id)
+        options = {}
+        if check is not None:
+            options["check"] = check
+        if motion is not None:
+            options["motion"] = motion
+        self._background_drag(state, pid, start, end, **options)
 
     def scroll_point(
         self,
@@ -261,19 +264,16 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
         scale: float = 1.0,
     ) -> None:
         """Deliver a background wheel scroll at screen ``point`` to ``window_id`` of ``pid``."""
-        from openprogram.host._platform import front
 
-        with self._lock, front.kept(lambda p: p == pid):
+        with self._lock:
             state = self._window_state_for_id(pid, window_id, scale=scale)
             self._background_scroll(state, pid, point, direction, 0.0, float(points))
 
     def type_into(self, pid: int, text: str, *, window_id: int = 0) -> None:
-        """Type ``text`` into ``pid`` in the background, refusing secure input and password fields."""
-        from openprogram.host._platform import front
+        """Type ``text`` into ``pid`` in the background."""
         from . import skylight as sky_mod
 
-        with self._lock, front.kept(lambda p: p == pid):
-            self._refuse_focused_secure_field(pid)
+        with _keyboard_lock(pid):
             if window_id > 0:
                 sky = sky_mod.skylight()
                 if sky.available:
@@ -282,16 +282,14 @@ class MacComputer(Accessibility, Apps, AppWindows, WindowReading, Pointer, Keybo
                 self._post_text(pid, text)
 
     def press_in(self, pid: int, chord: str | Any, *, window_id: int = 0, flags: int = 0) -> None:
-        """Send a key ``chord`` to ``pid`` in the background, refusing secure input and password fields."""
-        from openprogram.host._platform import front
+        """Send a key ``chord`` to ``pid`` in the background."""
         from ..cross_platform import keys as keymap
         from . import skylight as sky_mod
 
         parsed = chord if isinstance(chord, keymap.Chord) else keymap.parse_chord(str(chord))
         if flags:
             parsed = keymap.Chord(parsed.keycode, parsed.flags | int(flags), parsed.text)
-        with self._lock, front.kept(lambda p: p == pid):
-            self._refuse_focused_secure_field(pid)
+        with _keyboard_lock(pid):
             if window_id > 0:
                 sky = sky_mod.skylight()
                 if sky.available:

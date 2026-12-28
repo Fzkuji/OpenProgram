@@ -39,17 +39,17 @@ class Codex:
             connection.execute(f"CREATE TABLE threads ({COLUMNS})")
 
     def thread(self, thread_id: str, turns: list[list[dict]], *, source="vscode", originator="Codex Desktop",
-               provider="openai", updated=1000, archived=0, user=1) -> None:
+               provider="openai", updated=1000, archived=0, user=1, cwd="/work/repo") -> None:
         path = self.home / "sessions" / f"rollout-{thread_id}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         records = [{"type": "session_meta", "timestamp": "2026-10-02T09:00:00Z",
-                    "payload": {"id": thread_id, "cwd": "/work/repo", "originator": originator}}]
+                    "payload": {"id": thread_id, "cwd": cwd, "originator": originator}}]
         records += [r for turn in turns for r in turn]
         path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
         with sqlite3.connect(self.db) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (thread_id, str(path), "/work/repo", f"Thread {thread_id}", None, "gpt-test", provider,
+                (thread_id, str(path), cwd, f"Thread {thread_id}", None, "gpt-test", provider,
                  updated, updated * 1000, source, originator, archived, user))
 
     def providers(self) -> dict[str, str]:
@@ -239,3 +239,127 @@ def test_source_replaced_at_same_timestamp(codex, store, tmp_path):
     os.replace(replacement, path)
     _sync(codex, store, tmp_path)
     assert _texts(store, sid) == ["ask", "new"]
+
+
+def test_unreadable_catalogue_during_compression_is_not_a_deletion(codex, store, tmp_path, monkeypatch):
+    import zstandard
+    from openprogram.state.store.session.external_import import service
+    from openprogram.state.store.session.external_import.live import Follower
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    codex.thread("s", [_turn("a", "first", "A", 1)])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    follower = Follower(claude_homes=[], claude_app=tmp_path / "Claude", dsh_home=tmp_path / "dsh",
+                        codex_home=codex.home, antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store)
+    follower.wake(everything=True)
+    path = codex.home / "sessions" / "rollout-s.jsonl"
+    packed = path.with_suffix(".jsonl.zst")
+    packed.write_bytes(zstandard.ZstdCompressor().compress(path.read_bytes()))
+    path.unlink()
+
+    def check(statement, archived):
+        with sqlite3.connect(codex.db) as connection:
+            connection.execute(statement)
+        follower.wake(everything=True)
+        assert bool(store.get_session(sid).get("archived")) == archived
+
+    check("ALTER TABLE threads RENAME TO unavailable", False)
+    check("ALTER TABLE unavailable RENAME TO threads", False)
+    check("UPDATE threads SET archived=1", True)
+    check("UPDATE threads SET archived=0", False)
+    packed.unlink()
+    check("DELETE FROM threads", True)
+
+
+@pytest.mark.parametrize("also_changed_first_answer", [False, True])
+def test_repeated_prompt_after_rollback_keeps_the_previous_reply(codex, store, tmp_path, also_changed_first_answer):
+    first = _turn("a", "first", "A", 1)
+    old = _turn("b", "same", "B", 2)
+    codex.thread("s", [first, old])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    previous = store.get_session(sid)["head_id"]
+    rollback = [{"type": "event_msg", "timestamp": "2026-10-02T09:02:00Z",
+                 "payload": {"type": "thread_rolled_back", "num_turns": 1}}]
+    # Changing an earlier answer forces comparison of the whole source.
+    answer = "corrected A" if also_changed_first_answer else "A"
+    codex.thread("s", [_turn("a", "first", answer, 1), old, rollback, _turn("c", "same", "C", 2)])
+    _sync(codex, store, tmp_path)
+    assert _texts(store, sid) == ["first", answer, "same", "C"]
+    assert [m["content"] for m in store.get_branch(sid, previous)] == ["first", answer, "same", "B"]
+    assert store.get_session(sid)["head_id"] != previous
+    assert _sync(codex, store, tmp_path) == []
+
+
+def test_legacy_rollout_without_turn_ids_corrects_its_answer_in_place(codex, store, tmp_path):
+    codex.thread("s", [_turn("unused", "same", "A", 1)[2:]])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    previous = store.get_session(sid)["head_id"]
+    codex.thread("s", [_turn("unused", "same", "corrected", 1)[2:]])
+    _sync(codex, store, tmp_path)
+    assert _texts(store, sid) == ["same", "corrected"]
+    assert store.get_session(sid)["head_id"] == previous
+    assert _sync(codex, store, tmp_path) == []
+
+
+def test_repeated_prompt_with_an_old_position_stays_in_its_project(codex, store, tmp_path, monkeypatch):
+    from openprogram.state.store.project import project_store
+    from openprogram.state.store.session.external_import import placing
+    from tests.support.sources import entry_of, put_entry
+
+    # The fixture folders stand for workspaces, which ordinarily live outside the temporary directory.
+    monkeypatch.setattr(placing, "_chat_folder", lambda _cwd: False)
+    monkeypatch.setattr("openprogram.state.store.session.session_store.default_store", lambda: store)
+    first, second = tmp_path / "alpha", tmp_path / "beta"
+    for folder in (first, second):
+        folder.mkdir()
+        codex.thread(folder.name, [_turn("a", "same", "old", 1)], cwd=str(folder))
+    sessions = {r["source_id"]: r["session_id"] for r in _sync(codex, store, tmp_path)}
+    sid = sessions["alpha"]
+    old = store.get_session(sid)["head_id"]
+    position = entry_of(store, "codex", "alpha")
+    position.pop("message_id", None)
+    put_entry(store, sid, "codex", "alpha", position)
+    codex.thread("alpha", [_turn("b", "same", "new", 1)], cwd=str(first))
+    _sync(codex, store, tmp_path)
+    assert _texts(store, sid) == ["same", "new"]
+    assert [m["content"] for m in store.get_branch(sid, old)] == ["same", "old"]
+    assert _texts(store, sessions["beta"]) == ["same", "old"]
+    for folder in (first, second):
+        project = project_store.project_for_session(sessions[folder.name])
+        assert project is not None and project.path == str(folder.resolve())
+
+
+def test_mixed_sources_wait_for_codex_without_blocking_other_archives(codex, store, tmp_path, monkeypatch):
+    from openprogram.state.store.session.external_import import app_removals, service
+    from openprogram.state.store.session.external_import.live import Follower
+    from openprogram.state.store.session.external_import.model import CLAUDE_CODE
+    from tests.support.sources import put_entry
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    codex.thread("s", [_turn("a", "first", "A", 1)])
+    sid = _sync(codex, store, tmp_path)[0]["session_id"]
+    app = tmp_path / "Claude"
+    follower = Follower(claude_homes=[], claude_app=app, dsh_home=tmp_path / "dsh",
+                        codex_home=codex.home, antigravity_homes=[], cursor_homes=[], hermes_homes=[], store=store)
+    follower.wake(everything=True)
+    store.append_message("separate", {"id": "msg", "role": "user", "content": "hello"})
+    put_entry(store, sid, CLAUDE_CODE, "shared", {"engine": True})
+    put_entry(store, "separate", CLAUDE_CODE, "alone", {"turns": 1})
+    metadata = app / "claude-code-sessions" / "acct" / "org"
+    metadata.mkdir(parents=True)
+    for source in ("shared", "alone"):
+        (metadata / f"local_{source}.json").write_text(json.dumps({"cliSessionId": source, "isArchived": True}))
+
+    def check(statement, archived):
+        with sqlite3.connect(codex.db) as connection:
+            connection.execute(statement)
+        follower.wake(everything=True)
+        assert store.get_session("separate")["archived"]
+        row = store.get_session(sid)
+        assert bool(row.get("archived")) == archived
+        assert bool(row["imported_from"].get(app_removals.FLAG)) == archived
+
+    check("ALTER TABLE threads RENAME TO unavailable", False)
+    check("ALTER TABLE unavailable RENAME TO threads", False)
+    check("UPDATE threads SET archived=1", True)
+    check("UPDATE threads SET archived=0", False)

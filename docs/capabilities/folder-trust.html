@@ -2,7 +2,7 @@
 <meta name="description" content="What happens when you open a folder whose files would instruct the agent or run programs, and how to agree, refuse or change the answer.">
 <meta name="covers" content="openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py apps/web/components/folder-trust apps/cli/src/screens/repl/panels/TrustPanel.tsx">
 <h1>Files a folder brings</h1>
-<p>A folder from somebody else, such as a cloned repository, can hold files that instruct the agent or run programs without asking you. In a folder you open for the first time OpenProgram leaves them out until you have seen them and agreed.</p>
+<p>A folder from somebody else, such as a cloned repository, can hold files that instruct the agent or run programs. When you enable <strong>Review the files of new folders</strong> (<code translate="no">tools.review_new_folders</code>, off by default), OpenProgram holds those files back until you have reviewed and approved them.</p>
 
 <h2 id="answer">See the files and answer</h2>
 <ol>
@@ -19,7 +19,7 @@
 <tr><th scope="row">Not Now</th><td>The notice goes until the next start; the files stay out</td></tr>
 </tbody>
 </table>
-<p>A folder without such files brings no question. Projects from before this review existed are not asked about and stay in use, except that their skills, commands and agents wait until you <a href="#change">trust each one</a> or the folder. Worktrees go by the answer for their main folder.</p>
+<p>Folders with none of those files stay quiet. Projects registered before review was enabled stay in use, except their skills, commands, agents and output styles wait until you <a href="#change">trust each one</a> or the folder. Worktrees follow their main folder.</p>
 
 <h2 id="files">Which files</h2>
 <table class="stack fixed">
@@ -53,7 +53,8 @@
 <tr><th scope="row"><a href="../interfaces/tui.html">Terminal chat</a></th><td><code translate="no">/trust</code></td></tr>
 <tr><th scope="row">iPhone app</th><td>After a message in a chat whose folder has files that wait, it names them, shows their text and asks. <code translate="no">/trust</code> shows them again, or the answer given. An answer there is for all the files together; to leave single ones out, use the App or a browser</td></tr>
 <tr><th scope="row">Command line</th><td><code translate="no">openprogram projects trust</code> in the folder; with <code translate="no">--yes</code>, <code translate="no">--always</code>, <code translate="no">--never</code> or <code translate="no">--reset</code> without a question. <code translate="no">--yes --only FILE</code> uses this file with its scripts and leaves the others out. <code translate="no">--agent claude-code</code> adds the files of an outside agent, <code translate="no">--machine ID /folder</code> names a folder on another machine. Below the review it lists the project's skills, commands, agents and <a href="../reference/output-styles.html">output styles</a>, each trusted or not; <code translate="no">openprogram projects trust FILE</code> shows one of them and asks, and <code translate="no">--withdraw</code> takes that trust back</td></tr>
-<tr><th scope="row">Every folder</th><td><strong>Settings</strong> → <strong>Permissions</strong> → <strong>Review the files of new folders</strong> turns the review off. Skills, commands, agents and output styles still wait for your trust</td></tr>
+<tr><th scope="row">Every folder</th><td><strong>Settings</strong> → <strong>Permissions</strong> → <strong>Review the files of new folders</strong> turns the review on or off (off by default). When off, all files of a folder—including its skills, commands, agents and output styles—take effect without per-file pins</td></tr>
 </tbody>
 </table>
-<p><code translate="no">openprogram -p</code> cannot ask: it leaves the files out and names them on standard error. On a computer where every folder is yours, such as a build server, set <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>; for the skills, commands, agents and output styles of a folder, run <code translate="no">openprogram projects trust --always</code> there. Chat channels have no review; answer in the App, a browser or the iPhone app first.</p>
+<p>When folder review is enabled, <code translate="no">openprogram -p</code> leaves unreviewed files out and lists them on standard error. Chat channels have no review UI, so answer in the App, a browser or the iPhone app first.</p>
+<p>On a computer where every folder is yours, such as a build server, set <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code> to disable folder review (including project skills, commands, agents and output styles) regardless of the setting.</p>

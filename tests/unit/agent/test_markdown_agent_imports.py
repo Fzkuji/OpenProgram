@@ -40,6 +40,14 @@ def project(tmp_path, monkeypatch):
     _write(root / ".claude" / "agents", "nameless.md", "---\ndescription: x\n---\nbody\n")
     monkeypatch.setattr("openprogram.state.worktree.context.current_worktree_path", lambda: str(root / "src"))
     monkeypatch.setattr(manager, "list_all", lambda: [manager.AgentSpec(id="main", name="Assistant")])
+    from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
+    monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     trust_all(root)
     return root
 

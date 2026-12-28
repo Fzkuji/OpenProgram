@@ -2,8 +2,8 @@
 
 Reads the active window's interactive Accessibility controls on a background
 thread with a strict 150 ms wait budget so prompts never stall, caches slow
-applications on a 30-second cooldown, excludes password fields and protected
-applications, numbers elements stably via ``tree.number()``, falls back to
+applications on a 30-second cooldown, excludes user-refused applications,
+numbers elements stably via ``tree.number()``, falls back to
 Vision OCR (``T1``, ``T2``, ...) when fewer than 5 interactive AX controls are
 present, and re-verifies every referenced element right before any input event.
 """
@@ -23,7 +23,7 @@ from typing import Any, Callable, Literal, Protocol
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import ocr, tree
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-    holds_secrets,
+    is_refused,
 )
 
 from . import host, own_page
@@ -55,6 +55,7 @@ _INTERACTIVE_ROLES = frozenset({
     "AXSwitch",
     "AXToggle",
     "AXTextField",
+    "AXSecureTextField",
     "AXTextArea",
     "AXSearchField",
     "AXComboBox",
@@ -185,17 +186,6 @@ def _clean_text(raw: str, *, limit: int = _LABEL_MAX_CHARS) -> str:
     if len(collapsed) > limit:
         return collapsed[: max(1, limit - 1)].rstrip() + "…"
     return collapsed
-
-
-def _is_password_node(node: Any) -> bool:
-    role = str(getattr(node, "role", "") or "")
-    subrole = str(getattr(node, "subrole", "") or "")
-    flags = getattr(node, "flags", ()) or ()
-    if role == "AXSecureTextField" or subrole == "AXSecureTextField":
-        return True
-    if "secure" in flags:
-        return True
-    return "password" in subrole.lower()
 
 
 def _display_label(node: Any) -> str:
@@ -343,13 +333,22 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import backend as screen_backend
 
         pid: int | None = None
+        allowed_pids: set[int] = set()
         bundle = ""
         app_name = ""
         if target_app:
-            app = mac_backend().resolve_app(target_app, launch=False)
+            comp = mac_backend()
+            app = comp.resolve_app(target_app, launch=False)
             if app is None:
                 return None
             pid = int(app.processIdentifier())
+            assoc = getattr(comp, "associated_pids", None)
+            raw_pids = assoc(app) if callable(assoc) else None
+            allowed_pids = (
+                {int(p) for p in raw_pids}
+                if isinstance(raw_pids, (list, tuple, set)) and raw_pids
+                else {pid}
+            )
             bundle = str(app.bundleIdentifier() or "")
             app_name = str(app.localizedName() or target_app) if hasattr(app, "localizedName") else str(target_app)
         else:
@@ -357,28 +356,39 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
             if front is None:
                 return None
             pid = int(front.pid)
+            allowed_pids = {pid}
             bundle = str(front.bundle or "")
             app_name = str(front.name or "")
 
         _, _, cg, _ = _frameworks()
         rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
         chosen = None
+        fallback = None
+        chosen_owner: tuple[int, str, str] | None = None
+        fallback_owner: tuple[int, str, str] | None = None
         # While OpenProgram's page is in front in a browser, the user works in the window below it, as on Windows.
         # While its bar has the keyboard, the window in use is the topmost one, whichever program it is of.
         below_page = not target_app and own_page.mac_page_in_use(front)
         topmost = not target_app and front.own
         for row in rows:
+            row_pid = int(row.get("kCGWindowOwnerPID", -1))
             if below_page:
-                owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
+                owner = screen_backend()._owner(row_pid)
                 if owner.own or own_page.mac_page_titled(
                         owner.pid, str(row.get("kCGWindowName") or ""), owner.bundle, owner.name):
                     continue
-                pid, bundle, app_name = owner.pid, owner.bundle, owner.name
+                cur_pid, cur_bundle, cur_name = owner.pid, owner.bundle, owner.name
             elif topmost:
-                owner = screen_backend()._owner(int(row.get("kCGWindowOwnerPID", -1)))
-                pid, bundle, app_name = owner.pid, owner.bundle, owner.name
-            elif int(row.get("kCGWindowOwnerPID", -1)) != pid:
-                continue
+                owner = screen_backend()._owner(row_pid)
+                cur_pid, cur_bundle, cur_name = owner.pid, owner.bundle, owner.name
+            else:
+                if row_pid not in allowed_pids:
+                    continue
+                if row_pid != pid:
+                    owner = screen_backend()._owner(row_pid)
+                    cur_pid, cur_bundle, cur_name = owner.pid, owner.bundle or bundle, owner.name or app_name
+                else:
+                    cur_pid, cur_bundle, cur_name = pid, bundle, app_name
             if int(row.get("kCGWindowLayer", 0) or 0) != 0:
                 continue
             if float(row.get("kCGWindowAlpha", 1) or 0) <= 0:
@@ -386,12 +396,21 @@ def _default_active_window(frame: Frame | None, target_app: str | None = None) -
             bounds = row.get("kCGWindowBounds") or {}
             bw = float(bounds.get("Width", 0) or 0)
             bh = float(bounds.get("Height", 0) or 0)
-            if bw <= 0 or bh <= 0:
+            if bw <= 1 or bh <= 1:
                 continue
-            chosen = row
-            break
+            if bw >= 80 and bh >= 60:
+                chosen = row
+                chosen_owner = (cur_pid, cur_bundle, cur_name)
+                break
+            if fallback is None:
+                fallback = row
+                fallback_owner = (cur_pid, cur_bundle, cur_name)
         if chosen is None:
+            chosen = fallback
+            chosen_owner = fallback_owner
+        if chosen is None or chosen_owner is None:
             return None
+        pid, bundle, app_name = chosen_owner
         return WindowTarget(
             pid=pid,
             window_id=int(chosen.get("kCGWindowNumber", 0) or 0),
@@ -546,7 +565,7 @@ class ElementTracker:
     def _is_protected(self, window: WindowTarget) -> bool:
         if window.pid == os.getpid():
             return True
-        return holds_secrets(window.bundle, window.app_name, refused=self.refused)
+        return is_refused(window.bundle, window.app_name, refused=self.refused)
 
     def _is_in_cooldown(self, window: WindowTarget) -> bool:
         now = self._clock()
@@ -597,8 +616,6 @@ class ElementTracker:
         filtered: list[tuple[tree.Node, tuple[float, float, float, float], Any, str]] = []
         for node, rect, raw_el in raw_items or ():
             if node is None or rect is None:
-                continue
-            if _is_password_node(node):
                 continue
             if not _is_interactive_node(node):
                 continue
@@ -871,9 +888,8 @@ class ElementTracker:
           its window is closed (where steps go to a window that need not be in
           front) or no longer in front (elsewhere).
         - For AX ``#N`` refs, re-reads the element's live position, role, and
-          label; returns the updated position if moved, rejects with
-          ``target_changed`` if disappeared/renamed/role-changed, and refuses if
-          the element is a password field.
+          label; returns the updated position if moved, and rejects with
+          ``target_changed`` if disappeared/renamed/role-changed.
         - For OCR ``TN`` refs, verifies the window has not changed (and re-runs
           OCR if a newer frame arrived) before returning the live position.
         """
@@ -910,13 +926,6 @@ class ElementTracker:
             live_node, live_frame = inspected
             if live_node is None:
                 return ResolvedTarget(ok=False, ref=norm, error="target_changed")
-            if _is_password_node(live_node):
-                return ResolvedTarget(
-                    ok=False,
-                    ref=norm,
-                    error="refused: target element is "
-                          + ("AXSecureTextField" if entry.raw_role.startswith("AX") else "a password field"),
-                )
             if live_frame is None or live_frame[2] <= 0 or live_frame[3] <= 0:
                 return ResolvedTarget(ok=False, ref=norm, error="target_changed")
             if not _rect_inside_window(live_frame, current_win.bounds):

@@ -70,6 +70,14 @@ def filter_history(context: Context, history):
     return [row for row in history if row.get('id') in selected]
 
 
+def validate_history_selector(selector) -> None:
+    """Reject known async selectors even when the visible graph is empty."""
+    if callable(selector):
+        for target in (selector, type(selector).__call__):
+            if inspect.iscoroutinefunction(target) or inspect.isasyncgenfunction(target):
+                raise TypeError("History selector must return a synchronous value.")
+
+
 def select_history(context: Context, graph, read_ids: list[str], *,
                    call_id: str | None = None) -> list[str]:
     """Filter IDs already selected by the DAG visibility policy.
@@ -77,6 +85,7 @@ def select_history(context: Context, graph, read_ids: list[str], *,
     It cannot restore IDs excluded by DAG authority, branch, or
     render-range rules.
     """
+    validate_history_selector(context.history)
     scope_id = context.call_id or call_id
     excluded = set(context.excluded_call_ids)
     scope_node = graph.nodes.get(scope_id)
@@ -116,7 +125,7 @@ def select_history(context: Context, graph, read_ids: list[str], *,
             current = node.caller if node is not None else None
         if callable(context.history):
             value = context.history(graph.nodes[node_id], context)
-            if inspect.isawaitable(value):
+            if inspect.isawaitable(value) or inspect.isasyncgen(value):
                 if inspect.iscoroutine(value):
                     value.close()
                 raise TypeError("History selector must return a synchronous value.")

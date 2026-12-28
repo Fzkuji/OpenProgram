@@ -284,3 +284,38 @@ def test_the_agent_tool_installs_and_reloads_a_plugin(plugin_home, monkeypatch):
     coder = write_plugin(plugin_home / "src" / "coder", "coder", tools="./tools")
     refused, failed = plugin_tool(action="install", path=str(coder))
     assert failed and "application" in refused["error"]
+
+
+def test_installed_plugin_defaults_to_community_and_warns_on_pin_mismatch(plugin_home, monkeypatch, caplog):
+    from openprogram.state.safeguards.extension_supply_chain import (
+        compute_directory_sha256,
+        get_extension_supply_chain_store,
+    )
+
+    root = write_plugin(loader.paths.plugins_dir() / "direct", "direct")
+    assert trust.get_trust("direct") == "community"
+    loader.rescan()
+    loaded = loader.load_plugin("direct")
+    assert loaded.loaded and loaded.contrib["_commands"][0]["name"] == "greet"
+    loader.unload_plugin("direct")
+
+    # Explicit downgrade to untrusted still blocks enabling.
+    trust.set_trust("direct", "untrusted")
+    with pytest.raises(PermissionError, match="untrusted"):
+        loader.load_plugin("direct")
+    trust.set_trust("direct", "community")
+
+    # Local edits to a pinned plugin warn by default and block under strict mode.
+    store = get_extension_supply_chain_store()
+    store.record_pin("plugin", "direct", compute_directory_sha256(root), source="git")
+    (root / "commands" / "greet.md").write_text("---\ndescription: Edited\n---\nHi\n", encoding="utf-8")
+    monkeypatch.delenv("OPENPROGRAM_EXTENSION_PIN_MODE", raising=False)
+    with caplog.at_level("WARNING", logger="openprogram.extensions.plugins.loader"):
+        p = loader.load_plugin("direct")
+    assert p.loaded and p.contrib["_commands"][0]["prompt"] == "Hi"
+    assert any("supply-chain warning" in rec.message for rec in caplog.records)
+    loader.unload_plugin("direct")
+
+    monkeypatch.setenv("OPENPROGRAM_EXTENSION_PIN_MODE", "strict")
+    with pytest.raises(PermissionError):
+        loader.load_plugin("direct")

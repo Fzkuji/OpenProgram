@@ -56,14 +56,14 @@ const MODE_LABELS: {
   enDesc?: string; zhDesc?: string; tag?: string;
 }[] = [
   {
-    value: "auto", en: "Auto", zh: "Auto", key: "1",
-    enDesc: "Fixed rules decide; a model reviews only if chosen in Settings",
-    zhDesc: "由固定规则决定；在设置中选择后才由模型审查",
-  },
-  {
-    value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "2",
+    value: "bypass", en: "Bypass permissions", zh: "Bypass permissions", key: "1",
     enDesc: "Skips routine approvals. Separate rules and sandbox settings still apply.",
     zhDesc: "跳过常规审批。单独设置的规则和沙箱仍然生效。",
+  },
+  {
+    value: "auto", en: "Auto", zh: "Auto", key: "2",
+    enDesc: "Fixed rules decide; a model reviews only if chosen in Settings",
+    zhDesc: "由固定规则决定；在设置中选择后才由模型审查",
   },
   {
     value: "ask", en: "Manual", zh: "Manual", key: "3",
@@ -262,7 +262,7 @@ function shownMode(harness: string | null, stored: PermissionMode): PermissionMo
   return stored;
 }
 
-const DEFAULT_MODE: PermissionMode = "auto";
+const DEFAULT_MODE: PermissionMode = "bypass";
 const VALID_MODES = new Set<PermissionMode>(["ask", "acceptEdits", "plan", "auto", "bypass"]);
 
 export interface PermissionModeHook {

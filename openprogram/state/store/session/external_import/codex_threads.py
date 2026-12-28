@@ -26,6 +26,7 @@ import os
 import re
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -74,19 +75,28 @@ def threads(home: Path) -> list[Thread]:
     """The person's Codex conversations, newest first: not archived, started
     in the app or the terminal. (``has_user_event`` is not kept up to date
     by Codex; a thread with nothing said in it is found empty when read.)"""
+    result = listing(home)
+    return result[0] if result is not None else []
+
+
+def listing(home: Path) -> Optional[tuple[list[Thread], set[str]]]:
+    """Visible and archived threads from the same catalogue read, or None if unavailable."""
     db = state_db(home)
     if db is None:
-        return []
+        return None
     marks = ",".join("?" for _ in INTERACTIVE_SOURCES)
     try:
-        with _connect(db) as connection:
+        with closing(_connect(db)) as connection:
+            # Avoid loading or sorting the text of archived threads on every pass.
+            connection.execute("BEGIN")
             rows = connection.execute(
                 f"SELECT id, rollout_path, cwd, title, name, model, model_provider, updated_at,"
                 f" updated_at_ms, originator FROM threads WHERE archived = 0"
                 f" AND source IN ({marks}) ORDER BY updated_at DESC", INTERACTIVE_SOURCES).fetchall()
+            archived = _archived(connection)
     except sqlite3.Error as exc:
         _log.info("Codex threads not read from %s: %s", db, exc)
-        return []
+        return None
     found = []
     for row in rows:
         from .codex import rollout_file
@@ -100,7 +110,11 @@ def threads(home: Path) -> list[Thread]:
             provider=row["model_provider"] or "openai", updated_at=updated,
             originator=row["originator"] or "",
         ))
-    return found
+    return found, archived
+
+
+def _archived(connection: sqlite3.Connection) -> set[str]:
+    return {row["id"] for row in connection.execute("SELECT id FROM threads WHERE archived = 1")}
 
 
 def archived_ids(home: Path) -> set[str]:
@@ -109,8 +123,8 @@ def archived_ids(home: Path) -> set[str]:
     if db is None:
         return set()
     try:
-        with _connect(db) as connection:
-            return {row["id"] for row in connection.execute("SELECT id FROM threads WHERE archived = 1")}
+        with closing(_connect(db)) as connection:
+            return _archived(connection)
     except sqlite3.Error as exc:
         _log.info("Codex threads not read from %s: %s", db, exc)
         return set()

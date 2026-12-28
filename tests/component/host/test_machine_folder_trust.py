@@ -16,9 +16,16 @@ CLAUDE = "claude-code-harness"
 
 @pytest.fixture(params=KINDS)
 def box(request, tmp_path, monkeypatch):
+    from openprogram.state.user import config as user_config
+
     status.forget()
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
     monkeypatch.setattr(folder_trust._document, "_read", None)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     monkeypatch.setattr(there, "_kept", {})
     value = set_up(request.param, tmp_path, monkeypatch)
     # What the machine calls the folder: the stand-in's own path of it.

@@ -182,8 +182,8 @@ def selected(exclude_pid: int = 0, excluded: Iterable[str] = ()) -> dict[str, An
     """What is selected in the program in front, as :func:`.dictation.target` says it, with where the button
     went down (``start``) and up (``end``) in the system's own pixels.
 
-    ``None`` without a selection, for a password field, and for the App itself
-    and the programs in ``excluded``, whose selection is not read at all.
+    ``None`` without a selection, and for the App itself and the programs in
+    ``excluded``, whose selection is not read at all.
     ``None`` also when the mouse did not make this selection.
     """
     global _last

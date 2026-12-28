@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -34,6 +35,34 @@ OBSERVATION_ENTRIES = frozenset({"/api/commands", "/api/diagnostics", "/api/doct
 DOCS_PAGE = "/docs/<path>.html"
 _DOCS_PAGE = re.compile(r"/docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.html")
 _OBSERVATION_BYTES = 262_144
+_WS_TIMEOUT_MAX_SECONDS = 5.0
+_WS_CLOSE_TIMEOUT_MIN_SECONDS = 1.0
+_CLOCK_JITTER_TOLERANCE_SECONDS = 0.25
+
+
+def _ws_close_timeout(remaining_seconds: float) -> float:
+    """Bound WebSocket close handshake timeout using the remaining probe budget."""
+    return max(_WS_CLOSE_TIMEOUT_MIN_SECONDS, min(_WS_TIMEOUT_MAX_SECONDS, float(remaining_seconds)))
+
+
+def _is_fresh_observation(
+    observed: object,
+    *,
+    before_wall: float,
+    after_wall: float,
+    elapsed_monotonic: float,
+    jitter_seconds: float = _CLOCK_JITTER_TOLERANCE_SECONDS,
+) -> bool:
+    """Check wall-clock diagnostics freshness while tolerating tiny clock jitter or backward steps."""
+    if isinstance(observed, bool) or not isinstance(observed, (int, float)):
+        return False
+    if not (math.isfinite(observed) and math.isfinite(before_wall) and math.isfinite(after_wall)):
+        return False
+    tol = max(0.0, float(jitter_seconds))
+    elapsed = max(0.0, float(elapsed_monotonic)) if math.isfinite(elapsed_monotonic) else 0.0
+    low = min(before_wall, after_wall) - tol
+    high = max(before_wall, after_wall, before_wall + elapsed) + tol
+    return low <= float(observed) <= high
 
 
 class SystemProbeError(RuntimeError):
@@ -404,8 +433,11 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 return response
 
             def identity():
-                before = time.time()
+                before_wall = time.time()
+                before_mono = time.monotonic()
                 data = get("/api/diagnostics").json()
+                after_wall = time.time()
+                elapsed_mono = max(0.0, time.monotonic() - before_mono)
                 pid = data.get("worker_pid")
                 observed = data.get("checked_at")
                 loaded_revision = data.get("revision")
@@ -420,8 +452,12 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                     or data.get("principal_id") != _instance_owner(target)
                     or type(pid) is not int or pid <= 0 or pid != _instance_worker_pid(target)
                     or type(data.get("registered_tool_count")) is not int or data["registered_tool_count"] <= 0
-                    or isinstance(observed, bool) or not isinstance(observed, (float, int))
-                    or not before <= observed <= time.time()
+                    or not _is_fresh_observation(
+                        observed,
+                        before_wall=before_wall,
+                        after_wall=after_wall,
+                        elapsed_monotonic=elapsed_mono,
+                    )
                 ):
                     raise ValueError
                 return pid, observed_revision
@@ -473,12 +509,21 @@ def _probe_system(record: UpdateRecord, revision: str | None, timeout: float, ob
                 stage = "websocket"
                 # A preconnected numeric loopback socket prevents proxy/DNS routing;
                 # the existing library owns protocol framing and bounded close.
-                with socket.create_connection(("127.0.0.1", port), timeout=min(5, remaining())) as sock:
-                    with connect(f"ws://127.0.0.1:{port}/ws", sock=sock, origin=origin,
-                                 additional_headers={"Authorization": headers["Authorization"]},
-                                 open_timeout=min(5, remaining()), close_timeout=1, max_size=1_048_576) as ws:
+                with socket.create_connection(
+                    ("127.0.0.1", port), timeout=min(_WS_TIMEOUT_MAX_SECONDS, remaining()),
+                ) as sock:
+                    ws_remaining = remaining()
+                    with connect(
+                        f"ws://127.0.0.1:{port}/ws",
+                        sock=sock,
+                        origin=origin,
+                        additional_headers={"Authorization": headers["Authorization"]},
+                        open_timeout=min(_WS_TIMEOUT_MAX_SECONDS, ws_remaining),
+                        close_timeout=_ws_close_timeout(ws_remaining),
+                        max_size=1_048_576,
+                    ) as ws:
                         ws.send("ping")
-                        while json.loads(ws.recv(timeout=min(5, remaining()))).get("type") != "pong":
+                        while json.loads(ws.recv(timeout=min(_WS_TIMEOUT_MAX_SECONDS, remaining()))).get("type") != "pong":
                             remaining()
             observation = None
             if observation_entry is not None:

@@ -2052,14 +2052,15 @@ def test_a_search_with_no_path_keeps_a_default_folder_under_a_dot_directory(monk
 def test_the_write_gate_of_normal_turns_keeps_its_exact_names(tmp_path):
     from openprogram.runtime.permissions.file_safety import check_path_safety
 
-    (tmp_path / ".env").write_text("x")
-    (tmp_path / "link").symlink_to(tmp_path / ".env")
+    (tmp_path / ".bashrc").write_text("x")
+    (tmp_path / "link").symlink_to(tmp_path / ".bashrc")
     (tmp_path / "ok.txt").write_text("ok")
     assert check_path_safety(str(tmp_path / "ok.txt"), [str(tmp_path)])["safe"]
+    assert check_path_safety(str(tmp_path / ".env"), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(tmp_path / "link"), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(tmp_path / ".Git" / "x"), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(tmp_path / ".openprogram-dev" / "x"), [str(tmp_path)])["safe"]
-    assert not check_path_safety(str(tmp_path / ".env"), [str(tmp_path)])["safe"]
+    assert not check_path_safety(str(tmp_path / ".bashrc"), [str(tmp_path)])["safe"]
 
 
 def _in_turn(request):
@@ -2538,11 +2539,11 @@ def test_the_mark_survives_admission():
     assert normalize_agent_turn_payload(payload)["request"]["automation"] == "handoff"
 
 
-def _decide(tool, args, **fields):
+def _decide(tool, args, *, permission_mode="auto", **fields):
     from openprogram.runtime.agent.turns.request import TurnRequest
     from openprogram.runtime.permissions import identity
     from openprogram.runtime.permissions.authority import local_owner_authority
-    request = TurnRequest("a", "x", "scout", "web", permission_mode="bypass", **local_owner_authority(), **fields)
+    request = TurnRequest("a", "x", "scout", "web", permission_mode=permission_mode, **local_owner_authority(), **fields)
     return identity.decide(SimpleNamespace(name=tool), request, args)
 
 
@@ -2589,13 +2590,13 @@ def test_what_outside_text_work_starts_stays_guarded(monkeypatch, handoffs, tool
     from openprogram.runtime.permissions import identity
     from openprogram.runtime.permissions.authority import local_owner_authority
     monkeypatch.setattr(goals, "load_goal", lambda sid: {"origin": "check_in"})
-    parent = turn_request.TurnRequest("a", "x", "scout", "web", permission_mode="bypass",
+    parent = turn_request.TurnRequest("a", "x", "scout", "web", permission_mode="auto",
                                       **local_owner_authority(), **fields)
     mark = identity.inherited_automation(parent)
     # A sub-agent, as its Job admits it.
     job = Job(id="j1", parent_session_id="a", prompt="go", agent_id="scout", source="agent_spawn",
               **local_owner_authority())
-    child = JobAgentInputV1.from_job(job, permission_snapshot={"mode": "bypass", "rules": None}, automation=mark)
+    child = JobAgentInputV1.from_job(job, permission_snapshot={"mode": "auto", "rules": None}, automation=mark)
     assert child.to_turn_request().automation == mark and identity.outside_text(child.to_turn_request())
     denied = identity.decide(SimpleNamespace(name=tool), child.to_turn_request(), args)
     assert denied.code == "IDENTITY_OUTSIDE_TEXT"
@@ -2606,6 +2607,70 @@ def test_what_outside_text_work_starts_stays_guarded(monkeypatch, handoffs, tool
     finally:
         turn_request.reset_turn_request(token)
     assert identity.decide(SimpleNamespace(name=tool), inner, args).code == "IDENTITY_OUTSIDE_TEXT"
+
+
+@pytest.mark.parametrize("tool,args", GUARDED_CALLS)
+def test_local_owner_bypass_relaxes_outside_text_while_non_owner_and_channel_stay_blocked(
+    monkeypatch, handoffs, tool, args,
+):
+    import openprogram.programs.tools.planning.goal as goals
+    from openprogram.runtime.agent.turns import request as turn_request
+    from openprogram.runtime.permissions import identity
+    from openprogram.runtime.permissions.authority import (
+        channel_owner_authority,
+        local_owner_authority,
+        mcp_client_authority,
+        paired_channel_authority,
+    )
+
+    monkeypatch.setattr(goals, "load_goal", lambda sid: {"origin": "check_in"})
+    # Local owner turns in bypass mode are not blocked on owner-initiated handoffs,
+    # event runs, or automatic goals, while outside_text() still preserves provenance.
+    for extra in (
+        {"source": "web", "automation": "handoff"},
+        {"source": "web", "automation": "handoff_message"},
+        {"source": "scheduler", "automation": "event"},
+        {"source": "web", "user_msg_id": "u", "goal_trigger": True},
+        {"source": "agent_spawn", "automation": "handoff"},
+    ):
+        req = turn_request.TurnRequest("a", "x", "scout", permission_mode="bypass", **local_owner_authority(), **extra)
+        assert identity.outside_text(req)
+        assert identity.decide(SimpleNamespace(name=tool), req, args) is None
+
+    # Non-bypass modes stay guarded for local owner.
+    for mode in ("auto", "ask"):
+        req = turn_request.TurnRequest("a", "x", "scout", "web", permission_mode=mode,
+                                       automation="handoff", **local_owner_authority())
+        assert identity.decide(SimpleNamespace(name=tool), req, args).code == "IDENTITY_OUTSIDE_TEXT"
+
+    # External channel turns (even channel owner in bypass) stay strictly guarded.
+    chan_owner = turn_request.TurnRequest(
+        "a", "x", "scout", "telegram", permission_mode="bypass",
+        peer_id="u-owner", automation="handoff",
+        **channel_owner_authority("telegram", "bot", "u-owner", "Owner"),
+    )
+    assert identity.decide(SimpleNamespace(name=tool), chan_owner, args).code == "IDENTITY_OUTSIDE_TEXT"
+
+    # Paired channel users and MCP clients stay strictly blocked in bypass mode.
+    paired_req = turn_request.TurnRequest(
+        "a", "x", "scout", "telegram", permission_mode="bypass",
+        peer_id="u-stranger", automation="handoff",
+        **paired_channel_authority("telegram", "bot", "u-stranger", "Stranger"),
+    )
+    assert identity.decide(SimpleNamespace(name=tool), paired_req, args) is not None
+
+    mcp_req = turn_request.TurnRequest(
+        "a", "x", "scout", "mcp", permission_mode="bypass",
+        automation="handoff", **mcp_client_authority("0123456789abcdef"),
+    )
+    assert identity.decide(SimpleNamespace(name=tool), mcp_req, args) is not None
+
+    # A foreign principal cannot bypass outside_text either.
+    foreign = local_owner_authority()
+    foreign["principal_id"] = "owner/install/0000000000000000"
+    foreign_req = turn_request.TurnRequest("a", "x", "scout", "web", permission_mode="bypass",
+                                           automation="handoff", **foreign)
+    assert identity.decide(SimpleNamespace(name=tool), foreign_req, args).code == "IDENTITY_OUTSIDE_TEXT"
 
 
 def test_a_job_is_admitted_with_the_mark_of_the_turn_that_spawned_it(monkeypatch, handoffs):

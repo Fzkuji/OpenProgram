@@ -136,14 +136,15 @@ def test_uninstall_removes_a_git_clone_and_it_installs_again(plugin_home, monkey
         loader.rescan()
 
 
-def test_a_plugin_that_takes_the_name_of_an_uninstalled_one_is_not_trusted(plugin_home):
+def test_a_plugin_that_takes_the_name_of_an_uninstalled_one_does_not_keep_verified_trust(plugin_home):
     write_plugin(paths.plugins_dir() / "demo", "demo")
     write_plugin(paths.plugins_dir() / "other", "other")
     for name in ("demo", "other"):
         trust.set_trust(name, "verified")
     loader.rescan()
     assert installer.uninstall("demo")["success"]
-    assert (trust.get_trust("demo"), trust.get_trust("other")) == ("untrusted", "verified")
+    assert (trust.get_trust("demo"), trust.get_trust("other")) == ("community", "verified")
+    assert "demo" not in trust._load()
 
 
 def test_a_plugin_that_takes_the_name_gets_neither_settings_nor_data(plugin_home):
@@ -208,12 +209,17 @@ def test_uninstall_reports_files_it_could_not_remove(plugin_home, monkeypatch):
     result = installer.uninstall("demo")
     assert not result["success"] and "in use" in result["log"]
 
-    # What is left is still checked against its install.
+    # What is left keeps its pin; strict mode refuses edits, while default warn mode warns and loads.
     assert pins.get_pin("plugin", "demo") is not None
     (root / "plugin.json").write_text(json.dumps({"name": "demo", "version": "9"}), encoding="utf-8")
     loader.rescan()
+    monkeypatch.setenv("OPENPROGRAM_EXTENSION_PIN_MODE", "strict")
     with pytest.raises(PermissionError):
         loader.load_plugin("demo")
+    monkeypatch.delenv("OPENPROGRAM_EXTENSION_PIN_MODE", raising=False)
+    loaded = loader.load_plugin("demo")
+    assert loaded.loaded
+    loader.unload_plugin("demo")
 
     monkeypatch.setattr(installer, "remove_tree", remove_tree)
     assert trust.get_trust("demo") == "community", "it is still there"

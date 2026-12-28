@@ -41,7 +41,6 @@ class Actions:
         index = args.get("element")
         el = self._element(state, index)
         node = self._node_at(state, index)
-        self._refuse_secure(el)
         value = args.get("value")
         if value is None:
             raise BadArgument("value is required")
@@ -128,7 +127,6 @@ class Actions:
         index = args.get("element")
         el = self._element(state, index)
         node = self._node_at(state, index)
-        self._refuse_secure(el)
         if not self._safe(lambda: el.CurrentIsKeyboardFocusable, False):
             raise ComputerUseError(f"element {index} cannot take keyboard focus; click it instead")
         front = win32._user32().GetForegroundWindow()

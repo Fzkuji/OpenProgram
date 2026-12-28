@@ -510,7 +510,7 @@ def test_the_model_is_offered_when_it_is_enabled_here(home, state, monkeypatch):
     assert _config(state)["tools"]["default_permission_mode"] == "plan"
     assert list(models.read("codex", "gpt-5.5", home))[0].payload == {"model": ("openai-codex", "gpt-5.5")}
     app_import.undo()
-    assert not _config(state)["last_used_model"] and _config(state)["tools"]["default_permission_mode"] == "auto"
+    assert not _config(state)["last_used_model"] and _config(state)["tools"]["default_permission_mode"] == "bypass"
 
 
 def test_every_item_has_a_preview_without_secrets(home, state, plugins):  # noqa: F811

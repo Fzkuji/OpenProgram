@@ -32,9 +32,12 @@ FOLDER_VARIABLE = "OPENPROGRAM_TEST_EXECUTED"
 CHILD_VARIABLE = "OPENPROGRAM_TEST_EXECUTED_CHILD"
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _PREFIX = ROOT + os.sep
+_PREFIX_LEN = len(_PREFIX)
 _IN_CHILD = os.path.join(ROOT, "scripts", "testing", "in_child")
 _OWN = (os.path.join(ROOT, "scripts", "testing", "record"), _IN_CHILD)
 _LEFT_OUT = ("node_modules" + os.sep, ".venv" + os.sep, ".git" + os.sep)
+_NODE_MODULES = os.sep + "node_modules" + os.sep
+_IS_POSIX = os.sep == "/"
 _STORE_GLOBAL, _LOAD_GLOBAL, _STORE_ITEM, _EXTENDED = (
     opcode.opmap[name] for name in ("STORE_GLOBAL", "LOAD_GLOBAL", "STORE_SUBSCR", "EXTENDED_ARG"))
 _FUNCTION = 0x1
@@ -44,6 +47,8 @@ _MAPPED = 1 << 21
 _OF_TESTS, _OF_CHILD = 4, 3
 
 _AUDITED = frozenset(("open", "os.listdir", "os.scandir", "os.system", "os.exec", "os.posix_spawn", "subprocess.Popen"))
+_OPEN_EVENTS = frozenset(("open", "os.listdir", "os.scandir"))
+_READ_CACHE_LIMIT = 16384
 
 IMPORT, KEPT, COMMON = "import", "kept", "common"
 #: What a record says of a file that was read, and of a folder that was listed.
@@ -54,15 +59,19 @@ Owner = tuple  # ("import", path, line), ("kept", path, line) or () for the test
 def _in_repository(filename: str) -> str | None:
     if not filename.startswith(_PREFIX) or filename.startswith(_OWN):
         return None
-    path = filename[len(_PREFIX):]
-    return None if path.startswith(_LEFT_OUT) or os.sep + "node_modules" + os.sep in path else path
+    path = filename[_PREFIX_LEN:]
+    return None if path.startswith(_LEFT_OUT) or _NODE_MODULES in path else path
 
 
 class Recorder:
     def __init__(self, tool: int) -> None:
         self.tool = tool
         self.paths: dict[int, tuple] = {}  # id of a code object -> (the object, its path or None)
+        self._code_path: dict[int, str] = {}  # id of a repo code object -> its relative path
+        self.filenames: dict[str, str | None] = {}  # co_filename -> relative path or None
         self.special: dict[int, str] = {}
+        self._owners: dict[int, tuple[str, Owner]] = {}  # id of a special code object -> (kind, owner)
+        self._read_cache: dict[str, str | None] = {}  # absolute path -> relative path or None
         self.common: set[int] = set()
         self.stacks: dict[int, list] = {}  # thread -> [(kind, frame, owner, whether the test executes this itself)]
         self.found: dict[Owner, dict[str, set[int]]] = {}
@@ -70,6 +79,7 @@ class Recorder:
         self.python_started = self.others_started = 0
         self.told: _Mapped | None = None  # where a process says at once what it does
         self.take_again = None
+        self._audit_hook_code = None
         self.ended = False
 
     # The callbacks run for every first line; they stay flat.
@@ -82,7 +92,17 @@ class Recorder:
                                 (events.PY_UNWIND, self._leave)):
             monitoring.register_callback(self.tool, event, callback)
         monitoring.set_events(self.tool, events.PY_START | events.PY_UNWIND)
-        sys.addaudithook(self._audit)
+        # Keep the audit fast-path as a closure with bound constants so the vast
+        # majority of non-audited events skip attribute and global lookups.
+        audited = _AUDITED
+        handle = self._audit
+
+        def _audit_hook(event, arguments, _audited=audited, _handle=handle):
+            if event in _audited:
+                _handle(event, arguments)
+
+        self._audit_hook_code = _audit_hook.__code__
+        sys.addaudithook(_audit_hook)
         atexit.register(self.end)
 
     def end(self) -> None:
@@ -94,50 +114,77 @@ class Recorder:
             monitoring.register_callback(self.tool, getattr(monitoring.events, event), None)
 
     def _start(self, code, _offset):
-        known = self.paths.get(id(code))
-        if known is None:
+        code_id = id(code)
+        paths = self.paths
+        if code_id not in paths:
             # The body of a class runs with its module, and like it is compared as text.
-            path = _in_repository(code.co_filename) if code.co_flags & _FUNCTION or code.co_name == "<module>" else None
-            self.paths[id(code)] = (code, path)
+            if code.co_flags & _FUNCTION or code.co_name == "<module>":
+                filename = code.co_filename
+                path = self.filenames.get(filename)
+                if path is None and filename not in self.filenames:
+                    path = self.filenames[filename] = _in_repository(filename)
+            else:
+                path = None
+            paths[code_id] = (code, path)
             if path is None:
                 return sys.monitoring.DISABLE
+            self._code_path[code_id] = path
             events = sys.monitoring.events
             wanted = events.LINE
             kind = self._kind(code, sys._getframe(1))
             if kind:
-                self.special[id(code)] = kind
+                self.special[code_id] = kind
+                self._owners[code_id] = (kind, (kind, path, code.co_firstlineno))
                 wanted |= events.PY_RETURN | events.PY_YIELD
                 if kind == COMMON:  # its own lines are nobody's, and they run around every test
                     wanted = wanted & ~events.LINE | events.PY_RESUME
             sys.monitoring.set_local_events(self.tool, code, wanted)
-        kind = self.special.get(id(code))
-        if kind is None:
+        entry = self._owners.get(code_id)
+        if entry is None:
             return sys.monitoring.DISABLE
-        self._enter(code, kind, sys._getframe(1))
+        self._enter(entry[0], entry[1], sys._getframe(1))
 
     def _resume(self, code, _offset):
-        self._enter(code, COMMON, sys._getframe(1))
+        entry = self._owners.get(id(code))
+        if entry is not None:
+            self._enter(COMMON, entry[1], sys._getframe(1))
+        else:
+            path = self._code_path[id(code)]
+            self._enter(COMMON, (COMMON, path, code.co_firstlineno), sys._getframe(1))
 
-    def _enter(self, code, kind, frame):
-        stack = self.stacks.setdefault(get_ident(), [])
-        path = self.paths[id(code)][1]
+    def _enter(self, kind, owner, frame):
+        tid = get_ident()
+        stack = self.stacks.get(tid)
+        if stack is None:
+            stack = self.stacks[tid] = []
         alone = kind != KEPT or bool(stack and not stack[-1][3])
-        stack.append((kind, frame, (kind, path, code.co_firstlineno), not alone))
+        stack.append((kind, frame, owner, not alone))
 
     def _leave(self, code, _offset, _value):
-        if id(code) in self.special:
+        if self.stacks and id(code) in self._owners:
             stack = self.stacks.get(get_ident())
             if stack and stack[-1][1].f_code is code:  # a generator that is closed was not entered
                 stack.pop()
 
     def _line(self, code, line):
-        path = self.paths[id(code)][1]
-        stack = self.stacks.get(get_ident())
-        if not stack:
-            lines = self.own.get(path)
+        path = self._code_path[id(code)]
+        stacks = self.stacks
+        if not stacks:
+            own = self.own
+            lines = own.get(path)
             if lines is None:
-                lines = self.own[path] = set()
-            lines.add(line)
+                own[path] = {line}
+            else:
+                lines.add(line)
+            return sys.monitoring.DISABLE
+        stack = stacks.get(get_ident())
+        if not stack:
+            own = self.own
+            lines = own.get(path)
+            if lines is None:
+                own[path] = {line}
+            else:
+                lines.add(line)
             return sys.monitoring.DISABLE
         kind, frame, owner, itself = stack[-1]
         if kind == COMMON:
@@ -149,7 +196,12 @@ class Recorder:
         self.found.setdefault(owner, {}).setdefault(path, set()).add(line)
         if not itself:
             return None
-        self.own.setdefault(path, set()).add(line)
+        own = self.own
+        lines = own.get(path)
+        if lines is None:
+            own[path] = {line}
+        else:
+            lines.add(line)
         return sys.monitoring.DISABLE
 
     def _kind(self, code, frame) -> str:
@@ -170,8 +222,8 @@ class Recorder:
         try:  # raised here it would refuse the program its file
             if self.take_again is not None:
                 self.take_again()
-            if event in ("open", "os.listdir", "os.scandir"):
-                self._read(event, arguments[0], sys._getframe(1))
+            if event in _OPEN_EVENTS:
+                self._read(event, arguments[0])
             elif event == "os.system":
                 self.started("python" in os.fsdecode(arguments[0]))
             elif event != "subprocess.Popen":  # its environment is not ours to complete
@@ -188,24 +240,56 @@ class Recorder:
         else:
             self.others_started += 1
 
-    def _read(self, event, path, caller):
+    def _read(self, event, path):
         if type(path) is not str:
             if not isinstance(path, os.PathLike):
                 return
             path = os.fspath(path)
-        if not isinstance(path, str) or not f"{path}/".startswith(_PREFIX) and os.path.isabs(path):
+            if type(path) is not str:
+                return
+        # Fast reject absolute paths outside the repository without allocating
+        # strings or inspecting the call stack.
+        if _IS_POSIX:
+            if path and path[0] == "/" and not path.startswith(_PREFIX) and path != ROOT:
+                return
+            is_abs = bool(path) and path[0] == "/"
+        else:
+            is_abs = os.path.isabs(path)
+            if is_abs and not path.startswith(_PREFIX) and path != ROOT:
+                return
+        stacks = self.stacks
+        stack = stacks.get(get_ident()) if stacks else None
+        if stack and stack[-1][0] == COMMON:
             return
-        if _imports_or_shows(caller, path.endswith(".py")):
-            return
-        path = os.path.abspath(path)
-        relative = "" if path == ROOT else _in_repository(path)
-        if relative is None or relative.endswith(".pyc") or "__pycache__" in relative:
+        if is_abs and "/.." not in path and not path.endswith("/.."):
+            cache = self._read_cache
+            if path in cache:
+                relative = cache[path]
+                if relative is None:
+                    return
+            else:
+                abs_path = os.path.abspath(path)
+                relative = "" if abs_path == ROOT else _in_repository(abs_path)
+                if relative is not None and (relative.endswith(".pyc") or "__pycache__" in relative):
+                    relative = None
+                if len(cache) < _READ_CACHE_LIMIT:
+                    cache[path] = relative
+                if relative is None:
+                    return
+        else:
+            abs_path = os.path.abspath(path)
+            relative = "" if abs_path == ROOT else _in_repository(abs_path)
+            if relative is None or relative.endswith(".pyc") or "__pycache__" in relative:
+                return
+        # Only inspect frames once we know the path is inside the repository.
+        # Frame depth: 0=_read, 1=_audit, 2=_audit_hook, 3=caller.
+        caller = sys._getframe(2)
+        if caller.f_code is self._audit_hook_code:
+            caller = caller.f_back
+        if caller is not None and _imports_or_shows(caller, path.endswith(".py")):
             return
         if event != "open":
             relative += "/"
-        stack = self.stacks.get(get_ident())
-        if stack and stack[-1][0] == COMMON:
-            return
         if stack:
             kind, frame, owner, itself = stack[-1]
             if kind == IMPORT:

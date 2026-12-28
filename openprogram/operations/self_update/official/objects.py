@@ -67,7 +67,7 @@ PACK = re.compile(r"pack-[0-9a-f]{12}\.pack")
 # of its bytes, manifest included, so the manifest cannot spell it.
 HOME = ""
 SHA256 = re.compile(r"[0-9a-f]{64}")
-_GIT_BLOB = re.compile(r"[0-9a-f]{40}")
+_GIT_ID = re.compile(r"[0-9a-f]{40}")
 #: The layers a pointer can name: the code, a runtime per platform, and the App
 #: shell for the platforms whose App replaces itself from a layer.
 LAYER_NAME = re.compile(r"code|runtime-(macos|linux|windows)-(arm64|x86_64)|shell-(macos|windows|linux)-(arm64|x86_64)")
@@ -431,6 +431,10 @@ def read_layer(
     meta = root.get("meta")
     if not isinstance(meta, dict):
         raise ReleaseError("a layer manifest has no meta")
+    if name == "code" and "migration_boundary" in meta:
+        boundary = meta["migration_boundary"]
+        if not isinstance(boundary, str) or _GIT_ID.fullmatch(boundary) is None:
+            raise ReleaseError("the code layer names an invalid migration boundary")
     layer = Layer(name, meta, [])
     # path -> (tree, where, keys with child directories by path)
     seen: dict[str, tuple[str, Location, list]] = {}
@@ -453,7 +457,7 @@ def read_layer(
                 names.add(part)
                 path = safe_path(prefix + part)
                 blob = item.get("git")
-                if blob is not None and (not isinstance(blob, str) or _GIT_BLOB.fullmatch(blob) is None):
+                if blob is not None and (not isinstance(blob, str) or _GIT_ID.fullmatch(blob) is None):
                     raise ReleaseError(f"{path} has an invalid Git blob id")
                 if "tree" in item:
                     child = item["tree"]

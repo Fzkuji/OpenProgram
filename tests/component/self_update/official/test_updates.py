@@ -1340,3 +1340,28 @@ def test_bridge_fetch_accepts_full_200_from_zero_and_detects_truncated_body(monk
     monkeypatch.setattr(http.client, "HTTPConnection", lambda *_a, **_kw: FakeConn(FakeResp(b"0123456789", 0)))
     status, body, detail = transport._bridge_request("/file")
     assert (status, body, detail) == ("200", b"0123456789", "")
+
+
+def test_official_base_is_protected_until_sealed_but_not_during_trial(tmp_path, log, monkeypatch):
+    monkeypatch.setenv(channels.POINTER_VARIABLE, "latest")
+    copy_checkouts(prepared(World.build_start)[0], tmp_path)
+    world = World(tmp_path, (tmp_path / "server", "", []))
+    world.build_publication({"openprogram/module.py": "number = 2\n"})
+    world.give_base()  # A compatible Python for the real build.
+    observations = []
+    original = assemble.import_source
+
+    def importing(layout, update):
+        with store.build_lock(layout, wait=False) as acquired:
+            observations.append(("after assembly", acquired))
+        return original(layout, update)
+
+    def trial(version):
+        with store.build_lock(world.layout, wait=False) as acquired:
+            observations.append(("at trial", acquired))
+        return world.trial(version)
+
+    monkeypatch.setattr(assemble, "import_source", importing)
+    result = world.run(transport=channels.DirectoryTransport(world.served), lifecycle=world.lifecycle(trial=trial))
+    assert result.outcome == replay.ACTIVATED, result.message
+    assert observations == [("after assembly", False), ("at trial", True)]

@@ -18,6 +18,7 @@ import fcntl
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import inspect
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,7 @@ from tests.component.agent.execution.test_agent_continuation_real import (  # no
     real_agent_chat,
 )
 from tests.component.providers.scripted_provider import ScriptedText
+from tests.component.webui.chat.test_branch_run_slots import two_branches  # noqa: F401
 from tests.support.refusal_frames import CASES, REPEAT_CASES, frames_of
 from tests.support.repository import ROOT
 from tests.support.waiting import wait_until
@@ -58,23 +60,64 @@ BACKEND = ROOT / "apps/mobile/ios/OpenProgram/Backend"
 CLOSE = object()
 
 
+_CLIENT_STANDIN_SOURCES = ("main", "StandIns", "TelegramApi")
+_CLIENT_BACKEND_SOURCES = (
+    "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers",
+    "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten",
+    "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo",
+    "Computers", "ComputerReach", "MyDevices", "TelegramWorld", "TelegramTranscript", "TelegramKept",
+    "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem",
+    "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramFileLinks",
+    "TelegramIdentity", "Wire.generated",
+)
+_CLIENT_EXTRACTED_SOURCES = (
+    BACKEND / "TelegramMedia.swift",
+    BACKEND / "TelegramRequest.swift",
+    BACKEND / "TelegramThinkingTranslation.swift",
+    BACKEND.parent / "ComputerStore.swift",
+    BACKEND / "ComputerConnection.swift",
+)
+
+
+def _ios_client_cache_paths() -> tuple[Path, Path, Path]:
+    """Content-hashed cache dir, lock file, and compiler-keyed Swift module cache."""
+    cache_root = Path.home() / ".cache" / "openprogram-ios-client"
+    version = subprocess.run(["swiftc", "--version"], capture_output=True, text=True, check=True).stdout
+    compiler_key = hashlib.sha256(version.encode("utf-8")).hexdigest()[:16]
+    digest = hashlib.sha256()
+    digest.update(version.encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(inspect.getsource(_build_client).encode("utf-8"))
+    sources = (
+        *(HERE / f"{name}.swift" for name in _CLIENT_STANDIN_SOURCES),
+        *_CLIENT_EXTRACTED_SOURCES,
+        *(BACKEND / f"{name}.swift" for name in _CLIENT_BACKEND_SOURCES),
+    )
+    for path in sources:
+        digest.update(b"\0")
+        digest.update(str(path.relative_to(ROOT)).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return cache_root / digest.hexdigest(), cache_root / "build.lock", cache_root / f"modules-{compiler_key}"
+
+
 @pytest.fixture(scope="session")
-def client_binary(tmp_path_factory) -> Path:
-    """The client, built once for all processes of a run: the compiler takes ten seconds and every core."""
-    run = tmp_path_factory.getbasetemp()
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        run = run.parent
-    out = run / "ios-client"
-    with open(run / "ios-client.lock", "w") as lock:
+def client_binary() -> Path:
+    """The client, built once per Swift source + compiler hash across runs and xdist workers."""
+    out, lock_path, modules = _ios_client_cache_paths()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (out / "client").exists():
+        client = out / "client"
+        if not (client.is_file() and os.access(client, os.X_OK)):
             shutil.rmtree(out, ignore_errors=True)
-            out.mkdir()
-            _build_client(out)
+            out.mkdir(parents=True, exist_ok=True)
+            modules.mkdir(parents=True, exist_ok=True)
+            _build_client(out, modules)
     return out / "client"
 
 
-def _build_client(out: Path) -> None:
+def _build_client(out: Path, modules: Path | None = None) -> None:
     # The Worker's attachment markers and what is known of a file, without the
     # rest of a file that builds Telegram's media objects.
     media = (BACKEND / "TelegramMedia.swift").read_text(encoding="utf-8")
@@ -109,19 +152,21 @@ extension ComputerConnection {
     func inject(_ frame: [String: Any]) {
         self.deliver(try! JSONSerialization.data(withJSONObject: frame))
     }
+    var loadId: String? { self.pending.last { $0["action"] as? String == "load_session" }?["request_id"] as? String }
+    var waitFrames: [[String: Any]] { self.pending.filter { ($0["action"] as? String)?.hasPrefix("execution.wait.") == true } }
+    var outgoingPermissions: [[String: Any]] { return self.pending.filter { $0["action"] as? String == "set_permission" } }
     var outgoingChats: [[String: Any]] { return self.pending.filter { $0["action"] as? String == "chat" } }
 }
 ''', encoding="utf-8")
-    compiler = ["swiftc", "-Onone", "-swift-version", "5", "-module-cache-path", str(out / "modules")]
+    module_cache = modules if modules is not None else out / "modules"
+    compiler = ["swiftc", "-Onone", "-swift-version", "5", "-module-cache-path", str(module_cache)]
     # The app imports the module; what it uses of it is built with the client.
     (out / "module.swift").write_text("")
     for command in (
         [*compiler, "-parse-as-library", "-emit-module", "-module-name", "TelegramApi", "module.swift"],
-        [*compiler, "-I", ".", *(str(HERE / f"{name}.swift") for name in ("main", "StandIns", "TelegramApi")),
+        [*compiler, "-I", ".", *(str(HERE / f"{name}.swift") for name in _CLIENT_STANDIN_SOURCES),
          "TelegramMedia.swift", "TelegramUploads.swift", "ThisPhone.swift", "ComputerConnection.swift", "TelegramRequest.swift", "TelegramThinkingTranslation.swift",
-         *(str(BACKEND / f"{name}.swift") for name in (
-             "AppLanguage", "PairingLink", "TelegramCatalogue", "TelegramComputerNames", "TelegramProjectComputers", "TelegramGlance", "TelegramLoadFailure", "TelegramObjects", "TelegramReplyMark", "TelegramWritten", "TelegramTurnChoices", "TelegramLive", "TelegramArrangement", "TelegramSearch", "TelegramDemo", "Computers", "ComputerReach", "MyDevices", "TelegramWorld", "TelegramTranscript", "TelegramKept",
-             "TelegramToolResults", "TelegramSettings", "TelegramToolWords", "TelegramApproval", "TelegramWaitItem", "TelegramWaits", "TelegramPassage", "TelegramQuotes", "TelegramEdits", "TelegramFileLinks", "TelegramIdentity", "Wire.generated")), "-o", "client.new"],
+         *(str(BACKEND / f"{name}.swift") for name in _CLIENT_BACKEND_SOURCES), "-o", "client.new"],
     ):
         built = subprocess.run(command, cwd=out, capture_output=True, text=True, timeout=110)
         assert built.returncode == 0, built.stderr
@@ -150,6 +195,7 @@ class Worker:
     def __init__(self, answer, capabilities=("repeat_send",), branch=None, turns=(), host=None, revision=None) -> None:
         self.answer = answer
         self.capabilities = capabilities
+        self.announced = threading.Event()
         self.chats: list[dict] = []
         self.commands: list[dict] = []
         self.turns: list[dict] = list(turns)
@@ -294,6 +340,7 @@ class Worker:
             await ws.send(json.dumps({"type": "worker_capabilities", "data": {},
                                       "server": {"capabilities": list(self.capabilities),
                                                  **({"host": self.host} if self.host else {})}}))
+            self.announced.set()
         async for text in ws:
             if text == "ping":
                 await ws.send(json.dumps({"type": "pong"}))
@@ -628,7 +675,9 @@ def test_a_message_no_connection_lasts_for_is_marked_as_not_sent(connect):
     phone, server = connect(lambda cmd, number: [CLOSE] if number <= 3 else [ack(cmd)])
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     phone.until("sent", timeout=30, taken=False)
-    assert phone.until("alert")["text"].startswith(("Message not sent", "消息未发送"))
+    assert phone.until("alert")["text"] == (
+        "The connection was lost before confirmation. The computer may have received the message. "
+        "Check the conversation before resending.")
     assert len(server.chats) == 3 and len(set(ids(server))) == 1
 
     phone.do("send", chat="c", text="hello, edited", **{"as": "edited"})
@@ -659,9 +708,13 @@ def test_the_same_words_on_another_branch_are_another_message(connect):
 
     phone, server = connect(answer, branch="b1")
     for text, name, taken in (("hello", "m", False), ("other", "n", True), ("hello", "again", True)):
+        if name == "again":
+            # The previous acknowledgement arrives before the new branch's page.
+            assert wait_until(lambda: phone.shown()["branch"] == "b2")
         phone.do("send", chat="c", text=text, **{"as": name})
         phone.until("sent", **{"as": name}, taken=taken)
     assert len(set(ids(server))) == 3
+    assert [cmd["expected_branch_id"] for cmd in server.chats] == ["b1", "b1", "b2"]
 
 
 def test_a_message_sent_again_after_the_app_was_ended_keeps_its_id(connect, client_binary, tmp_path):
@@ -791,7 +844,7 @@ def test_a_command_the_worker_runs_itself_is_taken(connect):
             "type": "local_command", "session_id": "c", "client_request_id": cmd["client_request_id"],
             "content": "No such skill." if failed else "Renamed.", **({"error": True} if failed else {})}}]
 
-    phone, _server = connect(answer)
+    phone, _server = connect(answer, speed=10)
     phone.do("send", chat="c", text="/rename x", **{"as": "m"})
     phone.until("sent", **{"as": "m"}, taken=True)
     assert texts(phone.shown()) == ["/rename x", "Renamed."]
@@ -810,7 +863,7 @@ def test_a_command_that_starts_a_turn_waits_for_the_turns_answer(connect, answer
             "type": "local_command", "session_id": "c", "client_request_id": cmd["client_request_id"],
             "content": "Resuming."}}, answered(cmd)]
 
-    phone, server = connect(answer)
+    phone, server = connect(answer, speed=10)
     phone.do("send", chat="c", text="/goal resume", **{"as": "m"})
     phone.until("sent", taken=True)
     assert len(server.chats) == (1 if answered is ack else 2)
@@ -820,12 +873,10 @@ def test_a_command_that_starts_a_turn_waits_for_the_turns_answer(connect, answer
 def test_a_command_answered_before_the_connection_was_lost_is_not_repeated(connect):
     phone, server = connect(lambda cmd, number: [{"type": "chat_response", "data": {
         "type": "local_command", "session_id": "c", "client_request_id": cmd["client_request_id"],
-        "content": "Renamed."}}])
+        "content": "Renamed."}}], speed=10)
     phone.do("send", chat="c", text="/rename x", **{"as": "m"})
-    assert wait_until(lambda: server.chats)
-    time.sleep(0.5)
-    server.drop()
     phone.until("sent", taken=True)
+    server.drop()
     phone.until("reachable", open=True)
     phone.shown()
     assert len(server.chats) == 1
@@ -860,12 +911,12 @@ def test_messages_end_when_the_computer_is_removed(connect, reached):
 
 
 def test_an_answer_may_take_longer_than_thirty_seconds(connect):
-    """33 seconds by the clock of the app, whose timers and limits run ten times as fast here."""
+    """33 seconds by the clock of the app, whose timers and limits run thirty times as fast here."""
     async def late(cmd):
-        await asyncio.sleep(3.3)
+        await asyncio.sleep(1.1)
         return [ack(cmd)]
 
-    phone, server = connect(lambda cmd, number: late(cmd), speed=10)
+    phone, server = connect(lambda cmd, number: late(cmd), speed=30)
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     phone.until("sent", timeout=100, taken=True)
     assert len(set(ids(server))) == 1
@@ -873,10 +924,10 @@ def test_an_answer_may_take_longer_than_thirty_seconds(connect):
 
 def test_a_long_upload_is_not_taken_for_a_dead_connection(connect):
     """The heartbeat waits behind the file, and so does its answer."""
-    phone, server = connect(lambda cmd, number: [ack(cmd)], heartbeat=0.5)
+    phone, server = connect(lambda cmd, number: [ack(cmd)], heartbeat=0.2)
     server.reading(False)
     phone.do("send", chat="c", text="see this", files=[{"name": "a.bin", "bytes": 8 << 20}], **{"as": "m"})
-    time.sleep(3)
+    time.sleep(0.8)
     server.reading(True)
     phone.until("sent", timeout=60, taken=True)
     assert len(server.chats) == 1
@@ -895,7 +946,7 @@ def test_a_dead_connection_is_found_by_its_heartbeat(connect):
 def test_an_address_found_while_the_old_socket_is_open_is_used_next(connect, silent):
     """Out of the house the local address may stay open and say nothing: the
     remote one that answered meanwhile is where the phone goes on."""
-    phone, home = connect(lambda cmd, number: [ack(cmd)])
+    phone, home = connect(lambda cmd, number: [ack(cmd)], speed=10)
     away = Worker(lambda cmd, number: [ack(cmd)])
     try:
         phone.do("computer", origin=away.origin.replace("127.0.0.1", "localhost"), id="one")
@@ -925,7 +976,7 @@ def test_an_address_found_while_the_old_socket_is_open_is_used_next(connect, sil
 
 def test_a_file_on_its_way_does_not_hold_the_socket_of_a_network_left_behind(connect):
     """The time a slow upload may take is for a connection that still works."""
-    phone, home = connect(lambda cmd, number: [ack(cmd)], speed=5)
+    phone, home = connect(lambda cmd, number: [ack(cmd)], speed=15)
     away = Worker(lambda cmd, number: [ack(cmd)])
     try:
         home.reading(False)
@@ -1054,13 +1105,13 @@ def restarted_with_a_queue(connect, run: dict | None, **options):
 
 
 def test_a_queued_message_does_not_replace_a_turn_the_restart_continues(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED, speed=5)
-    time.sleep(0.5)  # 2.5 seconds for the app
+    phone, server = restarted_with_a_queue(connect, UNDECIDED, speed=20)
+    time.sleep(0.15)  # 3.0 seconds for the app
     assert phone.shown()["waiting"] == 1
 
     server.run = {"run_active": True, "run_task": {"execution_id": "e1", "status_version": 1}}
     server.push(server.run_state())
-    time.sleep(0.5)
+    time.sleep(0.15)
     assert phone.shown()["waiting"] == 1 and len(server.chats) == 1
 
     server.run = {"run_active": False}
@@ -1077,14 +1128,14 @@ def test_a_queued_message_goes_once_the_turn_is_given_up(connect):
 
 
 def test_a_decision_that_is_not_heard_is_asked_for(connect):
-    phone, server = restarted_with_a_queue(connect, UNDECIDED, restart_hold="1.5,60")
+    phone, server = restarted_with_a_queue(connect, UNDECIDED, restart_hold="0.3,12")
     server.run = {"run_active": False}
     phone.until("sent", **{"as": "n"}, taken=True)
     assert server.asked == 2
 
 
 def test_a_queue_does_not_wait_for_good_for_a_decision(connect):
-    phone, server = restarted_with_a_queue(connect, None, restart_hold="1,3")
+    phone, server = restarted_with_a_queue(connect, None, restart_hold="0.2,0.6")
     phone.until("sent", **{"as": "n"}, taken=True)
 
 
@@ -1393,7 +1444,7 @@ def test_a_refused_repeat_leaves_the_message_open(connect, case, earlier):
 def test_a_message_that_may_have_run_keeps_its_id_through_refusals(connect):
     """Refused for good after an unknown end, it is not a new message either."""
     phone, server = connect(lambda cmd, number: [failed(cmd, "handler_error")] if number <= 3 else (
-        [forbidden(cmd)] if number <= 6 else [ack(cmd)]))
+        [forbidden(cmd)] if number <= 6 else [ack(cmd)]), speed=10)
     for name, taken in (("m", False), ("again", False), ("last", True)):
         phone.do("send", chat="c", text="hello", **{"as": name})
         phone.until("sent", **{"as": name}, taken=taken)
@@ -1405,13 +1456,14 @@ def test_a_message_that_may_have_run_keeps_its_id_through_refusals(connect):
 @pytest.mark.parametrize("capabilities,sent", [(("repeat_send",), 3), ((), 1)])
 def test_a_send_whose_end_stays_unknown_is_said_to_be_that(connect, capabilities, sent):
     phone, server = connect(lambda cmd, number: [failed(cmd, "handler_error")] if number <= sent else [ack(cmd)],
-                            capabilities=capabilities)
+                            capabilities=capabilities, speed=10)
     phone.do("send", chat="c", text="hello", **{"as": "m"})
     phone.until("sent", taken=False)
     assert len(server.chats) == sent
     [told] = phone.alerts()
     assert "may have received" in told or "可能已经收到" in told
     assert "internal wording" not in told
+    assert "Message not sent" not in told and "消息未发送" not in told
     phone.do("send", chat="c", text="hello", **{"as": "again"})
     phone.until("sent", **{"as": "again"}, taken=True)
     # Under its own id it does not run twice, where the Worker knows a repeated id.
@@ -1615,7 +1667,7 @@ def answered(number: int, asked: str, reply: str, at: float) -> dict:
 
 def test_what_the_person_wrote_is_read_once_its_chat_is(connect):
     """Telegram has a chat from the list first, whose line says nothing of what the person wrote."""
-    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[answered(1, "hello", "done", time.time() - 60)], revision=1)
+    phone, server = connect(lambda cmd, number: [ack(cmd)], turns=[answered(1, "hello", "done", time.time() - 60)], revision=1, speed=10)
     ticks: list[dict] = []
     assert wait_until(lambda: ticks.extend(told_of(phone)["ticks"]) or ticks)
     phone.do("messages", chat="c")
@@ -1638,7 +1690,8 @@ def test_a_request_shown_in_an_earlier_run_is_given_as_this_one_shows_it(connect
     phone.do("messages", chat="c")
     number = phone.until("messages")["messages"][-1]["id"]
     assert wait_until(lambda: kept(tmp_path, "lists.json"))
-    time.sleep(0.3)
+    pages = support(tmp_path) / "computers" / "one" / "pages"
+    assert wait_until(lambda: pages.is_dir() and any("hello" in p.read_text(encoding="utf-8", errors="ignore") for p in pages.iterdir()))
     phone.close()
 
     phone = again(server.origin)
@@ -1926,14 +1979,14 @@ def test_an_absent_computer_is_tried_less_and_less_often(again, tmp_path):
     worker.session = 503
     lists(tmp_path, "one", "", "c")
     try:
-        phone = again(worker.origin, retry="0.1,0.2,0.4,0.8,1.2")
+        phone = again(worker.origin, retry="0.04,0.08,0.16,0.32,0.48")
         phone.do("pauses")
         said = phone.until("pauses")
         assert (said["seconds"], said["wait"]) == ([5, 10, 20, 40, 60], 24 * 3600)
-        time.sleep(1.8)
-        # Past the fourth attempt there is one in 1.2 seconds, in the app one a minute.
+        assert wait_until(lambda: worker.requests["/api/auth/session"] >= 5)
+        # Past the fourth attempt there is one in 0.48 seconds, in the app one a minute.
         before = worker.requests["/api/auth/session"]
-        time.sleep(3.6)
+        time.sleep(1.2)
         assert 2 <= worker.requests["/api/auth/session"] - before <= 3
         # What the person does with it is not held up by the pause.
         before = worker.requests["/api/auth/session"]
@@ -1974,10 +2027,19 @@ def test_a_linked_computer_is_reached_through_the_paired_one(again):
             "direct_sign_ins": omen.requests["/api/auth/session"],
             "forwarded_websockets": studio.requests["/via/omen-pc/ws"],
         }
+        # The request count precedes the socket upgrade. Check the actual
+        # connection as well, so the passage cannot satisfy this send.
+        def direct():
+            phone.do("reached", on="via-h2")
+            reached = phone.until("reached")
+            return reached["open"] and reached["base"] == omen.origin
+
+        assert wait_until(direct)
         phone.do("send", on="via-h2", chat="c", text="directly", **{"as": "n"})
         phone.until("sent", **{"as": "n"}, taken=True)
         phone.do("reached", on="via-h2")
         assert phone.until("reached")["base"] == omen.origin
+        assert omen.requests["/ws"] == 1 and len(omen.chats) == 2
         after = [chat for chat in rows(phone)[0]["chats"] if chat["computer"] == "via-h2"]
         assert {(chat["id"], chat["topic"]) for chat in after} == {(chat["id"], chat["topic"]) for chat in before}
     finally:
@@ -1993,6 +2055,17 @@ def slow(again):
     """A phone and its Worker, with the app's own waits four times as fast."""
     worker = Worker(lambda cmd, number: [ack(cmd)])
     phone = again(worker.origin, speed=4)
+    assert wait_until(lambda: on(phone, "one") >= {"c"})
+    yield phone, worker
+    worker.reading(True)
+    worker.close()
+
+
+@pytest.fixture
+def fast(again):
+    """A phone and its Worker, with the app's own waits twenty times as fast."""
+    worker = Worker(lambda cmd, number: [ack(cmd)])
+    phone = again(worker.origin, speed=20)
     assert wait_until(lambda: on(phone, "one") >= {"c"})
     yield phone, worker
     worker.reading(True)
@@ -2133,7 +2206,8 @@ def test_the_computer_itself_ends_the_pairing(paired):
 def test_an_older_computer_is_asked_with_the_credential(paired):
     """Its Worker cannot prove itself: it works as before, and its refusal, which anyone at the address
     could give, no longer ends the pairing."""
-    phone, worker = paired(proves=400)
+    # Count one directory read per connection, without retries for a missing directory.
+    phone, worker = paired(proves=400, agents=[])
     phone.until("reachable", open=True)
     assert worker.requests["/api/auth/challenge"] == worker.requests["/api/auth/session"] == 1
     assert wait_until(lambda: worker.requests["/api/agents"] == 1)
@@ -2156,6 +2230,74 @@ def test_an_older_computer_is_asked_with_the_credential(paired):
     worker.drop()
     assert wait_until(lambda: standing(phone)[1].startswith("Its address does not accept"))
     assert worker.told == []
+
+
+def test_a_passage_must_answer_for_the_listed_host(again):
+    studio = Worker(lambda *_: [], capabilities=("machine_passage",), host={"id": "h1", "name": "Studio"})
+    old = Worker(lambda cmd, _: [ack(cmd)], host={"id": "h2", "name": "Old"})
+    new = Worker(lambda *_: [], host={"id": "h3", "name": "New"})
+    studio.linked["/via/pc"] = old
+    try:
+        phone = again(studio.origin, retry="0.05")
+        assert wait_until(lambda: "c" in on(phone, "via-h2"))
+        # The phone still has Studio's old list. Queue a message while its
+        # passage is closed, then let a different computer answer there.
+        studio.opens = False
+        studio.drop()
+        assert wait_until(lambda: studio.requests["/via/pc/ws"] >= 2)
+        phone.do("send", on="via-h2", chat="c", text="for Old", **{"as": "waiting"})
+        phone.do("show", on="via-h2", chat="c")
+        assert phone.until("chat")["waiting"] == 1
+        closed = threading.Event()
+
+        async def wrong_host(ws):
+            try:
+                await new._serve_socket(ws)
+            finally:
+                closed.set()
+
+        old._serve_socket = wrong_host
+        studio.opens = True
+        assert new.announced.wait(10)
+        assert wait_until(lambda: new.reads["list_sessions"] or closed.is_set())
+        assert closed.is_set() and not new.reads and not new.chats
+        phone.do("computers")
+        assert [(item["id"], item["host"]) for item in phone.until("computers")["computers"]] == [
+            ("one", "h1"), ("via-h2", "h2")]
+        del old._serve_socket
+        phone.until("sent", **{"as": "waiting"}, taken=True)
+        assert [chat["text"] for chat in old.chats] == ["for Old"] and not new.chats
+    finally:
+        studio.opens = True
+        studio.close()
+        old.close()
+        new.close()
+
+
+@pytest.mark.parametrize("proof", ["revoked", 401])
+def test_a_passage_survives_the_direct_computers_refusal(again, proof):
+    studio = Worker(lambda *_: [], capabilities=("machine_passage",), host={"id": "h1", "name": "Studio"})
+    pc = Worker(lambda cmd, _: [ack(cmd)], host={"id": "h2", "name": "PC"})
+    studio.linked["/via/pc"] = pc
+    pc.credential, pc.proves = CREDENTIAL, proof
+    pc.session = 401
+    try:
+        phone = again(studio.origin, credential=CREDENTIAL)
+        assert wait_until(lambda: "c" in on(phone, "via-h2"))
+        phone.do("computer", id="via-h2", origin=pc.origin)
+        assert wait_until(lambda: pc.requests["/api/auth/challenge"] > 0)
+        if proof == "revoked":
+            assert "still available through" in phone.until("alert")["text"]
+        phone.do("send", on="via-h2", chat="c", text="still here", **{"as": "m"})
+        phone.until("sent", taken=True)
+        phone.do("computers")
+        _, entry = phone.until("computers")["computers"]
+        assert entry["linked"] is (proof == "revoked")
+        assert entry["addresses"] == ([] if proof == "revoked" else [pc.origin])
+        assert len(pc.chats) == 1 and not pc.requests["/ws"]
+    finally:
+        studio.close()
+        pc.close()
 
 
 def test_a_linked_computer_is_reached_once_the_paired_one_proved_itself(again):
@@ -2349,6 +2491,107 @@ def test_offline_linked_computers_come_and_go_with_the_one_they_are_linked_to(of
     assert sorted(changed(phone, "refuse", "d1")["gone"]) == ["d1", "via-h2", "via-h3"]
 
 
+@pytest.mark.parametrize("keep_old", [False, True])
+@pytest.mark.parametrize("pair_first", [False, True])
+def test_offline_a_passage_reassigned_to_another_host(offline, keep_old, pair_first):
+    phone = offline()
+    changed(phone, "pair", "studio", addresses=["https://studio.example"], host="h1")
+    changed(phone, "link", "studio", machines=[{"id": "pc", "host": "h2", "name": "Old"}])
+    if keep_old:
+        changed(phone, "pair", "old", addresses=["https://old.example"], host="h2")
+    if pair_first:
+        changed(phone, "pair", "new", addresses=["https://new.example"], host="h3")
+
+    # The phone missed the list between unlinking the old PC and naming its replacement.
+    result = changed(phone, "link", "studio", machines=[{"id": "pc", "host": "h3", "name": "New"}])
+    assert result["gone"] == ([] if keep_old else ["via-h2"])
+    if not pair_first:
+        result = changed(phone, "pair", "new", addresses=["https://new.example"], host="h3")
+    computers = {item["id"]: item["routes"] for item in result["computers"]}
+    new = "new" if pair_first else "via-h3"
+    assert computers == {
+        "studio": [["https://studio.example", "studio"]],
+        **({"via-h2": [["https://old.example", "via-h2"]]} if keep_old else {}),
+        new: [["https://new.example", new], ["https://studio.example/via/pc", "studio"]],
+    }
+
+
+def test_offline_a_passage_never_reuses_a_computers_local_id(offline):
+    phone = offline()
+    changed(phone, "pair", "studio", addresses=["https://studio.example"], host="h1")
+    machines = [{"id": "pc", "host": "h2", "name": "PC"}]
+    changed(phone, "link", "studio", machines=machines)
+    changed(phone, "pair", "d2", addresses=["https://old.example"], host="h2")
+    changed(phone, "learn", "via-h2", key="K")
+    changed(phone, "learn", "via-h2", host="h3")
+    # The old computer keeps its local id even though its permanent id changed.
+    result = changed(phone, "link", "studio", machines=machines)
+    _, old, new = result["computers"]
+    assert old["id"] == "via-h2" and new["id"] != old["id"]
+    assert old["routes"] == [["https://old.example", "via-h2"]]
+    assert new["routes"] == [["https://studio.example/via/pc", "studio"]]
+    assert changed(phone, "link", "studio", machines=machines) == result
+
+
+@pytest.mark.parametrize("order", [("d1", "d3"), ("d3", "d1")])
+def test_offline_a_passage_does_not_identify_two_different_keys_with_the_same_host(offline, order):
+    phone = offline()
+    changed(phone, "pair", "studio", addresses=["https://studio.example"], host="h0")
+    for id_ in order:
+        changed(phone, "pair", id_, addresses=[f"https://{id_}.example"], host="h" + id_[1])
+        changed(phone, "learn", id_, key=id_)
+    changed(phone, "link", "studio", machines=[{"id": "pc", "host": "h3", "name": "PC"}])
+
+    # The same host id is now reported by two proven, distinct devices.
+    conflict = changed(phone, "learn", "d3", host="h1")
+    refreshed = changed(phone, "link", "studio", machines=[{"id": "pc", "host": "h1", "name": "PC"}])
+    for result in (conflict, refreshed):
+        assert {item["id"]: item["routes"] for item in result["computers"][1:]} == {
+            id_: [[f"https://{id_}.example", id_]] for id_ in order}
+    revoked = changed(phone, "refuse", "d3")
+    assert revoked["gone"] == []
+    assert {item["id"]: item["routes"] for item in revoked["computers"][1:]} == {
+        "d1": [["https://d1.example", "d1"]], "d3": []}
+
+
+@pytest.mark.parametrize("host_in_link", [True, False])
+@pytest.mark.parametrize("proved", ["A", "B", "C"])
+@pytest.mark.parametrize("order", [("d1", "d3"), ("d3", "d1")])
+def test_offline_repairing_a_shared_host_waits_for_the_device_key(offline, host_in_link, proved, order):
+    phone = offline()
+    changed(phone, "pair", "studio", addresses=["https://studio.example"], host="h0")
+    for id_ in order:
+        key = {"d1": "A", "d3": "B"}[id_]
+        changed(phone, "pair", id_, addresses=[f"https://{id_}.example"], host=id_)
+        changed(phone, "learn", id_, key=key)
+    changed(phone, "link", "studio", machines=[{"id": "pc", "host": "d3", "name": "PC"}])
+    changed(phone, "learn", "d3", host="d1")
+
+    def routes(result):
+        assert all(token == item["id"] for item in result["computers"] for _, token in item["routes"])
+        return {item["id"]: [base for base, _ in item["routes"]] for item in result["computers"][1:]}
+
+    expected = {id_: [f"https://{id_}.example"] for id_ in ("d1", "d3", "scan")}
+    paired = changed(phone, "pair", "scan", addresses=expected["scan"], host="d1" if host_in_link else None)
+    assert routes(paired) == expected
+    # Either side may announce its host first. This alone cannot replace a credential.
+    for id_ in ("scan", "d1", "d3"):
+        hello = changed(phone, "learn", id_, host="d1")
+        assert not hello["gone"] and not hello["moved"] and routes(hello) == expected
+    confirmed = changed(phone, "learn", "scan", key=proved)
+    if proved == "C":
+        assert not confirmed["gone"] and not confirmed["moved"]
+    else:
+        owner = {"A": "d1", "B": "d3"}[proved]
+        assert confirmed["gone"] == ["scan"] and confirmed["moved"] == ["scan", owner]
+        expected[owner] += expected.pop("scan")
+    assert routes(confirmed) == expected
+    refreshed = changed(phone, "link", "studio", machines=[{"id": "pc", "host": "d1", "name": "PC"}])
+    assert routes(refreshed) == expected
+    refused = changed(phone, "refuse", "d3")
+    assert not refused["gone"] and routes(refused) == {**expected, "d3": []}
+
+
 def test_offline_a_removed_computer_stays_away_from_every_list_that_has_it(offline):
     """Two paired computers list it, and one of the lists arrives without it."""
     phone = offline()
@@ -2448,6 +2691,23 @@ def marks(phone: Phone) -> dict[str, dict]:
     return {mark["row"]: mark for mark in phone.until("marks")["marks"]}
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_offline_agent_rows_distinguish_a_shared_agent_from_namesakes(offline, tmp_path, shared):
+    for computer, chat in (("one", "c"), ("two", "d")):
+        lists(tmp_path, computer, None, chat)
+        if shared:
+            path = support(tmp_path) / "computers" / computer / "lists.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["agents"][0]["builtin"] = True
+            path.write_text(json.dumps(data), encoding="utf-8")
+    phone = offline("repeat_send")
+    assert marks(phone) == {}
+    phone.do("add", id="two")
+    agents = [mark for key, mark in marks(phone).items() if key.startswith("a")]
+    assert sorted(mark["name"] for mark in agents) == (["one, two"] if shared else ["one", "two"])
+    assert sorted(mark["source"] for mark in agents) == ([""] if shared else ["one", "two"])
+
+
 def test_offline_a_mixed_list_names_the_computer_of_each_conversation(offline, tmp_path):
     lists(tmp_path, "one", "git:host/a/b", "c", "d")
     lists(tmp_path, "two", "git:host/a/b", "e")
@@ -2458,6 +2718,7 @@ def test_offline_a_mixed_list_names_the_computer_of_each_conversation(offline, t
     [row] = rows(phone)
     mark = marks(phone)[f"p{row['channel']}"]
     assert mark["name"] == "one, two"
+    assert mark["source"] == ""
     assert mark["names"] == {str(chat["topic"]): chat["computer"] for chat in row["chats"]}
     # Neither has opened a connection.
     assert all(mark["subtitles"][str(chat["topic"])].startswith(f"{chat['computer']} is not connected") for chat in row["chats"])
@@ -2472,6 +2733,7 @@ def test_offline_a_mixed_list_names_the_computer_of_each_conversation(offline, t
     for found in apart:
         mark = marks(phone)[f"p{found['channel']}"]
         assert mark["name"] == ", ".join(found["computers"])
+        assert mark["source"] == mark["name"]
         assert set(mark["names"].values()) == set(found["computers"])
         assert mark["choices"] == [] and mark["new"].startswith(f"{mark['name']} · not connected")
 
@@ -2991,8 +3253,8 @@ def failure(reason: str) -> tuple[str, list[str]]:
 @pytest.mark.parametrize(("code", "reason"), [
     ("session_not_found", "one does not have this chat any more."), ("forbidden", "one does not allow this phone to read it."),
     ("history_unavailable", "one could not read it (history_unavailable)."), ("", "one did not answer.")])
-def test_a_chat_that_cannot_be_read_says_why_and_is_read_again(slow, code, reason):
-    phone, worker = slow
+def test_a_chat_that_cannot_be_read_says_why_and_is_read_again(fast, code, reason):
+    phone, worker = fast
     worker.unread = code
     phone.do("read", chat="c")
     phone.until("read", found=False)
@@ -3298,3 +3560,348 @@ def test_the_models_of_a_chat_in_an_outside_agent_come_from_that_agent_alone(con
     phone.do("models", chat="c")
     assert phone.until("models", complete=True)["models"] == ["codex:m", "used:a"]
     assert server.harnesses == ["codex"]
+
+
+@pytest.mark.parametrize("answer_to_retry", ["request_admitted", "branch_config_conflict"])
+@pytest.mark.parametrize("interruption", ["disconnect", "request_pending", "run_active"])
+def test_ios_send_branch_guard_on_first_attempt_and_replay(connect, answer_to_retry, interruption):
+    def answer(cmd, number):
+        if number == 1:
+            worker.branch = "B"
+            if interruption == "disconnect":
+                return [CLOSE]
+            if interruption == "run_active":
+                return [refusal(cmd, interruption), {"type": "running_task_clear", "data": {"session_id": "c"}}]
+            pending = refusal(cmd, interruption)
+            pending["data"]["retry_after_ms"] = 20
+            return [pending]
+        return [refusal(cmd, answer_to_retry)]
+
+    phone, worker = connect(answer, branch="A")
+    phone.do("send", chat="c", text="only A", **{"as": "m"})
+    phone.until("sent", taken=answer_to_retry == "request_admitted")
+    first, again = worker.chats
+    assert first["expected_branch_id"] == "A" and "branch_id" not in first
+    assert repeats(again, first)
+    if answer_to_retry == "request_admitted":
+        assert phone.alerts() == []
+    else:
+        assert "branch" in phone.until("alert")["text"]
+
+
+@pytest.mark.parametrize("chat,branch,capabilities", [("far", "A", ("repeat_send",)), ("c", "A", ()),
+                                                      ("c", None, ("repeat_send",)), ("c", "", ("repeat_send",))])
+def test_ios_send_branch_guard_omitted_if_unsupported(connect, chat, branch, capabilities):
+    phone, worker = connect(lambda cmd, _: [ack(cmd)], chat=chat, branch=branch, capabilities=capabilities)
+    phone.do("send", chat=chat, text="legacy", **{"as": "m"})
+    phone.until("sent", taken=True)
+    [first] = worker.chats
+    assert "expected_branch_id" not in first and "branch_id" not in first
+
+
+def test_ios_send_branch_guard_at_enqueue_and_manual_retry(connect):
+    phone, worker = connect(lambda cmd, n: [] if n == 1 else [refusal(cmd, "branch_config_conflict")], branch="A")
+    phone.do("send", chat="c", text="first", random=11, **{"as": "first"})
+    phone.do("send", chat="c", text="queued", random=12, **{"as": "queued"})
+    assert phone.shown()["waiting"] == 1
+    assert wait_until(lambda: worker.chats)
+    worker.branch = "B"
+    worker.push(ack(worker.chats[0]))
+    worker.push({"type": "running_task_clear", "data": {"session_id": "c"}})
+    phone.until("sent", **{"as": "first"}, taken=True)
+    phone.until("sent", **{"as": "queued"}, taken=False)
+    assert wait_until(lambda: phone.shown()["branch"] == "B")
+    phone.do("send", chat="c", text="queued", random=12, **{"as": "retry"})
+    phone.until("sent", **{"as": "retry"}, taken=False)
+    first, queued, again = worker.chats
+    assert first["expected_branch_id"] == queued["expected_branch_id"] == "A"
+    assert repeats(again, queued)
+
+
+@pytest.mark.parametrize("initial", ["A", None])
+def test_ios_send_branch_guard_survives_app_restart(connect, client_binary, tmp_path, initial):
+    phone, worker = connect(lambda cmd, n: [] if n == 1 else [refusal(cmd, "request_admitted")], branch=initial)
+    phone.do("send", chat="c", text="on first branch", random=-9, **{"as": "m"})
+    assert wait_until(lambda: worker.chats)
+    phone.close()
+    worker.branch = "B"
+    restarted = Phone(client_binary, worker.origin, tmp_path)
+    try:
+        restarted.until("ready")
+        restarted.do("read", chat="c")
+        restarted.until("read", found=True)
+        assert wait_until(lambda: restarted.shown()["branch"] == "B")
+        restarted.do("send", chat="c", text="on first branch", random=-9, **{"as": "m"})
+        restarted.until("sent", taken=True)
+        first, again = worker.chats
+        assert first.get("expected_branch_id") == initial
+        assert repeats(again, first)
+        assert not kept(tmp_path, "own.json").get("sendTargets")
+    finally:
+        restarted.close()
+
+
+def test_ios_send_branch_guard_uncertain_delivery_is_not_a_refusal(connect):
+    phone, _ = connect(lambda cmd, _: [failed(cmd, "handler_error")],
+                            branch="A", capabilities=(), language="zh-Hans")
+    phone.do("send", chat="c", text="hello", **{"as": "m"})
+    phone.until("sent", taken=False)
+    assert phone.until("alert")["text"] == "电脑可能已经收到这条消息，但尚未确认。请先核对会话再重发。"
+
+
+def test_ios_send_branch_guard_restores_a_queued_message_before_its_first_attempt(connect, again, tmp_path):
+    phone, worker = connect(lambda cmd, n: [] if n == 1 else [ack(cmd)], branch="A")
+    phone.do("send", chat="c", text="first", **{"as": "first"})
+    phone.do("send", chat="c", text="private draft", random=12, **{"as": "queued"})
+    assert phone.shown()["waiting"] == 1 and wait_until(lambda: worker.chats)
+    phone.close()
+    assert "private draft" not in json.dumps(kept(tmp_path, "own.json"))
+    worker.branch = "B"
+    phone = again(worker.origin)
+    phone.do("read", chat="c")
+    phone.until("read", found=True)
+    assert wait_until(lambda: phone.shown()["branch"] == "B")
+    phone.do("send", chat="c", text="private draft", random=12, **{"as": "queued"})
+    phone.until("sent", taken=True)
+    assert [cmd["expected_branch_id"] for cmd in worker.chats] == ["A", "A"]
+    assert not kept(tmp_path, "own.json").get("sendTargets")
+
+
+@pytest.mark.parametrize("mode", ["default", "custom", "manual", "legacy"])
+def test_offline_new_chat_first_replay(client_binary, tmp_path, two_branches, monkeypatch, mode):  # noqa: F811
+    """The computer listed the chat, but Telegram never received the first ack."""
+    from openprogram.interfaces.server.websocket_actions.chat import handle_chat
+
+    directory = support(tmp_path) / "computers" / "one"
+    directory.mkdir(parents=True)
+
+    def listed(ids):
+        (directory / "lists.json").write_text(json.dumps({
+            "projects": [{"id": "default", "name": "Project", "is_default": True, "session_ids": ids}],
+            "sessions": [{"id": sid, "title": "Chat", "created_at": 1.0, "updated_at": 2.0} for sid in ids],
+            "agents": [],
+        }))
+
+    def restart():
+        return contextlib.closing(Phone(client_binary, ["--offline", "repeat_send"], tmp_path))
+
+    def submit(command):
+        ws = _WebSocket()
+        asyncio.run(handle_chat(ws, dict(command)))
+        return ws.frames
+
+    custom = mode != "default"
+    listed([])
+    with restart() as phone:
+        phone.do("create", random=0 if mode == "manual" else 72)
+        sid = phone.until("created")["chat"]
+        if custom:
+            for kind, value in [("agent", "main"), ("effort", "high"), ("web", False)]:
+                phone.do("set", chat=sid, kind=kind, value=value)
+                phone.until("settings", after=kind)
+        phone.do("send", chat=sid, text="on A", random=72, **{"as": "first"})
+        first, = outgoing(phone)
+        assert first["project_id"] == "default" and "expected_branch_id" not in first
+        if custom:
+            assert first["agent_id"] == "main" and first["thinking_effort"] == "high" and not first["web_search"]
+        else:
+            assert "agent_id" not in first and "thinking_effort" not in first
+
+    own = kept(tmp_path, "own.json")
+    assert "on A" not in json.dumps(own["sendTargets"])
+    if mode == "legacy":
+        # An earlier client kept only the draft and its first message number.
+        del own["sendTargets"]
+        (directory / "own.json").write_text(json.dumps(own))
+
+    h = two_branches
+    if custom:
+        from openprogram.runtime.agent_registry import manager
+
+        monkeypatch.setattr(manager, "_state_root", lambda: tmp_path)
+        manager.create("main", name="Default", make_default=True)
+        manager.update("main", {"model": {"provider": "branch-slots-provider", "id": "branch-slots-model"}})
+    h.provider.gate("on A").set()
+    monkeypatch.setattr(h.server, "_get_or_create_session", lambda *a, **kw: {"id": sid})
+    frames = submit(first)
+    ack_data = next((f["data"] for f in frames if f["type"] == "chat_ack"), None)
+    assert ack_data, frames
+    assert wait_until(lambda: not h.server._is_run_active(sid))
+    listed([sid])
+    with restart() as phone:
+        assert not phone.shown(sid)["local"]
+        phone.do("readBranch", chat=sid, branch=ack_data["admitted_branch_id"])
+        phone.do("send", chat=sid, text="on A", random=72, **{"as": "retry"})
+        retry, = outgoing(phone)
+        result = next(f for f in submit(retry) if f["type"] == "chat_response")
+        assert result["data"]["code"] == "request_admitted"
+        assert result["data"]["execution_id"] == ack_data["execution_id"]
+        assert repeats(retry, first)
+        phone.do("frame", frame=result)
+        phone.until("sent", taken=True)
+        assert not phone.alerts()
+    own = kept(tmp_path, "own.json")
+    assert not own.get("sendTargets") and not own["begun"]
+    with restart() as phone:
+        phone.do("readBranch", chat=sid, branch="B")
+        phone.do("send", chat=sid, text="on B", random=73, **{"as": "next"})
+        later, = outgoing(phone)
+        assert later["expected_branch_id"] == "B"
+        assert not {"project_id", "agent_id", "thinking_effort", "web_search"} & later.keys()
+
+
+def _permissions(phone, computer="one"):
+    phone.do("permission frames", on=computer)
+    return phone.until("permission frames")["frames"]
+
+
+def _permission(phone, branch, mode, version=1, computer="one", **more):
+    phone.do("frame", on=computer, frame={"type": "permission_changed", "data": {
+        "session_id": "c", "branch_id": branch, "mode": mode, "version": version, **more}})
+
+
+def _shown_permission(phone, computer="one"):
+    phone.do("settings", chat="c", on=computer)
+    return phone.until("settings", after="")["permission"]
+
+
+def test_offline_permission_on_the_shown_branch(offline, tmp_path):
+    lists(tmp_path, "one", "git:host/a/b", "c")
+    lists(tmp_path, "two", "git:host/a/b", "c")
+    phone = offline("repeat_send")
+    phone.do("add", id="two")
+    for computer in ("one", "two"):
+        phone.do("offline connection", open=True, on=computer)
+        phone.do("readBranch", chat="c", branch="A", on=computer)
+    _permission(phone, "A", "ask")
+    _permission(phone, "A", "plan", computer="two")
+    _permission(phone, "B", "plan", active_branch_id="A")
+    assert _shown_permission(phone) == "ask"
+    assert _shown_permission(phone, "two") == "plan"
+    phone.do("set", chat="c", kind="permission", value="auto", on="one")
+    [write] = _permissions(phone)
+    assert (write["branch_id"], write["expected_version"], write["mode"]) == ("A", 1, "auto")
+    assert not _permissions(phone, "two")
+    _permission(phone, "A", "ask", 2, request_id=write["request_id"], active_branch_id="B",
+                error="permission_version_conflict")
+    retry = _permissions(phone)[-1]
+    assert (retry["branch_id"], retry["expected_version"]) == ("A", 2)
+    _permission(phone, "A", "auto", 3, request_id=retry["request_id"], active_branch_id="B")
+    _permission(phone, "A", "ask", 1)
+    assert _shown_permission(phone) == "auto"
+    assert _shown_permission(phone, "two") == "plan"
+
+
+def test_offline_permission_change_cannot_move_to_another_branch(offline):
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("readBranch", chat="c", branch="A")
+    _permission(phone, "A", "ask")
+    phone.do("set", chat="c", kind="permission", value="auto")
+    [first] = _permissions(phone)
+    phone.do("set", chat="c", kind="permission", value="plan")
+    phone.do("readBranch", chat="c", branch="B")
+    _permission(phone, "B", "ask")
+    _permission(phone, "A", "auto", 2, request_id=first["request_id"])
+    assert _shown_permission(phone) == "ask"
+    assert all(w["mode"] != "plan" for w in _permissions(phone))
+    phone.do("set", chat="c", kind="permission", value="auto")
+    last = _permissions(phone)[-1]
+    assert last["branch_id"] == "B"
+    phone.do("offline connection", open=False)
+    _permission(phone, "B", "auto", 2, request_id=last["request_id"])
+    assert _shown_permission(phone) == "ask"
+    assert not _permissions(phone)
+
+
+def test_offline_permission_without_a_branch_identity_only_asks(offline):
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("readBranch", chat="c", branch="A")
+    phone.do("set", chat="c", kind="permission", value="auto")
+    [read] = _permissions(phone)
+    assert "mode" not in read and read["branch_id"] == "A"
+    phone.do("frame", frame={"type": "permission_changed", "data": {
+        "session_id": "c", "mode": "ask", "version": 1, "request_id": read["request_id"]}})
+    assert _shown_permission(phone) == ""
+    assert all("mode" not in cmd for cmd in _permissions(phone))
+    assert phone.alerts()
+
+
+def test_offline_permission_worker_changes_only_the_shown_branch(offline, tmp_path, two_branches):  # noqa: F811
+    """The actual phone frames reach the permission handler with no remapping."""
+    from openprogram.interfaces.server.websocket_actions.permissions import handle_set_permission
+    from tests.component.webui.chat.test_branch_run_slots import _switch, _WebSocket as PermissionSocket
+
+    h = two_branches
+    sid = h.session_id
+
+    def ask(**cmd):
+        ws = PermissionSocket()
+        asyncio.run(handle_set_permission(ws, {"session_id": sid, "action": "set_permission", **cmd}))
+        return ws.frames[0]
+
+    lists(tmp_path, "one", None, sid)
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("readBranch", chat=sid, branch=h.branch_a)
+    ask(branch_id=h.branch_a, expected_version=0, mode="ask")
+    ask(branch_id=h.branch_b, expected_version=0, mode="plan")
+    _switch(h, "r2")
+    phone.do("set", chat=sid, kind="permission", value="auto")
+    [read] = _permissions(phone)
+    assert read["branch_id"] == h.branch_a and "mode" not in read
+    phone.do("frame", frame=ask(**read))
+    write = _permissions(phone)[-1]
+    assert (write["session_id"], write["branch_id"], write["expected_version"]) == (sid, h.branch_a, 1)
+    phone.do("frame", frame=ask(**write))
+    assert phone.until("settings", after="permission", pending=False)["permission"] == "auto"
+    a, b = [ask(branch_id=branch)["data"] for branch in (h.branch_a, h.branch_b)]
+    assert (a["mode"], a["version"], a["active_branch_id"]) == ("auto", 2, h.branch_b)
+    assert (b["mode"], b["version"]) == ("plan", 1)
+
+
+def test_offline_permission_unknown_branch_does_not_follow_the_desktop(offline):
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("set", chat="c", kind="permission", value="auto")
+    [read] = _permissions(phone)
+    assert "mode" not in read
+    _permission(phone, "B", "plan", request_id=read["request_id"], active_branch_id="B")
+    assert _shown_permission(phone) == ""
+    assert all("mode" not in cmd for cmd in _permissions(phone))
+    assert phone.alerts()
+
+
+def test_offline_permission_conflict_on_another_branch_does_not_retry(offline):
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("readBranch", chat="c", branch="A")
+    _permission(phone, "A", "ask")
+    phone.do("set", chat="c", kind="permission", value="auto")
+    [first] = _permissions(phone)
+    _permission(phone, "B", "plan", 2, request_id=first["request_id"], error="permission_version_conflict")
+    assert _shown_permission(phone) == "ask"
+    assert _permissions(phone) == [first]
+    assert phone.alerts()
+
+
+def test_offline_permission_second_conflict_keeps_latest_snapshot_without_retry(offline):
+    phone = offline("repeat_send")
+    phone.do("offline connection", open=True)
+    phone.do("readBranch", chat="c", branch="A")
+    _permission(phone, "A", "ask")
+    phone.do("set", chat="c", kind="permission", value="auto")
+    [first] = _permissions(phone)
+    _permission(phone, "A", "plan", 2, request_id=first["request_id"], error="permission_version_conflict")
+    _, retry = _permissions(phone)
+    assert (retry["branch_id"], retry["expected_version"]) == ("A", 2)
+    _permission(phone, "A", "ask", 3, request_id=retry["request_id"], error="permission_version_conflict")
+    assert _permissions(phone) == [first, retry]
+    assert _shown_permission(phone) == "ask"
+    assert "latest mode" in phone.alerts()[-1]
+    _permission(phone, "A", "plan", 2)
+    assert _shown_permission(phone) == "ask"
+    phone.do("set", chat="c", kind="permission", value="auto")
+    _, _, manual = _permissions(phone)
+    assert (manual["branch_id"], manual["expected_version"], manual["mode"]) == ("A", 3, "auto")

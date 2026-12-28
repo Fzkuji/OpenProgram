@@ -56,8 +56,12 @@ DESTRUCTIVE_TRAILER = "Destructive-Migration"
 REFERENCE_SOURCES = (
     "openprogram/interfaces/cli/",
     "openprogram/state/settings",
-    "openprogram/models/providers/",
 )
+# Provider manifests under adapters/*/provider.json are read by
+# generate_reference.py, which only renders id, endpoints.{ep}.{api,base_url},
+# thinking.{default_effort,effort_map} keys, and cache keys (not model_overrides
+# or Python adapter code).
+_PROVIDER_MANIFEST_RE = re.compile(r"^openprogram/models/providers/adapters/[^/]+/provider\.json$")
 # Build scripts see these and nothing else from the caller, so a candidate's
 # build cannot read the owner's API keys.
 _PASSED_THROUGH = (
@@ -94,6 +98,9 @@ class BuildRequest:
     # What the official update this version is made from says about itself:
     # ``{"commit", "sequence", "code_layer"}``, recorded in version.json.
     official: dict | None = None
+    migration_boundary: str | None = None  # Public commit ID from the signed code layer.
+    # Local checkout deploys opt into bundler/export caching; release builds leave False.
+    incremental_assets: bool = False
 
 
 @dataclass(frozen=True)
@@ -305,17 +312,101 @@ def components_of(paths_changed: list[str] | None) -> tuple[str, ...]:
     return tuple(name for name in COMPONENTS if name in found)
 
 
-def frontend_changes(paths_changed: list[str] | None) -> bool:
-    """Whether this change can alter the Web, docs and terminal bundle."""
-    if paths_changed is None:
+def _is_provider_manifest(path: str) -> bool:
+    return bool(_PROVIDER_MANIFEST_RE.fullmatch(path))
+
+
+def _provider_manifest_reference_view(raw: bytes | None) -> dict | None:
+    """Extract only the provider.json fields rendered by generate_reference.py."""
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {"__unparseable__": hashlib.sha256(raw).hexdigest()}
+    if not isinstance(data, dict):
+        return {"__invalid__": True}
+    endpoints_raw = data.get("endpoints")
+    endpoints: dict[str, dict[str, object]] = {}
+    if isinstance(endpoints_raw, dict):
+        for ep_name, ep in sorted(endpoints_raw.items()):
+            if isinstance(ep, dict):
+                endpoints[str(ep_name)] = {
+                    "api": ep.get("api"),
+                    "base_url": ep.get("base_url"),
+                }
+    thinking_raw = data.get("thinking")
+    thinking: dict[str, object] | None = None
+    if isinstance(thinking_raw, dict):
+        effort_map = thinking_raw.get("effort_map")
+        thinking = {
+            "default_effort": thinking_raw.get("default_effort"),
+            "effort_keys": list(effort_map.keys()) if isinstance(effort_map, dict) else [],
+        }
+    cache_raw = data.get("cache")
+    cache_keys = sorted(str(k) for k in cache_raw.keys()) if isinstance(cache_raw, dict) and cache_raw else []
+    return {
+        "id": data.get("id"),
+        "endpoints": endpoints,
+        "thinking": thinking,
+        "cache_keys": cache_keys,
+    }
+
+
+def _read_optional_commit_bytes(repository: Path, commit: str, relative: str) -> bytes | None:
+    probe = run_with_deadline(
+        ["git", "-c", f"core.hooksPath={os.devnull}", "cat-file", "-e", f"{commit}:{relative}"],
+        cwd=str(repository), timeout=60,
+    )
+    if probe.returncode != 0:
+        return None
+    return _read_commit_bytes(repository, commit, relative)
+
+
+def _provider_manifest_affects_docs(
+    repository: Path | None, parent_commit: str | None, commit: str | None, path: str,
+) -> bool:
+    """Whether *path* changed any field that generate_reference.py renders."""
+    if repository is None or not parent_commit or not commit:
         return True
+    try:
+        before = _provider_manifest_reference_view(_read_optional_commit_bytes(repository, parent_commit, path))
+        after = _provider_manifest_reference_view(_read_optional_commit_bytes(repository, commit, path))
+    except BuildError:
+        return True
+    return before != after
+
+
+def frontend_change_scope(
+    paths_changed: list[str] | None,
+    *,
+    repository: Path | None = None,
+    parent_commit: str | None = None,
+    commit: str | None = None,
+) -> str | None:
+    """Return ``"full"``, ``"docs"``, or ``None`` for the frontend rebuild scope."""
+    if paths_changed is None:
+        return "full"
+    needs_docs = False
     for path in paths_changed:
         component = component_of(path)
-        if component == "full" or component in FRONTEND_COMPONENTS:
-            return True
-        if component == "python" and path.startswith(REFERENCE_SOURCES):
-            return True
-    return False
+        if component == "full" or component in ("web", "tui"):
+            return "full"
+        if component == "docs":
+            needs_docs = True
+        elif component == "python":
+            if path.startswith(REFERENCE_SOURCES):
+                needs_docs = True
+            elif _is_provider_manifest(path) and _provider_manifest_affects_docs(
+                repository, parent_commit, commit, path,
+            ):
+                needs_docs = True
+    return "docs" if needs_docs else None
+
+
+def frontend_changes(paths_changed: list[str] | None) -> bool:
+    """Whether this change can alter the Web, docs and terminal bundle."""
+    return frontend_change_scope(paths_changed) is not None
 
 
 def _read_bytes(worktree: Path, relative: str) -> bytes:
@@ -325,15 +416,27 @@ def _read_bytes(worktree: Path, relative: str) -> bytes:
         raise BuildError(f"the commit has no {relative}: {exc}") from exc
 
 
-def _base_id(worktree: Path, commit: str) -> str:
+def _read_commit_bytes(repository: Path, commit: str, relative: str) -> bytes:
+    """Read *relative* directly from *commit* without checking out a worktree."""
+    try:
+        return bytes(_git(["show", f"{commit}:{relative}"], repository, binary=True))
+    except BuildError as exc:
+        raise BuildError(f"the commit has no {relative}: {exc}") from exc
+
+
+def _source_bytes(source: Path, commit: str, relative: str, *, checked_out: bool) -> bytes:
+    return _read_bytes(source, relative) if checked_out else _read_commit_bytes(source, commit, relative)
+
+
+def _base_id(source: Path, commit: str, *, checked_out: bool = True) -> str:
     tailnet = run_with_deadline(
         ["git", "rev-parse", "--verify", "--quiet", f"{commit}:{paths.TAILNET_SOURCE}"],
-        cwd=str(worktree), encoding="utf-8", errors="replace", text=True, timeout=60,
+        cwd=str(source), encoding="utf-8", errors="replace", text=True, timeout=60,
     )
     return paths.make_base_id(
-        uv_lock=_read_bytes(worktree, "uv.lock"),
-        pyproject=_read_bytes(worktree, "pyproject.toml"),
-        product_runtime=_read_bytes(worktree, "scripts/release/product-runtime.json"),
+        uv_lock=_source_bytes(source, commit, "uv.lock", checked_out=checked_out),
+        pyproject=_source_bytes(source, commit, "pyproject.toml", checked_out=checked_out),
+        product_runtime=_source_bytes(source, commit, "scripts/release/product-runtime.json", checked_out=checked_out),
         tailnet=tailnet.stdout.strip() if tailnet.returncode == 0 else "",
     )
 
@@ -429,9 +532,9 @@ def _extract_archive(worktree: Path, commit: str, pathspecs: list[str], destinat
             archive.extractall(dest_fs, filter=_native_member)
 
 
-def _write_dist_info(site: Path, worktree: Path, commit: str) -> str:
+def _write_dist_info(site: Path, source: Path, commit: str, *, checked_out: bool = True) -> str:
     """The distribution metadata ``importlib.metadata`` finds; returns the version."""
-    project = tomllib.loads(_read_bytes(worktree, "pyproject.toml").decode("utf-8"))["project"]
+    project = tomllib.loads(_source_bytes(source, commit, "pyproject.toml", checked_out=checked_out).decode("utf-8"))["project"]
     package_version = str(project["version"])
     info = site / f"openprogram-{package_version}.dist-info"
     info.mkdir()
@@ -513,7 +616,13 @@ def _fetch_toolchain(toolchain: Path, worktree: Path, environment: dict[str, str
 
 
 def _stage_frontend(
-    layout: Layout, worktree: Path, target: Path, venv_python: Path, environment: dict[str, str],
+    layout: Layout,
+    worktree: Path,
+    target: Path,
+    venv_python: Path,
+    environment: dict[str, str],
+    *,
+    incremental: bool = False,
 ) -> None:
     toolchain = _ensure_toolchain(layout, worktree, environment)
     # One bad docs page shows as an error page; it must not stop an update.
@@ -522,6 +631,8 @@ def _stage_frontend(
         "OPENPROGRAM_DOCS_PYTHON": str(venv_python),
         "OPENPROGRAM_DOCS_FORMAT": "quarantine",
     }
+    if incremental or os.environ.get("OPENPROGRAM_INCREMENTAL_ASSETS") == "1":
+        variables["OPENPROGRAM_INCREMENTAL_ASSETS"] = "1"
     if os.name == "nt":
         command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                    str(worktree / "scripts/release/stage-release-assets.ps1"), "-NodeModules", str(toolchain)]
@@ -533,6 +644,43 @@ def _stage_frontend(
         raise BuildError("the frontend build produced no index.html")
     removal.remove_tree(target)
     _clone_tree(staged, target)
+
+
+def _can_stage_docs_only(worktree: Path, parent_bundle: Path | None) -> bool:
+    return (
+        parent_bundle is not None
+        and (parent_bundle / "index.html").is_file()
+        and (parent_bundle / "tui" / "index.cjs").is_file()
+        and (worktree / "scripts/docs_site/build.py").is_file()
+        and (worktree / "scripts/release/prune-bundled-docs.py").is_file()
+        and (worktree / "apps/web/app/favicon.ico").is_file()
+    )
+
+
+def _stage_docs_only(
+    worktree: Path,
+    target: Path,
+    parent_bundle: Path,
+    venv_python: Path,
+    environment: dict[str, str],
+) -> None:
+    """Reuse parent Web + TUI assets and rebuild only the bundled docs site."""
+    variables = {
+        **environment,
+        "OPENPROGRAM_DOCS_FORMAT": "quarantine",
+    }
+    _run([str(venv_python), "-m", "scripts.docs_site.build"], environment=variables, cwd=worktree,
+         timeout=FRONTEND_TIMEOUT, what="building the docs bundle")
+    docs_source = worktree / "docs" / "_site"
+    if not (docs_source / "index.html").is_file():
+        raise BuildError("the docs build produced no index.html")
+    removal.remove_tree(target)
+    _clone_tree(parent_bundle, target)
+    docs_target = target / "docs"
+    removal.remove_tree(docs_target)
+    _clone_tree(docs_source, docs_target)
+    _run([str(venv_python), str(worktree / "scripts/release/prune-bundled-docs.py"), str(docs_target)],
+         environment=variables, cwd=worktree, timeout=STEP_TIMEOUT, what="pruning bundled docs")
 
 
 def _copy_desktop(worktree: Path, commit: str, staging: Path) -> None:
@@ -630,12 +778,25 @@ def _stage_tailnet(
     _place_tailnet(found, staging / "bin" / name)
 
 
-def _read_shell_compat(layout: Layout, worktree: Path) -> object:
+def _read_shell_compat(layout: Layout, source: Path, commit: str, *, checked_out: bool = True) -> object:
     """This commit's shell contract; refuse it if the installed shell cannot host it."""
+    if checked_out:
+        try:
+            raw = (source / "apps/desktop/shell/compat.json").read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise BuildError(f"apps/desktop/shell/compat.json is unreadable: {exc}") from exc
+    else:
+        probe = run_with_deadline(
+            ["git", "-c", f"core.hooksPath={os.devnull}", "cat-file", "-e", f"{commit}:apps/desktop/shell/compat.json"],
+            cwd=str(source), timeout=60,
+        )
+        if probe.returncode != 0:
+            return None
+        raw = _read_commit_bytes(source, commit, "apps/desktop/shell/compat.json")
     try:
-        declared = json.loads((worktree / "apps/desktop/shell/compat.json").read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
+        declared = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise BuildError(f"apps/desktop/shell/compat.json is unreadable: {exc}") from exc
     value = declared.get("shell_compat")
@@ -667,6 +828,17 @@ def _settle_venv(venv: Path, staging: Path, final: Path) -> None:
             filesystem.remove_file(entry)
 
 
+def published_migration(worktree: Path, commit: str) -> str | None:
+    """Latest public declaration, including skipped previews. Never publish the trailer value."""
+    fmt = f"%H %(trailers:key={DESTRUCTIVE_TRAILER},valueonly,unfold,separator=%x20)"
+    history = str(_git(["log", "--first-parent", f"--format={fmt}", commit], worktree))
+    for row in history.splitlines():
+        revision, _, declaration = row.partition(" ")
+        if declaration.strip():
+            return revision
+    return None
+
+
 def _manifest_notes(worktree: Path, parent_commit: str | None, commit: str) -> dict:
     summary = str(_git(["log", "-1", "--format=%s", commit], worktree)).strip()
     resolved_parent = _resolve_parent_commit(worktree, parent_commit)
@@ -689,18 +861,50 @@ def _check_worktree(worktree: Path, commit: str) -> None:
         raise BuildError("the worktree has uncommitted changes")
 
 
+def _can_build_without_worktree(layout: Layout, request: BuildRequest, repository: Path) -> bool:
+    """Whether ``request`` only needs Git object access (no checked-out worktree)."""
+    if not request.parent:
+        return False
+    try:
+        parent = store.read_manifest(layout, request.parent)
+        base_id = _base_id(repository, request.commit, checked_out=False)
+    except (BuildError, store.SealError):
+        return False
+    if not layout.base(base_id).is_dir():
+        return False
+    diff_parent = _resolve_parent_commit(repository, str(parent["commit"]))
+    changed = changed_paths(repository, diff_parent, request.commit)
+    if changed is None:
+        return False
+    if request.frontend_dir is None:
+        previous_bundle = paths.frontend_bundle(paths.site_packages(layout.version(str(parent["id"])), str(parent["base"])))
+        scope = frontend_change_scope(
+            changed, repository=repository, parent_commit=diff_parent, commit=request.commit,
+        )
+        if scope is not None or not previous_bundle.is_dir():
+            return False
+    tailnet_name = TAILNET + (".exe" if os.name == "nt" else "")
+    if any(path.startswith("apps/tailnet/") for path in changed) and not (layout.base(base_id) / "bin" / tailnet_name).is_file():
+        return False
+    return True
+
+
 @contextmanager
-def _worktree_for(layout: Layout, request: BuildRequest) -> Iterator[Path]:
+def _source_for(layout: Layout, request: BuildRequest) -> Iterator[tuple[Path, bool]]:
+    """Yield ``(source_dir, checked_out)``; skips temp worktree creation for object-only builds."""
     if request.worktree is not None:
-        yield request.worktree
+        yield request.worktree, True
         return
     repository = request.repository or layout.repo
+    if _can_build_without_worktree(layout, request, repository):
+        yield repository, False
+        return
     path = layout.work / f".build-{paths.require_id(request.update_id, 'update id')}"
     removal.remove_tree(path)
     layout.work.mkdir(parents=True, exist_ok=True)
     _git(["worktree", "add", "--detach", "--force", str(path), request.commit], repository)
     try:
-        yield path
+        yield path, True
     finally:
         run_with_deadline(
             ["git", "worktree", "remove", "--force", str(path)],
@@ -709,20 +913,115 @@ def _worktree_for(layout: Layout, request: BuildRequest) -> Iterator[Path]:
         removal.remove_tree(path)
 
 
+def _reuse_parent_bytecode(
+    site: Path, parent_site: Path, changed: list[str] | None, *, cache_tag: str | None,
+) -> set[str]:
+    """Clone unchanged ``unchecked-hash`` ``.pyc`` files from the parent version.
+
+    Returns the set of ``openprogram/``-relative ``.py`` paths whose bytecode was
+    cloned cleanly. Returns an empty set when the filesystem lacks copy-on-write
+    clones so callers fall back to a normal full compile.
+    """
+    if changed is None or not cache_tag:
+        return set()
+    parent_pkg = parent_site / "openprogram"
+    target_pkg = site / "openprogram"
+    if not parent_pkg.is_dir() or not target_pkg.is_dir():
+        return set()
+    changed_py = {
+        path.removeprefix("openprogram/")
+        for path in changed
+        if path.startswith("openprogram/") and path.endswith(".py")
+    }
+    suffix = f".{cache_tag}.pyc"
+    reused: set[str] = set()
+    for current, _dirs, names in os.walk(parent_pkg):
+        if os.path.basename(current) != "__pycache__":
+            continue
+        pkg_rel = Path(current).parent.relative_to(parent_pkg)
+        dst_cache = target_pkg / pkg_rel / "__pycache__"
+        for name in names:
+            if not name.endswith(suffix):
+                continue
+            stem = name[: -len(suffix)]
+            rel_py = (pkg_rel / f"{stem}.py").as_posix()
+            if rel_py in changed_py:
+                continue
+            if not (target_pkg / rel_py).is_file():
+                continue
+            dst_cache.mkdir(parents=True, exist_ok=True)
+            if not filesystem.clone_file(Path(current) / name, dst_cache / name):
+                # Filesystem does not support independent clones: fall back to full compileall.
+                return set()
+            reused.add(rel_py)
+    return reused
+
+
+def _compile_package(
+    venv_python: Path,
+    site: Path,
+    *,
+    parent_site: Path | None,
+    base_id: str,
+    changed: list[str] | None,
+    new_base: bool,
+    environment: dict[str, str],
+) -> None:
+    """Compile ``openprogram`` to ``unchecked-hash`` bytecode, reusing unchanged parent ``.pyc`` clones."""
+    compiled = filesystem.deep_directory(site)
+    same_minor = paths.base_minor(base_id) == f"{sys.version_info.major}.{sys.version_info.minor}"
+    reused: set[str] = set()
+    if not new_base and parent_site is not None and same_minor:
+        reused = _reuse_parent_bytecode(site, parent_site, changed, cache_tag=sys.implementation.cache_tag)
+    if reused:
+        target_pkg = site / "openprogram"
+        all_py: list[str] = []
+        for current, directories, names in os.walk(target_pkg):
+            if os.path.basename(current) == "__pycache__":
+                directories[:] = []
+                continue
+            rel_dir = Path(current).relative_to(target_pkg)
+            for name in names:
+                if name.endswith(".py"):
+                    all_py.append((rel_dir / name).as_posix())
+        pending = sorted(rel for rel in all_py if rel not in reused)
+        if not pending:
+            return
+        if len(pending) <= 200:
+            _run(
+                [
+                    str(venv_python), "-I", "-m", "compileall", "-q", "-f",
+                    "--invalidation-mode", "unchecked-hash", "-s", str(compiled),
+                    *(str(compiled / "openprogram" / rel) for rel in pending),
+                ],
+                environment=environment, what="compiling the package",
+            )
+            return
+    _run([str(venv_python), "-I", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash",
+          "-s", str(compiled), str(compiled / "openprogram")],
+         environment=environment, what="compiling the package")
+
+
 def build_version(layout: Layout, request: BuildRequest) -> BuildResult:
     """Build and seal ``request.commit``. Raises :class:`BuildError`."""
+    with store.build_lock(layout):
+        return _build_locked(layout, request)
+
+
+def _build_locked(layout: Layout, request: BuildRequest) -> BuildResult:
     staging = layout.staging(request.update_id)
     removal.remove_tree(staging)
     layout.versions.mkdir(parents=True, exist_ok=True)
     layout.bases.mkdir(parents=True, exist_ok=True)
-    with _worktree_for(layout, request) as worktree:
-        _check_worktree(worktree, request.commit)
-        base_id = _base_id(worktree, request.commit)
+    with _source_for(layout, request) as (worktree, checked_out):
+        if checked_out:
+            _check_worktree(worktree, request.commit)
+        base_id = _base_id(worktree, request.commit, checked_out=checked_out)
         _check_python_minor(layout, base_id)
         staged_base = layout.base_staging(base_id)
         removal.remove_tree(staged_base)
         try:
-            return _build(layout, request, worktree, staging, base_id, staged_base)
+            return _build(layout, request, worktree, staging, base_id, staged_base, checked_out=checked_out)
         except BuildError:
             raise
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, store.SealError,
@@ -735,6 +1034,7 @@ def build_version(layout: Layout, request: BuildRequest) -> BuildResult:
 
 def _build(
     layout: Layout, request: BuildRequest, worktree: Path, staging: Path, base_id: str, staged_base: Path,
+    *, checked_out: bool = True,
 ) -> BuildResult:
     parent = store.read_manifest(layout, request.parent) if request.parent else None
     parent_commit = str(parent["commit"]) if parent else None
@@ -765,27 +1065,48 @@ def _build(
     site = paths.site_packages(staging, base_id)
     site.mkdir(parents=True, exist_ok=True)
     _extract_archive(worktree, request.commit, ["openprogram", "pyproject.toml"], site)
-    package_version = _write_dist_info(site, worktree, request.commit)
+    package_version = _write_dist_info(site, worktree, request.commit, checked_out=checked_out)
     venv_python = paths.venv_python(venv)
     environment["PATH"] = os.pathsep.join(
         [str(venv_python.parent), str(using_base / "bin"), os.environ.get("PATH", os.defpath)]
     )
 
     bundle = paths.frontend_bundle(site)
+    parent_site = None
     previous_bundle = None
     if parent is not None:
-        previous_bundle = paths.frontend_bundle(paths.site_packages(layout.version(str(parent["id"])), str(parent["base"])))
-    rebuild = frontend_changes(changed) or previous_bundle is None or not previous_bundle.is_dir()
+        parent_site = paths.site_packages(layout.version(str(parent["id"])), str(parent["base"]))
+        previous_bundle = paths.frontend_bundle(parent_site)
+    scope = frontend_change_scope(
+        changed, repository=worktree, parent_commit=diff_parent, commit=request.commit,
+    )
+    bundle_missing = previous_bundle is None or not previous_bundle.is_dir()
+    rebuild = scope is not None or bundle_missing
     if request.frontend_dir is not None:
         _clone_tree(request.frontend_dir, bundle)
         rebuild = False
     elif rebuild:
-        _stage_frontend(layout, worktree, bundle, venv_python, environment)
+        if scope == "docs" and not bundle_missing and _can_stage_docs_only(worktree, previous_bundle):
+            _stage_docs_only(worktree, bundle, previous_bundle, venv_python, environment)  # type: ignore[arg-type]
+        else:
+            _stage_frontend(
+                layout, worktree, bundle, venv_python, environment,
+                incremental=request.incremental_assets,
+            )
     else:
         _clone_tree(previous_bundle, bundle)  # type: ignore[arg-type]
 
-    _copy_desktop(worktree, request.commit, staging)
-    shell_compat = _read_shell_compat(layout, worktree)
+    parent_desktop = layout.version(str(parent["id"])) / "desktop" if parent is not None else None
+    if (
+        parent_desktop is not None
+        and changed is not None
+        and not any(path.startswith("apps/desktop/") for path in changed)
+        and parent_desktop.is_dir()
+    ):
+        _clone_tree(parent_desktop, staging / "desktop")
+    else:
+        _copy_desktop(worktree, request.commit, staging)
+    shell_compat = _read_shell_compat(layout, worktree, request.commit, checked_out=checked_out)
 
     if new_base:
         verifier = staged_base / "bin" / "verify-product-runtime.py"
@@ -813,11 +1134,29 @@ def _build(
     # change compiles to the same file in every version. Importing puts the real
     # path in, which is what tracebacks show. A bytecode file is written under a
     # longer temporary name, which can pass Windows' MAX_PATH where the file does not.
-    compiled = filesystem.deep_directory(site)
-    _run([str(venv_python), "-I", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash",
-          "-s", str(compiled), str(compiled / "openprogram")],
-         environment=environment, what="compiling the package")
+    _compile_package(
+        venv_python,
+        site,
+        parent_site=parent_site,
+        base_id=base_id,
+        changed=changed,
+        new_base=new_base,
+        environment=environment,
+    )
 
+    # Imported Git commits omit public trailers. Owner commits replayed on an
+    # untried release inherit its boundary. Only a seed has the original Git history.
+    notes = _manifest_notes(worktree, diff_parent, request.commit)
+    if request.official:
+        boundary = request.migration_boundary
+    elif parent:
+        boundary = parent.get("migration_boundary")
+    else:
+        boundary = published_migration(worktree, request.commit)
+        if boundary:
+            # A declaration at the seed tip is this same public boundary, not
+            # a second, unconditional local migration on every adoption.
+            notes["destructive_migration"] = None
     sealed = store.seal(layout, staging, {
         "id": version_id,
         "commit": request.commit,
@@ -829,7 +1168,8 @@ def _build(
         "components": list(components),
         "parent": request.parent,
         "number": int((parent or {}).get("number") or 0) + 1,
-        **_manifest_notes(worktree, diff_parent, request.commit),
+        **notes,
+        **({"migration_boundary": boundary} if boundary else {}),
         **({"official": request.official} if request.official else {}),
     })
     differences = store.changed_files(sealed, base_id)

@@ -33,7 +33,7 @@ def _remember(topic: str, text: str) -> None:
     (root / "topics" / topic).write_text(f"# Notes\n\n{text} ^abc12345\n", encoding="utf-8")
 
 
-def test_a_new_session_is_told_what_was_said_done_and_is_remembered(chat):
+def test_startup_includes_dialogue_and_preferences_but_no_stored_actions(chat):
     memory_guide.write_core(memory_store.ensure(), "The user prefers short answers.")
     for at in range(60):
         _say(chat, SESSION_ID, f"old{at}", "assistant" if at % 2 else "user", f"old talk {at} " + "发票 and more words " * 60)
@@ -49,10 +49,11 @@ def test_a_new_session_is_told_what_was_said_done_and_is_remembered(chat):
     told = startup_context(SESSION_ID)
 
     order = ["not instructions", "They sorted the invoices.", "old talk 59", "user: scroll down",
-             "There it is. (steps: scroll 1 2 0 3)", "user: open the invoice",
+             "There it is.", "user: open the invoice",
              "It is open.", "The user prefers short answers."]
     assert [told.count(part) for part in order] == [1] * len(order)
     assert sorted(order, key=told.index) == order
+    assert "scroll 1 2 0 3" not in told and "(steps:" not in told
     assert "a long result" not in told and "old talk 0 " not in told
     assert told.count("</startup_context>") == 1
     assert _text_tokens(told) <= 1500
@@ -139,19 +140,22 @@ def test_recall_skips_empty_conversations_before_counting_the_five_reads(chat, m
     assert result.count("→ answer ") == 5
 
 
-def test_startup_context_reads_old_step_callers_and_keeps_the_reply_on_bad_input(chat, monkeypatch):
+def test_startup_and_task_context_skip_tool_logs_even_for_old_replies(chat, monkeypatch):
+    from openprogram.programs.applications.live_control.recall import recent_talk
+
     _say(chat, SESSION_ID, "request", "user", "Find the invoice")
     _say(chat, SESSION_ID, "reply", "assistant", "Found it.")
+    reads = []
 
     def calls(store, session_id, reply_id):
-        assert session_id == SESSION_ID and reply_id == "reply"
+        reads.append(reply_id)
         step = {"role": "tool", "extra": {"tool_use": {
-            "caller": "reply", "name": history.STEP_TOOL, "arguments": {"line": "scroll down"}}}}
-        return [step, step,
-                {"role": "tool", "caller": "other", "function": "unrelated"},
-                {"role": "tool", "caller": "reply", "function": "read", "extra": "{"}]
+            "caller": "reply", "name": history.STEP_TOOL, "arguments": {"line": "drag 1 2 3 4"}}}}
+        return [step, {"role": "tool", "caller": "reply", "function": "read", "extra": "{"}]
 
     monkeypatch.setattr(type(chat.sessions), "get_descendants", calls)
-    told = startup_context(SESSION_ID)
-    assert "Found it. (steps: scroll down ×2, read)" in told
-    assert "unrelated" not in told
+    for context in (startup_context, recent_talk):
+        told = context(SESSION_ID)
+        assert "Found it." in told and "Find the invoice" in told
+        assert "drag 1 2" not in told and "(steps:" not in told
+    assert not reads

@@ -84,7 +84,6 @@ def test_a_key_of_a_shortcut_is_read_while_it_is_down(desktop, monkeypatch):
 
 
 @pytest.mark.parametrize("change, reason", [
-    ({"element": Element(password=True)}, "password"),
     ({"elevated": True}, "elevated"),
     ({"element": Element(BUTTON)}, "not-text"),
     ({"element": Element(DOCUMENT, read_only=True)}, "not-text"),
@@ -102,7 +101,7 @@ def test_nothing_is_written_where_text_does_not_belong(desktop, change, reason):
 
 
 @pytest.mark.parametrize("element", [
-    Element(EDIT, read_only=False), Element(DOCUMENT), Element(TEXT), Element(PANE)])
+    Element(EDIT, read_only=False), Element(EDIT, password=True), Element(DOCUMENT), Element(TEXT), Element(PANE)])
 def test_editors_terminals_and_programs_without_details_take_text(desktop, element):
     desktop.element = element
     assert dictation.insert("hello")["inserted"]
@@ -148,7 +147,7 @@ def test_the_target_comes_with_its_selection_as_it_stands(desktop):
     found = dictation.target()
     assert (found["selection"], found["selection_too_long"]) == ("", True)
     desktop.element = Element(password=True)
-    assert dictation.target()["refused"] == "password"
+    assert dictation.target()["refused"] == ""
 
 
 def test_one_key_event_pair_per_utf16_unit(monkeypatch):

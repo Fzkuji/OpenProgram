@@ -325,26 +325,9 @@ class DefaultContextEngine(ContextEngine):
         # dag/overview.md §7: the caller (dispatcher) assembled the wire
         # prompt already — budget THAT string, never a second assembly.
         # Standalone callers that pass nothing get one built here.
+        window = real_context_window(model)
         if system_prompt is None:
-            system_prompt = self._build_system_prompt(agent, tools=tools)
-
-        # Compact large L1 <repo-map> sections when targeting small context windows
-        ctx_win = real_context_window(model)
-        if ctx_win <= 16_384 and "<repo-map>" in system_prompt and "</repo-map>" in system_prompt:
-            start_idx = system_prompt.find("<repo-map>")
-            end_idx = system_prompt.find("</repo-map>", start_idx)
-            if start_idx >= 0 and end_idx > start_idx:
-                inner_map = system_prompt[start_idx + len("<repo-map>") : end_idx].strip()
-                if len(inner_map) > 1600:
-                    compact_map = inner_map[:1600].rsplit("\n", 1)[0].strip() + "\n..."
-                    system_prompt = (
-                        system_prompt[: start_idx + len("<repo-map>")]
-                        + "\n"
-                        + compact_map
-                        + "\n"
-                        + system_prompt[end_idx:]
-                    )
-                    decision.append("trim:repo_map_small_window")
+            system_prompt = self._build_system_prompt(agent, tools=tools, context_window=window)
 
         # 4. Allocate budget.
         from openprogram.models.providers.shared.tool_loads import loaded_tools
@@ -358,7 +341,7 @@ class DefaultContextEngine(ContextEngine):
         # kept in the reply) measured a fifth of what was sent, so the
         # turn never compacted and its request was refused as too large.
         budget = self.budgets.allocate(
-            context_window=real_context_window(model),
+            context_window=window,
             system_prompt=system_prompt,
             history=agent_messages,
             tools=provider_tools,
@@ -812,9 +795,9 @@ class DefaultContextEngine(ContextEngine):
 
     # ---- Internals -----------------------------------------------------
 
-    def _build_system_prompt(self, agent: Any, *, tools: Any = None) -> str:
+    def _build_system_prompt(self, agent: Any, *, tools: Any = None, context_window: int | None = None) -> str:
         from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
-        return build_system_prompt(agent, tools=tools)
+        return build_system_prompt(agent, tools=tools, context_window=context_window)
 
     @staticmethod
     def _resolve_dag_head(

@@ -199,8 +199,16 @@ def read_together(sources: Iterable[RecordSource]) -> None:
             piece = found[at:at + 50]
 
             def read(db: sqlite3.Connection, piece: list[RecordSource] = piece) -> None:
-                for source in piece:
-                    source.read(db)
+                if len(piece) == 1:
+                    piece[0].read(db)
+                    return
+                conversation = piece[0].conversation
+                began = conversation.round_now()
+                contents = reading.contents(db, conversation.record.files, [s.n for s in piece],
+                                            {s.n for s in piece if s.role != ROLE_CODE})
+                for source, (bodies, parts) in zip(piece, contents, strict=True):
+                    source._parts, source._bodies = parts, bodies
+                    conversation.was_read(source, bodies, parts, began)
             found[0].conversation.ask(read)
 
 

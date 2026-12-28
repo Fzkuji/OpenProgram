@@ -122,6 +122,9 @@
 <tbody>
 <tr><th scope="row">官方线</th><td>每接受一次更新，在 <code translate="no">refs/heads/release</code> 上加一个本地提交。不需要 GitHub 的历史：只需要新的官方提交，以及 <code translate="no">local</code> 上它不包含的提交</td></tr>
 <tr><th scope="row">重放</th><td>所有者的提交是 <code translate="no">release..local</code>。从旧到新在 <code translate="no">work/official-&lt;release&gt;</code> 里 cherry-pick。冲突的提交存到 <code translate="no">unreplayable/&lt;release&gt;/</code>，其余继续。release 已包含的提交跳过。候选基于官方版本构建，没动过的 Web 包直接克隆</td></tr>
+<tr><th scope="row">公开迁移声明</th><td>每个代码层记录沿 <code translate="no">main</code> 第一父提交历史找到的最近一次非空 <code translate="no">Destructive-Migration</code> 声明所在的公开提交完整 ID。两个更新指针的签名均覆盖该层摘要。可选字段 <code translate="no">migration_boundary</code> 必须是 40 个小写十六进制字符，不包含私有提交说明。发布说明不参与判断</td></tr>
+<tr><th scope="row">跳过预览版和正式版</th><td>初始安装包从 Git 历史计算相同的 ID。密封版本记录它，重放本地修改时继承，复用已有构建时核对。候选版本有 ID 且与正在运行的版本不同时，跳过回滚演练，重启核心服务，在工作进程停止时备份数据库。试运行失败或回退后重新升级时仍然保护数据</td></tr>
+<tr><th scope="row">旧版本</th><td>没有该字段的旧代码层仍然有效。未记录 ID 的旧安装可能额外备份一次。旧客户端忽略新字段，因此在第一次破坏性变更前应先分发支持读取标记的客户端</td></tr>
 <tr><th scope="row">失败</th><td>构建或试运行失败时保存最新的提交并尝试其余的，最多重试 5 次，然后直接试未修改的官方版本。磁盘不足不丢弃提交。切换失败不重试</td></tr>
 <tr><th scope="row">先准备，重启时切换</th><td>检查到新版本时，App 运行 <code translate="no">openprogram upgrade --prepare --json</code>；关闭了自动安装时，由<strong>下载更新</strong>运行。它下载、构建并试运行候选版本，然后停在 <code translate="no">ready</code>，标记为 <code translate="no">held</code>，记下目标和<a href="#tiers">它会重启什么</a>；这时什么都还没切换。worker 启动、看门狗和队列都不会推进被保留的更新</td></tr>
 <tr><th scope="row">重启以更新</th><td>先给主窗口截图（<code translate="no">update-snapshot.jpg</code>），再运行 <code translate="no">upgrade --json</code>；新版本的 worker 一报出身份它就返回，App 随即重启，并显示截图直到新界面加载。探测、对话检查、观察期和提交在这次更新自己的控制器里继续，<code translate="no">upgrade</code> 放手时启动它；那里失败照<a href="../runtime/self-update.zh.html#activation">激活</a>回退，并把结果告诉所有者</td></tr>

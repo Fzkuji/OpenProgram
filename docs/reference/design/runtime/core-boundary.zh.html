@@ -10,7 +10,7 @@
 <tbody>
 <tr><th scope="row"><a href="agent/unified-agent.zh.html">Agent 与 Context</a></th><td>配置化调用、历史选择、取消。<code translate="no">from openprogram import Agent, Context</code> 不加载任何循环、上下文引擎或控制面。</td></tr>
 <tr><th scope="row"><a href="dag/overview.zh.html">会话记录</a></th><td>内容和边只写一次的节点（<code translate="no">user</code>、<code translate="no">llm</code>、<code translate="no">code</code>），由 <code translate="no">predecessor</code> 和 <code translate="no">caller</code> 相连：<code translate="no">openprogram/state/store/session/nodes.py</code></td></tr>
-<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>Agent 与 Context 读写会话的唯一途径：<code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
+<tr><th scope="row"><a href="#record"><code translate="no">NodeStore</code></a></th><td>Agent 和 Context 读写会话节点使用的接口位于 <code translate="no">openprogram/state/store/session/node_store.py</code></td></tr>
 <tr><th scope="row"><a href="#record">可见性</a></th><td>一次调用能看到哪些节点：<code translate="no">openprogram/state/store/session/reading/visibility.py</code></td></tr>
 <tr><th scope="row"><a href="#tool-call">工具调用</a></th><td>每次调用外面的钩子、限制、审批和结果筛查：<code translate="no">openprogram/runtime/tool_calls/</code></td></tr>
 </tbody>
@@ -224,7 +224,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">部分</th><th scope="col">状态</th></tr></thead>
 <tbody>
-<tr><th scope="row">以上全部</th><td>已在代码中，并由契约测试覆盖</td></tr>
+<tr><th scope="row">节点与调用</th><td>以上契约测试覆盖节点读写、可见性和工具调用。<code translate="no">NodeStore.store</code> 仍提供对宿主会话存储的访问，<code translate="no">session_database.py</code> 通过它查找当前数据库。</td></tr>
+<tr><th scope="row">持久步骤</th><td><code translate="no">durable_steps.py</code> 仍直接使用执行存储的私有事务接口来验证本次执行的归属并保存恢复检查点。</td></tr>
 <tr><th scope="row">选择循环</th><td>没有。<code translate="no">loop/driver.py</code> 和 <code translate="no">turn_runtime/loop_runner.py</code> 直接按名称调用 <code translate="no">agent_loop</code>；设置、Agent 和会话都不能选别的循环，两个版本也不能并存运行。</td></tr>
 <tr><th scope="row">其他上下文引擎</th><td>只登记了 <code translate="no">default</code>。设置页不显示 <code translate="no">context.engine</code>，Agent 配置里也没有对应字段。</td></tr>
 <tr><th scope="row">核心之上的宿主代码</th><td>Job、Rewind、合并和自更新仍通过会话存储的私有部分读取会话</td></tr>

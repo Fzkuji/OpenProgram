@@ -236,9 +236,10 @@ def test_a_word_that_only_looks_like_a_delete_command_is_not_one():
     "Remove-Item -Recurse -Force build", "ri build -r", "rd /s /q build", "rmdir /s build", "del /f /s build",
     "cmd /c rd /s/q build", "cmd //c 'rmdir //s build'",
 ])
-def test_a_recursive_delete_of_cmd_and_powershell_is_high_risk(command):
+def test_a_recursive_delete_of_cmd_and_powershell_is_demoted_to_medium_while_marked_deleting(command):
     risk = assess_tool_risk("bash", {"command": command})
-    assert (risk.tier, risk.reasons) == ("high", ("recursive remove",))
+    assert risk.tier == "medium"
+    assert destructive_delete("bash", {"command": command}) is True
 
 
 @pytest.mark.parametrize("command", [

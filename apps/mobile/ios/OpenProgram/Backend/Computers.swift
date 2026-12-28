@@ -178,12 +178,23 @@ struct ComputerList: Equatable {
         return Set([machine.host, machine.id].compactMap { $0 }.map { computer + "/" + $0 })
     }
 
-    /// Whether two entries are one computer. Of two that proved a key, only the key says so.
-    private static func isSame(_ a: Computer, _ b: Computer) -> Bool {
-        if let key = a.key, let other = b.key {
-            return key == other
+    /// The introduction and the key proof can arrive separately. When
+    /// multiple keys share a host id, only a matching key can merge entries.
+    private func match(_ computer: Computer) -> Int? {
+        if let key = computer.key, let known = self.computers.firstIndex(where: { $0.id != computer.id && $0.key == key }) {
+            return known
         }
-        return a.host != nil && a.host == b.host
+        guard let host = computer.host, !self.hasConflictingKeys(host) else { return nil }
+        return self.computers.firstIndex {
+            $0.id != computer.id && $0.host == host && ($0.key == nil || computer.key == nil)
+        }
+    }
+
+    /// A copy of the data folder can have the same host id. Its passage
+    /// does not prove which of the two device keys would answer there.
+    func hasConflictingKeys(_ host: String?) -> Bool {
+        guard let host else { return false }
+        return Set(self.computers.compactMap { $0.host == host ? $0.key : nil }).count > 1
     }
 
     /// The phone was paired with a computer: the entry of one it knows gets
@@ -193,7 +204,7 @@ struct ComputerList: Equatable {
         if let host = computer.host {
             self.dismissed = self.dismissed.filter { !$0.hasSuffix("/" + host) }
         }
-        if let known = self.computers.firstIndex(where: { $0.id == computer.id }) ?? self.computers.firstIndex(where: { Self.isSame($0, computer) }) {
+        if let known = self.index(computer.id) ?? self.match(computer) {
             self.computers[known].name = computer.name
             self.computers[known].addresses = computer.addresses
             self.computers[known].host = computer.host ?? self.computers[known].host
@@ -223,7 +234,7 @@ struct ComputerList: Equatable {
         if let name, !name.isEmpty {
             self.computers[at].name = name
         }
-        guard let other = self.computers.indices.first(where: { $0 != at && Self.isSame(self.computers[$0], self.computers[at]) }) else {
+        guard let other = self.match(self.computers[at]) else {
             return Change()
         }
         let (stays, goes) = (min(at, other), max(at, other))
@@ -287,8 +298,27 @@ struct ComputerList: Equatable {
         var held: [Computer.Passage] = []
         for machine in machines where machine.host == nil || machine.host != ownHost {
             let passage = Computer.Passage(computer: id, machine: machine.id)
+            if self.hasConflictingKeys(machine.host) {
+                // Keep an existing association dormant. A list without the
+                // key cannot move it to either computer or create a new one.
+                if self.computers.contains(where: { $0.host == machine.host && $0.passages.contains(passage) }) {
+                    held.append(passage)
+                }
+                continue
+            }
             held.append(passage)
-            if let known = self.computers.firstIndex(where: { $0.id != id && (($0.host != nil && $0.host == machine.host) || $0.passages.contains(passage)) }) {
+            // The computer can reuse a name between two lists. A passage
+            // belongs to only one host, even if the previous one is paired too.
+            let hostMatch = machine.host.flatMap { host in self.computers.firstIndex { $0.host == host } }
+            let previous = self.computers.firstIndex { $0.id != id && $0.passages.contains(passage) }
+            var known = hostMatch ?? previous
+            if let previous, let host = machine.host, let old = self.computers[previous].host, old != host {
+                known = hostMatch
+            }
+            if let previous, previous != known {
+                self.computers[previous].passages.removeAll { $0 == passage }
+            }
+            if let known {
                 if !self.computers[known].passages.contains(passage) {
                     self.computers[known].passages.append(passage)
                 }
@@ -297,7 +327,15 @@ struct ComputerList: Equatable {
                     self.computers[known].host = self.computers[known].host ?? machine.host
                 }
             } else if self.dismissed.isDisjoint(with: Self.keys(machine, through: id)) {
-                let made = "via-" + (machine.host ?? id + "-" + machine.id).replacingOccurrences(of: "/", with: "_")
+                // A paired computer keeps its local id after a host change.
+                // Even entries leaving in this update still own their chats.
+                let base = "via-" + (machine.host ?? id + "-" + machine.id).replacingOccurrences(of: "/", with: "_")
+                var made = base
+                var suffix = 1
+                while self.index(made) != nil {
+                    made = base + "-" + String(suffix)
+                    suffix += 1
+                }
                 self.computers.append(Computer(id: made, name: machine.name, addresses: [], host: machine.host, system: machine.system, passages: [passage]))
             }
         }
@@ -376,10 +414,11 @@ struct ComputerList: Equatable {
         if !computer.addresses.isEmpty, let token = credential(computer.id) {
             routes = ComputerReach.ordered(computer.addresses).map { ComputerRoute(base: $0, token: token, through: nil, proves: computer.proves, isBound: computer.key != nil) }
         }
+        guard !computer.passages.isEmpty, !self.hasConflictingKeys(computer.host) else { return routes }
         for passage in computer.passages {
             if let through = self.computers.first(where: { $0.id == passage.computer }), !through.isLinked, let token = credential(through.id),
                let machine = passage.machine.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) {
-                routes += ComputerReach.ordered(through.addresses).map { ComputerRoute(base: $0 + "/via/" + machine, token: token, through: through.id, origin: $0, proves: through.proves, isBound: through.key != nil) }
+                routes += ComputerReach.ordered(through.addresses).map { ComputerRoute(base: $0 + "/via/" + machine, token: token, through: through.id, origin: $0, expectedHost: computer.host, proves: through.proves, isBound: through.key != nil) }
             }
         }
         return routes

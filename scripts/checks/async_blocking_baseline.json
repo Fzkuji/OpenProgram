@@ -19,9 +19,6 @@
   "openprogram/extensions/mcp/elicitation.py": {
     "import mcp": 1
   },
-  "openprogram/extensions/mcp/oauth_flow.py": {
-    "webbrowser.open": 1
-  },
   "openprogram/extensions/mcp/sampling.py": {
     "import mcp": 1,
     "import openprogram.models.providers.streaming.background_llm": 1

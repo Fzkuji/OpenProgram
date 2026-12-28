@@ -1365,10 +1365,17 @@ function expectedWorkerVersion() {
 const WORKER_VERSION_RESTART_MS = 60_000;
 let workerVersionRestart = null;
 
-async function restartWorkerFromOtherVersion(authenticatedUrl, prefetchedHealth = null) {
+function workerSwitching() {
+  return typeof shellContext !== "undefined" && shellContext?.switchingInProgress?.();
+}
+
+async function restartWorkerFromOtherVersion(authenticatedUrl, prefetchedHealth = null, recovering = null) {
   const expected = expectedWorkerVersion();
   if (!expected || recoveryCoordinator.workerVersionChecked) return false;
   const running = await runningWorkerVersion(authenticatedUrl, prefetchedHealth);
+  // An older worker may have needed a second request to report its version.
+  if (recovering && (recovering.win.isDestroyed() || !recovering.recovery.active)) return false;
+  if (running !== expected && workerSwitching()) return false;
   if (workerVersionAction(recoveryCoordinator, running, expected) !== "restart") return false;
   console.log(`[desktop] the running worker is ${running}, this App is ${expected}: restarting it`);
   invalidateWorkerStartUrlCache();
@@ -1414,7 +1421,7 @@ async function restartWorkerForPermission(authenticatedUrl) {
 
 async function resolveStartUrl() {
   if (followMovedWebPort()) return errorPageUrl();
-  if (typeof shellContext !== "undefined" && shellContext?.switchingInProgress?.()) return errorPageUrl("updating");
+  if (workerSwitching()) return errorPageUrl("updating");
   let workerWasReachable = false;
   const workerAlive = hasServedWorkerPid(stateDirForEnv());
   const plan = startupProbePlan({
@@ -1435,7 +1442,7 @@ async function resolveStartUrl() {
       recoveryCoordinator.workerSpawned = false;
       if (await restartWorkerFromOtherVersion(authenticated, probed.health)) return errorPageUrl();
       if (await restartWorkerForPermission(authenticated)) return errorPageUrl();
-      return authenticated;
+      return workerSwitching() ? errorPageUrl("updating") : authenticated;
     }
     if (portHeldBy !== null) {
       // Not this account's worker. A port the user set stays theirs to free;
@@ -1493,17 +1500,26 @@ async function runWindowRecoveryProbe(ctx) {
     if (followMovedWebPort()) return;
     const probeTimeoutMs = process.platform === "win32" ? 1500 : 1000;
     const probed = await probeLocalHealth(HEALTH_URL, probeTimeoutMs);
-    const healthy = workerRestartSettled() && probed.healthy && await workerVersionSettled();
+    // Even a replacement that never answers must release the restart button.
+    if (workerVersionRestart && Date.now() >= workerVersionRestart.until) workerVersionRestart = null;
+    // The predecessor may still answer while the controller prepares the
+    // next worker. The waiting page itself satisfies the shell handshake.
+    const switching = workerSwitching();
+    const healthy = !switching && workerRestartSettled() && probed.healthy && await workerVersionSettled();
     const listening = probed.listening;
     // A port nobody listens on any more is no longer held by anyone.
     if (!listening) portHeldBy = null;
     if (!healthy) invalidateWorkerStartUrlCache();
     // While a restart is settling, never resolve or re-cache the dying worker's URL.
-    const canResolveAuth = listening && workerRestartSettled() && !workerVersionRestart;
+    const canResolveAuth = !switching && listening && workerRestartSettled() && !workerVersionRestart;
     const authenticated = canResolveAuth
       ? await resolveWorkerStartUrl({ fresh: healthy })
       : null;
-    const heldByOther = !authenticated && portHeldBy !== null;
+    // resolveStartUrl can finish before the existing worker answers. Use
+    // the same once-per-launch check before accepting its first response.
+    if (ctx.win.isDestroyed() || !state.active) return;
+    if (healthy && authenticated && await restartWorkerFromOtherVersion(authenticated, probed.health, ctx)) return;
+    const heldByOther = !switching && !authenticated && portHeldBy !== null;
     if (heldByOther && webPort.portIsFixed(WEB_PORT_CHOICE)) {
       // Starting a worker cannot help: it would refuse the held port too. Say
       // who holds it, and keep checking so the UI loads once it is freed.
@@ -1515,7 +1531,7 @@ async function runWindowRecoveryProbe(ctx) {
     // Another account's worker or another program answering on a port this
     // account chose is not reachable for it: its own worker starts and moves.
     const reachable = healthy && !heldByOther;
-    const installing = !reachable && appInstallInProgress();
+    const installing = switching || (!reachable && appInstallInProgress());
     const workerPid = reachable ? null : liveWorkerPid(stateDirForEnv());
     const restoring = !installing && restoreRunning(stateDirForEnv(), workerPid, Date.now());
     const action = finishRecoveryProbe(
@@ -1542,14 +1558,17 @@ async function runWindowRecoveryProbe(ctx) {
     if (action === "spawn" || action === "restart") {
       spawnWorker(action === "restart" ? "restart" : "start");
     } else if (action === "load" && !ctx.win.isDestroyed()) {
-      const startUrl = applyPendingOpenSession(ctx, await selfUpdateReopen.resolveStartUrl(ctx, authenticated));
-      if (!workerRestartSettled() || workerVersionRestart) {
+      const resolved = await selfUpdateReopen.resolveStartUrl(ctx, authenticated);
+      if (ctx.win.isDestroyed()) return;
+      if (!workerRestartSettled() || workerVersionRestart || workerSwitching()) {
         startRecoveryCycle(state);
         return;
       }
       if (state.timer !== null) clearInterval(state.timer);
       state.timer = null;
-      if (!ctx.win.isDestroyed()) void ctx.win.loadURL(startUrl).catch(() => {});
+      const startUrl = applyPendingOpenSession(ctx, resolved);
+      ctx.watchInitialPage?.(startUrl);
+      void ctx.win.loadURL(startUrl).catch(() => {});
     }
   } finally {
     state.probeInFlight = false;
@@ -3065,9 +3084,32 @@ async function createWindow(options = {}) {
     }
   };
   if (windowId === "main") {
+    // The wait page counts for the shell, but the application itself may
+    // first load from a recovery probe. Give it one timed retry per window.
+    ctx.watchInitialPage = (url) => {
+      if (isErrorPageUrl(url) || typeof setTimeout !== "function") return;
+      clearInitialLoadStallTimer();
+      initialLoadStallTimer = setTimeout(() => {
+        initialLoadStallTimer = null;
+        ctx.watchInitialPage = null;
+        if (win.isDestroyed()) return;
+        try {
+          win.webContents.stop?.();
+        } catch {
+          /* ignore stop errors */
+        }
+        invalidateWorkerStartUrlCache();
+        startWindowRecovery(ctx);
+      }, 12_000);
+      initialLoadStallTimer.unref?.();
+    };
+    win.webContents.on("dom-ready", () => {
+      if (initialLoadStallTimer === null || isErrorPageUrl(win.webContents.getURL())) return;
+      ctx.watchInitialPage = null;
+      clearInitialLoadStallTimer();
+    });
     win.webContents.once("did-finish-load", () => {
       firstLoadDone = true;
-      clearInitialLoadStallTimer();
       startupTiming.mark("first-load");
       if (typeof firstWindowLoaded === "function") firstWindowLoaded();
       if (!ctx.readyToShow && typeof setTimeout === "function") {
@@ -3142,6 +3184,7 @@ async function createWindow(options = {}) {
     "did-fail-load",
     (_event, errorCode, _description, _url, isMainFrame) => {
       if (errorCode === -3 || isMainFrame === false) return;
+      clearInitialLoadStallTimer();
       if (typeof invalidateWorkerStartUrlCache === "function") invalidateWorkerStartUrlCache();
       startWindowRecovery(ctx);
     },
@@ -3158,24 +3201,12 @@ async function createWindow(options = {}) {
     if (isMainFrame) selfUpdateReopen.observeNavigation(ctx, url);
   });
   const rawStartUrl = await selfUpdateReopen.resolveStartUrl(ctx, await resolveStartUrl());
+  if (win.isDestroyed()) return ctx;
   const startUrl = typeof applyPendingOpenSession === "function"
     ? applyPendingOpenSession(ctx, rawStartUrl)
     : rawStartUrl;
   if (windowId === "main") startupTiming.mark("start-url");
-  if (windowId === "main" && !firstLoadDone && typeof setTimeout === "function") {
-    initialLoadStallTimer = setTimeout(() => {
-      initialLoadStallTimer = null;
-      if (firstLoadDone || win.isDestroyed()) return;
-      try {
-        win.webContents.stop?.();
-      } catch {
-        /* ignore stop errors */
-      }
-      if (typeof invalidateWorkerStartUrlCache === "function") invalidateWorkerStartUrlCache();
-      startWindowRecovery(ctx);
-    }, 12_000);
-    initialLoadStallTimer.unref?.();
-  }
+  ctx.watchInitialPage?.(startUrl);
   void win.loadURL(startUrl).catch(() => {});
   if (isErrorPageUrl(startUrl)) {
     startWindowRecovery(ctx, false);

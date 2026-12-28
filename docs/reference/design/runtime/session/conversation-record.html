@@ -61,6 +61,7 @@
 <p><code translate="no">watch(root, watcher)</code> has somebody told, inside the lock, before this process first writes a record and when it closes it at rest: that is how the <a href="conversation-catalog.html#open">catalog</a> knows which ones are in use. <code translate="no">visit()</code> looks at a record at rest and leaves no file beside it; with <code translate="no">hold=True</code> nobody writes it meanwhile, also when it is in use.</p>
 
 <h2 id="reading">Reading</h2>
+<p>When a branch needs message text, <code translate="no">SessionStore.history_in_effect</code> reads up to 50 selected nodes per transaction. It fetches their ordered parts and bodies by key, including the calls those parts name. A gap between IDs never requests the intervening messages. Live text and attachments keep their existing readers.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Read</th><th scope="col">Gives</th></tr></thead>
 <tbody>

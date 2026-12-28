@@ -722,10 +722,12 @@ class SwitchController:
         *,
         interactive: bool = False,
         on_progress=None,
+        probation_seconds: float | None = None,
     ) -> None:
         self.store, self.update_id, self.host, self.layout = store, update_id, host, layout
         self.interactive = interactive
         self.on_progress = on_progress
+        self.probation_seconds = probation_seconds
         self.directory = store.root / update_id
         self.journal_path = self.directory / JOURNAL
 
@@ -893,6 +895,16 @@ class SwitchController:
         self._await_candidate(record, version)
 
     def _switch_pointer(self, record: UpdateRecord, version: str, journal: dict) -> None:
+        candidate = sealed.read_manifest(self.layout, version)
+        previous = {}
+        if candidate.get("migration_boundary"):
+            # Rescue may be replacing an unreadable version. It cannot prove
+            # this declaration was applied, so take the backup in that case.
+            with suppress(sealed.SealError):
+                previous = sealed.read_manifest(self.layout, journal["from_version"])
+        migration = sealed.destructive_migration(previous, candidate)
+        if journal.get("in_place") and migration:
+            journal = self._note(in_place=False)
         if journal.get("in_place"):
             self._move_pointer(version, journal)
             return
@@ -900,8 +912,7 @@ class SwitchController:
             # Died after stopping the worker and before moving the pointer:
             # the old worker must be back to checkpoint what is left.
             self.host.start_worker()
-        if sealed.read_manifest(self.layout, version).get("destructive_migration") or (
-                record.state.detail.get("trial") or {}).get("backup"):
+        if migration or (record.state.detail.get("trial") or {}).get("backup"):
             self._switch_stopped(record, version, journal)
             return
         self._announce_switch(deadline=time.time() + MAINTENANCE_SECONDS)
@@ -1029,12 +1040,15 @@ class SwitchController:
         if "turn_check" not in journal:
             self._within(deadline)
             journal = self._note(turn_check=self.host.turn_check(record))
+        probation_window = PROBATION_SECONDS if self.probation_seconds is None else max(0.0, float(self.probation_seconds))
         if not journal.get("admission_open"):
             held = count_held(self.store)
             self._reopen_admission()
             journal = self._note(admission_open=True, held_turns=held, probation_started=time.time())
+            if self.on_progress is not None:
+                self.on_progress("live", int(journal["pid"]), int(probation_window))
         self.host.probation(record, version, commit, int(journal["pid"]), reference,
-                            float(journal["probation_started"]) + PROBATION_SECONDS)
+                            float(journal["probation_started"]) + probation_window)
         self._handshake(record, version, journal)
         self._commit(record, version, commit, journal)
 

@@ -71,6 +71,7 @@ class SettingSpec:
 <tbody>
 <tr><th scope="row">Schema groups</th><td>Ports, Models, Memory, Search, Tools, Execution, Security, Voice and the rest of <code translate="no">SETTINGS</code>, in registry order</td></tr>
 <tr><th scope="row">Action rows</th><td>Model, thinking effort, permission mode, theme and Claude accounts launch <code translate="no">/model</code>, <code translate="no">/effort</code>, <code translate="no">/permissions</code>, <code translate="no">/theme</code>, <code translate="no">/login</code> instead of duplicating them</td></tr>
+<tr><th scope="row">Permission changes</th><td>A refusal for the pending request on this conversation and branch ends its wait immediately. If the outcome is uncertain, the terminal reads the current mode. It never retries a write on its own or clears the draft.</td></tr>
 <tr><th scope="row">Ports</th><td><code translate="no">config set</code> adds the holder from <code translate="no">with_port_owner_note</code>. The panel reports rather than seizes</td></tr>
 <tr><th scope="row">Theme</th><td>Previews on cursor move, rolls back on ESC; no Apply step</td></tr>
 <tr><th scope="row">Providers, channels</th><td>Status and an action, never inline secret entry; OAuth is not reimplemented in a text box</td></tr>

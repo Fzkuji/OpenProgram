@@ -12,6 +12,8 @@ struct ComputerRoute: Equatable {
     /// Where the computer that gave the credential answers: `base`, or the
     /// part of it before the passage.
     let origin: String
+    /// A passage's destination, as named by the last list of machines.
+    let expectedHost: String?
     /// That computer has proved before that it is the one: it is never sent
     /// the credential without a proof again.
     var proves = false
@@ -19,18 +21,19 @@ struct ComputerRoute: Equatable {
     /// question on is taken for it.
     var isBound = false
 
-    init(base: String, token: String, through: String?, origin: String? = nil, proves: Bool = false, isBound: Bool = false) {
+    init(base: String, token: String, through: String?, origin: String? = nil, expectedHost: String? = nil, proves: Bool = false, isBound: Bool = false) {
         self.base = base
         self.token = token
         self.through = through
         self.origin = origin ?? base
+        self.expectedHost = expectedHost
         self.proves = proves
         self.isBound = isBound
     }
 
     /// Whether it is the same way, whatever is known of the computer.
     static func == (a: ComputerRoute, b: ComputerRoute) -> Bool {
-        return a.base == b.base && a.token == b.token && a.through == b.through
+        return a.base == b.base && a.token == b.token && a.through == b.through && a.expectedHost == b.expectedHost
     }
 
     /// The lower, the better: the local network, any other direct way, a
@@ -83,7 +86,8 @@ enum ComputerReach {
     enum Found {
         case answered(ComputerRoute)
         /// The computer proved itself and says it does not accept the phone any more.
-        case revoked
+        /// A separately authorized passage may still answer.
+        case revoked(passage: ComputerRoute?)
         /// Something answers that is not proved to be the computer and does
         /// not accept the phone: another device at its address, or the
         /// computer with an OpenProgram too old to prove itself.
@@ -138,7 +142,7 @@ enum ComputerReach {
             var held: ComputerRoute?
             var isRevoked = false
             var isUnproven = false
-            while let (route, answer) = await group.next() {
+            search: while let (route, answer) = await group.next() {
                 switch answer {
                 case .accepted:
                     guard let route else {
@@ -167,15 +171,16 @@ enum ComputerReach {
                 case .unproven:
                     isUnproven = isUnproven || route?.through == nil
                 case .late:
-                    if let held {
-                        group.cancelAll()
-                        return .answered(held)
-                    }
+                    group.cancelAll()
+                    break search
                 case .none:
                     break
                 }
             }
-            return held.map { .answered($0) } ?? (isRevoked ? .revoked : isUnproven ? .unproven : .none)
+            if isRevoked && (held == nil || held?.through != nil) {
+                return .revoked(passage: held)
+            }
+            return held.map { .answered($0) } ?? (isUnproven ? .unproven : .none)
         }
     }
 

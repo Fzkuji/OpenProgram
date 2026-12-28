@@ -5,8 +5,9 @@ translated here (:func:`known_calls`), and ``policy.permission_decision``
 decides, under the agent's name and under OpenProgram's. Three things only
 this side knows: what the agent asks is answered here only in Auto and Bypass
 (:func:`live_verdict`), a command or file the agent did not send is asked
-about, and Plan refuses every call that does not read, also of a tool
-OpenProgram has no name for.
+about when a scoped deny or ask rule needs it or in Accept edits, and Plan
+refuses every call that does not read, also of a tool OpenProgram has no
+name for.
 """
 from __future__ import annotations
 
@@ -184,6 +185,12 @@ def _mode(req: Any) -> str:
 #: The outcomes of a decision, the strictest first.
 _STRICTEST = ("deny", "ask", "auto", "allow")
 
+#: Modes in which an agent that asks anyway (its own mode did not take, or the
+#: mode was changed while it ran) is answered here instead of by the person,
+#: and in which unsent command or path arguments do not trigger ``NOT_SENT``
+#: unless a scoped deny or ask rule requires them.
+_ANSWERED_HERE = frozenset({"auto", "bypass"})
+
 
 def evaluate_harness_permission(
     req: Any,
@@ -218,8 +225,9 @@ def evaluate_harness_permission(
         unsent = file_safety.names_written_files(name) and not file_safety.written_targets(name, call.arguments)
         judged = (tool, name, "edit", "write")
     if unsent and decision.outcome != "ask" and (
-            decision.layer == "mode" and mode != "bypass" or _needed_by_rules(getattr(req, "permission_rules", None), judged)):
-        # A rule, the rating or the check of the written files would decide on what is missing.
+            decision.layer == "mode" and mode not in _ANSWERED_HERE
+            or _needed_by_rules(getattr(req, "permission_rules", None), judged)):
+        # A scoped rule, or the written-file check in Accept edits, needs the missing command or path.
         return policy._ask_or_nobody(call.tool, req, args, "NOT_SENT", "mode")
     if decision.outcome != "auto":
         return decision
@@ -252,10 +260,6 @@ def _reviewed_safe(norm: str, args: dict[str, Any], session_id: Any) -> bool:
 
 #: How long a call waits for its review before the person is asked.
 _REVIEW_SECONDS = 40.0
-
-#: Modes in which an agent that asks anyway (its own mode did not take, or the
-#: mode was changed while it ran) is answered here instead of by the person.
-_ANSWERED_HERE = frozenset({"auto", "bypass"})
 
 
 def current_request(req: Any) -> Any:

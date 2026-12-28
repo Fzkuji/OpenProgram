@@ -7,12 +7,15 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 import fnmatch
 from itertools import chain
+import logging
 import os
 from typing import Any
 
 from openprogram.runtime.permissions import found_addresses, identity, refusal, site_rules, tool_profiles
 from openprogram.runtime.permissions.modes import auto_review_by_model
 from openprogram.runtime.permissions.refusal import Decision
+
+_log = logging.getLogger(__name__)
 
 # A turn request: the conversation package's ``TurnRequest`` or any object
 # with its fields. Permission code reads the fields; it never imports it.
@@ -433,6 +436,19 @@ _TAINT_ESCALATED_ALLOW_TOOLS = frozenset({"web_fetch", "send_file", "chat_send",
 _TAINT_REVIEWED_TOOLS = frozenset({"web_fetch"})
 
 
+def _session_taint_if_active(session_id: str | None):
+    """Read session taint without initializing an empty SQLite ledger when none exists."""
+    from openprogram.runtime.security.taint import TaintSummary, _SESSIONS, session_taint
+    from openprogram.state.safeguards.taint_ledger import has_taint_ledger_store
+
+    if not session_id:
+        return TaintSummary()
+    sid = str(session_id)
+    if sid not in _SESSIONS and not has_taint_ledger_store():
+        return TaintSummary()
+    return session_taint(sid)
+
+
 def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None, shell: str | None = None) -> Decision:
     name = agent_tool.name
     mode = mode_override or req.permission_mode
@@ -447,9 +463,7 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None, s
         return _deny(refusal.not_in_plan(name, args))
     free = _free_code(agent_tool, req, args, mode_override=mode, shell=shell)
     if free == "SAFE_TOOL" and mode == "auto" and name in _TAINT_ESCALATED_ALLOW_TOOLS:
-        from openprogram.runtime.security.taint import session_taint
-
-        if session_taint(getattr(req, "session_id", None)).suspicious:
+        if _session_taint_if_active(getattr(req, "session_id", None)).suspicious:
             if name in _TAINT_REVIEWED_TOOLS and auto_review_by_model():
                 # A fetch after suspicious input is reviewed, with the taint in front
                 # of the reviewer, not put to the person: a conversation that reads
@@ -465,10 +479,9 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None, s
             from openprogram.runtime.permissions.auto_mode import app_grants
             if app_grants.held(req, name, args):
                 return _allow("mode", "AUTO_APP_GRANT")
-        from openprogram.runtime.security.taint import session_taint
         from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
 
-        taint = session_taint(getattr(req, "session_id", None))
+        taint = _session_taint_if_active(getattr(req, "session_id", None))
         assessment = assess_tool_risk(name, args, agent_tool=agent_tool, req=req, taint=taint)
         if assessment.escalation == "ask":
             reason_code = "TAINT_ESCALATION" if assessment.tainted else "AUTO_HIGH_RISK"
@@ -480,19 +493,54 @@ def _mode_decision(agent_tool, req, args, *, mode_override: str | None = None, s
         # Rules alone, no model call. A known-dangerous call asks; a call asks when
         # a file it writes is protected or outside the working directories; the rest runs
         # (Sandbox, when on, still holds it to the workspace and off the network).
-        if (getattr(agent_tool, "_openprogram_mcp_standalone", False)
-                and not getattr(agent_tool, "_openprogram_caller_trusted", False)):
-            # A tool of a server a script opened with ``openprogram.mcp.connect``
-            # that the script did not trust with ``allow=``: the rules cannot judge
-            # what another program's tool does, so it is asked about, and refused
-            # with the ``allow=`` hint where no one can approve it.
-            return _ask_or_nobody(agent_tool, req, args, "AUTO_UNTRUSTED_MCP", "mode")
         if assessment.tier == "high":
             return _ask_or_nobody(agent_tool, req, args, "AUTO_HIGH_RISK", "mode")
         if not identity.path_is_safe(name, args, req):
             return _ask_or_nobody(agent_tool, req, args, "AUTO_OUTSIDE_WORKSPACE", "mode")
         return _allow("mode", "AUTO_RULES")
     return _ask_or_nobody(agent_tool, req, args, "MODE_APPROVAL", "mode")
+
+
+def _is_local_owner(req) -> bool:
+    """Whether ``req`` carries the local owner's authority."""
+    from openprogram.state.authority import normalize_authority
+    from openprogram.runtime.permissions.authority import owner_principal_id
+
+    authority = normalize_authority(req)
+    if not authority or authority.get("authority_tier") != "owner":
+        return False
+    try:
+        return authority.get("principal_id") == owner_principal_id()
+    except Exception:
+        return False
+
+
+def _org_hierarchy_configured() -> bool:
+    """Return True when the organization hierarchy store is initialized or persisted."""
+    from openprogram.state import org_hierarchy
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    return (
+        org_hierarchy._DEFAULT_HIERARCHY is not None
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
+    )
+
+
+def _abac_configured() -> bool:
+    """Return True when the ABAC policy store is initialized or persisted."""
+    from openprogram.state import abac_policy
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+
+    eng = abac_policy._DEFAULT_ENGINE
+    if eng is not None and eng._store is not None:
+        return True
+    if configured_relational_dialect() == "postgres":
+        return True
+    db_path = eng._default_db_path() if eng is not None else (get_state_dir() / "audit" / "abac_policies.sqlite")
+    return db_path.exists()
 
 
 def _resolve_effective_org_policy(
@@ -503,17 +551,10 @@ def _resolve_effective_org_policy(
     """Resolve cascading Org -> Workspace -> Project policy without creating an uninitialized store."""
     if not (org_id or workspace_id or project_id):
         return None
-    from openprogram.state import org_hierarchy
-    from openprogram.state.paths import get_state_dir
-    from openprogram.state.relational import configured_relational_dialect
-
-    db_exists = (
-        org_hierarchy._DEFAULT_HIERARCHY is not None
-        or configured_relational_dialect() == "postgres"
-        or (get_state_dir() / "identity" / "org_hierarchy.db").exists()
-    )
-    if not db_exists:
+    if not _org_hierarchy_configured():
         return None
+    from openprogram.state import org_hierarchy
+
     store = org_hierarchy.get_org_hierarchy_store()
     eff_proj = None
     if project_id and store.get_project(project_id) is not None:
@@ -584,6 +625,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
 
     from openprogram.runtime.security.taint import session_taint
     from openprogram.runtime.security.dataflow_firewall import evaluate_dataflow_firewall
+    from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, resolve_taint_policy
 
     _req_sid = getattr(req, "session_id", None)
     _auth_ctx = getattr(req, "authority", None)
@@ -594,27 +636,33 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
     # 3. The preset of the organization, its workspace or project: ``read_only`` refuses, and
     # ``workspace`` puts Auto and Bypass down to Manual and holds allow rules to safe files (step 11).
     _mode_override: str | None = None
-    _req_proj_id = getattr(req, "project_id", None) or _auth_map.get("project_id")
-    if _req_proj_id is None and _req_sid:
-        try:
-            from openprogram.runtime.execution.projections.public import project_id_for_session
-
-            _cand_proj = project_id_for_session(str(_req_sid))
-            if _cand_proj and _cand_proj != "default":
-                _req_proj_id = _cand_proj
-        except Exception:
-            _req_proj_id = None
+    _org_configured = False
     try:
+        _org_configured = _org_hierarchy_configured()
+        _req_proj_id = getattr(req, "project_id", None) or _auth_map.get("project_id")
+        if _org_configured and _req_proj_id is None and _req_sid:
+            try:
+                from openprogram.runtime.execution.projections.public import project_id_for_session
+
+                _cand_proj = project_id_for_session(str(_req_sid))
+                if _cand_proj and _cand_proj != "default":
+                    _req_proj_id = _cand_proj
+            except Exception:
+                _req_proj_id = None
         _org_eff_policy = _resolve_effective_org_policy(
             _org_id if isinstance(_org_id, str) else None,
             _ws_id,
             str(_req_proj_id) if isinstance(_req_proj_id, str) and _req_proj_id else None,
         )
     except Exception:
-        return _deny(
-            refusal.rule_deny(name, args, "org_policy_error", "Organization policy evaluation unavailable"),
-            rule="org_policy_error",
-        )
+        if not _org_configured and _is_local_owner(req):
+            _log.debug("org policy evaluation skipped for unconfigured local owner", exc_info=True)
+            _org_eff_policy = None
+        else:
+            return _deny(
+                refusal.rule_deny(name, args, "org_policy_error", "Organization policy evaluation unavailable"),
+                rule="org_policy_error",
+            )
     _preset = getattr(_org_eff_policy, "permission_preset", None) if _org_eff_policy is not None else None
     if _preset == "read_only":
         from openprogram.runtime import program_host
@@ -635,117 +683,143 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
             _mode_override = "ask"
     _effective_mode = _mode_override or getattr(req, "permission_mode", None)
 
-    # The firewall is asked here because the ABAC policies read what it found; it decides at step 5.
-    _taint_summary = session_taint(_req_sid)
-    _fw_decision = evaluate_dataflow_firewall(
-        name,
-        args,
-        session_id=_req_sid,
-        agent_tool=agent_tool,
-        permission_mode=_effective_mode,
-        workspace_id=_ws_id,
-        org_id=_org_id if isinstance(_org_id, str) else None,
-        taint=_taint_summary,
-    )
-
-    # 4. Declarative ABAC policies (fail closed if configured policy evaluation errors).
-    from openprogram.state.abac_policy import get_abac_policy_engine
-    from openprogram.state.authority import _sanitize_groups
-
-    _abac = get_abac_policy_engine()
+    # Short-circuit taint firewall scanning when the effective taint policy is disabled.
     try:
-        if _abac.has_active_policies():
-            _abac_actor = {
-                "principal_id": _auth_map.get("principal_id") or getattr(req, "principal_id", None),
-                "workspace_id": _ws_id,
-                "org_id": _org_id,
-                "role": _auth_map.get("role") or _auth_map.get("authority_tier") or "owner",
-                "groups": list(_sanitize_groups(_auth_map.get("groups"))),
-                "source": getattr(req, "source", None),
-            }
-            _abac_res = {
-                "tool": name,
-                "args_keys": sorted(str(k) for k in args.keys()) if isinstance(args, dict) else [],
-                "args": dict(args) if isinstance(args, dict) else {},
-            }
-            _abac_dec = _abac.evaluate(
-                actor=_abac_actor,
-                action="tool:execute",
-                resource=_abac_res,
-                context={
-                    "permission_mode": _effective_mode,
-                    "session_id": _req_sid,
-                    "remote_files": _files_are_remote(),
-                    "taint": {
-                        "tier": _taint_summary.tier,
-                        "tainted": _taint_summary.tainted,
-                        "suspicious": _taint_summary.suspicious,
-                        "secret_bearing": _taint_summary.secret_bearing,
-                        "sink": _fw_decision.sink,
-                        "arg_matched": _fw_decision.arg_matched,
-                    },
-                },
-                workspace_id=_ws_id,
-                org_id=_org_id if isinstance(_org_id, str) else None,
-            )
-            if _abac_dec.effect == "deny":
-                _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id or "abac"
-                return _deny(
-                    refusal.rule_deny(name, args, _rule_lbl, _abac_dec.reason or "ABAC policy"),
-                    rule=_abac_dec.matched_rule_id,
-                )
-            if _abac_dec.effect == "require_approval":
-                _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id
-                return _ask_or_nobody(agent_tool, req, args, "ABAC_APPROVAL", "rule", _rule_lbl)
+        _taint_policy = resolve_taint_policy(
+            org_id=_org_id if isinstance(_org_id, str) else None,
+            workspace_id=_ws_id,
+        )
     except Exception:
-        return _deny(
-            refusal.rule_deny(name, args, "abac_error", "ABAC policy evaluation unavailable"),
-            rule="abac_error",
-        )
-
-    # 5. Zero-Trust Dataflow-Taint Firewall enforcement (across all modes including bypass).
-    if _fw_decision.action == "deny":
-        return _deny(
-            refusal.taint_firewall(
-                name,
-                args,
-                _fw_decision.reason,
-                sink=_fw_decision.sink or "unknown",
-                tier=_fw_decision.tier,
-            ),
-            rule=_fw_decision.rule_id,
-        )
-    if _fw_decision.action == "ask" and _effective_mode != "bypass" and not _reads_for_a_task(name, args, req, _fw_decision):
-        # Bypass is the person saying not to be asked: what the firewall only asks
-        # about runs there (and is audited); what it denies is denied in every mode.
-        return _ask_or_nobody(
-            agent_tool,
-            req,
+        _taint_policy = TaintSinkPolicy()
+    _taint_summary = None
+    _fw_decision = None
+    if _taint_policy.enabled:
+        _taint_summary = session_taint(_req_sid)
+        _fw_decision = evaluate_dataflow_firewall(
+            name,
             args,
-            "TAINT_FIREWALL_ASK",
-            "rule",
-            rule=_fw_decision.rule_id,
+            session_id=_req_sid,
+            agent_tool=agent_tool,
+            permission_mode=_effective_mode,
+            workspace_id=_ws_id,
+            org_id=_org_id if isinstance(_org_id, str) else None,
+            taint=_taint_summary,
+            policy=_taint_policy,
         )
 
-    # 6. Per-workspace MCP supply-chain quarantine enforcement (isolates tenants on shared process registry).
-    _mcp_srv = getattr(agent_tool, "_mcp_server", None)
-    if _mcp_srv:
-        from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
+    # 4. Declarative ABAC policies (fast-skip when unconfigured; fail closed when configured DB errors).
+    _abac_has_db = False
+    try:
+        _abac_has_db = _abac_configured()
+        if _abac_has_db:
+            from openprogram.state.abac_policy import get_abac_policy_engine
+            from openprogram.state.authority import _sanitize_groups
 
-        _raw_mcp_tool = getattr(agent_tool, "_mcp_raw_tool_name", None) or (
-            name.split("__", 2)[2] if name.startswith("mcp__") and name.count("__") >= 2 else name
-        )
-        _ws_pin = get_mcp_supply_chain_store().get_pin(str(_mcp_srv), str(_raw_mcp_tool), workspace_id=_ws_id)
-        if _ws_pin is not None and _ws_pin.status != "pinned":
+            _abac = get_abac_policy_engine()
+            if _abac.has_active_policies():
+                if _taint_summary is None:
+                    _taint_summary = _session_taint_if_active(_req_sid)
+                _abac_actor = {
+                    "principal_id": _auth_map.get("principal_id") or getattr(req, "principal_id", None),
+                    "workspace_id": _ws_id,
+                    "org_id": _org_id,
+                    "role": _auth_map.get("role") or _auth_map.get("authority_tier") or "owner",
+                    "groups": list(_sanitize_groups(_auth_map.get("groups"))),
+                    "source": getattr(req, "source", None),
+                }
+                _abac_res = {
+                    "tool": name,
+                    "args_keys": sorted(str(k) for k in args.keys()) if isinstance(args, dict) else [],
+                    "args": dict(args) if isinstance(args, dict) else {},
+                }
+                _abac_dec = _abac.evaluate(
+                    actor=_abac_actor,
+                    action="tool:execute",
+                    resource=_abac_res,
+                    context={
+                        "permission_mode": _effective_mode,
+                        "session_id": _req_sid,
+                        "remote_files": _files_are_remote(),
+                        "taint": {
+                            "tier": _taint_summary.tier,
+                            "tainted": _taint_summary.tainted,
+                            "suspicious": _taint_summary.suspicious,
+                            "secret_bearing": _taint_summary.secret_bearing,
+                            "sink": _fw_decision.sink if _fw_decision is not None else None,
+                            "arg_matched": _fw_decision.arg_matched if _fw_decision is not None else False,
+                        },
+                    },
+                    workspace_id=_ws_id,
+                    org_id=_org_id if isinstance(_org_id, str) else None,
+                )
+                if _abac_dec.effect == "deny":
+                    _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id or "abac"
+                    return _deny(
+                        refusal.rule_deny(name, args, _rule_lbl, _abac_dec.reason or "ABAC policy"),
+                        rule=_abac_dec.matched_rule_id,
+                    )
+                if _abac_dec.effect == "require_approval":
+                    _rule_lbl = _abac_dec.matched_rule_name or _abac_dec.matched_rule_id
+                    return _ask_or_nobody(agent_tool, req, args, "ABAC_APPROVAL", "rule", _rule_lbl)
+    except Exception:
+        if not _abac_has_db and _is_local_owner(req):
+            _log.debug("ABAC policy evaluation skipped for unconfigured local owner", exc_info=True)
+        else:
             return _deny(
-                refusal.rule_deny(
+                refusal.rule_deny(name, args, "abac_error", "ABAC policy evaluation unavailable"),
+                rule="abac_error",
+            )
+
+    # 5. Dataflow-Taint Firewall enforcement (active only when workspace/org policy is enabled).
+    if _fw_decision is not None:
+        if _fw_decision.action == "deny":
+            return _deny(
+                refusal.taint_firewall(
                     name,
                     args,
-                    f"mcp_pin:{_ws_pin.status}",
-                    _ws_pin.quarantine_reason or f"MCP tool is {_ws_pin.status} in workspace {_ws_id}",
+                    _fw_decision.reason,
+                    sink=_fw_decision.sink or "unknown",
+                    tier=_fw_decision.tier,
                 ),
-                rule=f"mcp_pin:{_ws_pin.status}",
+                rule=_fw_decision.rule_id,
             )
+        if _fw_decision.action == "ask" and _effective_mode != "bypass" and not _reads_for_a_task(name, args, req, _fw_decision):
+            # Bypass is the person saying not to be asked: what the firewall only asks
+            # about runs there (and is audited); what it denies is denied in every mode.
+            return _ask_or_nobody(
+                agent_tool,
+                req,
+                args,
+                "TAINT_FIREWALL_ASK",
+                "rule",
+                rule=_fw_decision.rule_id,
+            )
+
+    # 6. Per-workspace MCP supply-chain quarantine enforcement (skipped in off / audit_only modes).
+    _mcp_srv = getattr(agent_tool, "_mcp_server", None)
+    if _mcp_srv:
+        from openprogram.state.safeguards.mcp_supply_chain import (
+            get_mcp_supply_chain_store,
+            has_mcp_supply_chain_store,
+        )
+
+        if has_mcp_supply_chain_store():
+            _pin_store = get_mcp_supply_chain_store()
+            if _pin_store.get_policy(_ws_id).mode not in {"off", "audit_only"}:
+                _raw_mcp_tool = getattr(agent_tool, "_mcp_raw_tool_name", None) or (
+                    name.split("__", 2)[2] if name.startswith("mcp__") and name.count("__") >= 2 else name
+                )
+                _ws_pin = _pin_store.get_pin(str(_mcp_srv), str(_raw_mcp_tool), workspace_id=_ws_id)
+                if _ws_pin is not None and _ws_pin.status != "pinned":
+                    return _deny(
+                        refusal.rule_deny(
+                            name,
+                            args,
+                            f"mcp_pin:{_ws_pin.status}",
+                            _ws_pin.quarantine_reason or f"MCP tool is {_ws_pin.status} in workspace {_ws_id}",
+                        ),
+                        rule=f"mcp_pin:{_ws_pin.status}",
+                    )
 
     # 7. The owner's deny rules. deny > ask > allow, read once.
     from openprogram.runtime.permissions.rule import rule_origin

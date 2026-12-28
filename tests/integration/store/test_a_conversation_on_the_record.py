@@ -13,7 +13,9 @@ from pathlib import Path
 
 from openprogram.interfaces.sdk import ApprovalRequest, AsyncOpenProgram, TextDelta
 from openprogram.state.store.record import close_all
+from openprogram.state.store.session.reading.index_refresh import bring_up_to_date
 from tests.support.live_worker import Call, Hold, LiveWorker, Say, live_worker
+from tests.support.waiting import wait_until
 
 
 def _run(worker: LiveWorker, scenario):
@@ -97,6 +99,9 @@ def test_a_conversation_from_its_first_message_to_a_restart(tmp_path: Path) -> N
         worker.wait_idle(sid)
         store = _store()
         assert [row["id"] for row in store.get_branch(sid)][:4] == [row["id"] for row in shown]
+        # A search can return while indexing is still pending after a restart.
+        bring_up_to_date(store, sid)
+        assert wait_until(lambda: store.unindexed_count(session_ids={sid}) == 0)
         assert [hit["session_id"] for hit in store.search_messages("zircon")][:1] == [sid]
         store.set_head(sid, stopped_head)
         assert store.get_branch(sid)[-1]["content"] == "On my way"

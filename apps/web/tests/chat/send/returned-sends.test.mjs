@@ -836,3 +836,24 @@ test("a send refused because the conversation is deleted does not go back to its
   assert.equal(queue().length, 0);
   assert.deepEqual(chats().map(frame => frame.text), ["late"], "a deleted chat must not drain the next send");
 });
+
+for (const code of ["forbidden", "worker_stopping"])
+test(`an unconfirmed command stays uncertain if only its repeat is refused (${code})`, async t => {
+  const toasts = [];
+  const note = event => toasts.push(event.detail.message);
+  window.addEventListener("op:toast", note);
+  t.after(() => window.removeEventListener("op:toast", note));
+  await send("/goal status");
+  const first = chats()[0];
+  await act(() => wire().receive(refusal("request_pending", first.client_request_id, { retry_after_ms: 100 })));
+  await act(() => new Promise(resolve => setTimeout(resolve, 150)));
+  const repeated = chats()[1];
+  assert.equal(repeated.client_request_id, first.client_request_id);
+  const [reply] = answersTo(repeated, refusalCases.find(item => item.code === code));
+  await act(() => wire().receive(reply));
+  assert.deepEqual(toasts, ["Delivery unconfirmed"]);
+  assert.equal(draft(), "/goal status");
+  assert.equal(chats().length, 2);
+  await submit();
+  assert.equal(chats()[2].client_request_id, first.client_request_id);
+});

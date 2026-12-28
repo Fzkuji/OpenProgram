@@ -279,6 +279,22 @@ class QuorumApprovalEvaluator:
         workspace_id: str = "default",
         org_id: str | None = None,
     ) -> int:
+        from openprogram.state import abac_policy as _abac_mod
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.relational import configured_relational_dialect
+
+        eng = _abac_mod._DEFAULT_ENGINE
+        abac_present = (
+            (eng is not None and eng._store is not None)
+            or configured_relational_dialect() == "postgres"
+            or (
+                eng._default_db_path()
+                if eng is not None
+                else (get_state_dir() / "audit" / "abac_policies.sqlite")
+            ).exists()
+        )
+        if not abac_present:
+            return 1
         abac = get_abac_policy_engine()
         if not abac.has_active_policies():
             return 1

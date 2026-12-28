@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -27,6 +28,275 @@ from .timeparse import fallback_title, last_message_time, parse_timestamp
 
 _TOOL_CALLS = {"function_call", "custom_tool_call", "local_shell_call", "web_search_call"}
 _TOOL_OUTPUTS = {"function_call_output", "custom_tool_call_output", "local_shell_call_output"}
+
+_PEEK_BYTES = 4096
+_DISCARD_CHUNK = 262144
+_WS_OPEN = re.compile(rb"[ \t\r\n]*\{[ \t\r\n]*")
+_COLON = re.compile(rb"[ \t\r\n]*:[ \t\r\n]*")
+_NEXT_MEMBER = re.compile(rb"[ \t\r\n]*([,}])[ \t\r\n]*")
+_JSON_STRING = re.compile(rb'"[^"\\\x00-\x1f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*)*"')
+_JSON_SCALAR = re.compile(rb"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null")
+_FAST_ENVELOPE = re.compile(
+    rb'[ \t\r\n]*\{[ \t\r\n]*'
+    rb'(?:"timestamp"[ \t\r\n]*:[ \t\r\n]*"[^"\\\x00-\x1f]*"[ \t\r\n]*,[ \t\r\n]*)?'
+    rb'(?:"ordinal"[ \t\r\n]*:[ \t\r\n]*(?:0|[1-9][0-9]*)[ \t\r\n]*,[ \t\r\n]*)?'
+    rb'"type"[ \t\r\n]*:[ \t\r\n]*"([^"\\\x00-\x1f]*)"[ \t\r\n]*'
+    rb'(?:'
+    rb'\}|'
+    rb',[ \t\r\n]*"payload"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*()'
+    rb'(?:"type"[ \t\r\n]*:[ \t\r\n]*"([^"\\\x00-\x1f]*)"[ \t\r\n]*[,}])?'
+    rb'|,'
+    rb')'
+)
+_COMPLEX_TYPES = frozenset({"event_msg", "response_item"})
+_FOLD_TOP_TYPES = frozenset({"session_meta", "turn_context", "event_msg", "response_item"})
+_FOLD_EVENT_TYPES = frozenset({"thread_rolled_back", "task_started", "turn_started"})
+_LIVE_CALL_TYPES = frozenset({"function_call", "custom_tool_call", "local_shell_call"})
+_LIVE_OUTPUT_TYPES = frozenset({"function_call_output", "custom_tool_call_output"})
+
+
+def _decode_json_string(raw: bytes, start: int, end: int) -> Optional[str]:
+    if end - start > _PEEK_BYTES:
+        return None
+    token = raw[start:end]
+    if b"\\" not in token:
+        try:
+            return token[1:-1].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    try:
+        value = _fast_json.loads(token)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _skip_json_scalar(raw: bytes, pos: int, end: int) -> int:
+    if pos >= end:
+        return -1
+    match = _JSON_STRING.match(raw, pos, end) if raw[pos] == 0x22 else _JSON_SCALAR.match(raw, pos, end)
+    return match.end() if match is not None else -1
+
+
+def _ends_with_brace(raw: bytes) -> bool:
+    idx = len(raw) - 1
+    while idx >= 0 and raw[idx] in (0x20, 0x09, 0x0A, 0x0D):
+        idx -= 1
+    return idx >= 0 and raw[idx] == 0x7D
+
+
+def _peek_payload_type(raw: bytes, payload_pos: int, end: int) -> Optional[str]:
+    pos = payload_pos
+    while pos < end:
+        if raw[pos] == 0x7D:
+            return None
+        km = _JSON_STRING.match(raw, pos, end)
+        if km is None:
+            return None
+        key = _decode_json_string(raw, km.start(), km.end())
+        if key is None:
+            return None
+        cm = _COLON.match(raw, km.end(), end)
+        if cm is None:
+            return None
+        pos = cm.end()
+        if key == "type":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None or _NEXT_MEMBER.match(raw, vm.end(), end) is None:
+                return None
+            return _decode_json_string(raw, vm.start(), vm.end())
+        pos = _skip_json_scalar(raw, pos, end)
+        if pos < 0:
+            return None
+        nm = _NEXT_MEMBER.match(raw, pos, end)
+        if nm is None or nm.group(1) == b"}":
+            return None
+        pos = nm.end()
+    return None
+
+
+def _peek_record_kind(raw: bytes, *, limit: int = _PEEK_BYTES) -> Optional[tuple[str, Optional[str], int]]:
+    """Classify a rollout JSONL line from its leading bytes using exact RFC 8259 grammar.
+
+    Returns ``(top_type, payload_type, payload_pos)``, or ``None`` when unusual key order or
+    syntax requires falling back to ``_fast_json.loads``.
+    """
+    end = min(len(raw), limit)
+    fast = _FAST_ENVELOPE.match(raw, 0, end)
+    if fast is not None:
+        try:
+            top_type = fast.group(1).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        if top_type not in _COMPLEX_TYPES:
+            return top_type, None, -1
+        if fast.group(3) is not None:
+            try:
+                return top_type, fast.group(3).decode("utf-8"), fast.start(2)
+            except UnicodeDecodeError:
+                return None
+        if fast.group(2) is not None:
+            payload_pos = fast.start(2)
+            payload_type = _peek_payload_type(raw, payload_pos, end)
+            return (top_type, payload_type, payload_pos) if payload_type is not None else None
+    om = _WS_OPEN.match(raw, 0, end)
+    if om is None:
+        return None
+    pos = om.end()
+    top_type: Optional[str] = None
+    while pos < end:
+        if raw[pos] == 0x7D:
+            return None
+        km = _JSON_STRING.match(raw, pos, end)
+        if km is None:
+            return None
+        key = _decode_json_string(raw, km.start(), km.end())
+        if key is None:
+            return None
+        cm = _COLON.match(raw, km.end(), end)
+        if cm is None:
+            return None
+        pos = cm.end()
+        if key == "type":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None:
+                return None
+            nm = _NEXT_MEMBER.match(raw, vm.end(), end)
+            if nm is None:
+                return None
+            top_type = _decode_json_string(raw, vm.start(), vm.end())
+            if top_type is None:
+                return None
+            if top_type not in _COMPLEX_TYPES:
+                return top_type, None, -1
+            if nm.group(1) == b"}":
+                return None
+            pos = nm.end()
+            continue
+        if key == "payload":
+            if top_type is None:
+                return None
+            pm = _WS_OPEN.match(raw, pos, end)
+            if pm is None:
+                return None
+            payload_pos = pm.end()
+            payload_type = _peek_payload_type(raw, payload_pos, end)
+            if payload_type is None:
+                return None
+            return top_type, payload_type, payload_pos
+        pos = _skip_json_scalar(raw, pos, end)
+        if pos < 0:
+            return None
+        nm = _NEXT_MEMBER.match(raw, pos, end)
+        if nm is None or nm.group(1) == b"}":
+            return None
+        pos = nm.end()
+    return None
+
+
+def _peek_tool_activity(
+    raw: bytes, payload_type: str, payload_pos: int, *, complete: bool = True
+) -> Optional[tuple[str, str, str]]:
+    """Extract ``("call", call_id, name)`` or ``("output", call_id, "")`` from ``response_item``
+    payload bytes without decoding large ``output`` or ``arguments`` payloads.
+
+    When ``complete`` is False, ``raw`` is only a leading prefix of the line; the caller is
+    responsible for verifying that the full line ends with ``}`` and ``\\n``. Returns ``None`` on
+    any unusual shape so the caller safely falls back to reading/parsing the full line.
+    """
+    if complete and not _ends_with_brace(raw):
+        return None
+    end = len(raw)
+    pos = payload_pos
+    is_output = payload_type in _LIVE_OUTPUT_TYPES
+    is_local_shell = payload_type == "local_shell_call"
+    call_id: Optional[str] = None
+    fallback_id: Optional[str] = None
+    name: Optional[str] = "shell" if is_local_shell else None
+
+    while pos < end:
+        if raw[pos] == 0x7D:
+            break
+        km = _JSON_STRING.match(raw, pos, end)
+        if km is None:
+            return None
+        key = _decode_json_string(raw, km.start(), km.end())
+        if key is None:
+            return None
+        cm = _COLON.match(raw, km.end(), end)
+        if cm is None:
+            return None
+        pos = cm.end()
+
+        if key == "call_id":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None:
+                return None
+            val = _decode_json_string(raw, vm.start(), vm.end())
+            if not val:
+                return None
+            call_id = val
+            pos = vm.end()
+        elif not is_output and key == "id":
+            if pos < end and raw[pos] == 0x22:
+                vm = _JSON_STRING.match(raw, pos, end)
+                if vm is None:
+                    return None
+                val = _decode_json_string(raw, vm.start(), vm.end())
+                if val is None:
+                    return None
+                fallback_id = val
+                pos = vm.end()
+            elif pos + 4 <= end and raw[pos:pos + 4] == b"null":
+                fallback_id = ""
+                pos += 4
+            else:
+                return None
+        elif not is_output and not is_local_shell and key == "name":
+            if pos < end and raw[pos] == 0x22:
+                vm = _JSON_STRING.match(raw, pos, end)
+                if vm is None:
+                    return None
+                val = _decode_json_string(raw, vm.start(), vm.end())
+                if val is None:
+                    return None
+                name = val or "tool"
+                pos = vm.end()
+            elif pos + 4 <= end and raw[pos:pos + 4] == b"null":
+                name = "tool"
+                pos += 4
+            else:
+                return None
+        else:
+            pos = _skip_json_scalar(raw, pos, end)
+            if pos < 0:
+                return None
+
+        nm = _NEXT_MEMBER.match(raw, pos, end)
+        if nm is None:
+            return None
+        if is_output and call_id is not None:
+            return ("output", call_id, "")
+        if not is_output and call_id is not None and name is not None:
+            return ("call", call_id, name)
+        if nm.group(1) == b"}":
+            if is_output:
+                return ("output", call_id or "", "")
+            return ("call", call_id or fallback_id or "", name if name is not None else "tool")
+        pos = nm.end()
+    return None
+
+
+def _skip_fold_record(raw: bytes) -> bool:
+    peeked = _peek_record_kind(raw)
+    if peeked is None:
+        return False
+    top_type, payload_type, _ = peeked
+    if top_type not in _FOLD_TOP_TYPES:
+        return True
+    if top_type == "event_msg" and payload_type is not None and payload_type not in _FOLD_EVENT_TYPES:
+        return True
+    return False
 
 
 def default_home() -> Path:
@@ -78,21 +348,51 @@ def rollout_file(path: Path) -> Optional[Path]:
     return packed if packed.is_file() else None
 
 
+def _open_rollout_bytes(path: Path):
+    """A rollout as a buffered binary stream; Codex zstd-compresses older ones."""
+    if path.suffix == ".zst":
+        import io
+        import zstandard
+        raw = open(path, "rb")
+        try:
+            reader = zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True, closefd=True)
+            return io.BufferedReader(reader)
+        except BaseException:
+            raw.close()
+            raise
+    return open(path, "rb", buffering=_DISCARD_CHUNK)
+
+
 def _records(path: Path) -> Iterator[dict[str, Any]]:
-    yielded = 0
-    with open_rollout(path) as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
+    seen = 0
+    with _open_rollout_bytes(path) as fh:
+        while True:
+            head = fh.readline(_PEEK_BYTES)
+            if not head:
+                break
+            seen += 1
+            if (seen & 255) == 0:
+                time.sleep(0)
+            if head.endswith(b"\n"):
+                if not head.strip() or _skip_fold_record(head):
+                    continue
+                raw = head
+            else:
+                if len(head) == _PEEK_BYTES and _skip_fold_record(head):
+                    while True:
+                        chunk = fh.readline(_DISCARD_CHUNK)
+                        if not chunk or chunk.endswith(b"\n"):
+                            break
+                    continue
+                rest = fh.readline()
+                raw = head + rest if rest else head
+                if len(raw) <= _PEEK_BYTES and (not raw.strip() or _skip_fold_record(raw)):
+                    continue
             try:
-                record = _fast_json.loads(line)
+                record = _fast_json.loads(raw)
             except (ValueError, UnicodeDecodeError):
                 continue
             if isinstance(record, dict):
-                yielded += 1
-                if (yielded & 255) == 0:
-                    time.sleep(0)
                 yield record
 
 

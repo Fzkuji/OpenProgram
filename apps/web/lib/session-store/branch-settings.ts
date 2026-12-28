@@ -7,7 +7,8 @@ export function branchSettingsPatch(
   current: Partial<ComposerSettings>, branchId: string | null,
   settings: Record<string, unknown>,
 ): Partial<ComposerSettings> {
-  const sameBranch = !current.branchSettingsPending && current.active_branch_id === branchId;
+  const sameBranch = current.active_branch_id === branchId
+    && (!current.branchSettingsPending || current.pendingCheckout?.sameBranch);
   // A write confirmed while this branch was being read can be newer.
   const known = current.active_branch_id === branchId;
   const permission = permissionSnapshotPatch(
@@ -18,7 +19,7 @@ export function branchSettingsPatch(
   const followed = resolved?.values?.web_search;
   return {
     active_branch_id: branchId,
-    ...(current.branchSettingsPending ? { branchSettingsPending: false } : {}),
+    ...(current.branchSettingsPending ? { branchSettingsPending: false, pendingCheckout: undefined } : {}),
     thinking: typeof settings.thinking_effort === "string" ? settings.thinking_effort : "",
     // A branch that sets no web search shows its Agent's choice.
     webSearch: typeof settings.web_search === "boolean" ? settings.web_search

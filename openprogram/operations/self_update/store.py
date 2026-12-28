@@ -67,24 +67,41 @@ def _rebound(value: Any, previous: str, commit: str) -> Any:
     return commit if value == previous else value
 
 
-#: Finished updates as last read, by directory. The reconciler reads every
-#: record three times each five seconds; a finished one is parsed again only
-#: when one of its three files is another file, or changed.
+#: Finished updates as last read, by directory. Both read-only and read-write
+#: scans reuse a finished record until one of its three files is replaced or changed.
 _finished_records: dict[str, tuple[tuple, UpdateRecord]] = {}
 _FINISHED_RECORDS_KEPT = 512
+_RECORD_FILE_LIMITS = (
+    ("request.json", 2_097_152),
+    ("state.json", 2_097_152),
+    ("events.jsonl", 8_388_608),
+)
+
+
+def _record_signature_and_privacy(directory: Path) -> tuple[tuple | None, bool]:
+    """What identifies the three files a record is read from, and whether all pass private-read checks."""
+    signature = []
+    private = True
+    for name, limit in _RECORD_FILE_LIMITS:
+        try:
+            info = os.lstat(directory / name)
+        except OSError:
+            return None, False
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or not filesystem.user_private_metadata(info)
+            or info.st_size > limit
+        ):
+            private = False
+        signature.append((info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_size,
+                          info.st_mtime_ns, info.st_ctime_ns))
+    return tuple(signature), private
 
 
 def _record_signature(directory: Path) -> tuple | None:
     """What identifies the three files a record is read from, as they are now."""
-    signature = []
-    for name in ("request.json", "state.json", "events.jsonl"):
-        try:
-            info = os.lstat(directory / name)
-        except OSError:
-            return None
-        signature.append((info.st_ino, info.st_mode, info.st_uid, info.st_size,
-                          info.st_mtime_ns, info.st_ctime_ns))
-    return tuple(signature)
+    signature, _private = _record_signature_and_privacy(directory)
+    return signature
 
 
 class SelfUpdateStore:
@@ -622,26 +639,28 @@ class SelfUpdateStore:
         directory = self._update_dir(update_id)
         if not directory.is_dir():
             raise UpdateNotFoundError(f"update {update_id} does not exist")
-        signature = None
         if read_only:
             self._private_directory(directory)
-            signature = _record_signature(directory)
-            kept = _finished_records.get(str(directory))
-            if kept is not None and signature is not None and kept[0] == signature:
-                return kept[1]
+        signature, private = _record_signature_and_privacy(directory)
+        kept = _finished_records.get(str(directory))
+        if kept is not None and signature is not None and kept[0] == signature and (not read_only or private):
+            return kept[1]
         raw_request = self._read_json(directory / "request.json", read_only=read_only)
         request = UpdateRequest.from_dict(raw_request)
         state = UpdateState.from_dict(self._read_json(directory / "state.json", read_only=read_only))
         if request.update_id != update_id or state.update_id != update_id:
             raise CorruptUpdateStateError("update id does not match its directory")
         record = UpdateRecord(request, state)
-        self._reconcile_events_unlocked(record, read_only=read_only)
+        reconcile_status = self._reconcile_events_unlocked(record, read_only=read_only)
         if raw_request.get("schema") == 1 and self._retires_unlocked(record):
             record = self._retire_unlocked(record, read_only=read_only)
-        elif signature is not None and is_terminal(record.state.phase):
-            if len(_finished_records) >= _FINISHED_RECORDS_KEPT:
-                _finished_records.clear()
-            _finished_records[str(directory)] = (signature, record)
+        elif reconcile_status != "skipped_read_only" and is_terminal(record.state.phase):
+            if reconcile_status == "repaired":
+                signature, _private = _record_signature_and_privacy(directory)
+            if signature is not None:
+                if len(_finished_records) >= _FINISHED_RECORDS_KEPT:
+                    _finished_records.clear()
+                _finished_records[str(directory)] = (signature, record)
         return record
 
     @staticmethod
@@ -718,8 +737,9 @@ class SelfUpdateStore:
         environment and the lock; only a name an update id can have is an
         update, so a new entry beside them never reads as a broken update.
         """
-        entries = (entry for entry in self.root.iterdir() if is_update_id(entry.name) and entry.is_dir())
-        return sorted(entries) if ordered else list(entries)
+        with os.scandir(self.root) as it:
+            entries = [Path(entry.path) for entry in it if is_update_id(entry.name) and entry.is_dir()]
+        return sorted(entries) if ordered else entries
 
     def _discover_nonterminal_unlocked(self, *, read_only: bool = False) -> UpdateRecord | None:
         records: list[UpdateRecord] = []
@@ -737,7 +757,7 @@ class SelfUpdateStore:
             raise CorruptUpdateStateError("multiple non-terminal self-updates exist")
         return records[0] if records else None
 
-    def _reconcile_events_unlocked(self, record: UpdateRecord, *, read_only: bool = False) -> None:
+    def _reconcile_events_unlocked(self, record: UpdateRecord, *, read_only: bool = False) -> str:
         path = self._events_path(record.request.update_id)
         try:
             raw = (self._read_private_text(path, limit=8_388_608) if read_only
@@ -774,7 +794,7 @@ class SelfUpdateStore:
                 raise CorruptUpdateStateError(
                     "event phase does not match durable state"
                 )
-            return
+            return "clean"
         if last_revision != state.revision - 1:
             raise CorruptUpdateStateError("event revisions do not match durable state")
         recovered_phase = self._validate_event(
@@ -787,7 +807,7 @@ class SelfUpdateStore:
             raise CorruptUpdateStateError("recovery event does not match durable state")
 
         if read_only:
-            return
+            return "skipped_read_only"
 
         repaired = "".join(
             json.dumps(event, ensure_ascii=False, sort_keys=True, allow_nan=False)
@@ -795,6 +815,7 @@ class SelfUpdateStore:
             for event in [*events, dict(state.last_event)]
         )
         atomic_write_text(path, repaired)
+        return "repaired"
 
     @staticmethod
     def _validate_event(
@@ -983,7 +1004,8 @@ class SelfUpdateStore:
     def _locked(self, *, read_only: bool = False) -> Iterator[None]:
         if not read_only:
             self.root.mkdir(parents=True, exist_ok=True, mode=filesystem.PRIVATE_DIRECTORY_MODE)
-            os.chmod(self.root, 0o700)
+            if stat.S_IMODE(os.lstat(self.root).st_mode) != 0o700:
+                os.chmod(self.root, 0o700)
         else:
             self._private_directory(self.root)
         lock_path = self.root / ".lock"

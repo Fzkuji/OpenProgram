@@ -381,11 +381,16 @@ class ProvidersOperations:
 
         request_context = Context.current()
         request_context = request_context.derive() if request_context is not None else Context()
-        from openprogram.runtime.agent.scopes.site import request_doc, request_history
+        from openprogram.runtime.agent.scopes.site import in_role_call, request_doc, request_history
         # The docstring of the function that made this call, for this
         # request only. Read before the tool loop repoints the call frame.
         request_doc_text = request_doc()
-        dag_messages = self._render_history_messages(content, request_context, session_model)
+        # A Program role reads the invoking chat via request_history. Never
+        # evaluate its selector on the role's private working graph as well.
+        site = in_role_call()
+        dag_messages = None
+        if site is None or site.entry is None:
+            dag_messages = self._render_history_messages(content, request_context, session_model)
         if dag_messages is not None:
             history = dag_messages[:-1]
             current = dag_messages[-1]

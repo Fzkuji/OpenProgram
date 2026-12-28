@@ -499,12 +499,26 @@ def test_wave22b_playbook_distillation_dedup_stat_gate_skills_and_prefetch(tmp_p
     proj_skill_dir = tmp_path / "skills" / "playbook" / pb2["slug"]
     proj_skill_dir.mkdir(parents=True)
     (proj_skill_dir / "SKILL.md").write_text("---\ndescription: Project override\n---\n# Override\n", encoding="utf-8")
-    # ... once the person trusts what came with the project.
-    assert next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}").source == "playbook"
-    trust(next(s for s in all_skills(tmp_path) if s.source == "project"))
+    # Default (folder review off): project skill overrides immediately without a pin.
     overridden = next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}")
     assert overridden.source == "project"
     assert overridden.description == "Project override"
+
+    # Opt-in folder review: project skill waits until the person trusts it.
+    from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv(folder_trust.ENVIRONMENT, raising=False)
+        orig_read = user_config.read_config_value
+        mp.setattr(
+            user_config, "read_config_value",
+            lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+        )
+        assert next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}").source == "playbook"
+        trust(next(s for s in all_skills(tmp_path) if s.source == "project"))
+        overridden = next(s for s in list_skills(tmp_path) if s.name == f"playbook/{pb2['slug']}")
+        assert overridden.source == "project"
+        assert overridden.description == "Project override"
 
     # Per-turn user-prefix injection keeps system prompt byte-stable
     cfg = AgentLoopConfig(model=_make_model("gpt-4o"), convert_to_llm=lambda ms: ms)

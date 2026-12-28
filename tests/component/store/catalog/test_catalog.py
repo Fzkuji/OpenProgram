@@ -131,6 +131,61 @@ def test_what_was_brought_from_another_agent_names_it(root: Path, catalog: Catal
     assert row is not None and row.more["origin"] == "codex"
 
 
+def test_a_row_carries_cross_list_metadata(root: Path, catalog: Catalog) -> None:
+    native = conversation(
+        root, "native", "hello",
+        title="Native chat",
+        provider_override="openai",
+        model_override="gpt-5",
+        work_dir="/tmp/work-native",
+    )
+    head = native.node("u1").n
+    with native.write() as w:
+        w.put("branch", "b-live", {"head": head, "name": "Fix parser"})
+        w.put("branch", "b-aborted", {"head": head, "name": "Abandoned", "status": "aborted"})
+    catalog.update(native)
+
+    imported = conversation(
+        root, "imported", "hi",
+        title="Imported chat",
+        harness="codex",
+        provider_override="codex-harness",
+        model_override="gpt-5.4",
+        imported_from={"agent": "codex", "cwd": "/tmp/codex-project"},
+    )
+    with imported.write() as w:
+        w.put("source", "codex:sess-1", {"turns": 1})
+    catalog.update(imported)
+
+    native_row = catalog.conversation("native")
+    assert native_row is not None
+    assert native_row.more["provider_override"] == "openai"
+    assert native_row.more["model_override"] == "gpt-5"
+    assert native_row.more["work_dir"] == "/tmp/work-native"
+    assert native_row.more["branch_names"] == ["Fix parser"]
+
+    imported_row = catalog.conversation("imported")
+    assert imported_row is not None
+    assert imported_row.more["origin"] == "codex"
+    assert imported_row.more["harness"] == "codex"
+    assert imported_row.more["provider_override"] == "codex-harness"
+    assert imported_row.more["imported_cwd"] == "/tmp/codex-project"
+    assert "branch_names" not in imported_row.more
+
+    private_conv = conversation(root, "priv", "secret", title="Private", private=True)
+    with private_conv.write() as w:
+        w.put("branch", "b-priv", {"head": private_conv.node("u1").n, "name": "Secret branch"})
+    catalog.update(private_conv)
+    priv_row = catalog.conversation("priv")
+    assert priv_row is not None and "branch_names" not in priv_row.more
+
+    assert catalog.older_rows() == []
+    with catalog.write() as w:
+        w.sql("UPDATE conversation SET rule=? WHERE id='native'", (catalog_module.RULE - 1,))
+        w.sql("UPDATE conversation SET rule=0 WHERE id='imported'")
+    assert catalog.older_rows() == ["native"]
+
+
 def test_messages_with_large_attributes_have_a_preview_too(root: Path, catalog: Catalog) -> None:
     record = conversation(root, "c")
     large = {"memory": "It likes lists. " * 100}    # compressed in the record

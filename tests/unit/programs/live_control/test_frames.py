@@ -223,7 +223,7 @@ def test_unrelated_change_does_not_confirm_a_click(monkeypatch):
         show()
         result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
         assert result["ok"] and result["effect"] == "changed_elsewhere"
-        assert "do not repeat" in result["status"].lower()
+        assert result["changed_near_input"] == [False] and "away from the target" in result["status"]
         show()
         result = await rt._handle_tool("quick_step", {"line": "click 90 80"})
         assert result["effect"] == "changed"
@@ -260,6 +260,100 @@ def test_drag_result_locates_both_ends_and_distinguishes_the_drop(monkeypatch):
             result = await rt._handle_tool("quick_step", {"line": "drag 60 90 260 90"})
             assert result["input_pixels"] == [(60, 90), (260, 90)]
             assert result["changed_near_input"] == [True, at_drop]
+            assert ("both the start and drop point" if at_drop else "the start only") in result["status"]
+            assert result["dispatched"] and not result["verified"]
         assert calls == ["drag", "drag"]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("new_view", ["unchanged", "switched", "missing"])
+def test_quick_drag_does_not_infer_a_drop_from_dispatch(monkeypatch, new_view):
+    from openprogram.programs.applications.live_control.executor import ExecResult, LiveExecutor
+    from openprogram.programs.applications.live_control.realtime import RealtimeLiveSession
+
+    rt = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=LiveExecutor(mode="background"))
+    image = _jpeg((0.1, 0.15, 0.2))
+    rt._last_screen = rt.ring.push(jpeg=image, width=320, height=200)
+    calls = []
+
+    async def execute(cmd, frame):
+        calls.append(cmd.verb)
+        return ExecResult(True, "test")
+
+    async def fresh(*args):
+        if new_view == "missing":
+            return False
+        origin = (100, 38) if new_view == "switched" else (0, 0)
+        rt._last_screen = rt.ring.push(jpeg=image, width=320, height=200, origin=origin)
+        return True
+
+    monkeypatch.setattr(rt.executor, "execute", execute)
+    monkeypatch.setattr(rt, "_fresh_view", fresh)
+    result = asyncio.run(rt._handle_tool("quick_step", {"line": "drag 60 90 260 90"}))
+    assert calls == ["drag"] and result["ok"] and not result["verified"]
+    assert result["input_pixels"] == [(60, 90), (260, 90)]
+    assert result["dispatched"] and "Drop unverified" in result["status"]
+    assert "Do not repeat" not in result["status"]
+    assert result["effect"] == {"unchanged": "unchanged", "switched": "view_changed", "missing": "unknown"}[new_view]
+
+
+def test_frame_pump_reuses_capture_diff_box_on_consecutive_frames(monkeypatch):
+    from openprogram.programs.applications.live_control import realtime as rt_mod
+    from openprogram.programs.applications.live_control.executor import LiveExecutor
+
+    sent: list[tuple[int, str]] = []
+    events: dict[int, asyncio.Event] = {}
+
+    class _Backend:
+        async def send_frame(self, frame, *, note=""):
+            sent.append((frame.seq, note))
+            ev = events.get(frame.seq)
+            if ev is not None:
+                ev.set()
+
+    ring = FrameRing(maxlen=4)
+    rt = rt_mod.RealtimeLiveSession(
+        backend=_Backend(),
+        ring=ring,
+        executor=LiveExecutor(mode="background"),
+        exec_frame_interval_s=0.05,
+    )
+    diff_calls: list[tuple[bytes | None, bytes]] = []
+    monkeypatch.setattr(
+        rt_mod,
+        "diff_box",
+        lambda prev, cur: (diff_calls.append((prev, cur)) or (0.2, (1, 1, 50, 50))),
+    )
+
+    async def scenario():
+        events[1] = asyncio.Event()
+        events[2] = asyncio.Event()
+        events[4] = asyncio.Event()
+        rt._last_tool_t = 1e12  # keep _sampling() True
+        task = asyncio.create_task(rt._frame_pump())
+        try:
+            ring.push(jpeg=b"f1", width=320, height=200, changed=True, changed_rect=(0, 0, 320, 200), changed_fraction=1.0)
+            await asyncio.wait_for(events[1].wait(), timeout=2.0)
+
+            ring.push(jpeg=b"f2", width=320, height=200, changed=True, changed_rect=(10, 20, 60, 70), changed_fraction=0.12)
+            rt._request_frame("f2")
+            await asyncio.wait_for(events[2].wait(), timeout=2.0)
+
+            # Frame 3 is unchanged (seq == prev_seq + 1, changed=False) -> skipped without diff_box.
+            ring.push(jpeg=b"f3", width=320, height=200, changed=False, changed_rect=(0, 0, 320, 200), changed_fraction=0.0)
+            rt._request_frame("f3")
+            # Frame 4 has changed_rect=(5, 5, 30, 30) and skips seq 3 -> falls back to diff_box.
+            await asyncio.sleep(0)
+            ring.push(jpeg=b"f4", width=320, height=200, changed=True, changed_rect=(5, 5, 30, 30), changed_fraction=0.05)
+            rt._request_frame("f4")
+            await asyncio.wait_for(events[4].wait(), timeout=2.0)
+        finally:
+            rt._closed = True
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert [seq for seq, _ in sent] == [1, 2, 4]
+    assert "changed_region=(10, 20, 60, 70) frac=0.12" in sent[1][1]
+    assert diff_calls == [(b"f2", b"f4")]

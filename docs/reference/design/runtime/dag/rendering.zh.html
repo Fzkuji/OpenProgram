@@ -235,7 +235,7 @@
 <thead class="sr"><tr><th scope="col">说明</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">回传节点</th><td><code translate="no">predecessor</code> 为发起节点；若用户同时发了消息则形成分叉，并进入 <code translate="no">&lt; N/M &gt;</code> 切换器（<a href="../../ui/invariants.html">不变量</a>第 7 条）。无论 <code translate="no">caller</code> 为何，它都是接收链的一轮：user tier，回复右移一列。标签是发送者名字和内容，<code translate="no">message_from</code> 携带发送者</td></tr>
-<tr><th scope="row">子 Agent 再次派生</th><td><code translate="no">agent.max_spawn_depth</code>，默认 1。超限的派生被拒绝。渲染器支持任意深度</td></tr>
+<tr><th scope="row">子 Agent 再次派生</th><td><code translate="no">agent.max_spawn_depth</code>，默认 3。超限的派生被拒绝。渲染器支持任意深度</td></tr>
 </tbody>
 </table>
 

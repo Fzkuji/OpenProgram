@@ -172,6 +172,46 @@ def test_a_file_in_the_home_folder_does_not_bring_the_notices_of_all_of_it(folde
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="FSEvents")
+def test_a_flat_watch_of_the_state_folder_or_its_logs_does_not_open_a_recursive_stream(folder, monkeypatch):
+    monkeypatch.setenv("HOME", folder)
+    monkeypatch.delenv("OPENPROGRAM_DATA_DIR", raising=False)
+    monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
+    source = file_event_sources.FSEvents()
+    started = []
+    monkeypatch.setattr(source, "_start", lambda roots: started.append(roots) or True)
+
+    state = f"{folder}/.openprogram"
+    logs = f"{state}/logs"
+    placed = source.place(
+        {state, logs, f"{state}/processes"},
+        {f"{state}/agents", f"{state}/self-updates"},
+        False,
+    )
+    assert placed.refused == {state, logs}
+    assert started == [{f"{state}/processes", f"{state}/agents", f"{state}/self-updates", source.probes}]
+
+    # A named profile's state folder and logs are excluded the same way.
+    started.clear()
+    monkeypatch.setenv("OPENPROGRAM_PROFILE", "work")
+    work_state = f"{folder}/.openprogram-work"
+    work_logs = f"{work_state}/logs"
+    placed_profile = source.place({work_state, work_logs}, {f"{work_state}/agents"}, False)
+    assert placed_profile.refused == {work_state, work_logs}
+    assert started == [{f"{work_state}/agents", source.probes}]
+
+    # An explicit OPENPROGRAM_DATA_DIR is excluded for flat watches, but allowed for recursive trees.
+    started.clear()
+    custom = f"{folder}/custom-state"
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", custom)
+    placed_custom = source.place({custom, f"{custom}/logs"}, set(), False)
+    assert placed_custom.refused == {custom, f"{custom}/logs"}
+    assert placed_custom.replaced is False and started == []
+    placed_tree = source.place(set(), {custom}, False)
+    assert placed_tree.refused == frozenset()
+    assert started == [{custom, source.probes}]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="FSEvents")
 def test_a_name_the_system_cannot_take_is_refused_and_does_not_end_the_process(folder, monkeypatch):
     source = file_event_sources.FSEvents()
     started = []
@@ -731,3 +771,34 @@ def test_a_hub_that_failed_says_so(registry, monkeypatch):
     file_events.start(Broken())
     assert failed.wait(10) and not file_events.running()
     file_events.stop()
+
+
+def test_cold_start_probe_grace_and_origin_label(told, folder, caplog):
+    import logging
+
+    notices = Notices(
+        announce=lambda topic, *keys: told.append((topic, *keys)),
+        punctual=False,
+    )
+    notices.hub = file_events.Hub(
+        notices.source,
+        lambda topic, *keys: told.append((topic, *keys)),
+        notices.clock,
+        label="follow",
+        initial_late_seconds=file_events.COLD_START_LATE_SECONDS,
+    )
+    notices.watch(Watched(folder, "t"))
+    notices.after(file_events.SETTLE_SECONDS)
+    # Cold start gets the extended grace window, not the steady-state 1.5 s cutoff.
+    assert notices.hub._next() == pytest.approx(file_events.COLD_START_LATE_SECONDS, abs=0.1)
+    notices.after(file_events.LATE_SECONDS + 1.0)
+    assert not notices.hub.late
+
+    # Once the cold-start grace elapses without a probe, late is logged with the role label.
+    with caplog.at_level(logging.INFO, logger="openprogram.host._platform.file_events"):
+        notices.after(file_events.COLD_START_LATE_SECONDS)
+    assert notices.hub.late
+    assert any(
+        "file events arrive more than 1.5 s late" in rec.message and "(follow, pid=" in rec.message
+        for rec in caplog.records
+    )

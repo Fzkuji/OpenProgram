@@ -659,6 +659,8 @@ export function useWsEvents(ctx: WsEventsCtx) {
         }
         return;
       } else if (ev.type === 'operation_error' || ev.type === 'action_error') {
+        // usePermissionSetting correlates this action with its read or write.
+        if (ev.data?.action === 'set_permission') return;
         handleOperationErrorEnvelope(ev, c);
       } else if (handleRunningTaskEnvelope(ev, c, sid => checkRun(c, sid))) {
         return;

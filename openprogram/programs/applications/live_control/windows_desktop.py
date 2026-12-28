@@ -48,9 +48,6 @@ def screen_held() -> str:
         driver = screen()
         if driver.locked():
             return "The screen is locked. Unlock it, then try again."
-        if driver.busy():
-            return ("A User Account Control prompt is open. Windows shows it where no program can read or operate; "
-                    "answer it, then try again.")
     except Exception:
         _log.debug("the state of the desktop could not be read", exc_info=True)
     return ""
@@ -68,8 +65,7 @@ def check_access() -> dict[str, Any]:
 
 def hidden(owner: Any, refused: frozenset[str] = frozenset()) -> bool:
     """Whether an application is left out of every picture and never operated."""
-    return bool(owner.credential
-                or hidden_on_windows(owner.bundle, owner.name, owner.app_id, owner.dll, refused=refused))
+    return hidden_on_windows(owner.bundle, owner.name, owner.app_id, owner.dll, refused=refused)
 
 
 def own_window(driver: Any, hwnd: int) -> bool:

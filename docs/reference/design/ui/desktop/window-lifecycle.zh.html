@@ -78,7 +78,8 @@
 <h2>不是窗口</h2>
 <ul>
 <li>LaunchAgent <code translate="no">ai.openprogram.worker</code> 让 worker 保持在 18100 端口。</li>
-<li>worker 应答之前，窗口显示与 App 背景同色的空白页，随后在原处载入界面。worker 进程仍在但静默满 20 秒时，页面说明情况并提供“重启后台进程”。App 自己只在 worker 进程静默满 10 分钟后才重启它。</li>
+<li>Worker 应答之前，窗口显示等待页，随后在原处载入界面。如果主窗口的应用页面在 12 秒后 DOM 仍未就绪，窗口会检查连接并重试一次。关闭窗口会取消计时。</li>
+<li>Worker 进程仍在但静默满 20 秒时，等待页提供“重启后台进程”。因版本不同而重启时，等待页会等<a href="../../runtime/self-update.zh.html#silent-worker">版本检查</a>结束后再提供这个选项。仅因静默而自动重启至少要等 10 分钟。</li>
 <li>启动 worker、<code translate="no">ui.open_browser</code> 和打包 <code translate="no">.app</code> 都不创建主 <code translate="no">BrowserWindow</code>。桌面壳作 UI 时，不要用系统浏览器打开 <code translate="no">127.0.0.1:18100</code>。</li>
 </ul>
 

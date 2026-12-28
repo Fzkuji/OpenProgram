@@ -246,6 +246,8 @@ func buttons(_ message: Api.Message.Data) -> [(title: String, payload: Data)] {
     }
 }
 
+private var savedButton: [String: Any] = [:]
+
 func run(_ command: [String: Any]) {
     switch command["do"] as! String {
     case "list":
@@ -296,10 +298,18 @@ func run(_ command: [String: Any]) {
     switch command["do"] as! String {
     case "frame":
         world.connection.inject(command["frame"] as! [String: Any])
+    case "readBranch":
+        chat!.branch = command["branch"] as? String
+    case "permission frames":
+        say(["event": "permission frames", "frames": world.connection.outgoingPermissions])
+    case "offline connection":
+        let open = command["open"] as! Bool
+        world.connection.connected?(open)
+        if open { world.connection.announced?(["repeat_send", "machine_passage"]) }
     case "outgoing":
         say(["event": "outgoing", "chats": world.connection.outgoingChats])
     case "read":
-        world.read(chat!) { say(["event": "read", "found": $0]) }
+        world.read(chat!, command["direct"] as? Bool == true ? .agent : .forum) { say(["event": "read", "found": $0]) }
     case "create":
         say(["event": "created", "chat": world.create(in: world.projects[0], title: "New", untitled: true, message: (command["random"] as? NSNumber)?.int64Value ?? 0).id])
     case "send":
@@ -370,11 +380,24 @@ func run(_ command: [String: Any]) {
         FolderTrustAlert.answer!(command["body"] as! [String: Any]) { next in
             say(["event": "decided", "state": next?["state"] ?? "", "files": (next?["pending"] as? [Any])?.count ?? -1])
         }
+    case "wait frames":
+        say(["event": "wait frames", "frames": world.connection.waitFrames, "load": world.connection.loadId ?? ""])
+    case "press saved":
+        var request = savedButton
+        if let payload = command["payload"] as? String { request["data"] = Data(payload.utf8) }
+        if command["wrong"] as? Bool == true { request["msg_id"] = chat!.topic }
+        server.call("messages.getBotCallbackAnswer", request) { _ in say(["event": "pressed"]) }
     case "press":
         // A button under a message of the chat, by its title.
         let title = command["button"] as! String
-        for entry in world.messages(of: chat!, .forum) {
+        let direct = command["direct"] as? Bool == true
+        for entry in world.messages(of: chat!, direct ? .agent : .forum) {
             if case let .message(data) = entry.message, let payload = buttons(data).first(where: { $0.title == title })?.payload {
+                if command["save"] as? Bool == true {
+                    let source = direct ? Api.InputPeer.inputPeerUser(.init(userId: world.agent(chat!.agent)!.user)) : peer(chat!)
+                    savedButton = ["peer": source, "msg_id": entry.id, "data": payload]
+                    return say(["event": "saved button"])
+                }
                 return server.call("messages.getBotCallbackAnswer", ["peer": peer(chat!), "msg_id": entry.id, "data": payload]) { answer in
                     if case let .value(told) = answer, case let .botCallbackAnswer(data)? = told as? Api.messages.BotCallbackAnswer {
                         say(["event": "pressed", "message": data.message ?? ""])
@@ -436,7 +459,7 @@ func run(_ command: [String: Any]) {
             func texts(_ values: [Int32: String]) -> [String: String] {
                 return Dictionary(uniqueKeysWithValues: values.map { (String($0.key), $0.value) })
             }
-            return ["row": mark.row.key, "name": mark.name ?? "", "names": texts(mark.names), "subtitles": texts(mark.subtitles),
+            return ["row": mark.row.key, "name": mark.name ?? "", "source": mark.source ?? "", "names": texts(mark.names), "subtitles": texts(mark.subtitles),
                     "new": mark.newLine?.text ?? "", "unread": mark.unread.sorted(),
                     "choices": mark.newLine?.choices.map(\.name) ?? [], "title": mark.newLine?.title ?? ""] as [String: Any]
         }])
@@ -600,7 +623,7 @@ func run(_ command: [String: Any]) {
             turn.value.map { ["role": $0.role, "text": $0.content, "files": $0.files.map(\.path), "details": $0.blocks.compactMap { $0["detail"] as? String },
                               "steps": $0.blocks.filter { $0["type"] as? String == "tool" }.map { [$0["tool"] as? String ?? "", $0["result"] as? String ?? ""] }] as [String: Any] }
         }
-        say(["event": "chat", "turns": turns, "waiting": chat.queuedSends.count, "running": chat.runActive, "draft": chat.draftText, "writing": chat.transcript.turns.last?.rows.last?.writing?.text ?? "", "local": chat.local, "unread": chat.unread, "title": chat.title, "pinned": chat.pinned, "known": world.files.known])
+        say(["event": "chat", "turns": turns, "branch": chat.branch ?? "", "waiting": chat.queuedSends.count, "running": chat.runActive, "draft": chat.draftText, "writing": chat.transcript.turns.last?.rows.last?.writing?.text ?? "", "local": chat.local, "unread": chat.unread, "title": chat.title, "pinned": chat.pinned, "known": world.files.known])
     default:
         fatalError("unknown command")
     }

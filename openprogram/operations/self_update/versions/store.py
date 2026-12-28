@@ -24,7 +24,7 @@ import zipfile
 
 from openprogram.host._platform import runtime_layout as paths
 from openprogram.host._platform.runtime_layout import Layout, valid_id
-from openprogram.host._platform import filesystem
+from openprogram.host._platform import filesystem, locking
 from openprogram.host._platform.process_ownership import run_with_deadline
 from . import sharing
 
@@ -41,6 +41,28 @@ ATTEMPT_WINDOW_SECONDS = 600
 
 class SealError(RuntimeError):
     """A version cannot be sealed, or its seal does not hold."""
+
+
+@contextmanager
+def build_lock(layout: Layout, *, wait: bool = True) -> Iterator[bool]:
+    """Serialize preparation with cleanup, even before there is an update record.
+
+    Official assembly calls the builder under this same lock. Cleanup must
+    never re-enter a build or wait on one from a starting Worker. Never unlink
+    the lock file: each process must lock the same inode.
+    """
+    path = layout.root / "build.lock"
+    if wait:
+        with locking.advisory_lock(path):
+            yield True
+        return
+    with path.open("a+b") as handle:
+        try:
+            locking.flock(handle.fileno(), locking.LOCK_EX | locking.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True  # Closing the handle releases the lock, also on exceptions.
 
 
 def iter_files(version_dir: Path) -> Iterator[str]:
@@ -240,6 +262,16 @@ def changed_files(version_dir: Path, base_id: str) -> list[str]:
                 if relative not in recorded:
                     differences.append(relative)
     return differences
+
+
+def destructive_migration(previous: dict, candidate: dict) -> str | None:
+    """Compare with what runs, not the build parent, which may never have run."""
+    if local := candidate.get("destructive_migration"):
+        return local
+    boundary = candidate.get("migration_boundary")
+    if boundary and boundary != previous.get("migration_boundary"):
+        return "declared"
+    return None
 
 
 def read_manifest(layout: Layout, version_id: str) -> dict:

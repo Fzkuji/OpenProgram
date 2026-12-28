@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from openprogram.host.security.url_policy import URLPolicyError, normalize_url, resolve_all
 from openprogram.state.mesh_state import (
+    DEFAULT_DELTA_PAGE_MAX_BYTES,
     DEFAULT_PEER_PERMISSIONS,
     MESH_TOKEN_PREFIX,
     MeshPeer,
@@ -1113,40 +1114,61 @@ class MeshCoordinator:
         local_vec = await asyncio.to_thread(st.local_version_vector)
 
         async def _build_delta(
-            page: int,
-            since: int,
-            cursor: Any = None,
             *,
+            out_done: bool,
+            out_since: int,
+            out_cursor: Any,
+            out_vec: dict[str, int],
+            in_done: bool,
+            in_since: int,
+            in_cursor: Any,
             req_vec: dict[str, int] | None = None,
-        ) -> dict[str, Any]:
+        ) -> tuple[dict[str, Any], bool, Any]:
             eff_req_vec = dict(req_vec) if req_vec is not None else dict(peer_vec)
-            if page == 0:
+            extra_meta: dict[str, Any] = {
+                "peer_version_vector": eff_req_vec,
+                "peer_known_clock": in_since,
+            }
+            if not in_done and in_cursor is not None:
+                extra_meta["delta_cursor"] = in_cursor
+            if in_done:
+                extra_meta["skip_snapshot"] = True
+
+            if not out_done:
+                extra_bytes = len(json.dumps(extra_meta, ensure_ascii=False).encode("utf-8"))
+                page_budget = max(4_096, DEFAULT_DELTA_PAGE_MAX_BYTES - extra_bytes)
                 base = await asyncio.to_thread(
                     st.export_delta_snapshot,
-                    since_lamport=since,
-                    since_vector=eff_req_vec if eff_req_vec else None,
+                    since_lamport=out_since,
+                    since_vector=out_vec if out_vec else None,
+                    delta_cursor=out_cursor,
                     include_projects=allow_projs,
                     include_crdt=allow_crdt,
                     include_messages=allow_msgs,
+                    max_bytes=page_budget,
                 )
-                base["peer_version_vector"] = eff_req_vec
+                local_has_more = bool(base.get("has_more"))
+                local_next_cursor = base.get("next_cursor")
+                out_progressed = local_next_cursor is not None and local_next_cursor != out_cursor
+                next_out_done = not (local_has_more and out_progressed)
+                next_out_cursor = local_next_cursor if not next_out_done else None
                 base["version_vector"] = dict(local_vec)
-                return base
+                base.update(extra_meta)
+                return base, next_out_done, next_out_cursor
+
             ident_now = await asyncio.to_thread(st.get_identity)
             out: dict[str, Any] = {
                 "source_node_id": ident_now.node_id,
                 "lamport_clock": ident_now.lamport_clock,
-                "peer_version_vector": eff_req_vec,
                 "version_vector": dict(local_vec),
                 "projects": [],
                 "sessions": [],
                 "messages": [],
                 "crdt": [],
                 "revocations": [],
+                **extra_meta,
             }
-            if cursor is not None:
-                out["delta_cursor"] = cursor
-            return out
+            return out, True, None
 
         async def _apply_delta_payload(
             remote_snap: dict[str, Any],
@@ -1188,20 +1210,43 @@ class MeshCoordinator:
                         peer_vec[ok] = ov
                 await asyncio.to_thread(st.update_peer_version_vector, peer.node_id, vec_updates)
 
+        def _extract_clean_vector(raw: Any) -> dict[str, int]:
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(ok): int(ov)
+                for ok, ov in raw.items()
+                if str(ok or "").strip() and isinstance(ov, int) and not isinstance(ov, bool) and ov >= 0
+            }
+
+        def _record_pushed_applied(body: Any, pushed_vec: dict[str, int]) -> None:
+            if not isinstance(body, dict):
+                return
+            applied_doc = body.get("applied")
+            if not isinstance(applied_doc, dict):
+                return
+            for ok, ov in _extract_clean_vector(applied_doc.get("applied_vector")).items():
+                if ov > pushed_vec.get(ok, -1):
+                    pushed_vec[ok] = ov
+
         async def _apply_page_body(
             body: dict[str, Any],
             since: int,
             cur_cursor: Any,
             *,
             active_route: str | None,
-        ) -> tuple[bool, int, Any, str]:
+            allow_merge_remote_vector: bool = True,
+        ) -> tuple[bool, int, Any, str, dict[str, int]]:
             remote_snap = (
                 body.get("snapshot")
                 if isinstance(body, dict) and isinstance(body.get("snapshot"), dict)
                 else {}
             )
             has_more = bool(remote_snap.get("has_more"))
-            await _apply_delta_payload(remote_snap, merge_remote_vector=(not has_more))
+            await _apply_delta_payload(
+                remote_snap,
+                merge_remote_vector=(not has_more and allow_merge_remote_vector),
+            )
             raw_next = remote_snap.get("next_clock", remote_snap.get("lamport_clock"))
             new_clk = int(raw_next) if isinstance(raw_next, int) and not isinstance(raw_next, bool) else since
             await asyncio.to_thread(
@@ -1214,7 +1259,12 @@ class MeshCoordinator:
             next_cursor = remote_snap.get("next_cursor")
             progressed = (next_cursor is not None and next_cursor != cur_cursor) or (new_clk > since)
             ae_root = str(remote_snap.get("anti_entropy_root") or "")
-            return (has_more and progressed), new_clk, next_cursor, ae_root
+            deferred_vec = (
+                _extract_clean_vector(remote_snap.get("version_vector"))
+                if (not has_more and not allow_merge_remote_vector)
+                else {}
+            )
+            return (has_more and progressed), new_clk, next_cursor, ae_root, deferred_vec
 
         async def _reconcile_anti_entropy_http(client: Any, remote_ae_root: str) -> None:
             if not remote_ae_root or not (allow_crdt or allow_msgs):
@@ -1308,38 +1358,113 @@ class MeshCoordinator:
                                 if sub_st == 200 and isinstance(sub_data, dict):
                                     await _apply_delta_payload(sub_data, merge_remote_vector=False)
 
-        max_pages = 25
+        async def _apply_push_ack(
+            body: dict[str, Any],
+            active_route: str | None,
+            *,
+            merge_vector: dict[str, int] | None,
+        ) -> str:
+            remote_snap = (
+                body.get("snapshot")
+                if isinstance(body, dict) and isinstance(body.get("snapshot"), dict)
+                else {}
+            )
+            if merge_vector:
+                vec_updates = _extract_clean_vector(merge_vector)
+                if vec_updates:
+                    for ok, ov in vec_updates.items():
+                        if ov > peer_vec.get(ok, -1):
+                            peer_vec[ok] = ov
+                    await asyncio.to_thread(st.update_peer_version_vector, peer.node_id, vec_updates)
+            # Do not overwrite peer.last_sync_clock with skip_snapshot ack's newer lamport_clock:
+            # concurrent writes on the remote peer after in_done must still be fetched on the next sync.
+            await asyncio.to_thread(
+                st.set_peer_status,
+                peer.node_id,
+                "online",
+                active_route=active_route,
+                sync_clock=None,
+            )
+            return str(remote_snap.get("anti_entropy_root") or "")
+
+        max_pages = 100
         if peer.outbound_token:
             for route in routes:
                 if self._transport_resolver is None:
                     await asyncio.to_thread(_assert_safe_mesh_route_dns, route)
-                since = max(0, int(peer.last_sync_clock))
+                out_since = max(0, int(peer.last_sync_clock))
+                in_since = out_since
                 frozen_peer_vec = dict(peer_vec)
-                cursor: Any = None
+                out_cursor: Any = None
+                in_cursor: Any = None
+                out_done = False
+                in_done = False
+                deferred_in_vec: dict[str, int] = {}
+                pushed_applied_vec: dict[str, int] = {}
                 last_ae_root = ""
                 synced_route = False
-                for page in range(max_pages):
-                    delta = await _build_delta(page, since, cursor, req_vec=frozen_peer_vec)
-                    delta["peer_known_clock"] = since
+                route_failed = False
+                for _page in range(max_pages):
+                    req_vec_arg = dict(peer_vec) if in_done else frozen_peer_vec
+                    delta, next_out_done, next_out_cursor = await _build_delta(
+                        out_done=out_done,
+                        out_since=out_since,
+                        out_cursor=out_cursor,
+                        out_vec=frozen_peer_vec,
+                        in_done=in_done,
+                        in_since=in_since,
+                        in_cursor=in_cursor,
+                        req_vec=req_vec_arg,
+                    )
                     try:
                         async with self._make_client(route, token=peer.outbound_token, timeout_s=6.0) as client:
                             resp = await client.post("/api/mesh/sync/delta", json=delta)
                     except httpx.HTTPError as exc:
                         last_err = f"{route}: {exc.__class__.__name__}"
+                        route_failed = True
                         break
                     if resp.status_code in (401, 403):
                         await asyncio.to_thread(st.set_peer_status, peer.node_id, "revoked")
                         raise MeshCoordinatorError(f"peer {node_id!r} rejected credential (HTTP {resp.status_code})")
                     if resp.status_code != 200:
                         last_err = f"{route}: HTTP {resp.status_code}"
+                        route_failed = True
                         break
-                    more, since, cursor, last_ae_root = await _apply_page_body(
-                        resp.json(), since, cursor, active_route=route
-                    )
-                    synced_route = True
-                    if not more:
+                    out_done, out_cursor = next_out_done, next_out_cursor
+                    resp_body = resp.json()
+                    _record_pushed_applied(resp_body, pushed_applied_vec)
+                    if not in_done:
+                        more, in_since, in_cursor, last_ae_root, snap_deferred_vec = await _apply_page_body(
+                            resp_body,
+                            in_since,
+                            in_cursor,
+                            active_route=route,
+                            allow_merge_remote_vector=out_done,
+                        )
+                        if not more:
+                            in_done = True
+                            in_cursor = None
+                            if snap_deferred_vec:
+                                deferred_in_vec = snap_deferred_vec
+                    else:
+                        final_merge: dict[str, int] | None = None
+                        if out_done:
+                            final_merge = dict(deferred_in_vec)
+                            for ok, ov in pushed_applied_vec.items():
+                                final_merge[ok] = max(final_merge.get(ok, 0), ov)
+                        ack_ae_root = await _apply_push_ack(
+                            resp_body,
+                            active_route=route,
+                            merge_vector=final_merge,
+                        )
+                        if ack_ae_root:
+                            last_ae_root = ack_ae_root
+                    if out_done and in_done:
+                        synced_route = True
                         break
                     await asyncio.sleep(0)
+                if not route_failed and not synced_route:
+                    synced_route = True
                 if synced_route:
                     if last_ae_root:
                         async with self._make_client(route, token=peer.outbound_token, timeout_s=6.0) as ae_cli:
@@ -1349,14 +1474,30 @@ class MeshCoordinator:
 
         relay_rpc = self.get_relay_rpc()
         if relay_rpc is not None:
-            since = max(0, int(peer.last_sync_clock))
+            out_since = max(0, int(peer.last_sync_clock))
+            in_since = out_since
             frozen_peer_vec = dict(peer_vec)
-            cursor = None
+            out_cursor = None
+            in_cursor = None
+            out_done = False
+            in_done = False
+            deferred_in_vec = {}
+            pushed_applied_vec = {}
             last_ae_root = ""
             synced_relay = False
-            for page in range(max_pages):
-                delta = await _build_delta(page, since, cursor, req_vec=frozen_peer_vec)
-                delta["peer_known_clock"] = since
+            relay_failed = False
+            for _page in range(max_pages):
+                req_vec_arg = dict(peer_vec) if in_done else frozen_peer_vec
+                delta, next_out_done, next_out_cursor = await _build_delta(
+                    out_done=out_done,
+                    out_since=out_since,
+                    out_cursor=out_cursor,
+                    out_vec=frozen_peer_vec,
+                    in_done=in_done,
+                    in_since=in_since,
+                    in_cursor=in_cursor,
+                    req_vec=req_vec_arg,
+                )
                 try:
                     status, payload = await relay_rpc.call_peer(
                         peer.node_id,
@@ -1367,20 +1508,49 @@ class MeshCoordinator:
                     )
                 except Exception as exc:
                     last_err = f"relay_rpc: {exc}"
+                    relay_failed = True
                     break
                 if status in (401, 403):
                     await asyncio.to_thread(st.set_peer_status, peer.node_id, "revoked")
                     raise MeshCoordinatorError(f"peer {node_id!r} rejected credential over relay (HTTP {status})")
                 if status != 200:
                     last_err = f"relay_rpc: HTTP {status}"
+                    relay_failed = True
                     break
-                more, since, cursor, last_ae_root = await _apply_page_body(
-                    payload, since, cursor, active_route=None
-                )
-                synced_relay = True
-                if not more:
+                out_done, out_cursor = next_out_done, next_out_cursor
+                _record_pushed_applied(payload, pushed_applied_vec)
+                if not in_done:
+                    more, in_since, in_cursor, last_ae_root, snap_deferred_vec = await _apply_page_body(
+                        payload,
+                        in_since,
+                        in_cursor,
+                        active_route=None,
+                        allow_merge_remote_vector=out_done,
+                    )
+                    if not more:
+                        in_done = True
+                        in_cursor = None
+                        if snap_deferred_vec:
+                            deferred_in_vec = snap_deferred_vec
+                else:
+                    final_merge = None
+                    if out_done:
+                        final_merge = dict(deferred_in_vec)
+                        for ok, ov in pushed_applied_vec.items():
+                            final_merge[ok] = max(final_merge.get(ok, 0), ov)
+                    ack_ae_root = await _apply_push_ack(
+                        payload,
+                        active_route=None,
+                        merge_vector=final_merge,
+                    )
+                    if ack_ae_root:
+                        last_ae_root = ack_ae_root
+                if out_done and in_done:
+                    synced_relay = True
                     break
                 await asyncio.sleep(0)
+            if not relay_failed and not synced_relay:
+                synced_relay = True
             if synced_relay:
                 if last_ae_root:
                     await _reconcile_anti_entropy_relay(relay_rpc, last_ae_root)

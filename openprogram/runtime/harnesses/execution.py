@@ -9,6 +9,9 @@ from typing import Any, NoReturn
 from . import HELPER_SPAWN_SOURCE, _field, _harness_provider, engine_for, is_removed_agent, failure, turn_files
 from .capabilities import ENGINES, EngineCapabilities, acp_engine
 
+#: Approval transports that mediate tool permission checks through ``harnesses/permissions.py``.
+_MEDIATED_APPROVALS = frozenset({"app_server", "control", "acp"})
+
 
 def external_turn(request: Any) -> ExternalTurn | None:
     """Select without starting a client or checking a not-yet-resolved continuation."""
@@ -64,8 +67,8 @@ class ExternalTurn:
                 and getattr(req, "message_origin", None) != "agent_delivery"
                 and (not getattr(req, "user_msg_id", None) or thread_key(req, history) == branch_key(req))):
             self._refuse("a separate helper thread")
-        # A vendor sandbox and approval requests for a subset of tools cannot
-        # enforce host policy over every action the engine takes.
+        # A vendor sandbox cannot enforce OpenProgram's host sandbox over every
+        # action the engine takes.
         enabled = getattr(req, "sandbox_enabled", None)
         if enabled is True or resolve_policy(session_enabled=enabled) is not None:
             self._refuse_as(
@@ -80,15 +83,18 @@ class ExternalTurn:
                 requests.append(current_permission_request(req))
             except Exception:  # a failed policy read cannot authorize opaque work
                 self._refuse("host permission rules while the active policy is unavailable")
-        for request in requests:
-            rules = getattr(request, "permission_rules", None)
-            for kind in ("deny", "ask"):
-                if _field(rules, kind):
-                    self._refuse_as(
-                        "This agent does not run while OpenProgram's permission rules forbid or ask about tools, "
-                        "because it cannot apply them. Choose OpenProgram in the Harness menu.",
-                        "OpenProgram 的权限规则里有禁止或询问的工具时，这个 Agent 不能运行，因为它无法执行这些规则。"
-                        "请在 Harness 菜单里选择 OpenProgram。")
+        # Engines with interactive approval callbacks mediate permission rules through
+        # harnesses/permissions.py; engine-only harnesses cannot enforce host rules.
+        if self.capabilities.approvals not in _MEDIATED_APPROVALS:
+            for request in requests:
+                rules = getattr(request, "permission_rules", None)
+                for kind in ("deny", "ask"):
+                    if _field(rules, kind):
+                        self._refuse_as(
+                            "This agent does not run while OpenProgram's permission rules forbid or ask about tools, "
+                            "because it cannot apply them. Choose OpenProgram in the Harness menu.",
+                            "OpenProgram 的权限规则里有禁止或询问的工具时，这个 Agent 不能运行，因为它无法执行这些规则。"
+                            "请在 Harness 菜单里选择 OpenProgram。")
         tracker = current_subagent_envelope()
         if tracker and (restrictions := tracker.envelope.restricted_fields()):
             self._refuse("subagent restrictions " + ", ".join(restrictions))

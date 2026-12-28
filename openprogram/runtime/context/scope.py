@@ -51,6 +51,7 @@ class ProgramEntry:
     function: Any
     writer: Any = None
     call_id: str = ""
+    excluded_call_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

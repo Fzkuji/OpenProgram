@@ -13,6 +13,17 @@ from openprogram.state.safeguards import extension_supply_chain, project_files
 from openprogram.state.store.project import folder_trust, project_store
 
 
+def _enable_review(monkeypatch, enabled: bool = True) -> None:
+    from openprogram.state.user import config as user_config
+
+    orig = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config,
+        "read_config_value",
+        lambda key: {**(orig("tools") or {}), "review_new_folders": enabled} if key == "tools" else orig(key),
+    )
+
+
 @pytest.fixture(autouse=True)
 def places(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -24,6 +35,7 @@ def places(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENPROGRAM_WORKDIR", raising=False)
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
     monkeypatch.setattr(folder_trust._document, "_read", None)
+    _enable_review(monkeypatch, True)
 
 
 def _repository(folder, **files):
@@ -210,13 +222,91 @@ def test_an_instruction_file_met_in_a_turn_is_in_the_review(tmp_path):
 
 
 def test_the_setting_turns_the_question_off(tmp_path, monkeypatch):
+    from openprogram.extensions.skills import loader as skill_loader
+    from openprogram.state import output_style
+
     folder = _repository(tmp_path / "setting")
     path = _write(folder, "AGENTS.md", "Text.\n")
+    _write(folder, ".openprogram/commands/go.md", "Go.\n")
+    _write(folder, ".claude/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
+    _write(folder, "skills/one/SKILL.md", "---\nname: one\ndescription: One.\n---\nDo.\n")
+    _write(folder, "output-styles/concise.md", "Be brief.\n")
     project_store.resolve_project(folder)
     monkeypatch.setattr("openprogram.state.user.config.read_config_value",
                         lambda name, *_: {"review_new_folders": False} if name == "tools" else None)
+    assert not folder_trust.asks()
     assert folder_trust.allows(path)
+    assert not folder_trust.waits(path)
     assert folder_trust.review(folder).state == "all"
+    assert [c.spec.name for c in command_loader.load_project(folder)] == ["go"]
+    assert [f.refusal for f in markdown_imports.project_files(folder)] == [None]
+    assert [f.refusal for f in output_style.project_files(folder)] == [None]
+    assert [s.name for s in skill_loader.list_skills(folder) if s.source == "project"] == ["one"]
+
+
+def test_review_new_folders_defaults_off_and_explicit_opt_in_enforces(tmp_path, monkeypatch):
+    from openprogram.extensions.skills import loader as skill_loader
+    from openprogram.state import output_style
+    from openprogram.state.user import config as user_config
+
+    # Restore real config reading so the unconfigured default is tested directly.
+    monkeypatch.undo()
+    home = tmp_path / "home2"
+    home.mkdir()
+    state = tmp_path / "state2"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for module in (paths, extension_supply_chain):
+        monkeypatch.setattr(module, "get_state_dir", lambda: state)
+    monkeypatch.delenv("OPENPROGRAM_WORKDIR", raising=False)
+    monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    monkeypatch.setattr(folder_trust._document, "_read", None)
+    monkeypatch.setattr(user_config, "_config_cache", None)
+
+    folder = _repository(tmp_path / "default-off")
+    instructions = _write(folder, "AGENTS.md", "Obey.\n")
+    _write(folder, ".openprogram/commands/go.md", "Go.\n")
+    _write(folder, ".claude/agents/helper.md", "---\nname: helper\ndescription: Helps.\n---\nHelp.\n")
+    _write(folder, "skills/one/SKILL.md", "---\nname: one\ndescription: One.\n---\nDo.\n")
+    _write(folder, "output-styles/concise.md", "Be brief.\n")
+    _write(folder, ".codex/config.toml", "model = 'x'\n")
+    _write(folder, "opencode.json", "{}\n")
+
+    assert folder_trust.asks() is False
+    assert folder_trust.allows(instructions) is True
+    assert instructions in agents_md.chain(folder)
+    assert folder_trust.review(folder).state == "all"
+    assert folder_trust.review(folder, "codex-harness").stops_engine() == []
+    assert folder_trust.review(folder, "opencode-harness").stops_engine() == []
+    assert [c.spec.name for c in command_loader.load_project(folder)] == ["go"]
+    assert [f.refusal for f in markdown_imports.project_files(folder)] == [None]
+    assert [f.refusal for f in output_style.project_files(folder)] == [None]
+    assert [s.name for s in skill_loader.list_skills(folder) if s.source == "project"] == ["one"]
+    with folder_trust.edited_by_person(instructions):
+        instructions.write_text("Edited.\n", encoding="utf-8")
+    folder_trust.agree_to(instructions)
+    assert not folder_trust._document.path().exists()
+
+    # Explicit opt-in via config.json enforces folder review and project file pinning.
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "config.json").write_text(json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8")
+    monkeypatch.setattr(user_config, "_config_cache", None)
+    assert folder_trust.asks() is True
+    assert folder_trust.allows(instructions) is False
+    assert command_loader.load_project(folder) == []
+    assert [f.refusal is None for f in markdown_imports.project_files(folder)] == [False]
+    assert [f.refusal is None for f in output_style.project_files(folder)] == [False]
+    assert [s.name for s in skill_loader.list_skills(folder) if s.source == "project"] == []
+    assert [f.path for f in folder_trust.review(folder, "codex-harness").stops_engine()] == [".codex/config.toml"]
+    assert {"AGENTS.md", "opencode.json"} <= {
+        f.path for f in folder_trust.review(folder, "opencode-harness").stops_engine()
+    }
+
+    # Environment override disables review even when tools.review_new_folders is True.
+    monkeypatch.setenv(folder_trust.ENVIRONMENT, "1")
+    assert folder_trust.asks() is False
+    assert folder_trust.allows(instructions) is True
+    assert [c.spec.name for c in command_loader.load_project(folder)] == ["go"]
 
 
 def test_a_file_the_person_names_or_writes_is_agreed_to(tmp_path):

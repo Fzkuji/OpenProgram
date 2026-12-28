@@ -70,8 +70,8 @@ export function settleSendAnswer(frame: { type?: string; error?: unknown; data?:
   if (answer.refused) refuseSend(sid, id, answer.code);
   else unconfirmedSend(sid, id);
   if (!hasRow) {
-    showToast(sendRefusalNotice(answer.code, translateText)
-      ?? translateText("Delivery unconfirmed", "发送结果待确认"), { tone: "error", sessionId: sid });
+    const notice = answer.refused ? sendRefusalNotice(answer.code, translateText) : undefined;
+    showToast(notice ?? translateText("Delivery unconfirmed", "发送结果待确认"), { tone: "error", sessionId: sid });
   }
   return true;
 }

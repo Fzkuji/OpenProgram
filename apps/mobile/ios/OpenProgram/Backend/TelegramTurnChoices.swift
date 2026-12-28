@@ -340,17 +340,92 @@ extension TelegramWorld {
         return "attended \(session)".lowercased()
     }
 
-    /// The mode is set on the version the phone read; when the computer has a
-    /// later one, once more on that.
+    // Permission versions are local to a branch. Never carry a queued second
+    // choice across a change of branch or a new connection.
+    func endPermissionChoice(in chat: Chat, switched: Bool) {
+        chat.permissionGeneration += 1
+        chat.permissionIdentified = false
+        if let request = chat.permissionRequest {
+            self.connection.withdraw(request)
+            chat.permissionRequest = nil
+        }
+        let pending = chat.choosing.removeValue(forKey: .permission)
+        if switched {
+            chat.settings.permissionMode = ""
+            chat.settings.permissionVersion = 0
+        } else {
+            pending?.confirmed.put(.permission, to: chat)
+        }
+        if let pending {
+            self.catalogue.tell(TelegramCatalogue.zh ? "分支或连接已改变，未能确认权限更改。" : "The branch or connection changed. The permission change was not confirmed.")
+            pending.changed()
+        }
+    }
+
+    private func permissionQuery(_ chat: Chat) -> [String: Any] {
+        var query: [String: Any] = ["action": "set_permission", "session_id": chat.id]
+        if let branch = chat.branch, !branch.isEmpty {
+            query["branch_id"] = branch
+        } else {
+            query["expected_branch_id"] = NSNull()
+        }
+        return query
+    }
+
+    // branch_id identifies the answer. active_branch_id may name a different
+    // branch selected on another device. An omitted identity proves neither.
+    private func matchesPermission(_ data: [String: Any], in chat: Chat) -> Bool {
+        guard data["session_id"] as? String == chat.id else { return false }
+        if let branch = chat.branch, !branch.isEmpty {
+            return data["branch_id"] as? String == branch
+        }
+        return chat.head["active_branch_id"] is NSNull && data["branch_id"] is NSNull
+    }
+
+    func takePermission(_ data: [String: Any], in chat: Chat) {
+        guard self.matchesPermission(data, in: chat),
+              let mode = data["mode"] as? String, let version = data["version"] as? Int,
+              version >= chat.settings.permissionVersion else { return }
+        chat.permissionIdentified = true
+        chat.settings.permissionVersion = version
+        chat.settings.permissionMode = mode
+        chat.choosing[.permission]?.confirmed.values.permissionMode = mode
+        self.showChoosing(in: chat)
+    }
+
+    /// Until this Worker has answered with a branch identity, only read.
     private func askPermission(_ mode: String, for chat: Chat, version: Int, again: Bool, _ completion: @escaping (Answer) -> Void) {
-        self.request(["action": "set_permission", "session_id": chat.id, "mode": mode, "expected_version": version]) { [weak self, weak chat] type, data in
-            if type == "timeout" {
-                return completion(.silent)
+        let writing = chat.permissionIdentified
+        var query = self.permissionQuery(chat)
+        let request = UUID().uuidString.lowercased()
+        chat.permissionRequest = request
+        query["request_id"] = request
+        if writing {
+            query["mode"] = mode
+            query["expected_version"] = version
+        }
+        self.request(query) { [weak self, weak chat] type, data in
+            guard let self, let chat, chat.permissionRequest == request, self.chats[chat.id] === chat else { return }
+            chat.permissionRequest = nil
+            if type == "timeout" { return completion(.silent) }
+            guard type == "permission_changed", self.matchesPermission(data, in: chat),
+                  let current = data["version"] as? Int, current >= chat.settings.permissionVersion,
+                  data["mode"] is String else {
+                chat.permissionIdentified = false
+                chat.choosing[.permission]?.next = nil
+                self.refreshPermissionTarget(chat)
+                return completion(.refused(Self.reason(data) ?? (TelegramCatalogue.zh ? "无法确认当前分支，正在重新读取。" : "Could not confirm this branch. Refreshing the conversation.")))
             }
-            if again, data["error"] as? String == "permission_version_conflict", let current = data["version"] as? Int, let self, let chat {
-                return self.askPermission(mode, for: chat, version: current, again: false, completion)
+            let conflict = writing && data["error"] as? String == "permission_version_conflict"
+            if (!writing && data["error"] == nil) || conflict {
+                // Even the last conflict carries the current mode and version.
+                self.takePermission(data, in: chat)
+                if !writing || again {
+                    return self.askPermission(mode, for: chat, version: current, again: !writing, completion)
+                }
+                return completion(.refused(TelegramCatalogue.zh ? "权限再次发生变化，已显示电脑确认的最新模式。" : "Permissions changed again. The latest mode confirmed by the computer is shown."))
             }
-            completion(type == "permission_changed" && data["error"] == nil && data["mode"] as? String == mode ? .taken { _ in } : .refused(Self.reason(data)))
+            completion(data["error"] == nil && data["mode"] as? String == mode ? .taken { _ in } : .refused(Self.reason(data)))
         }
     }
 
@@ -406,18 +481,17 @@ extension TelegramWorld {
                 changed()
             }
         }
-        self.request(["action": "set_permission", "session_id": chat.id]) { [weak self, weak chat] _, data in
-            guard let self, let chat else {
-                return
+        let generation = chat.permissionGeneration
+        self.request(self.permissionQuery(chat)) { [weak self, weak chat] type, data in
+            guard let self, let chat, generation == chat.permissionGeneration, type == "permission_changed",
+                  data["session_id"] as? String == chat.id else { return }
+            if chat.local {
+                if let mode = data["default_mode"] as? String, !chat.choices.contains(where: { $0.kind == .permission }) {
+                    chat.settings.permissionMode = mode
+                }
+            } else if data["error"] == nil {
+                self.takePermission(data, in: chat)
             }
-            // A chat the computer does not have yet begins with its default.
-            if let mode = (data["mode"] ?? data["default_mode"]) as? String, !chat.choices.contains(where: { $0.kind == .permission }) {
-                chat.settings.permissionMode = mode
-            }
-            if let version = data["version"] as? Int {
-                chat.settings.permissionVersion = version
-            }
-            self.showChoosing(in: chat)
             changed()
         }
     }

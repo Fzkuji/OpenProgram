@@ -1,9 +1,12 @@
 import { adoptCheckedOutBranch, pendingBranchSettings } from "@/lib/agents/branch-settings";
-import { forgetPosition, positionHeld } from "@/lib/chat/history/session-history";
+import { forgetPosition, positionHeld, staleHistoryRead } from "@/lib/chat/history/session-history";
 import { selectedSendBranch } from "@/lib/chat/send/send-queue";
 import type { WireTurn } from "@/lib/chat/transcript/model/history-window";
 import { wholeTurns } from "@/lib/chat/transcript/model/resume";
 import type { Turn } from "@/lib/chat/transcript/model/wire-types.generated";
+import * as toast from "@/lib/format-utils/toast";
+import { translateText } from "@/lib/i18n";
+import { permissionSnapshotPatch } from "@/lib/session-store/permission-state";
 import { flushTextFrames } from "@/lib/net/ws/text-frames";
 import { showing } from '@/lib/net/ws/shown-conversations';
 import { createSessionLoads, type SessionRead, type SessionReadStatus } from '@/lib/net/ws/session-load';
@@ -57,6 +60,7 @@ export function requestSessionLoad(payload: SessionRead, invalidate = false): bo
  *  HTTP. The page holds its sends and permission writes back until the read
  *  written here says which branch that is and what is allowed on it. */
 export function followCheckout(sessionId: string, reply: unknown): void {
+  toast.dismissToast?.(`checkout-${sessionId}`);
   adoptCheckedOutBranch(sessionId, reply);
   const socket = getSocket();
   // The next connection reads the conversation when it opens.
@@ -74,10 +78,46 @@ export function sendRuntimeCommand(payload: unknown): boolean {
   socket.send(JSON.stringify(payload));
   return true;
 }
+/** Another client may have changed the branch between checkout and this
+ * read. Never let that silently resume the other branch's queued messages. */
+function confirmsCheckout(id: string, data: Record<string, unknown>): boolean {
+  const target = useSessionStore.getState().composerSettingsBySession?.[id];
+  if (!target?.branchSettingsPending) return true;
+  if (staleHistoryRead(id, data.window)) return false;
+  const key = `checkout-${id}`;
+  toast.dismissToast?.(key);
+  const branch = data.active_branch_id;
+  if (typeof branch !== "string" || !branch) return false;
+  if (branch !== target.active_branch_id) {
+    toast.showToast(translateText("The active branch changed. Queued messages are on hold.",
+      "当前分支已改变，排队消息已暂停发送。"), {
+      key, sessionId: id, tone: "warn",
+      action: {
+        label: translateText("Open active branch and resume", "打开当前分支并恢复发送"),
+        run() {
+          const current = useSessionStore.getState().composerSettingsBySession[id];
+          if (current?.branchSettingsPending && current.pendingCheckout?.id === target.pendingCheckout?.id) {
+            followCheckout(id, { active_branch_id: branch });
+          }
+        },
+      },
+    });
+    return false;
+  }
+  const settings = data.settings as Record<string, unknown> | undefined;
+  if (!settings) return false;
+  if (permissionSnapshotPatch({}, { mode: settings.permission_mode, version: settings.permission_version })) return true;
+  // A newer broadcast on this branch counts, but a snapshot kept from
+  // before a same-branch checkout cannot confirm this read.
+  return (target.permission_version ?? -1) > (target.pendingCheckout?.previousVersion ?? -1)
+    && !!permissionSnapshotPatch({}, { mode: target.effective_permission, version: target.permission_version });
+}
+
 export function acceptSessionLoad(socket: WebSocket, data: Record<string, unknown>, apply: (data: never) => void): boolean {
   const reads = owner(socket);
   let applied = true;
   const accepted = reads.accept(data, () => {
+    if (!confirmsCheckout(data.id as string, data)) return false;
     flushTextFrames();
     const turns = turnsRead(data);
     if (turns) apply({ ...data, turns } as never);

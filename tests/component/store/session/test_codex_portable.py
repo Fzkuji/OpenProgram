@@ -173,3 +173,12 @@ def test_no_codex_takes_a_thread_while_it_is_held_here(home) -> None:
         with open(lock, "r+b") as codex, pytest.raises(OSError):
             locking.whole_file_flock(codex.fileno(), locking.LOCK_EX | locking.LOCK_NB)
     assert not lock.exists()
+
+
+def test_iter_lines_streams_packed_rollout(home) -> None:
+    rows = [_meta(), OURS, OPENAI, COMPACTED]
+    expected = [_line(r) for r in rows]
+    path = _write(home, rows, packed=True)
+    streamed = list(codex_portable.iter_lines(path))
+    assert streamed == expected
+    assert codex_portable.read_lines(path) == expected

@@ -179,14 +179,30 @@ def _compare(before: Frame, after: Frame, points: list[tuple[float, float]], *, 
             near = [hit or _patch_changed(a, b, point, radius) for hit, point in zip(near, points)]
         if any(near):
             area = "both the start and drop point" if all(near) else ("the start only" if near[0] else "the drop point only")
-            info["status"] = (f"Drag dispatched once. Visual change near {area}. Check the item at the drop point. "
-                              "It may cover the destination. If it is there, the move is complete. Do not drag it again.")
+            info["status"] = f"Drag dispatched. Visual change near {area}."
     info["changed_near_input"] = near
     if not any(near):
         info.update(effect="changed_elsewhere", status=(
             "Input dispatched. The picture changed away from the target. No clear change at the contact point. "
-            "Check the intended result in the new view. Do not repeat the action or guess nearby pixels."))
+            "Check the intended result in the new view."))
     return info
+
+
+def drag_evidence(info: dict, destination: str | None = None) -> dict:
+    """A gesture can change the image without the receiving application accepting the drop."""
+    observation = info.get("status") or "Drag dispatched."
+    if info.get("effect") == "unchanged":
+        observation = "Drag dispatched. Picture unchanged."
+    hints = {
+        "absent": "No item at the destination yet. For a requested file transfer use window_steps read, "
+                  "then copy_into or an explicitly requested move_into with the item and folder refs.",
+        "appeared": "An item with this name appeared. Check its contents before claiming success.",
+        "already_present": "This name existed at the destination before this gesture. Check the item.",
+    }
+    return {**info, "verified": False, "dispatched": True,
+            **({"destination_state": destination} if destination in hints else {}),
+            "status": f"{observation} Drop unverified. {hints.get(destination, 'Inspect the destination.')}"}
+
 
 
 def outcome(before: Frame | None, after: Frame | None, cmd: Command,
@@ -210,8 +226,7 @@ def outcome(before: Frame | None, after: Frame | None, cmd: Command,
         info["input_pixels"] = points
     if info["effect"] != "unchanged":
         return info
-    info["status"] = ("Input dispatched. Picture unchanged. Do not repeat or guess nearby pixels. "
-                      "Check the view and use an exact label or control reference.")
+    info["status"] = "Input dispatched. Picture unchanged. Check the target in the latest view."
     if "ref" not in cmd.args:
         suffix = "2" if cmd.verb == "drag" else ""
         x, y = to_frame_pixels(cmd.args["x" + suffix], cmd.args["y" + suffix], after.width, after.height, space)

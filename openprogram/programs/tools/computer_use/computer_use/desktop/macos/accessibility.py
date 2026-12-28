@@ -10,7 +10,7 @@ from ..cross_platform.base import (BadArgument, ComputerUseError, NotAnswering, 
     check_cancelled as _check_cancelled)
 from ..cross_platform.tree import Node, TRANSPARENT_ROLES, leave_out, rebind
 from .frameworks import (ACTION_TIMEOUT, ANSWER_TIMEOUT, MAX_DEPTH, MAX_NODES, SCREEN_RECORDING_MISSING,
-    UNANSWERED_MAX, WindowState, _ATTRS, _ERROR_TYPE, _Frameworks, _INVALID_ELEMENT, _NOT_ANSWERED, _SECURE,
+    UNANSWERED_MAX, WindowState, _ATTRS, _ERROR_TYPE, _Frameworks, _INVALID_ELEMENT, _NOT_ANSWERED,
     _SETTABLE_ROLES, _TOGGLE_ROLES, _log)
 from . import frameworks
 
@@ -143,11 +143,8 @@ class Accessibility:
         raw_value = values.get("AXValue")
         value = ""
         flags: list[str] = []
-        secure = role == _SECURE or subrole == _SECURE
-        if secure:
-            flags.append("secure")
-        elif role in _TOGGLE_ROLES and (isinstance(raw_value, (int, float, bool))
-                                        or str(raw_value).strip().lower() in ("0", "1", "true", "false")):
+        if role in _TOGGLE_ROLES and (isinstance(raw_value, (int, float, bool))
+                                      or str(raw_value).strip().lower() in ("0", "1", "true", "false")):
             on = raw_value if isinstance(raw_value, (int, float, bool)) else str(raw_value).strip().lower() in ("1", "true")
             flags.append("checked" if on else "unchecked")
         elif isinstance(raw_value, str):
@@ -162,7 +159,7 @@ class Accessibility:
             flags.append("selected")
         if values.get("AXExpanded") is True:
             flags.append("expanded")
-        if role in _SETTABLE_ROLES and not secure and self._settable(element, "AXValue"):
+        if role in _SETTABLE_ROLES and self._settable(element, "AXValue"):
             flags.append("settable")
         placeholder = values.get("AXPlaceholderValue")
         node = Node(role=role, subrole=subrole, depth=depth, label=label, value=value,

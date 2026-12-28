@@ -25,13 +25,18 @@
 </figure>
 
 <h2 id="feedback">实时控制怎样反馈和恢复</h2>
-<p>实时控制接收语音或文字。回复以文字显示在控制条和对话里，标注留在目标画面。用户可以直接说话打断操作。客户端只打开麦克风输入，忽略旧服务端发来的语音回复。</p>
-<p><a href="https://developers.openai.com/api/docs/guides/realtime-conversations">OpenAI Realtime 协议</a>支持在发送麦克风音频、画面和工具结果的同时请求文字输出。服务商在远端处理这些输入。文字增量进入现有对话记录。Gemini Live 使用输出转写，在送达客户端前丢弃回复音频。本机输入和应用规则继续生效。</p>
-<p>麦克风积压的数据连续写入时可能拖慢工具结果的处理。实时模型连接关闭 WebSocket 压缩，按顺序发送积压的音频，每批之间让出执行时间。等待屏幕采集线程退出时不占用事件循环。</p>
-<p>连接还在时也可能收不到回复。语音提交或请求回复后跟踪回复进度，忽略无关的接收回执。等不到回复时使用现有重连机制。继续前重新检查画面，不重放已发出的操作。空闲监听和独立任务不计入回复等待时间。</p>
-<p>如果只有远处画面变化，说明输入位置附近没有明显变化。根据最新画面核实预期效果后再决定下一步。</p>
-<p>从会话和麦克风入口验证语音输入、文字反馈、打断及无语音播放。验证工具结果发出后收不到回复、持续接收文字、空闲监听和点击位置以外出现变化时的反馈。</p>
-<p>拖动后返回实际起点和落点的画面坐标，在同一画面范围内分别核对两处变化。移动后物体可能遮住落点。回复中断后重连时，上一项输入的类型只作为上下文，不作为指令。</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">场景</th><th scope="col">处理方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">语音和文字</th><td>回复以文字显示在控制条和对话里。标注留在目标画面。客户端只打开麦克风音频流，用户可说话打断操作。</td></tr>
+<tr><th scope="row">语音服务</th><td>通过 <a href="https://developers.openai.com/api/docs/guides/realtime-conversations">OpenAI Realtime 协议</a>向远端模型发送音频、画面和工具结果，请求文字回复。Gemini Live 保留转写并丢弃回复音频。本机应用规则继续生效。</td></tr>
+<tr><th scope="row">音频积压</th><td>关闭 WebSocket 压缩，按顺序发送音频，每批之间让出执行时间，避免工具结果延迟。等待采集结束时不占用事件循环。</td></tr>
+<tr><th scope="row">启动</th><td>各应用共用简短指令，工具按模式提供。传入近期对话和已启用的记忆，不遍历过去的操作或传入旧坐标。原会话保留完整记录。用 <code translate="no">recall</code> 查询早先的对话。</td></tr>
+<tr><th scope="row">请求未得到回复</th><td>提交语音或请求回复后，跟踪实际回复进度。即使仍有接收回执，回复停滞也会触发重连。空闲监听和独立工作不计入回复等待时间。</td></tr>
+<tr><th scope="row">重连</th><td>已有实时对话时只使用一份，服务端恢复会话时不再传入对话。上次输入类型只提供背景信息。先检查新画面，避免重复执行。</td></tr>
+<tr><th scope="row">画面反馈</th><td>区分目标附近和其他区域的变化。拖拽后返回起点和落点的画面坐标，分别检查两处。拖动的物体可能遮住目标，需要在新画面里核实结果。</td></tr>
+<tr><th scope="row">验证</th><td>在会话和麦克风入口验证语音、文字、中断和无语音播放。检查回复停滞、流式回复、空闲监听和其他区域变化。</td></tr>
+</tbody></table>
 
 <h2 id="parallel-work">如何用语音同时控制多个任务</h2>
 <p>实时语音模型为每项操作选择工具。收到完整调用就能执行，无需等待整段回复结束。参数尚未生成完时不发送输入。重复收到的调用编号会被忽略。</p>
@@ -61,6 +66,7 @@
 <p>实时控制记录回复开始时的画面。服务商不提供开始事件时，按指令进入队列时的画面定位。按坐标点击或拖动前，再次核对接触区域。单个窗口和整屏之间切换、目标窗口更换等情况会改变坐标系。此时返回新画面，不把旧坐标发给新窗口。</p>
 <p>有名称的目标优先使用当前控件编号或完整可见文字。拖动的起点和终点来自同一张图。同名目标只返回候选位置，供模型区分。</p>
 <p>单击、双击和拖动的结果区分窗口切换、画面变化、未观察到变化和缺少新画面。模型根据新画面判断目标是否达成。仅 Mac 菜单栏时钟变化不能证明下方的目标发生变化。</p>
+<p>在目标窗口标出拖动的起点和落点。继续操作前先检查目标位置。图标被选中不能证明拖放成功。</p>
 <p>没有变化时按名称或控件编号重新定位，避免继续猜坐标。会话记录保存操作后的观察结果，有新画面时将它关联到对应操作。</p>
 <p>独立窗口并行采集。每张图附上窗口编号和尺寸。兼容 OpenAI 的接口只替换同一窗口的旧画面，保留其他窗口的最新画面。返回桌面时替换整组图片。窗口坐标只能用于对应窗口。</p>
 <p>用户直接操作时，对应任务在下一次操作前暂停，其他任务继续。底层输入锁继续串行化操作。恢复后丢弃过期的步骤。查询状态不影响正在执行的任务。</p>
@@ -71,9 +77,25 @@
 <p>区分应用本来就没运行、退出未完成和启动失败。结果不确定时不重复退出，也不猜坐标点击。通过 <code translate="no">LiveControlService.start</code> 检查延迟退出和重新启动，另行验证等待期间的中断。</p>
 <p>通过 <code translate="no">LiveControlService.start</code> 检查语音操作顺序、图像返回顺序、同一应用的接管和独立任务的继续。另行核对目标关闭、用户中断、指导模式和拒绝规则。</p>
 
+<h3>Mac 上的多窗口拖拽</h3>
+<p>一个实时会话接收语音、文字和多路窗口画面。<code translate="no">window_steps</code> 向每个目标应用查询窗口，按窗口编号订阅画面。画面带采集时刻、窗口内的像素尺寸和帧号。单个窗口的输入不阻止观察。传输繁忙时保留新的画面和有限的变化记录，工具可以查询最近的事件。</p>
+<p>模型用 <code translate="no">act_batch</code> 同时提交多次拖拽，也能按下、移动、改变落点、释放或取消单个手势。动作编号与本次会话、目标窗口和原始画面关联。重复编号不重复投递。</p>
+<p>语音可单独修正一个仍在运行的手势。暂停、停止和断线终止所有手势，已按下的按钮在该窗口的最后位置释放。中断无法保证撤销目标应用已处理的操作。</p>
+<p>按进程和应用输入资源预约手势。要求同时开始时，各项在按下之前会合。准备失败或占用同一输入资源时不开始该组动作。单个动作完成后立即回读对应窗口，不等待其他动作。</p>
+<p>窗口输入不借用真实指针，不调用激活或置前接口。引导模式只显示提示。操作前检查用户的应用规则、进程、窗口身份、尺寸和目标区域。画面和控件文本一律作为数据处理。</p>
+<p>通过 <code translate="no">LiveControlService.start</code> 验证两个临时程序实际接收的按下到释放区间有重叠，移动期间仍有新画面，较快的动作先报告结果，用户的前台与鼠标保持不变。再验证局部取消、目标变化和断线。接收应用负责处理拖放。</p>
+<h3>文件拖放和文件操作</h3>
+<table class="stack fixed"><thead><tr><th scope="col">操作</th><th scope="col">行为</th></tr></thead><tbody>
+<tr><th scope="row">指针输入</th><td>向指定窗口发送事件。接收应用决定是否接受<a href="https://developer.apple.com/documentation/appkit/nsdraggingdestination">拖放数据</a>。部分应用只接受硬件输入，跨应用拖放也不保证成功。手势不会自动触发文件操作。</td></tr>
+<tr><th scope="row">拖放结果</th><td>快捷操作、窗口输入和并行手势在原始起落点命中文件和文件夹时检查目标目录，区分未出现、已有同名项和出现新同名项。仅凭名称、选中状态或画面变化无法证明交付成功。</td></tr>
+<tr><th scope="row">文件操作</th><td>模型用系统默认文件管理器在同一次 <code translate="no">window_steps</code> 读取中返回的两个临时引用，选择 <code translate="no">copy_into</code> 或用户明确要求的 <code translate="no">move_into</code>。不接受路径，不按应用名称编写规则。从只读卷复制，只在同卷移动。</td></tr>
+<tr><th scope="row">执行</th><td>复查窗口、程序规则、中断状态、文件引用、目录和别名指向。遇到同名项停止。使用<a href="https://developer.apple.com/documentation/foundation/filemanager/copyitem(at:to:)">系统文件管理器</a>操作，保持当前前台和鼠标位置，不用剪贴板。核实源和目标。复制成功不能证明已经启动。</td></tr>
+<tr><th scope="row">验收</th><td>在临时只读磁盘映像中放置测试项目和文件夹别名。确认未生效的拖放不会标为成功，单独复制后两份内容一致，旧引用无法重复操作。</td></tr>
+</tbody></table>
+
 <h2 id="reference-designs">参考项目及取舍</h2>
 <table class="stack fixed"><thead><tr><th scope="col">项目</th><th scope="col">采用的设计</th></tr></thead><tbody>
-<tr><th scope="row"><a href="https://openai.com/index/meet-skydive/">Skydive</a></th><td>在说话和执行过程中发送变化的画面。帧率由服务商限制。</td></tr>
+<tr><th scope="row"><a href="https://openai.com/index/meet-skydive/">Skydive</a></th><td>在说话和执行过程中发送变化的画面。帧率由服务商限制。 采用按下、连续移动、松开的拖拽方式。窗口输入由本机另行处理。</td></tr>
 <tr><th scope="row"><a href="https://github.com/Alezander9/OpenDive/blob/main/tick/loop.go">OpenDive</a></th><td>收到完整的工具调用就执行，未生成完的内容不能触发输入。</td></tr>
 <tr><th scope="row"><a href="https://github.com/OgnjenAdzic28/hush/blob/main/voice/hush_voice/board.py">Hush Voice</a></th><td>为每项任务分配稳定编号、独立状态和控制。保留同一个对话及其权限规则。</td></tr>
 <tr><th scope="row"><a href="https://github.com/Mars-CRM-Agent/OpenSkydive/blob/main/docs/built-in-agent.md">Mars OpenSkydive</a></th><td>按要求观察被遮挡的窗口，限制操作范围，每次截图前核对窗口。</td></tr>
@@ -97,7 +119,8 @@
 <tr><th scope="row"><code translate="no">talk.py</code>、<code translate="no">history.py</code></th><td>说过的话，供控制条和对话使用。对话是唯一的记录</td></tr>
 <tr><th scope="row"><code translate="no">computer_status.py</code></th><td>按需读取内存、用户主目录所在卷、CPU 负载或指定 Mac 应用的状态。各项并发查询，分别超时。查询不枚举磁盘卷，也不会向模型发送进程列表。进程存在不足以说明应用响应正常。</td></tr>
 <tr><th scope="row"><code translate="no">executor.py</code>、<code translate="no">pages.py</code></th><td>语音和文字共用已有的输入命令、坐标变换、程序规则与操作锁。语音模型可以直接执行鼠标、键盘、应用和浏览器操作。</td></tr>
-<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>Mac 后台模式下可按唯一标签或一次性编号点击，随后读取控件状态。可按编号填写空白输入框，也可用指定窗口的像素坐标操作。输入前核对进程、窗口及尺寸。不同应用并行，同一应用依次执行。</td></tr>
+<tr><th scope="row"><code translate="no">macos_drag.py</code></th><td>按动作编号协调窗口手势，处理独立取消和结果通知。</td></tr>
+<tr><th scope="row"><code translate="no">window_steps.py</code></th><td>Mac 后台模式下可按唯一标签或一次性编号点击，随后读取控件状态。可按编号填写空白输入框，也可用指定窗口的像素坐标操作。输入前核对进程、窗口及尺寸。一次可向多个应用发送文本或快捷键。不同进程各自处理键盘输入，可同时打字。同一进程的窗口共用键盘焦点，按顺序输入。</td></tr>
 <tr><th scope="row"><code translate="no">decider.py</code></th><td>用于转写的语音：判断这句话是否对 OpenProgram 说</td></tr>
 </tbody>
 </table>
@@ -173,7 +196,7 @@
 <h2 id="show-application">用语音让 Mac 应用显示在前台</h2>
 <p>在 Mac 上，应用状态分别报告窗口服务器是否在当前桌面列出普通窗口，以及应用是否在最前面。当前桌面上的窗口也可能被遮挡。未确认当前桌面有窗口时，窗口位置未知。不能根据应用在后台运行推断它位于其他空间、设备或会话。</p>
 <p>打开应用时，先读取窗口服务器列出的窗口编号，记录应用已有的窗口。在当前桌面找到目标窗口后，不能在持有操作锁期间继续通过辅助功能搜索其他桌面空间。这个搜索可能等待一个不响应的应用，阻塞后续操作和屏幕采集。</p>
-<p>Mac 上的操作模式都提供 <code translate="no">show_app</code>。用户要求打开或查看应用窗口时，模型调用该工具。明确要求留在后台时，使用后台模式的 <code translate="no">quick_step</code> 执行 <code translate="no">open</code>。指导模式不提供操作工具。</p>
+<p>Mac 默认使用后台模式，由 <code translate="no">quick_step</code> 在后台打开应用；后台模式和接管模式都提供 <code translate="no">show_app</code>，用于按请求将应用窗口显示到前台。只有单独选择接管模式的会话才提供程序坞菜单。引导模式不操作应用。</p>
 <p>工具调用进入同一个执行队列。<code translate="no">show_app</code> 携带一个应用名称，直接交给窗口执行器。转写可以晚到或缺失。转写文本、助手措辞和经过的时间都不参与应用选择。状态查询只读，回复文字不会触发窗口操作。相同调用编号只处理一次。</p>
 <p>执行器检查应用访问规则、任务占用、进程身份和独占访问权。只有目标应用处于前台且在当前桌面有可见的普通窗口，才算成功。将观察结果或具体失败原因返回模型并写入对话。没有发送窗口操作时，不得声称已经尝试或系统拒绝了操作。</p>
 <p>通过 <code translate="no">LiveControlService.start</code> 验证口语、连续对话以及工具先于转写到达的情况。核对前台执行、后台打开、单独查询、停止、指导模式和被拒绝的操作。</p>

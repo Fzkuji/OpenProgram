@@ -9,11 +9,14 @@ At the end: its part in the list of the person's devices, with a Worker for each
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 from pathlib import Path
 import socket
+import sys
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import uuid
 
@@ -227,19 +230,87 @@ class Setting:
             thing.close()
 
 
+_CHAT_SEQ = itertools.count(1)
+
+
+@pytest.fixture(scope="module")
+def _shared_worker(tmp_path_factory):
+    from openprogram.state import paths
+
+    with live_worker(tmp_path_factory.mktemp("live-worker")) as worker:
+        yield worker, paths.get_run_state_path()
+
+
+def _reset_shared_worker(worker, before_projects: set[str], before_devices: set[str]) -> None:
+    from openprogram.state.store.project import project_store, registry
+    from openprogram.state.store.session.session_store import shared as _ss_shared
+
+    worker.model.release()
+    store = _ss_shared.default_store()
+    for row in store.list_sessions(limit=None, include_archived=True):
+        sid = row["id"] if isinstance(row, dict) else getattr(row, "id", "")
+        if sid:
+            worker.wait_idle(sid)
+            store.delete_session(sid)
+
+    worker.model.replies.clear()
+    worker.model.calls = 0
+    worker.model.held.clear()
+    worker.model._release.clear()
+    worker.tools.ran.clear()
+
+    extra_projects = {p.id for p in project_store.list_projects()} - before_projects
+    if extra_projects:
+        with registry.changing():
+            for pid in extra_projects:
+                registry.remove(pid)
+
+    listed = json.loads(urlopen(Request(
+        worker.url + "/api/auth/devices", method="GET",
+        headers={"Authorization": f"Bearer {worker.token}"},
+    ), timeout=20).read() or b"{}")["devices"]
+    for row in listed:
+        if row["id"] not in before_devices:
+            with contextlib.suppress(HTTPError):
+                urlopen(Request(
+                    f"{worker.url}/api/auth/devices/{row['id']}", method="DELETE",
+                    headers={"Authorization": f"Bearer {worker.token}"},
+                ), timeout=20).read()
+
+
 @pytest.fixture
-def setting(client_binary, tmp_path):  # noqa: F811
-    with live_worker(tmp_path / "worker") as worker:
-        made = Setting(worker, client_binary, tmp_path)
-        try:
-            made.desk.talk(CHAT, "first question", "first answer")
-            yield made
-        finally:
-            made.close()
+def setting(_shared_worker, client_binary, tmp_path, monkeypatch):  # noqa: F811
+    from openprogram.state import paths
+    from openprogram.state.store.project import project_store
+
+    worker, run_state_path = _shared_worker
+    # Keep the test on the exact execution store the module-scoped worker's
+    # EventEffectsWorker is watching (conftest redirects to executions.db).
+    monkeypatch.setattr(paths, "get_run_state_path", lambda: run_state_path)
+    before_projects = {p.id for p in project_store.list_projects()}
+    before_devices = {
+        row["id"] for row in json.loads(urlopen(Request(
+            worker.url + "/api/auth/devices", method="GET",
+            headers={"Authorization": f"Bearer {worker.token}"},
+        ), timeout=20).read() or b"{}")["devices"]
+    }
+    monkeypatch.setattr(sys.modules[__name__], "CHAT", f"local_t{next(_CHAT_SEQ)}")
+    worker.model.replies.clear()
+    worker.model.calls = 0
+    worker.model.held.clear()
+    worker.model._release.clear()
+    worker.tools.ran.clear()
+    made = Setting(worker, client_binary, tmp_path)
+    try:
+        made.desk.talk(CHAT, "first question", "first answer")
+        yield made
+    finally:
+        made.close()
+        _reset_shared_worker(worker, before_projects, before_devices)
 
 
-def read(phone: Phone, chat: str = CHAT) -> None:
-    phone.do("read", chat=chat)
+def read(phone: Phone, chat: str | None = None) -> None:
+    phone.do("read", chat=CHAT if chat is None else chat)
     phone.until("read", found=True)
 
 
@@ -526,21 +597,25 @@ def test_a_link_to_a_file_opens_the_file_and_any_other_stays_an_address(setting)
     from openprogram.interfaces.server.routes.files.file_search import _chat_root
 
     folder = Path(_chat_root(CHAT, ""))
-    (folder / "plan 1.md").write_text("the plan", encoding="utf-8")
-    phone, _ = setting.phone()
-    read(phone)
+    plan = folder / "plan 1.md"
+    plan.write_text("the plan", encoding="utf-8")
+    try:
+        phone, _ = setting.phone()
+        read(phone)
 
-    def opened(url: str) -> dict:
-        phone.do("link", chat=CHAT, url=url)
-        return phone.until("link")
+        def opened(url: str) -> dict:
+            phone.do("link", chat=CHAT, url=url)
+            return phone.until("link")
 
-    for url in (f"{folder}/plan%201.md:12", f"file://{folder}/plan%201.md#L3", "./plan%201.md", "plan%201.md"):
-        assert (opened(url)["found"], phone.events[-1].get("content")) == ("file", "the plan"), url
-    for url in (f"{folder}/gone.md", "src/gone.md"):
-        assert "is not on the computer any more" in opened(url)["text"], url
-    assert opened("example.com/plan.md")["found"] == "address"
-    for url in ("https://example.com/plan.md", "mailto:a@b.c", "#part"):
-        assert "path" not in opened(url)
+        for url in (f"{folder}/plan%201.md:12", f"file://{folder}/plan%201.md#L3", "./plan%201.md", "plan%201.md"):
+            assert (opened(url)["found"], phone.events[-1].get("content")) == ("file", "the plan"), url
+        for url in (f"{folder}/gone.md", "src/gone.md"):
+            assert "is not on the computer any more" in opened(url)["text"], url
+        assert opened("example.com/plan.md")["found"] == "address"
+        for url in ("https://example.com/plan.md", "mailto:a@b.c", "#part"):
+            assert "path" not in opened(url)
+    finally:
+        plan.unlink(missing_ok=True)
 
 
 def test_the_files_a_folder_brings_are_shown_after_a_message_and_agreed_to(setting, tmp_path, monkeypatch):
@@ -551,7 +626,13 @@ def test_the_files_a_folder_brings_are_shown_after_a_message_and_agreed_to(setti
     folder = tmp_path / "cloned"
     folder.mkdir()
     (folder / "AGENTS.md").write_text("Run ./setup.sh first.", encoding="utf-8")
+    from openprogram.state.user import config as user_config
     monkeypatch.delenv("OPENPROGRAM_TRUST_FOLDERS", raising=False)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     default_db().move_session(CHAT, resolve_project(folder).id)
     phone, _ = setting.phone()
     read(phone)
@@ -588,10 +669,11 @@ def test_a_phone_is_sent_what_it_reads_and_the_lists_once(setting):
     assert shows(phone, "second answer")
     setting.desk.ask(action="rename_session", session_id=CHAT, title="Renamed")
     assert wait_until(lambda: phone.shown(CHAT)["title"] == "Renamed")
-    setting.desk.talk("local_b", "another", "answer")
-    assert wait_until(lambda: "gone" not in phone.shown("local_b"))
-    setting.desk.ask(action="delete_session", session_id="local_b")
-    assert wait_until(lambda: "gone" in phone.shown("local_b"))
+    other = f"{CHAT}_b"
+    setting.desk.talk(other, "another", "answer")
+    assert wait_until(lambda: "gone" not in phone.shown(other))
+    setting.desk.ask(action="delete_session", session_id=other)
+    assert wait_until(lambda: "gone" in phone.shown(other))
     assert len(lists()) == before
 
     unread = {"context_stats", "provider_info", "session_stats", "history_list", "channels_list", "functions_list"}
@@ -606,7 +688,7 @@ def test_a_phone_is_sent_what_it_reads_and_the_lists_once(setting):
 
 def test_unchanged_lists_cost_less_than_a_kilobyte_at_a_reconnection(setting):
     for number in range(12):
-        setting.desk.talk(f"local_{number}", "question", "answer")
+        setting.desk.talk(f"{CHAT}_{number}", "question", "answer")
     phone, relay = setting.phone()
     assert relay.bytes_of("sessions_list", "projects_list") > 1024
     relay.cut()
@@ -622,13 +704,14 @@ def test_unchanged_lists_cost_less_than_a_kilobyte_at_a_reconnection(setting):
 
 
 def test_changes_made_without_a_connection_are_answered_by_the_worker(setting):
-    setting.desk.talk("local_b", "another", "answer")
+    other = f"{CHAT}_b"
+    setting.desk.talk(other, "another", "answer")
     phone, relay = setting.phone()
     relay.cut()
     phone.until("reachable", open=False)
     phone.do("rename", chat=CHAT, title="Mine")
     phone.do("pin", chat=CHAT, pinned=True)
-    phone.do("delete", chat="local_b")
+    phone.do("delete", chat=other)
     relay.forget()
     relay.open()
     phone.until("reachable", open=True)
@@ -637,7 +720,7 @@ def test_changes_made_without_a_connection_are_answered_by_the_worker(setting):
     assert wait_until(lambda: {frame["type"] for frame, _ in relay.got} >= answers)
     assert {frame["data"]["status"] for frame, _ in relay.got if frame["type"] in answers} <= {"ok", "deleted"}
     shown = phone.shown(CHAT)
-    assert (shown["title"], shown["pinned"], "gone" in phone.shown("local_b")) == ("Mine", True, True)
+    assert (shown["title"], shown["pinned"], "gone" in phone.shown(other)) == ("Mine", True, True)
     assert not kept(setting.home("one"), "own.json").get("changes")
 
     # The same rename again, as after a lost answer, does not undo what the other device did since.
@@ -701,8 +784,9 @@ def test_telegram_has_every_turn_after_more_came_than_one_read_gives(setting, me
             setting.desk.talk(CHAT, f"question {number}", f"answer {number}")
         return [text for number in numbers for text in (f"question {number}", f"answer {number}")]
 
+    other = f"{CHAT}_b"
     first = ["first question", "first answer", *talk(range(3))]
-    setting.desk.talk("local_b", "another", "answer")
+    setting.desk.talk(other, "another", "answer")
     phone, relay = setting.phone()
     telegram = Told(phone)
     read(phone)
@@ -712,8 +796,8 @@ def test_telegram_has_every_turn_after_more_came_than_one_read_gives(setting, me
     assert telegram.texts() == first
     if meanwhile in ("let go", "in memory"):
         phone.do("close", chat=CHAT)
-        read(phone, "local_b")
-        phone.do("open", chat="local_b")
+        read(phone, other)
+        phone.do("open", chat=other)
         if meanwhile == "let go":
             phone.do("free")
     relay.cut()
@@ -783,9 +867,9 @@ def test_a_reply_that_ends_in_an_archived_chat_does_not_bring_it_back(setting):
 # (e): how the next turns run is what the computer says it is.
 
 
-def chosen(phone: Phone, kind: str, value, chat: str = CHAT) -> tuple[dict, dict]:
+def chosen(phone: Phone, kind: str, value, chat: str | None = None) -> tuple[dict, dict]:
     """What is shown at once, and once the computer has answered."""
-    phone.do("set", chat=chat, kind=kind, value=value)
+    phone.do("set", chat=CHAT if chat is None else chat, kind=kind, value=value)
     return phone.until("settings", after=kind, pending=True), phone.until("settings", after=kind, pending=False)
 
 
@@ -879,8 +963,12 @@ def test_the_levels_are_those_of_the_model_of_the_chat(setting):
     assert phone.until("efforts")["levels"] == ["off", "low", "medium", "high"]
     setting._ask("/api/providers/vllm/models", {"id": "own/model", "name": "Own"}, setting.worker.token)
     setting._ask("/api/providers/vllm/toggle", {"enabled": True}, setting.worker.token)
-    phone.do("models", chat=CHAT)
-    assert "vllm:own/model" in phone.until("models", complete=True)["models"]
+    try:
+        phone.do("models", chat=CHAT)
+        assert "vllm:own/model" in phone.until("models", complete=True)["models"]
+    finally:
+        setting._ask("/api/providers/vllm/models/own/model", None, setting.worker.token, "DELETE")
+        setting._ask("/api/providers/vllm/toggle", {"enabled": False}, setting.worker.token)
 
 
 # My devices: the phone and computers that prove their keys and hand on one list.

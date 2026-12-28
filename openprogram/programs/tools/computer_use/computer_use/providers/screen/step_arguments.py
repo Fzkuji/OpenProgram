@@ -7,9 +7,7 @@ from typing import Any
 from openprogram.runtime.agent.tool_execution import ToolReturn
 
 from ... import errors
-from ...desktop.cross_platform.base import (
-    ALWAYS_REFUSED_BUNDLES, own_windows_allowed, password_fields_refused, refused_names,
-)
+from ...desktop.cross_platform.base import own_windows_allowed, refused_names
 
 
 MAX_SECONDS = 10.0
@@ -23,7 +21,6 @@ class Policy:
     #: OpenProgram's own windows are open to the step too (``own_windows_allowed``).
     bypass: bool = False
     mode: str = ""
-    refuse_password_fields: bool = False
 
     def hides(self, owner) -> bool:
         """Whether a screenshot leaves this application out, and a step on it is refused."""
@@ -31,22 +28,20 @@ class Policy:
 
     def refused_app(self, owner) -> bool:
         bundle = owner.bundle.lower()
-        # On Windows an owner also has its Start menu id and the DLL rundll32 shows, and names the system's
-        # credential windows itself.
+        # On Windows an owner also has its Start menu id and the DLL rundll32 shows.
         names = {bundle, owner.name.lower(),
                  *(str(getattr(owner, field, "") or "").lower() for field in ("app_id", "dll"))} - {""}
-        return (bundle in ALWAYS_REFUSED_BUNDLES or bool(getattr(owner, "credential", False))
-                or bool(names & self.refused))
+        return bool(names & self.refused)
 
 
 def _read_policy() -> Policy:
     from openprogram.runtime.agent.turns.request import get_turn_request
     mode = str(getattr(get_turn_request(), "permission_mode", None) or "")
-    return Policy(frozenset(refused_names()), own_windows_allowed(), mode, password_fields_refused())
+    return Policy(frozenset(refused_names()), own_windows_allowed(), mode)
 
 
 class _Stopped(Exception):
-    """A step that was not sent, for a reason with no code: the screen is locked, secure entry is on."""
+    """A step that was not sent, for a reason with no code: the screen is locked."""
 
 
 def _number(step: dict, key: str) -> float:

@@ -20,12 +20,14 @@ _PHRASES = [
     "한국어와 English mixed 문장", "Straße nach München, café crème", "naïve façade ÀÉÎ", "it's `foo_bar(baz)` → done!",
     "C:\\Users\\name\\file.txt", "https://example.org/a/b?c=d&e=f#g", "e.g. v1.2.3-rc4+build", "emoji 🎉 party", "𠮷野家で𩸽を食べる",
     "a|b (c) [d] {e} ^f$ *g* +h+ ?i?", "snake_case and camelCase and kebab-case", "100% of 3,000 €", "!!!", "…—…",
+    '<recorded-demonstration id="0123456789ab" path="/api/v1/users"> --flag=1',
 ]
 _QUERIES = [
     "麻婆", "麻", "豆瓣酱", "douban", "banji", "banjiang 和", "数据", "据库的版", "上安装", "macOS上", "openprogram？", "学習", "テスト", "ひらが", "な",
     "데이터", "이터베", "문장", "mixed 문", "straße", "STRASSE", "münch", "cafe", "café", "crème", "naïve", "aïv", "foo_bar", "bar(baz)", "o_b",
     "users\\name", "example.org", "a/b?c", "v1.2.3", "rc4+b", "🎉", "party", "𠮷", "𠮷野", "を食", "(c)", "[d]", "snake", "camelc", "elcas", "and kebab",
     "100%", "3,000", "€", "!!!", "—", "it's", "s `foo", "nothing like this", "ZZZ", "return", "self", "import os", "def ", "eturn", "mpor",
+    "<recorded-demonstration id=", '<recorded-demonstration id="0123456789ab"', "/api/v1/users", "--flag", "--flag=", "foo_", "_bar", "bar(", "(c",
     "douban.*花", r"foo\w+", r"v\d\.\d", "(麻|豆)腐", "麻.{1,3}腐", r"\bcafé\b", "^!!!$", r"\d{3}%", "rc[0-9]", "(camel|kebab)", "数据|データ",
     "テ.ト", "[a-z]_[a-z]", "foo(?=_)", "eturn.*alue",
 ]
@@ -133,4 +135,63 @@ def test_words_are_found_whatever_stands_between_them(tmp_path: Path) -> None:
     search.update(record)
     assert [hit.id for hit in search.find("red green").hits] == ["m2", "m1", "m0"]
     assert [hit.id for hit in search.find('red, "green"').hits] == ["m1"]
+    close_all()
+
+
+def test_pieces_of_and_remove_are_batched(tmp_path: Path) -> None:
+    root = tmp_path / "conversations"
+    search = Search(root)
+    record = open_record("bulk", create=True, root=root)
+    total_nodes = 450
+    with record.write(False) as w:
+        for i in range(total_nodes):
+            node = w.node(f"m{i}", "user", predecessor=w.head("main"), created=i)
+            w.part(node, "text", f"hello word{i}")
+            if i % 10 == 0:
+                w.body(node, OUTPUT, f"output body {i}")
+            w.advance("main", node)
+    search.update(record)
+    known = search.ask(lambda db: search._known(db, "bulk"))
+    assert known is not None
+
+    real_ask = search.ask
+    seen_sql: list[str] = []
+
+    def counting_ask(fn):
+        def wrap(db):
+            class _Proxy:
+                def execute(self, sql, params=()):
+                    seen_sql.append(sql)
+                    return db.execute(sql, params)
+            return fn(_Proxy())
+        return real_ask(wrap)
+
+    search.ask = counting_ask  # type: ignore[method-assign]
+    have = search._pieces_of(known.number, list(range(1, total_nodes + 1)))
+    search.ask = real_ask  # type: ignore[method-assign]
+    # 450 nodes in chunks of 400 -> 2 chunks * 2 queries = 4 queries (not 900).
+    assert len(seen_sql) == 4
+    assert len(have) == total_nodes
+    assert all(0 in parts for parts in have.values())
+    assert sum(1 for parts in have.values() if any(p < 0 for p in parts)) == total_nodes // 10
+
+    remove_sql: list[str] = []
+
+    class _Tx:
+        def __init__(self, real):
+            self._real = real
+
+        def sql(self, query, params=()):
+            remove_sql.append(query)
+            return self._real.sql(query, params)
+
+    def remove_all(w):
+        search._remove(_Tx(w), "conversation=?", (known.number,))
+
+    search.note(remove_all, wait=5.0)
+    deletes = [q for q in remove_sql if q.startswith("DELETE ")]
+    # 495 rows deleted in chunks of 400 -> <= 5 DELETE statements (not 990).
+    assert len(deletes) <= 5
+    remaining = search.ask(lambda db: db.execute("SELECT count(*) FROM piece WHERE conversation=?", (known.number,)).fetchone()[0])
+    assert remaining == 0
     close_all()

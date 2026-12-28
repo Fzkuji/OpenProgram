@@ -3,8 +3,7 @@
 The ``window`` driver (:mod:`.computer`) reads one window and operates on its
 elements through AT-SPI. This module is the ``screen`` route: it reads whole
 X11 displays through GDK and sends real pointer and key input through
-``xdotool`` (XTEST), using AT-SPI for focused password-field detection and
-layout-independent text insertion.
+``xdotool`` (XTEST), using AT-SPI for layout-independent text insertion.
 
 Only native X11 sessions are supported. Under pure Wayland or XWayland
 (``WAYLAND_DISPLAY`` set, with or without ``DISPLAY``), native Wayland windows
@@ -45,7 +44,6 @@ from .x11 import (
     PIXELS_PER_NOTCH,
     _BUTTONS,
     _MODIFIERS,
-    _SECURE,
 )
 from . import x11
 
@@ -750,17 +748,6 @@ class System:
                 return found
         return None
 
-    def focus_is_password(self) -> bool:
-        """Whether the focused AT-SPI element has the ``password text`` role."""
-        acc = self._focused_accessible()
-        if acc is None:
-            return False
-        try:
-            return str(acc.get_role_name() or "").lower() == _SECURE
-        except Exception:  # noqa: BLE001
-            _log.debug("AT-SPI role read failed", exc_info=True)
-            return False
-
     def insert_text(self, text: str) -> bool:
         """Insert ``text`` into the focused AT-SPI editable element (layout-independent)."""
         acc = self._focused_accessible()
@@ -1011,12 +998,6 @@ class LinuxScreen:
     def pointer(self) -> tuple[float, float]:
         x, y = self._system.pointer()
         return float(x), float(y)
-
-    def secure_input(self) -> bool:
-        return False
-
-    def focus_is_password(self) -> bool:
-        return bool(self._system.focus_is_password())
 
     # -- sending --------------------------------------------------------------
 

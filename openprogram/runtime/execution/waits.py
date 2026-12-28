@@ -937,7 +937,9 @@ class DurableWaitStore:
         return self.get_wait(wait_id)
 
     def _enforce_quorum_before_answer(self, wait_id: str, *, actor: Mapping[str, Any]) -> None:
-        from openprogram.state.abac_policy import get_abac_policy_engine
+        from openprogram.state import abac_policy as _abac_mod
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.relational import configured_relational_dialect
         from openprogram.state.session_collab import (
             get_session_collab_store,
             has_initialized_collab_store,
@@ -952,7 +954,19 @@ class DurableWaitStore:
                     f"{quorum['required_approvals']} distinct approvals (status={quorum['status']})"
                 )
 
-        abac = get_abac_policy_engine()
+        eng = _abac_mod._DEFAULT_ENGINE
+        abac_present = (
+            (eng is not None and eng._store is not None)
+            or configured_relational_dialect() == "postgres"
+            or (
+                eng._default_db_path()
+                if eng is not None
+                else (get_state_dir() / "audit" / "abac_policies.sqlite")
+            ).exists()
+        )
+        if not abac_present:
+            return
+        abac = _abac_mod.get_abac_policy_engine()
         if not abac.has_active_policies():
             return
         wrec = self.get_wait(wait_id)

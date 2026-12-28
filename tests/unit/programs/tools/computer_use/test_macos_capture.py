@@ -236,7 +236,8 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
     vault = _fake_sc_app(105, "com.example.Vault", "Vault")
     signal = _fake_sc_app(106, "org.whispersystems.signal-desktop", "Signal")
     all_apps = [safari, onepassword, keychain, own_dev, vault, signal]
-    expected_excluded = [onepassword, keychain, own_dev, vault, signal]
+    expected_computer_use_excluded = [own_dev, vault, signal]
+    expected_recording_excluded = [onepassword, keychain, own_dev, vault, signal]
 
     disp = SimpleNamespace(displayID=lambda: 1, frame=lambda: _rect(0.0, 0.0, 1440.0, 900.0))
     filter_calls, capture_calls, encode_calls = _install_fake_frameworks(
@@ -251,7 +252,7 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
     refused_set = frozenset(item.lower() for item in refused_list)
     monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": {"refused_apps": refused_list}})
 
-    # 1. MacScreen.capture
+    # 1. MacScreen.capture: hides own + user-refused only (password managers and Keychain are visible)
     mac_screen = screen_mod.MacScreen()
     display_obj = screen_mod.Display(id=1, origin=(0.0, 0.0), size=(1440.0, 900.0), backing=1.0, main=True)
     png_bytes = mac_screen.capture(
@@ -260,7 +261,7 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
         hidden=lambda owner: owner.own or hidden_from_capture(owner.bundle, owner.name, refused=refused_set),
     )
     assert png_bytes == b"\x89PNG-fake"
-    assert filter_calls[-1] == expected_excluded
+    assert filter_calls[-1] == expected_computer_use_excluded
     assert capture_calls[-1]["cursor"] is False
 
     # 2. Live Control _default_capture (via real MacScreen type -> mac_capture.display_image)
@@ -270,12 +271,12 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
     assert lc_result is not None
     assert lc_result[0] == b"\xff\xd8-fake-jpeg"
     assert (lc_result[1], lc_result[2]) == (1440, 900)
-    assert filter_calls[-1] == expected_excluded
+    assert filter_calls[-1] == expected_computer_use_excluded
     # Live Control sees OpenProgram's main window and not its bar; the two other pictures show neither.
     assert [[window.name for window in call["filter"].excepted] for call in capture_calls] == [[], ["main"]]
     assert capture_calls[-1]["cursor"] is False
 
-    # 3. Workflow recording Capture._screenshot (marks CGImage before JPEG encoding)
+    # 3. Workflow recording Capture._screenshot keeps its own drop list and marks CGImage before JPEG encoding
     rec = rec_session.Recording(tmp_path / "rec001", "workflow", None)
     (rec.directory / "images").mkdir(parents=True, exist_ok=True)
     rec._file = open(rec.directory / "events.jsonl", "a", encoding="utf-8")
@@ -293,12 +294,13 @@ def test_all_three_callers_exclude_identical_applications_and_recording_marks_be
         rec._file.close()
 
     assert rec_jpeg == b"\xff\xd8-fake-jpeg"
-    assert filter_calls[-1] == expected_excluded
+    assert filter_calls[-1] == expected_recording_excluded
     assert capture_calls[-1]["cursor"] is True
     assert len(marked_calls) == 1 and marked_calls[0][0] == "fake-cg-image"
     # Encoded image MUST be the marked CGImage with quality 0.7.
     assert encode_calls[-1] == ("marked-cg-image", "JPEG", {"compression": 0.7})
-    assert filter_calls[0] == filter_calls[1] == filter_calls[2] == expected_excluded
+    assert filter_calls[0] == filter_calls[1] == expected_computer_use_excluded
+    assert filter_calls[2] == expected_recording_excluded
 
 
 def test_live_control_screen_stream_frame_ring_luma_diff_through_shared_capture(monkeypatch):

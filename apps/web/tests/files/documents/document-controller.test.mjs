@@ -13,7 +13,7 @@ registerHooks({ resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 } });
-const { DocumentController, getOrCreateDocumentController, documentControllers } = await import("../../../lib/files/document/document-controller.ts");
+const { DocumentController, canDownloadDisk, getOrCreateDocumentController, documentControllers } = await import("../../../lib/files/document/document-controller.ts");
 const { isTextBlob } = await import("../../../lib/files/document/document-types.ts");
 const a="a".repeat(64), b="b".repeat(64), c="c".repeat(64);
 const committed = revision => new Response(JSON.stringify({ok:true,status:"committed",revision}));
@@ -156,6 +156,32 @@ test("discard retains a failed native destroy for an explicit retry",async()=>{
   failed=false;await value.discard();assert.equal(destroys,2);assert.equal(value.currentDraft(),null);assert.equal(records.values.size,0);
 });
 
+test("closing waits for a pending cell and keeps the editor open when the cell refuses to commit", async () => {
+  let refused = true, destroyed = false;
+  const saved = [], input = [];
+  const value = controller(async (_url, init) => { saved.push(await init.body.text()); return committed(b); }, new Records(), "pending.xlsx");
+  await value.hydrate({ bytes: "old", revision: a });
+  value.attachRichEditor({
+    getState: () => ({ dirty: false, readonly: false }),
+    setInputEnabled: enabled => input.push(enabled),
+    commitPendingChanges: async () => {
+      if (refused) throw new Error("invalid cell");
+      return true;
+    },
+    save: async () => value.stageRichExport("committed"),
+    flushPendingSaves: async () => {},
+    destroy() { destroyed = true; },
+  });
+  await assert.rejects(value.close(), /invalid cell/);
+  assert.equal(destroyed, false);
+  assert.deepEqual(input, [false, true]);
+  assert.deepEqual(saved, []);
+  refused = false;
+  await value.close();
+  assert.deepEqual(saved, ["committed"]);
+  assert.equal(destroyed, true);
+});
+
 test("close exports a native editor only for changes it reported",async()=>{
   for(const dirty of [false,true]){
     const requests=[];
@@ -288,4 +314,43 @@ test("a file reopened while its closed tab is still releasing the document gets 
   assert.equal(old.getState().status, "closed");
   assert.notEqual(reopened.getState().status, "closed", "the old close does not close the reopened view");
   assert.equal([...documentControllers.values()].includes(reopened), true, "the reopened controller stays registered");
+});
+
+test("a confirmed oversized project read keeps the original available only for that document", async () => {
+  const tooLarge = () => Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 });
+  let reply;
+  let response = new Promise(resolve => { reply = resolve; });
+  const first = controller(() => response, new Records(), "large.docx");
+  const other = controller(async () => new Response(null, { status: 403 }), new Records(), "private.docx");
+  const late = first.load();
+  await assert.rejects(other.load(), { status: 403 });
+  reply(tooLarge());
+  await assert.rejects(late, { status: 413, code: "PAYLOAD_TOO_LARGE" });
+  assert.equal(first.getState().snapshot, null);
+  assert.equal(canDownloadDisk(first.getState()), true);
+  assert.equal(canDownloadDisk(other.getState()), false);
+  response = Promise.resolve(new Response(null, { status: 404 }));
+  const retry = first.load();
+  assert.equal(canDownloadDisk(first.getState()), false);
+  await assert.rejects(retry, { status: 404 });
+  assert.equal(canDownloadDisk(first.getState()), false);
+  await Promise.all([first.close(), other.close()]);
+});
+
+test("a size error from another operation, attachment or proxy does not enable a project download", async () => {
+  for (const [status, body] of [[403, "PAYLOAD_TOO_LARGE"], [413, "OTHER"], [413, null], [500, "PAYLOAD_TOO_LARGE"]]) {
+    const value = controller(async () => body ? Response.json({ error: body }, { status }) : new Response("proxy", { status }));
+    await assert.rejects(value.load(), { status });
+    assert.equal(canDownloadDisk(value.getState()), false);
+    await value.close();
+  }
+  const attachment = new DocumentController({ path: "/attachment.docx", sessionId: "s", readOnly: true,
+    fetchImpl: async () => Response.json({ error: "PAYLOAD_TOO_LARGE" }, { status: 413 }) });
+  await assert.rejects(attachment.load(), { status: 413 });
+  assert.equal(canDownloadDisk(attachment.getState()), false);
+  await attachment.close();
+  const unrelated = controller(async () => { throw Object.assign(new Error("unrelated"), { status: 413, code: "PAYLOAD_TOO_LARGE" }); });
+  await assert.rejects(unrelated.load(), { status: 413 });
+  assert.equal(canDownloadDisk(unrelated.getState()), false);
+  await unrelated.close();
 });

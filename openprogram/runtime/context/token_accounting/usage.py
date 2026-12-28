@@ -65,6 +65,9 @@ class UsageTracker:
         self._projection: dict[str, Optional[str]] = {}
         # Each branch's own ``last_*`` figures, by conversation.
         self._branches: dict[str, dict[str, dict[str, Any]]] = {}
+        # A key means one writer is active. Its value is the newest queued
+        # snapshot, or None if nobody has added one since the writer started.
+        self._pending: dict[str, tuple[UsageState, Optional[str], dict] | None] = {}
         self._lock = Lock()
         self.storage_key = storage_key
 
@@ -101,13 +104,19 @@ class UsageTracker:
         the branch's own. A branch with no figures of its own reads none,
         unless it is the projected branch (or the record predates branches).
         """
-        state = self._session_state(session_id)
         branch = self._branch_for(session_id, branch_id)
-        if branch is None:
-            return state
-        with self._lock:
-            own = (self._branches.get(session_id) or {}).get(branch)
-            projected = self._projection.get(session_id)
+        while True:
+            with self._lock:
+                state = self._cache.get(session_id)
+                if state is not None:
+                    if branch is None:
+                        return state
+                    own = self._branches.get(session_id, {}).get(branch)
+                    projected = self._projection.get(session_id)
+                    break
+            # Load outside the lock, then read all three together even if the
+            # session was reset or evicted while the database was busy.
+            self._session_state(session_id)
         if own is not None:
             return replace(state, **{key: int(own.get(key) or 0) for key in _LAST_FIELDS},
                            last_updated_at=float(own.get("last_updated_at") or 0),
@@ -180,9 +189,9 @@ class UsageTracker:
                 self._cache[session_id] = replace(
                     new, **{key: getattr(prev, key) for key in _LAST_FIELDS},
                     source=prev.source)
-            persisted = self._cache[session_id]
-        if persist:
-            self._persist(session_id, persisted)
+            write = persist and self._queue_snapshot(session_id)
+        if write:
+            self._flush(session_id)
         return self.get(session_id, branch) if branch is not None else new
 
     @staticmethod
@@ -215,7 +224,9 @@ class UsageTracker:
                 last_compacted_at=now,
             )
             self._cache[session_id] = state
-        self._persist(session_id, state)
+            write = self._queue_snapshot(session_id)
+        if write:
+            self._flush(session_id)
         return state
 
     # ---- Lifecycle hooks ----------------------------------------------
@@ -230,10 +241,12 @@ class UsageTracker:
     def reset(self, session_id: str) -> None:
         """Wipe everything for this session (used by /reset)."""
         with self._lock:
-            self._cache.pop(session_id, None)
+            self._cache[session_id] = UsageState()
             self._projection.pop(session_id, None)
             self._branches.pop(session_id, None)
-        self._persist(session_id, UsageState())
+            write = self._queue_snapshot(session_id)
+        if write:
+            self._flush(session_id)
 
     # ---- Persistence ---------------------------------------------------
 
@@ -258,6 +271,9 @@ class UsageTracker:
                 data[key] = 0
         branches = data.get("branches")
         with self._lock:
+            # A reset or another load may have finished during get_session.
+            if session_id in self._cache:
+                return self._cache[session_id]
             self._projection.setdefault(session_id, data.get("branch_id"))
             if isinstance(branches, dict):
                 stored = self._branches.setdefault(session_id, {})
@@ -279,7 +295,26 @@ class UsageTracker:
             source="cached",
         )
 
-    def _persist(self, session_id: str, state: UsageState) -> None:
+    def _queue_snapshot(self, session_id: str) -> bool:
+        """Under the cache lock, elect one writer per conversation. Branch rows are replaced whole."""
+        start = session_id not in self._pending
+        self._pending[session_id] = (
+            self._cache[session_id], self._projection.get(session_id), self._branches.get(session_id, {}).copy(),
+        )
+        return start
+
+    def _flush(self, session_id: str) -> None:
+        """Never wait for another writer or hold the cache lock across database work."""
+        while True:
+            with self._lock:
+                snapshot = self._pending[session_id]
+                if snapshot is None:
+                    del self._pending[session_id]
+                    return
+                self._pending[session_id] = None
+            self._persist(session_id, *snapshot)
+
+    def _persist(self, session_id: str, state: UsageState, projected: Optional[str], rows: dict) -> None:
         try:
             data = {
                 "context_usage_version": 2,
@@ -295,14 +330,11 @@ class UsageTracker:
                 "last_updated_at": state.last_updated_at,
                 "last_compacted_at": state.last_compacted_at,
             }
-            with self._lock:
-                projected = self._projection.get(session_id)
-                branches = {key: {field: value for field, value in row.items() if field != "source"}
-                            for key, row in (self._branches.get(session_id) or {}).items()}
             if projected is not None:
                 data["branch_id"] = projected
-            if branches:
-                data["branches"] = branches
+            if rows:
+                data["branches"] = {key: {field: value for field, value in row.items() if field != "source"}
+                                    for key, row in rows.items()}
             self._db_for(session_id).update_session(
                 session_id,
                 **{self.storage_key: json.dumps(data, default=str)},

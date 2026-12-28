@@ -258,13 +258,13 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <table class="stack">
 <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Counts</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>1</td><td>Generations along a chain: the person's agent may start helpers, a helper may not. A fork keeps the <code translate="no">agent</code> tool so its tool list matches its caller's cached prefix; its spawn is refused when run.</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>3</td><td>Generations along a chain: helpers may delegate up to three levels deep by default (set to 1 so a helper cannot spawn). A fork keeps the <code translate="no">agent</code> tool so its tool list matches its caller's cached prefix; its spawn is refused when run past the limit.</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_running_agents</code></th><td>6</td><td>Jobs running at once in one conversation; the rest wait queued. An explicit <code translate="no">resource_limits.max_live_per_session</code> wins.</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>2.0</td><td>Known-price spend of every helper started from one turn, and everything they started</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>20.0</td><td>Known-price spend of every helper started from one turn, and everything they started</td></tr>
 <tr><th scope="row"><code translate="no">agent.stall_minutes</code></th><td>10</td><td>Minutes without model or tool activity before a helper is reported stalled, once</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_agent_hours</code></th><td>2</td><td>Hours a helper may run before it is stopped</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>4</td><td>Times a message may be passed on along a chain</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>20</td><td>Messages one conversation sends per hour, counted in its folder (<code translate="no">sends.json</code>) so a restart keeps the hour</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>8</td><td>Times a message may be passed on along a chain</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>60</td><td>Messages one conversation sends per hour, counted in its folder (<code translate="no">sends.json</code>) so a restart keeps the hour</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>0 (off)</td><td>New branches per caller turn</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>0 (off)</td><td>The older message budget along a chain; still honoured when set</td></tr>
 </tbody>

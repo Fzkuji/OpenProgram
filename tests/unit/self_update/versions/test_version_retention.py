@@ -243,3 +243,43 @@ def test_the_version_an_open_app_loaded_is_kept(layout, state, monkeypatch):
     assert names[0] not in retention.plan(layout, state).versions
     (layout.root / "shell.json").write_text(json.dumps({"pid": 2 ** 22 + 1, "versionId": names[0]}))
     assert names[0] in retention.plan(layout, state).versions
+
+
+def test_retention_excludes_builds_from_plan_through_discard(layout, state, monkeypatch):
+    make_version(layout, "current")
+    point_at(layout, "current")
+    _committed(monkeypatch, "current")
+    orphan = layout.bases / "py3.11-aaaaaaaaaaaaaaaa"
+    orphan.mkdir()
+    checked = []
+    plan, discard = retention.plan, retention._discard
+
+    def check_plan(*args, **kwargs):
+        with store.build_lock(layout, wait=False) as acquired:
+            checked.append(("plan", acquired))
+        return plan(*args, **kwargs)
+
+    def check_discard(*args):
+        with store.build_lock(layout, wait=False) as acquired:
+            checked.append(("discard", acquired))
+        return discard(*args)
+
+    monkeypatch.setattr(retention, "plan", check_plan)
+    monkeypatch.setattr(retention, "_discard", check_discard)
+    assert retention.run(layout, state).bases == [orphan.name]
+    assert checked == [("plan", False), ("discard", False)]
+
+
+def test_cancelling_a_build_releases_only_its_own_installation(layout, state, monkeypatch):
+    make_version(layout, "current")
+    point_at(layout, "current")
+    other = make_layout(state / "other")
+    make_version(other, "current")
+    point_at(other, "current")
+    _committed(monkeypatch, "current")
+    with pytest.raises(KeyboardInterrupt):
+        with store.build_lock(layout), store.build_lock(layout):
+            assert retention.run(layout, state).held
+            assert not retention.run(other, state).held
+            raise KeyboardInterrupt
+    assert not retention.run(layout, state).held

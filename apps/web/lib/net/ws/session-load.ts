@@ -127,7 +127,7 @@ export function createSessionLoads(options: {
     },
     /** Settings consumers synchronously resume on ready. Apply the accepted
      * reply first. A queued or reentrant read still owns the loading state. */
-    accept(data: { id?: unknown; request_id?: unknown }, apply: () => void): { next?: SessionRead } | false {
+    accept(data: { id?: unknown; request_id?: unknown }, apply: () => void | false): { next?: SessionRead } | false {
       const id = data.id;
       if (disposed || typeof id !== 'string') return false;
       const entry = pending.get(id);
@@ -138,7 +138,13 @@ export function createSessionLoads(options: {
         return false;
       }
       try {
-        apply();
+        // A correlated reply can still be unusable after a checkout. Let the
+        // existing retry path read it again, without announcing readiness.
+        if (apply() === false) {
+          if (entry?.next && !disposed) request(entry.next);
+          else if (!disposed && !pending.has(id)) options.status(id, 'error');
+          return false;
+        }
       } catch (error) {
         if (!disposed && !pending.has(id)) options.status(id, 'error');
         throw error;

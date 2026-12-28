@@ -167,19 +167,25 @@ def _make_redirect_handler(callback_port: int):
                 file=sys.stderr,
             )
 
-        # Best-effort browser open. Skip entirely when there's
-        # obviously no display — webbrowser.open on a headless box
-        # tends to either error or silently spawn a dead xdg-open.
+        # Some launchers wait until the browser window closes. They must
+        # not delay a pasted answer, the redirect, or the sign-in deadline,
+        # or occupy the executor that waits for and releases the listener.
         if _can_open_browser():
             try:
-                if webbrowser.open(safe_url, new=2):
-                    print("  (browser opened automatically)\n",  # noqa: T201 - terminal prompt
-                          file=sys.stderr)
-            except Exception:  # noqa: BLE001
-                # The URL is already printed; the user can open it by hand.
-                _log.debug("browser open failed for MCP OAuth", exc_info=True)
+                threading.Thread(target=_open_browser, args=(safe_url,),
+                                 name="mcp-oauth-browser", daemon=True).start()
+            except RuntimeError:
+                _log.debug("could not start MCP OAuth browser thread", exc_info=True)
 
     return _redirect
+
+
+def _open_browser(url: str) -> None:
+    try:
+        webbrowser.open(url, new=2)
+    except Exception:  # noqa: BLE001
+        # The URL is already printed; the user can open it by hand.
+        _log.debug("browser open failed for MCP OAuth", exc_info=True)
 
 
 def _can_open_browser() -> bool:

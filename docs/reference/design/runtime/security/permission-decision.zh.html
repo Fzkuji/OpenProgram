@@ -5,7 +5,7 @@
 <dl class="pairs">
 <dt>Owner</dt><dd><code translate="no">authority_tier == "owner"</code> 且 <code translate="no">principal_id == owner_principal_id()</code>。有没有人在看不属于判断条件。</dd>
 <dt>可批准</dt><dd><code translate="no">can_approve(req)</code>：Owner、<code translate="no">speaker_kind == "owner"</code>、<code translate="no">interaction == "interactive"</code>、能力 <code translate="no">approval.request</code>；或请求带 <code translate="no">asks_through</code> 的前台助手，在调用方的卡片上询问（<a href="../collaboration/agent-collaboration.zh.html#permissions">Agent 协作</a>）</dd>
-<dt>默认模式</dt><dd><code translate="no">auto</code>（<code translate="no">DEFAULT_PERMISSION</code>）；Owner 可在全局（<code translate="no">tools.default_permission_mode</code>）或项目级覆盖为 <code translate="no">bypass</code> 等档位</dd>
+<dt>默认模式</dt><dd><code translate="no">bypass</code>（<code translate="no">DEFAULT_PERMISSION</code>）；Owner 可在全局（<code translate="no">tools.default_permission_mode</code>）或项目级覆盖为 <code translate="no">auto</code>、<code translate="no">ask</code> 等档位</dd>
 </dl>
 
 <h2 id="the-decision-path">判定路径</h2>
@@ -13,12 +13,12 @@
 <table class="stack">
 <thead><tr><th scope="col">按顺序检查</th><th scope="col">结果</th></tr></thead>
 <tbody>
-<tr><th scope="row">1. 身份（<code translate="no">identity.py</code>，<code translate="no">decide</code>）。对 Owner 自己的轮次永不触发：能力（<code translate="no">decide_tool_authority</code>）、范围、非 Owner 发起的工作中的页面脚本；常驻检查读危险路径；交接链、自动 Goal 轮次或由事件启动的运行，以及它们启动的子 Agent、嵌套程序和通知轮次中的页面脚本和破坏性删除</th><td>deny：<code translate="no">AUTHORITY_*</code>、<code translate="no">IDENTITY_SCOPE</code>、<code translate="no">IDENTITY_PAGE_SCRIPT</code>、<code translate="no">IDENTITY_CHECK_IN_READ</code>、<code translate="no">IDENTITY_OUTSIDE_TEXT</code></td></tr>
+<tr><th scope="row">1. 身份（<code translate="no">identity.py</code>，<code translate="no">decide</code>）。对 Owner 自己的轮次永不触发：能力（<code translate="no">decide_tool_authority</code>）、范围、非 Owner 发起的工作中的页面脚本；常驻检查读危险路径；在非本地 Owner 的 Bypass 轮次中，交接链、自动 Goal 轮次或由事件启动的运行（及它们启动的子 Agent、嵌套程序和通知轮次）中的页面脚本和破坏性删除</th><td>deny：<code translate="no">AUTHORITY_*</code>、<code translate="no">IDENTITY_SCOPE</code>、<code translate="no">IDENTITY_PAGE_SCRIPT</code>、<code translate="no">IDENTITY_CHECK_IN_READ</code>、<code translate="no">IDENTITY_OUTSIDE_TEXT</code></td></tr>
 <tr><th scope="row">2. 写入目标在只读<a href="../session/directory-references.zh.html">目录引用</a>里（<code translate="no">file_safety.read_only_reference_refusal</code>），任何模式</th><td>deny：<code translate="no">READ_ONLY_REFERENCE</code></td></tr>
-<tr><th scope="row">3. 组织、工作区或项目的预设（<code translate="no">_resolve_effective_org_policy</code>）</th><td>deny：<code translate="no">read_only</code> 下不是只读取的调用，以及无法读取预设时，为 <code translate="no">RULE_DENY</code>。<code translate="no">workspace</code> 在这一步不结束判定：它把 Auto 和 Bypass permissions 降为 Manual</td></tr>
-<tr><th scope="row">4. 基于属性的（ABAC）策略</th><td>deny：<code translate="no">RULE_DENY</code>，无法求值时也是；ask：<code translate="no">ABAC_APPROVAL</code></td></tr>
-<tr><th scope="row">5. 污点防火墙（<a href="#written-files">见下</a>）</th><td>deny：<code translate="no">TAINT_FIREWALL_DENY</code>，任何模式；ask：<code translate="no">TAINT_FIREWALL_ASK</code>，Bypass permissions 和定时 <code translate="no">/research</code> 读取网页时除外</td></tr>
-<tr><th scope="row">6. MCP 服务器的工具，其定义在本工作区未被接受</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
+<tr><th scope="row">3. 组织/工作区/项目预设（<code translate="no">_resolve_effective_org_policy</code>）</th><td><code translate="no">org_hierarchy.db</code> 不存在时跳过（未配置本地 Owner fail-open）。已配置时：<code translate="no">read_only</code> 拒绝非只读调用；<code translate="no">workspace</code> 把 Auto/Bypass 降为 Manual；存储异常拒绝（<code translate="no">org_policy_error</code>）。</td></tr>
+<tr><th scope="row">4. ABAC 策略</th><td><code translate="no">abac_policies.sqlite</code> 不存在时跳过（未配置本地 Owner fail-open）。已配置时返回 deny <code translate="no">RULE_DENY</code>（含异常）或 ask <code translate="no">ABAC_APPROVAL</code>。</td></tr>
+<tr><th scope="row">5. 污点防火墙（<a href="#written-files">见下</a>）</th><td>默认关闭（<code translate="no">TaintSinkPolicy(enabled=False, enforce_in_bypass=False)</code>），跳过记录、扫描和 SQLite 写入。显式启用时 deny <code translate="no">TAINT_FIREWALL_DENY</code>，Bypass 外 ask <code translate="no">TAINT_FIREWALL_ASK</code>。</td></tr>
+<tr><th scope="row">6. MCP 固定（<code translate="no">mcp_supply_chain.py</code>）</th><td>默认关闭（<code translate="no">mode="off"</code>，不写库）；<code translate="no">audit_only</code> 仅记录漂移。显式 <code translate="no">tofu</code>/<code translate="no">strict_lock</code> 拒绝隔离工具（<code translate="no">mcp_pin:*</code>）。</td></tr>
 <tr><th scope="row">7. Owner 的 deny 规则，对调用等同的调用也有效（<a href="#amounts-to">见下</a>）</th><td>deny：<code translate="no">RULE_DENY</code></td></tr>
 <tr><th scope="row">8. 选中 Plan，且工具标记 <code translate="no">unsafe_in</code> plan</th><td>deny：<code translate="no">PLAN_MODE_DENY</code>，保存的 <code translate="no">bash(git:*)</code> 也破不了 Plan 的只读承诺</td></tr>
 <tr><th scope="row">9. Owner 的 ask 规则；对网页工具，还包括网站的 ask 规则，以及打开 <code translate="no">computer_use.ask_on_sensitive_pages</code> 且没有 allow 规则写到该网站时的登录页、付款页</th><td>ask：<code translate="no">RULE_ASK</code>，网站或页面为 <code translate="no">SITE_ASK</code></td></tr>
@@ -28,7 +28,7 @@
 <tr><th scope="row">12b. <code translate="no">exit_plan_mode</code></th><td>Plan 中 ask：<code translate="no">PLAN_EXIT</code>；其他模式 deny：<code translate="no">PLAN_MODE_NOT_ACTIVE</code></td></tr>
 <tr><th scope="row">12c. 无需判定的调用</th><td>allow：<code translate="no">SURFACE_GRANT</code>、<code translate="no">SESSION_POLL</code>、<code translate="no">APP_GRANT_FREE</code>、<code translate="no">SCHEDULED_MEMORY</code>、<code translate="no">SAFE_TOOL</code>（<code translate="no">tool_calls/limits.py</code> 列出的读取工具、只读取的命令、计划，以及回复本轮自己的对话；<code translate="no">send_file</code> 属于这一类，在这里附上文件就是回复，所以 Auto 不送它去审查；见<a href="../../ui/chat/chat-attachments.zh.html#approval">聊天附件</a>）。Auto 在读到可疑内容之后，其中会向外访问的调用改为 ask：<code translate="no">TAINT_ESCALATION</code></td></tr>
 <tr><th scope="row">12d. Accept edits，文件工具，写入的每个文件都安全（<a href="#written-files">见下</a>）</th><td>allow：<code translate="no">SAFE_EDIT</code></td></tr>
-<tr><th scope="row">12e. Auto，按此顺序</th><td>allow：<code translate="no">AUTO_APP_GRANT</code>，之前的审查已覆盖同一屏幕。ask：<code translate="no">TAINT_ESCALATION</code>，读到可疑内容之后向外发送。allow：<code translate="no">AUTO_LOW_RISK</code>。<code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，其余由模型审查：<code translate="no">AUTO_CLASSIFY</code>。否则 ask：<code translate="no">AUTO_UNTRUSTED_MCP</code>、<code translate="no">AUTO_HIGH_RISK</code>、<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>；allow：<code translate="no">AUTO_RULES</code></td></tr>
+<tr><th scope="row">12e. Auto，按此顺序</th><td>allow：<code translate="no">AUTO_APP_GRANT</code>，之前的审查已覆盖同一屏幕。ask：<code translate="no">TAINT_ESCALATION</code>，读到可疑内容之后向外发送。allow：<code translate="no">AUTO_LOW_RISK</code>。<code translate="no">tools.auto_mode_review</code> = <code translate="no">model</code> 时，其余由模型审查：<code translate="no">AUTO_CLASSIFY</code>。否则 ask：<code translate="no">AUTO_HIGH_RISK</code>、<code translate="no">AUTO_OUTSIDE_WORKSPACE</code>；allow：<code translate="no">AUTO_RULES</code></td></tr>
 <tr><th scope="row">12f. 其余</th><td>ask：<code translate="no">MODE_APPROVAL</code></td></tr>
 </tbody>
 </table>
@@ -40,7 +40,7 @@
 <li><strong>网页工具的网站规则</strong>（<code translate="no">permissions/site_rules.py</code>）：profile 回答 <code translate="no">sites</code> 的工具给出一次调用打开、读取或操作的地址，它的 <code translate="no">domain:</code> 规则与这些地址匹配。<code translate="no">deny</code> 和 <code translate="no">ask</code> 只要有一个地址命中就成立，<code translate="no">allow</code> 要求全部命中；点击之后的页面、代码和上传算作未知地址。</li>
 <li><strong>对网站的回答：</strong>卡片列出需要询问的网站，回答只对它们有效：调用将要运行时，如果标签页已显示另一个需要询问的网站，调用会被拒绝，需要重新发起。</li>
 <li><strong>回答和步骤运行时的核对：</strong>对本对话的同意是会话层的一条 allow 规则，用来回答其他层的 ask 规则。步骤运行时，检查点核对页面当时的地址：被阻止的网站上的步骤不发送，来自该网站的结果不返回内容。</li>
-<li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 通用提供全局规则与规则沙盘测试；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
+<li><strong>预设与审计：</strong><code translate="no">permissions/presets.py</code> 提供内置安全预设（<code translate="no">standard</code>、<code translate="no">strict</code>、<code translate="no">readonly</code>），设置 &gt; 权限 直接呈现核心拒绝/询问/允许规则，并将预设、安全状态检查、规则沙盘测试与审计日志收纳于默认折叠的展开抽屉内；每次拒绝通过 <code translate="no">permissions/audit.py</code> 记录仅含元数据的 <code translate="no">security.permission_denied</code> 事件。</li>
 </ul>
 <p>模式和规则在每次操作时重新读取（提供调用、审查、开始执行、给模型的说明），所以任何进程做的改动都决定下一次操作。一次读取只取一次对话的字段：模式和规则属于同一时刻（<code translate="no">state.one_reading</code>）。</p>
 <p id="amounts-to">拒绝和询问规则，也对等同于它所写调用的调用有效，危险评级同样如此。允许规则和模式只按调用自己的名字判断（<code translate="no">policy.rule_for_call</code>）：</p>
@@ -55,8 +55,8 @@
 <p id="written-files">文件工具按一次调用写入的文件判断：</p>
 <ul>
 <li><strong>哪些文件</strong>（<code translate="no">file_safety.written_targets</code>）：<code translate="no">edit</code> 和 <code translate="no">write</code> 的路径参数，<code translate="no">apply_patch</code> 和 <code translate="no">translate_document</code> 的工具 profile 列出的文件，包括被删除的文件和移动的两端。</li>
-<li><strong>安全</strong>（<code translate="no">identity.path_is_safe</code>）：每个文件都在某个工作目录内，既不是受保护文件，也不在该目录之下的受保护文件夹里。Auto、Accept edits 和别人发起的工作的范围限制都用这一个结果。</li>
-<li><strong>污点防火墙：</strong>读取同样的文件，但保留一份更短的列表（<code translate="no">.git</code>、<code translate="no">.ssh</code>、shell 启动文件、<code translate="no">/etc</code>），因为它直接拒绝而不询问。如果把 <code translate="no">.env</code> 列进去，读过 <code translate="no">.env</code> 的对话就再也不能编辑它。</li>
+<li><strong>安全</strong>（<code translate="no">identity.path_is_safe</code>）：位于工作目录内且不在受保护凭据/版本库目录（<code translate="no">.ssh</code>、<code translate="no">.gnupg</code>、<code translate="no">.aws</code>、<code translate="no">.kube</code>、<code translate="no">.docker</code>、<code translate="no">.git</code>、<code translate="no">.openprogram-*</code>）或 shell/VCS 启动文件内。工作区内 <code translate="no">.env</code>、<code translate="no">.mcp.json</code>、<code translate="no">.ripgreprc</code> 与 <code translate="no">.vscode</code>/<code translate="no">.idea</code>/<code translate="no">.openprogram</code>/<code translate="no">.claude</code> 可写（常驻检查读取仍拒绝 <code translate="no">.env</code>）。</li>
+<li><strong>污点防火墙：</strong>默认关闭；显式启用时拒绝写入 <code translate="no">.git</code>、<code translate="no">.ssh</code>、shell 启动文件和 <code translate="no">/etc</code>。</li>
 </ul>
 <p id="commands">判断 allow 规则、“只读取”和同意保存为什么规则时，按命令文本确定会运行的内容读取：</p>
 <ul>
@@ -76,7 +76,8 @@
 <li><strong>规则指的是什么</strong>（<code translate="no">rule.holds_for</code>）：整段文本，或其中任何一条命令：原文、去掉文件夹和后缀的程序名，以及在非 POSIX shell 里把删除、移动、复制写成 <code translate="no">rm</code>、<code translate="no">mv</code>、<code translate="no">cp</code> 的形式。不区分大小写。</li>
 <li><strong>精确规则</strong>：不带 <code translate="no">:*</code> 和通配符时，<code translate="no">bash(git stash)</code> 不影响 <code translate="no">git stash list</code>。</li>
 <li><strong>读不出的内容</strong>：PowerShell 或 <code translate="no">cmd</code> 里由变量指定的程序、运行时拼出的文本、无法解码的编码脚本、超过 40 层的嵌套。这时写给 <code translate="no">rm</code>、<code translate="no">mv</code> 或 <code translate="no">cp</code> 的规则会询问。</li>
-<li><strong>危险评级</strong>（<code translate="no">command_acts.py</code>）：危险程序都写在一张表里。critical 是整个磁盘或主目录、格式化、下载来的脚本。high 是整个文件夹、强制推送、提升权限、全部未提交的改动、发布软件包、关机，以及文件之外的数据（<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>）。单个文件和试运行不在表里。</li>
+<li><strong>危险评级</strong>（<code translate="no">command_acts.py</code>）：critical 含整盘/主目录删除、格式化、<code translate="no">dd if=</code>、<code translate="no">chmod -R 777 /</code> 与下载后管道执行；high 含 <code translate="no">sudo</code>/管理员、强制推送、<code translate="no">git reset --hard</code>、删除注册表项、发布、关机与外部数据破坏（<code translate="no">terraform destroy</code>、<code translate="no">DROP DATABASE</code>）。</li>
+<li><strong>工作区清理与工具</strong>：<code translate="no">rm -rf &lt;subdir&gt;</code>、<code translate="no">find -delete</code>、<code translate="no">git clean -f</code>、<code translate="no">git stash drop</code> 与 <code translate="no">git checkout</code>/<code translate="no">restore</code> 在 Auto 下不升级（保留 <code translate="no">deletes=True</code>）。非 shell 工具仅按 <code translate="no">ToolProfile.danger</code>、<code translate="no">destructiveHint</code> 或 <code translate="no">_sends_on_behalf</code> 升级。</li>
 <li><strong>未知程序</strong>：表里没有描述的程序可能启动它的参数，所以参数里的危险程序名计入评级，但不计入规则。只携带文本的程序（<code translate="no">echo</code>、<code translate="no">git</code>、<code translate="no">grep</code>）的参数不算。</li>
 <li><strong>单独保留的</strong>：Python 代码里的删除由 <code translate="no">identity.py</code> 的模式识别。Live Control 用自己的列表，因为它的文本没有开头、没有结尾、也没有 shell，命中时直接拒绝。</li>
 </ul>
@@ -87,7 +88,7 @@
 <p id="outside-agents">外部 agent（Codex、Claude Code、ACP agent）的调用走同一条判定路径，按 agent 自己的工具名和对应的 OpenProgram 工具各判定一次。<code translate="no">harnesses/permissions.py</code> 转换工具名、参数和 shell。有三件事在这里判定：</p>
 <ul>
 <li><strong>由谁回答</strong>：Codex 或 Claude Code 发来询问时，规则、身份和防火墙的结论在任何模式下都直接回答。模式的结论只在 Auto 和绕过权限下，或者没有人能回答卡片时，才直接回答；其他情况问人。</li>
-<li><strong>没有发来的内容</strong>：agent 没有写明命令或要写入的文件时，在接受编辑和 Auto 下询问（<code translate="no">NOT_SENT</code>）；有针对命令或文件的拒绝或询问规则需要它时，任何模式下都询问。</li>
+<li><strong>没有发来的内容</strong>：agent 没有写明命令或要写入的文件时，在接受编辑下询问（<code translate="no">NOT_SENT</code>），在存在针对命令或文件的拒绝或询问规则需要它时也于任何模式下询问（Auto 和 Bypass 在无匹配规则时不触发）。</li>
 <li><strong>Plan</strong> 拒绝所有不是读取的调用，OpenProgram 不认识的工具也一样。</li>
 </ul>
 <p>一次调用写明多个文件时逐个判定，采用最严格的结论。卡片上的危险等级是同一次调用的评级（<code translate="no">risk_tier.card_level</code>）。</p>
@@ -125,7 +126,7 @@
 <table class="stack">
 <thead><tr><th scope="col">存储值</th><th scope="col">显示名</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>格式正确的调用都运行。污染防火墙本来要询问的也直接运行；它拒绝的仍然拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">bypass</code></th><td>Bypass permissions</td><td>默认模式。格式正确的调用都运行。显式启用污点防火墙策略且开启 <code translate="no">enforce_in_bypass</code> 时，它拒绝的仍然拒绝，询问项直接运行。</td></tr>
 <tr><th scope="row"><code translate="no">auto</code></th><td>Auto</td><td>第 12c 和 12e 行。<code translate="no">tools.auto_mode_review</code> 默认为 <code translate="no">rules</code>，不调用模型。审查出错按拒绝处理；连续 3 次或累计 20 次拦截后，有人能批准时回退到卡片。读到可疑内容后，抓取网页或只是抓取的 shell 命令交给审查；往外发送东西的 shell 命令和代人发出的消息会询问。</td></tr>
 <tr><th scope="row"><code translate="no">ask</code></th><td>Manual</td><td>免判定调用运行，其余询问。应用访问在首次触碰时询问，可为对话放行。</td></tr>
 <tr><th scope="row"><code translate="no">plan</code></th><td>Plan</td><td>同 Manual，且标记 <code translate="no">unsafe_in</code> plan 的工具被拒绝并隐藏</td></tr>
@@ -180,7 +181,6 @@
 <tr><th scope="row"><code translate="no">AGENT_BUDGET</code></th><td>setting</td><td><code translate="no">this chain has reached &lt;limit&gt; &lt;generations, messages or agents&gt;</code></td><td><code translate="no">Settings &gt; Agent &gt; &lt;label&gt;</code>（<code translate="no">agent.&lt;key&gt;</code>）</td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_REFUSED_APP</code></th><td>setting</td><td><code translate="no">&lt;app&gt; is on the refused list</code></td><td><code translate="no">Settings &gt; computer_use.refused_apps</code></td></tr>
 <tr><th scope="row"><code translate="no">COMPUTER_USE_OWN_WINDOW</code></th><td>mode</td><td><code translate="no">in &lt;mode&gt; the Agent may not operate OpenProgram's own window, where approval cards appear</code></td><td>消息框底部的模式选择器</td></tr>
-<tr><th scope="row"><code translate="no">COMPUTER_USE_PASSWORD_FIELD</code></th><td>setting</td><td><code translate="no">typing into password fields is turned off</code></td><td><code translate="no">Settings &gt; computer_use.refuse_password_fields</code></td></tr>
 </tbody>
 </table>
 

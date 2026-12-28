@@ -176,10 +176,10 @@ def test_synthetic_event_tagging_stamps_mac_screen_events(monkeypatch):
     assert "mouse" in kinds and "key" in kinds and "wheel" in kinds
 
 
-# ----------------------------------------------------------------- 2. Own-bundle .dev & ALWAYS_REFUSED_BUNDLES & _do_press_key secure checks
+# ----------------------------------------------------------------- 2. Own-bundle .dev & credential/password fields allowed
 
 
-def test_own_bundles_dev_prefix_and_always_refused_system_security_apps(monkeypatch):
+def test_own_bundles_dev_prefix_protected_while_system_auth_and_password_managers_allowed(monkeypatch):
     monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     assert "ai.openprogram.desktop.dev" in mac_frameworks.OWN_BUNDLES
     assert "ai.openprogram.runtime.dev" in mac_frameworks.OWN_BUNDLES
@@ -189,69 +189,66 @@ def test_own_bundles_dev_prefix_and_always_refused_system_security_apps(monkeypa
     assert base.RefusedApps(own).hits("ai.openprogram.desktop.dev")
     assert base.RefusedApps(own).hits("ai.openprogram.runtime.dev")
 
-    for sys_bundle in (
+    for bundle in (
         "com.apple.securityagent",
         "com.apple.loginwindow",
         "com.apple.keychainaccess",
         "com.apple.Passwords",
+        "com.1password.1password",
+        "com.bitwarden.desktop",
     ):
-        assert base.RefusedApps(own).hits(sys_bundle)
+        assert not base.RefusedApps(own).hits(bundle)
 
-    # Even in bypass mode, ALWAYS_REFUSED_BUNDLES remain refused while own windows are allowed!
+    # In bypass mode, own windows and system auth / password manager bundles are all allowed.
     token = set_turn_request(SimpleNamespace(permission_mode="bypass"))
     try:
         refused = base.RefusedApps(mac_frameworks.OWN_BUNDLES)
         assert not refused.hits("ai.openprogram.desktop.dev")
-        for sys_bundle in (
+        for bundle in (
             "com.apple.securityagent",
             "com.apple.loginwindow",
             "com.apple.keychainaccess",
             "com.apple.Passwords",
+            "com.1password.1password",
         ):
-            assert refused.hits(sys_bundle)
-            with pytest.raises(Refused):
-                refused.refuse("System Security", sys_bundle)
-            assert Policy(bypass=True, mode="bypass").refused_app(
-                mac_screen.Owner(99, sys_bundle, "System")
+            assert not refused.hits(bundle)
+            refused.refuse("System Security", bundle)
+            assert not Policy(bypass=True, mode="bypass").refused_app(
+                mac_screen.Owner(99, bundle, "System")
             )
     finally:
         reset_turn_request(token)
 
 
-def test_press_key_always_checks_secure_element_focused_field_and_secure_input(monkeypatch):
+def test_press_key_and_type_text_proceed_on_password_fields_and_secure_input(monkeypatch):
     computer = macos.MacComputer()
     state = mac_frameworks.WindowState(
         pid=5,
         window_title="Login",
         window_id=88,
         elements={1: "pw-elem"},
-        nodes=[Node("AXTextField", 1, label="Password", flags=["secure"], index=1)],
-        by_index={1: Node("AXTextField", 1, label="Password", flags=["secure"], index=1)},
+        nodes=[Node("AXSecureTextField", 1, label="Password", flags=["settable"], index=1)],
+        by_index={1: Node("AXSecureTextField", 1, label="Password", flags=["settable"], index=1)},
     )
-    monkeypatch.setattr("openprogram.state.user.config.read_config",
-                        lambda: {"computer_use": {"refuse_password_fields": True}})
     monkeypatch.setattr(computer, "_element", lambda st, idx: "pw-elem")
+    monkeypatch.setattr(computer, "_focus_key_window", lambda pid, st: None)
     focused_called = []
     monkeypatch.setattr(computer, "_focus", lambda el: focused_called.append(el))
-
-    # 1. Refuses secure target element BEFORE _focus() is called, even for Return (empty chord.text)!
-    with pytest.raises(Refused):
-        computer._do_press_key(None, 5, state, {"key": "Return", "element": 1})
-    assert focused_called == []
-
-    # 2. Refuses when currently focused element in pid is AXSecureTextField (no element arg):
-    monkeypatch.setattr(computer, "_focused_element", lambda pid: "focused-pw")
-    monkeypatch.setattr(computer, "_attr", lambda el, attr: "AXSecureTextField" if (el, attr) == ("focused-pw", "AXRole") else "")
-    with pytest.raises(Refused):
-        computer._do_press_key(None, 5, state, {"key": "BackSpace"})
-
-    # 3. Always checks kCGSSessionSecureInputPID even for non-text keys like Return / cmd+v:
-    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
-    monkeypatch.setattr(computer, "_focused_element", lambda pid: None)
+    monkeypatch.setattr(computer, "_keys_reach", lambda pid, st: True)
+    monkeypatch.setattr(computer, "_refuse_file_panel", lambda app, pid: None)
+    posted = []
+    monkeypatch.setattr(computer, "_post_chord", lambda pid, chord, dur=0.0: posted.append(("chord", chord.keycode)))
+    monkeypatch.setattr(computer, "_post_text", lambda pid, text: posted.append(("text", text)))
     fake_cg = SimpleNamespace(CGSessionCopyCurrentDictionary=lambda: {"kCGSSessionSecureInputPID": 999})
     monkeypatch.setattr(mac_frameworks, "_frameworks", lambda: (None, None, fake_cg, None))
-    with pytest.raises(base.ComputerUseError, match="Secure keyboard entry"):
-        computer._do_press_key(None, 5, state, {"key": "Return"})
+
+    # 1. press_key on AXSecureTextField element proceeds even with kCGSSessionSecureInputPID active.
+    assert "Return" in computer._do_press_key(None, 5, state, {"key": "Return", "element": 1})
+    assert focused_called == ["pw-elem"]
+
+    # 2. type_text on AXSecureTextField proceeds even with kCGSSessionSecureInputPID active.
+    assert "typed" in computer._do_type_text(None, 5, state, {"text": "hunter2", "element": 1})
+    assert posted == [("chord", 36), ("text", "hunter2")]
 
 
 # ----------------------------------------------------------------- 3. Multi-window focus_without_raise & layout keyboard
@@ -266,8 +263,6 @@ def test_multi_window_key_and_clipboard_actions_focus_target_window_without_rais
         focus_without_raise=lambda pid, wid: routed.append((pid, wid)) or True,
     )
     monkeypatch.setattr(mac_skylight, "skylight", lambda: fake_sky)
-    monkeypatch.setattr(computer, "_focused_element", lambda pid: None)
-    monkeypatch.setattr(computer, "_refuse_secure_input", lambda: None)
     monkeypatch.setattr(computer, "_keys_reach", lambda pid, st: True)
     monkeypatch.setattr(computer, "_refuse_file_panel", lambda app, pid: None)
     monkeypatch.setattr(computer, "_post_chord", lambda pid, chord, dur=0.0: routed.append(("chord", chord.keycode)))
@@ -1075,20 +1070,29 @@ def test_b10_foreground_delivery_succeeds_restores_and_handles_user_switch_and_c
     assert not computer3.needs_foreground("s", "Notes", "press_key", {"key": "return"})
 
 
-def test_b10_step5_rechecks_password_and_sensitive_apps_and_restores(monkeypatch):
-    # Secure input active -> refused before sending, front restored.
+def test_b10_step5_allows_secure_input_and_password_managers_and_blocks_user_refused_apps(monkeypatch):
+    # Secure input active -> still delivers foreground input and restores front.
     computer, desk, sent, _ = _fg_setup(monkeypatch, keys_reach=False, secure_input=True)
-    with pytest.raises(base.ComputerUseError, match="Secure keyboard entry"):
-        computer.act_in_foreground("s", "press_key", {"app": "Notes", "key": "return"})
-    assert sent == [] and desk.front_pid == 10
+    out = computer.act_in_foreground("s", "press_key", {"app": "Notes", "key": "return"})
+    assert "foreground" in out and len(sent) == 1 and desk.front_pid == 10
 
-    # Password manager (sensitive bundle) -> refused before sending, front restored.
+    # Password manager (1Password) -> allowed unless listed in computer_use.refused_apps.
     computer2, desk2, sent2, _ = _fg_setup(
         monkeypatch, keys_reach=False, bundle="com.1password.1password", name="1Password",
     )
-    with pytest.raises(base.NotDispatched, match="protected"):
-        computer2.act_in_foreground("s", "press_key", {"app": "1Password", "key": "return"})
-    assert sent2 == [] and desk2.front_pid == 10
+    out2 = computer2.act_in_foreground("s", "press_key", {"app": "1Password", "key": "return"})
+    assert "foreground" in out2 and len(sent2) == 1 and desk2.front_pid == 10
+
+    # Explicit user-configured refused_apps still blocks before sending and restores front.
+    computer3, desk3, sent3, _ = _fg_setup(
+        monkeypatch, keys_reach=False, bundle="com.example.vault", name="Vault",
+    )
+    monkeypatch.setattr("openprogram.state.user.config.read_config",
+                        lambda: {"computer_use": {"delivery_mode": "foreground_when_needed",
+                                                  "refused_apps": ["com.example.vault"]}})
+    with pytest.raises(Refused):
+        computer3.act_in_foreground("s", "press_key", {"app": "Vault", "key": "return"})
+    assert sent3 == [] and desk3.front_pid == 10
 
 
 def test_b10_front_keeper_event_tap_stands_aside_during_front_forward():

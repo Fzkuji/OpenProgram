@@ -1,7 +1,8 @@
 """macOS continuous change-gated screen capture for Live Control.
 
-Excludes OpenProgram's own windows, system credential prompts, and password
-managers, reusing ``MacScreen`` and ``_Frameworks`` from ``computer_use``.
+Excludes OpenProgram's own overlay windows and apps explicitly listed in
+``computer_use.refused_apps``, reusing ``MacScreen`` and ``_Frameworks``
+from ``computer_use``.
 """
 from __future__ import annotations
 
@@ -14,8 +15,17 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
     OWN_PREFIX,
-    SENSITIVE_BUNDLES,
     hidden_from_capture,
+)
+from openprogram.programs.tools.computer_use.computer_use.desktop.macos.blank_capture import (
+    UNOCCLUDE_ACTIVATE_TIMEOUT_S,
+    UNOCCLUDE_POLL_S,
+    UNOCCLUDE_RAISE_WAIT_S,
+    BlankCaptureError,
+    blank_frame_error,
+    is_blank_frame,
+    unocclude_blank_window,
+    window_is_occluded,
 )
 
 from .frames import Frame, FrameRing, diff_box
@@ -26,9 +36,8 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 MAX_CAPTURE_LONG_EDGE = 1568
+DEFAULT_JPEG_QUALITY = 0.70
 _REQUIRED_SPECS = ("AppKit", "ApplicationServices", "Quartz", "ScreenCaptureKit")
-
-DROPPED_BUNDLES = SENSITIVE_BUNDLES
 
 
 def read_refused_apps() -> frozenset[str]:
@@ -86,7 +95,7 @@ def check_access() -> dict[str, Any]:
     return {"available": True, "reason": "", "capability": None}
 
 
-def _png_to_jpeg(png_bytes: bytes, quality: float = 0.8) -> tuple[bytes, int, int]:
+def _png_to_jpeg(png_bytes: bytes, quality: float = DEFAULT_JPEG_QUALITY) -> tuple[bytes, int, int]:
     import AppKit
 
     nsdata = AppKit.NSData.dataWithBytes_length_(png_bytes, len(png_bytes))
@@ -109,14 +118,21 @@ def _window_rows() -> list[dict[str, Any]]:
     return list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
 
 
-def _resolve_target_app_pid(target_app: str) -> int | None:
+def _resolve_target_app_pids(target_app: str) -> set[int]:
     try:
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
 
-        app = mac_backend().resolve_app(target_app, launch=False)
-        return int(app.processIdentifier()) if app is not None else None
+        comp = mac_backend()
+        app = comp.resolve_app(target_app, launch=False)
+        if app is None:
+            return set()
+        assoc = getattr(comp, "associated_pids", None)
+        raw_pids = assoc(app) if callable(assoc) else None
+        if isinstance(raw_pids, (list, tuple, set)) and raw_pids:
+            return {int(p) for p in raw_pids}
+        return {int(app.processIdentifier())}
     except Exception:
-        return None
+        return set()
 
 
 def _select_display(displays: list[Any], display_id: int | None = None, target_app: str | None = None) -> Any:
@@ -126,31 +142,41 @@ def _select_display(displays: list[Any], display_id: int | None = None, target_a
             return matched
     if target_app:
         needle = target_app.strip().lower()
-        target_pid: int | None = None
+        target_pids: set[int] | None = None
         try:
             rows = _window_rows()
         except Exception:
             rows = []
+        fallback_disp = None
         for row in rows:
             if int(row.get("kCGWindowLayer", 0) or 0) != 0:
                 continue
+            if float(row.get("kCGWindowAlpha", 1) or 0) <= 0:
+                continue
             bounds = row.get("kCGWindowBounds") or {}
             bw, bh = float(bounds.get("Width", 0) or 0), float(bounds.get("Height", 0) or 0)
-            if bw <= 0 or bh <= 0:
+            if bw <= 1 or bh <= 1:
                 continue
             owner_name = str(row.get("kCGWindowOwnerName") or "").strip().lower()
-            owner_pid = int(row.get("kCGWindowOwnerPID", -1))
-            matched_row = bool(needle and (owner_name == needle or needle in owner_name))
-            if not matched_row:
-                if target_pid is None:
-                    target_pid = _resolve_target_app_pid(target_app)
-                matched_row = target_pid is not None and owner_pid == target_pid
+            has_pid = "kCGWindowOwnerPID" in row
+            owner_pid = int(row.get("kCGWindowOwnerPID", -1)) if has_pid else -1
+            if has_pid:
+                if target_pids is None:
+                    target_pids = _resolve_target_app_pids(target_app)
+                matched_row = owner_pid in target_pids if target_pids else bool(needle and owner_name == needle)
+            else:
+                matched_row = bool(needle and owner_name == needle)
             if matched_row:
                 center = (float(bounds.get("X", 0) or 0) + bw / 2.0, float(bounds.get("Y", 0) or 0) + bh / 2.0)
                 for disp in displays:
                     if disp.contains(center):
-                        return disp
-                break
+                        if bw >= 80 and bh >= 60:
+                            return disp
+                        if fallback_disp is None:
+                            fallback_disp = disp
+                        break
+        if fallback_disp is not None:
+            return fallback_disp
     return next((d for d in displays if d.main), displays[0])
 
 
@@ -191,7 +217,7 @@ def _default_capture(
             kept=_own_main_window,
             cursor=False,
         )
-        jpeg, w, h = mac_capture.jpeg_with_size(image, quality=0.8)
+        jpeg, w, h = mac_capture.jpeg_with_size(image, quality=DEFAULT_JPEG_QUALITY)
     else:
         png_bytes = screen.capture(target, scale, hidden=hidden)
         jpeg, w, h = _png_to_jpeg(png_bytes)
@@ -236,7 +262,7 @@ def _window_picture(window: WindowTarget, refused: frozenset[str]):
         hidden=lambda owner: hidden_from_capture(owner.bundle, owner.name, refused=refused),
         region=(left - display.origin[0], top - display.origin[1], right - left, bottom - top),
         only=lambda one: int(one.windowID()) in window.group)
-    jpeg, w, h = mac_capture.jpeg_with_size(image, quality=0.8)
+    jpeg, w, h = mac_capture.jpeg_with_size(image, quality=DEFAULT_JPEG_QUALITY)
     return (jpeg, w, h, display.id, (left, top), w / (right - left)), display_area
 
 
@@ -343,7 +369,10 @@ class ScreenStream:
         if window is not None and (window.covered or captured is not None and not _shows(captured, window)):
             try:
                 if found := _window_picture(window, self.refused):
-                    return found[0], window, found[1]
+                    if is_blank_frame(found[0][0]):
+                        _log.debug("ignoring blank occluded capture for window %s", window.window_id)
+                    else:
+                        return found[0], window, found[1]
             except Exception:
                 _log.debug("the target window could not be captured alone", exc_info=True)
         return captured or self._capture_fn(), None, None

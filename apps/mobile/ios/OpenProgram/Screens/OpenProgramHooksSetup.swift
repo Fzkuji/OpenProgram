@@ -447,7 +447,7 @@ enum OpenProgramHooksSetup {
         func byTopic<Value, Result>(_ values: [Int32: Value], _ make: (Value) -> Result) -> [Int64: Result] {
             return Dictionary(uniqueKeysWithValues: values.map { (Int64($0.key), make($0.value)) })
         }
-        return OpenProgramComputers.Peer(name: mark.name, names: byTopic(mark.names) { $0 }, subtitles: byTopic(mark.subtitles) { $0 }, newLine: mark.newLine.map(line), unread: mark.unread)
+        return OpenProgramComputers.Peer(name: mark.name, source: mark.source, names: byTopic(mark.names) { $0 }, subtitles: byTopic(mark.subtitles) { $0 }, newLine: mark.newLine.map(line), unread: mark.unread)
     }
 
     /// Lists choices, each with a word beside it, and runs the one taken.

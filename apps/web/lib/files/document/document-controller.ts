@@ -8,6 +8,11 @@ import { translateText as text } from "@/lib/i18n";
 export type DocumentStatus = "idle" | "dirty" | "saving" | "error" | "closed";
 /** `status` is the HTTP status of the answer that said so, `code` the Worker's name for the reason. */
 export type DocumentError = Error & { status?: number; code?: string };
+/** The project read limit does not apply to the separate disk download. */
+class OversizedProjectFile extends Error {
+  readonly status = 413;
+  readonly code = "PAYLOAD_TOO_LARGE";
+}
 export interface DocumentControllerState {
   identity: DocumentIdentity;
   snapshot: DocumentSnapshot | null;
@@ -21,6 +26,9 @@ export interface DocumentControllerState {
   renaming: boolean;
   /** The file has another content than the version the draft was made from. */
   externalChanged: boolean;
+}
+export function canDownloadDisk(state: DocumentControllerState): boolean {
+  return Boolean(state.snapshot || (state.status === "error" && state.error instanceof OversizedProjectFile));
 }
 export type DocumentListener = (state: DocumentControllerState) => void;
 const renames = new Set<{ projectId: string; paths: string[] }>();
@@ -232,6 +240,12 @@ export class DocumentController {
     if (readAs) params.set("encoding", readAs);
     const response = await this.fetcher(`${identity.kind === "project" ? "/api/documents/content" : "/api/file-raw"}?${params}`, { cache: "no-store", signal });
     const diskVersion = response.headers.get("x-document-version") || undefined;
+    if (identity.kind === "project" && response.status === 413 && !response.redirected &&
+        response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json") {
+      const problem: unknown = await response.json().catch(() => null);
+      if (problem && typeof problem === "object" && "error" in problem && problem.error === "PAYLOAD_TOO_LARGE")
+        throw new OversizedProjectFile(text("This file is too large to open. You can download the original.", "文件过大，无法打开。你可以下载原文件。"));
+    }
     if (!response.ok) throw Object.assign(new Error(text(`Unable to read document (${response.status}).`, `无法读取文件（${response.status}）。`)), { status: response.status });
     if (identity.kind === "attachment") return { ...await contentOf(response), revision: "", diskVersion };
     const revision = response.headers.get("x-document-revision");
@@ -243,6 +257,7 @@ export class DocumentController {
   load(): Promise<DocumentSnapshot> {
     if (this.initialized && this.state.snapshot) return Promise.resolve(this.state.snapshot);
     if (this.loading) return this.loading;
+    if (this.state.error instanceof OversizedProjectFile) this.setState({ status: "idle", error: null });
     if (this.state.renaming) return Promise.reject(new Error("This document is being renamed."));
     const task = (async () => {
       await this.loadLocal();
@@ -573,12 +588,21 @@ export class DocumentController {
   private async flushRichEditor(): Promise<void> {
     this.clearTimers();
     if (this.richExport) await this.richExport.catch(() => undefined);
-    if (this.richEditor && !this.richLeaseRevoked && this.richGeneration === this.state.editorRevision && this.richDirty) {
-      if (!this.richEditor.save) throw new Error("The Office editor cannot export the dirty document.");
-      await this.richEditor.save();
-      await this.richEditor.flushPendingSaves();
-      this.richDirty = Boolean(this.richEditor.getState?.().dirty);
+    const editor = this.richEditor;
+    if (!editor || this.richLeaseRevoked || this.richGeneration !== this.state.editorRevision) return;
+    if (editor.commitPendingChanges) {
+      const changed = await editor.commitPendingChanges();
+      if (this.richEditor !== editor || this.richLeaseRevoked || this.richGeneration !== this.state.editorRevision)
+        throw new Error("The document editor changed while committing its input.");
+      // Finishing a cell may also have scheduled an autosave.
+      this.clearTimers();
+      if (changed) this.richDirty = true;
     }
+    if (!this.richDirty) return;
+    if (!editor.save) throw new Error("The Office editor cannot export the dirty document.");
+    await editor.save();
+    await editor.flushPendingSaves();
+    this.richDirty = Boolean(editor.getState?.().dirty);
   }
   async discard(): Promise<void> {
     if (this.richEditor) await this.resetRichEditor();

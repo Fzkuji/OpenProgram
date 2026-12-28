@@ -17,12 +17,12 @@ import sys
 from threading import Event, Lock, Thread
 import time
 
-#: On a busy and on an idle machine. With six on 14 processors the load average was 4 to 9.
-LEAST, MOST = 3, 8
 #: So many processors stay idle for the computer's owner.
 LEFT_FREE = 2
+#: On a busy and on an idle machine. Scales up to 12 on high-core hosts (e.g. 14-core Macs).
+LEAST, MOST = 3, max(8, min(12, (os.cpu_count() or 1) - LEFT_FREE))
 #: Seconds: how long the first number is measured, between two looks, and how long a change is judged by.
-FIRST, LOOK, JUDGED_BY = 2.0, 3.0, 15.0
+FIRST, LOOK, JUDGED_BY = 0.4, 3.0, 15.0
 
 
 def spread(text: str) -> tuple[int, int]:

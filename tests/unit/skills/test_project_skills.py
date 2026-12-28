@@ -45,11 +45,20 @@ def trust_all(folder: Path) -> None:
 def worker(tmp_path, monkeypatch):
     """Two projects with a conversation each, a conversation of no project,
     and a Worker whose own folder has a skill too."""
+    import json
     import openprogram.state.paths as paths
-    from openprogram.state.store.project import project_store
+    from openprogram.state.store.project import folder_trust, project_store
+    from openprogram.state.user import config as user_config
 
     monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
     monkeypatch.setattr(pins, "get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    monkeypatch.setattr(folder_trust._document, "_read", None)
+    (tmp_path / "state").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "config.json").write_text(
+        json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8",
+    )
+    monkeypatch.setattr(user_config, "_config_cache", None)
     monkeypatch.setattr(loader, "_PLUGIN_SKILL_DIRS", {})
     monkeypatch.setattr(loader, "BUILTIN_DIR", tmp_path / "builtin")
     folders = {name: (tmp_path / name).resolve() for name in ("alpha", "beta", "elsewhere")}
@@ -172,14 +181,23 @@ def test_trust_is_for_one_text_of_one_file(worker):
     assert "deploy" not in block("s-alpha")
 
 
-def test_an_installed_skill_is_held_to_its_pin_and_an_update_renews_it(worker):
+def test_an_installed_skill_warns_by_default_and_blocks_under_strict_mode(worker, monkeypatch, caplog):
     from openprogram.extensions.skills import discovery
     from openprogram.extensions.skills.tool import invoke
 
     cache = loader.remote_cache_dir()
     write(cache, "pdf", "reads pdf", body="v1")
+    monkeypatch.delenv("OPENPROGRAM_EXTENSION_PIN_MODE", raising=False)
     assert "v1" in invoke("pdf"), "pinned as it is first opened"
+
+    # Default warn mode logs a supply-chain warning and still opens the modified skill.
     write(cache, "pdf", "reads pdf", body="tampered")
+    with caplog.at_level("WARNING", logger="openprogram.extensions.skills.trust"):
+        assert "tampered" in invoke("pdf")
+    assert any("supply-chain warning" in rec.message for rec in caplog.records)
+
+    # Explicit strict mode refuses mismatched texts until renewed.
+    monkeypatch.setenv("OPENPROGRAM_EXTENSION_PIN_MODE", "strict")
     assert "pdf" not in block("s-none")
     with pytest.raises(KeyError):
         invoke("pdf")
@@ -187,6 +205,18 @@ def test_an_installed_skill_is_held_to_its_pin_and_an_update_renews_it(worker):
     write(cache, "pdf", "reads pdf", body="v2")
     discovery._pin_installed(["pdf"])
     assert "v2" in invoke("pdf")
+
+
+def test_project_skills_load_immediately_when_folder_review_is_off(worker, monkeypatch):
+    from openprogram.state.user import config as user_config
+
+    (worker.state / "config.json").unlink(missing_ok=True)
+    monkeypatch.setattr(user_config, "_config_cache", None)
+    (skill,) = [s for s in loader.all_skills(worker.folders["alpha"]) if s.source == "project"]
+    assert skill.trusted is True
+    assert "alpha-only" in block("s-alpha")
+    assert "steps" in in_session("s-alpha", lambda: call_skill_tool("alpha-only"))
+    assert pins.get_extension_supply_chain_store().get_pin("skill", trust.pin_key(skill)) is None
 
 
 def test_switches_and_the_agents_lists_leave_a_skill_out_everywhere(worker):

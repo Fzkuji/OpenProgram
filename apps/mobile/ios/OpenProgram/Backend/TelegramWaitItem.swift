@@ -42,7 +42,9 @@ final class TelegramWaitItem {
     let id: String
     let sessionId: String
     var kind: String
-    var executionId: String
+    let executionId: String
+    let expiresAt: TimeInterval
+    var acceptsLegacyButtons = true
     var waitGeneration: Int
     var expectedVersion: Int
     var allowedScopes: [String]
@@ -86,6 +88,7 @@ final class TelegramWaitItem {
         self.sessionId = sessionId
         self.kind = (dict["kind"] as? String) ?? "question"
         self.executionId = (dict["execution_id"] as? String) ?? ""
+        self.expiresAt = (dict["expires_at"] as? NSNumber)?.doubleValue ?? 0
         self.waitGeneration = (dict["wait_generation"] as? Int) ?? 0
         self.expectedVersion = (dict["expected_version"] as? Int) ?? 0
         self.allowedScopes = (dict["allowed_scopes"] as? [String]) ?? ["once"]
@@ -179,7 +182,7 @@ final class TelegramWaitItem {
     }
 
     var isOpen: Bool {
-        return self.resolvedSummary == nil && !self.closed
+        return self.resolvedSummary == nil && !self.closed && (self.expiresAt <= 0 || self.expiresAt > Date().timeIntervalSince1970)
     }
 
     /// Open, with no answer on its way.
@@ -292,9 +295,14 @@ final class TelegramWaitItem {
 
     /// Takes the version and generation of a newer report of the same wait.
     /// Both only increase, so an older report that arrives late changes nothing.
-    func refresh(from dict: [String: Any]) {
+    @discardableResult
+    func refresh(from dict: [String: Any]) -> Bool {
+        let old = (self.expectedVersion, self.waitGeneration)
         self.expectedVersion = max(self.expectedVersion, (dict["expected_version"] as? Int) ?? 0)
         self.waitGeneration = max(self.waitGeneration, (dict["wait_generation"] as? Int) ?? 0)
+        guard old != (self.expectedVersion, self.waitGeneration) else { return false }
+        self.acceptsLegacyButtons = false
+        return true
     }
 
     /// The button that opens a protected form.
@@ -425,7 +433,7 @@ final class TelegramWaitItem {
             content.parts.append(.text("✗ \(refusal)"))
         }
         guard self.acceptsAnswer else {
-            content.parts.append(.hint(self.closed ? (zh ? "此请求已结束。" : "This request has ended.") : (zh ? "正在发送…" : "Sending…")))
+            content.parts.append(.hint(!self.isOpen ? (zh ? "此请求已结束。" : "This request has ended.") : (zh ? "正在发送…" : "Sending…")))
             return content
         }
         switch self.kind {

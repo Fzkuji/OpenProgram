@@ -481,8 +481,11 @@ class _Bringing:
         for position, (number, _user, _reply, facts, _last) in enumerate(here):
             if number is None:
                 continue
-            at = next((at for name in (facts.get("import_id"), facts.get("import_fingerprint")) if name
-                       for at in places.get(name, ()) if at >= next_at), None)
+            identity = facts.get("import_id")
+            at = next((at for name in (identity, facts.get("import_fingerprint")) if name
+                       for at in places.get(name, ()) if at >= next_at
+                       and not (self.item.agent == CODEX and identity and turns[at].message_id
+                                and identity != turns[at].message_id)), None)
             purged = facts["state"] == "purged"
             if at is None and not facts.get("import_id") and len(asked := places.get(facts["asked"], ())) == 1 and (
                     asked[0] >= next_at and (purged or not turns[asked[0]].message_id)):

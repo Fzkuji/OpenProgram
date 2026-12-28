@@ -36,6 +36,17 @@ TOOL = {
 }
 
 
+BACKGROUND_TOOL = {
+    **TOOL,
+    "description": "Quit or restart an app by name without using the Dock. Launch in the background. "
+                   "Use force_quit or force_restart only for an explicit force request. Check the result.",
+    "parameters": {**TOOL["parameters"], "properties": {
+        "app": {"type": "string"},
+        "action": {"type": "string", "enum": [name for name in _ACTIONS if not name.startswith("dock_")]},
+    }},
+}
+
+
 def describe(args: dict) -> str:
     action = args.get("action")
     if action in _ACTIONS and isinstance(args.get("app"), str):
@@ -166,7 +177,7 @@ def _relaunch(comp, target: Program, package: dict, background: bool, ready: Cal
                         "finished_launching": True, "ui_ready": "unknown",
                         "status": f"{action} verified, new process {pid} running"}
             last = pid
-            time.sleep(0.15)
+            time.sleep(0.04)
         raise ValueError("new process did not finish launching in time")
     except Exception as exc:
         return {**base, "ok": False, "error": f"{stage}: {str(exc)[:160]}"}
@@ -186,7 +197,7 @@ def _exit(app, target: Program, force: bool, guard: Callable[[], None]) -> dict 
         except ValueError:
             return {"ok": False, "app": target.name, "pid": target.pid, "dispatched": True,
                     "error": "quit sent, interrupted while waiting for exit, no launch sent"}
-        time.sleep(0.1)
+        time.sleep(0.03)
     return None
 
 
@@ -281,6 +292,8 @@ def _operate(executor, action: str, name: str, item: str | None, guard: Callable
 async def perform(executor, args: dict, stopped: Callable[[], bool]) -> dict:
     action, name = args.get("action"), args.get("app")
     item = args.get("item")
+    if action in ("dock_select", "dock_menu") and executor.mode != "drive":
+        return {"ok": False, "error": "Use the named app directly in background mode."}
     if (action not in _ACTIONS or not isinstance(name, str) or not name.strip() or not name.isprintable()
             or "/" in name or name.strip().casefold().startswith("pid:")
             or set(args) != ({"action", "app", "item"} if action == "dock_select" else {"action", "app"})

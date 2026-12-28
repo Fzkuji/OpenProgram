@@ -181,6 +181,7 @@ def register_method(self) -> None:
     result_cap = self.max_result_weight
     wrapper = self._wrapper
     use_cache = self.cache
+    registration = object() if use_cache else None
     cache_ttl = self.cache_ttl
     exec_timeout = self.timeout
 
@@ -189,7 +190,7 @@ def register_method(self) -> None:
         # carries the agentic semantics) then normalise the return
         # value through the same truncation / persist-full path
         # @function uses. cache / timeout mirror @function's
-        # semantics: memoize on (name, args); hard-kill after
+        # semantics: memoize per bound method; hard-kill after
         # ``timeout`` seconds with an is_error result.
         kwargs = dict(args or {})
         if exec_timeout is not None:
@@ -202,7 +203,7 @@ def register_method(self) -> None:
 
         try:
             if use_cache:
-                key = _cache_key(name, kwargs)
+                key = _cache_key(name, kwargs, registration=registration)
                 hit = _cache_get(key)
                 if hit is not None:
                     return hit
@@ -256,7 +257,7 @@ def register_method(self) -> None:
 
         result = _normalize_result(raw, call_id=call_id, cap=result_cap)
         if use_cache and not result.is_error:
-            _cache_set(_cache_key(name, kwargs), result, cache_ttl)
+            _cache_set(key, result, cache_ttl)
         return result
 
     # The tool joins the Program host's registry like any ``@function``.

@@ -75,6 +75,7 @@ with OpenProgram() as op:
 <tr><th scope="row"><code translate="no">question.answer(value)</code>, <code translate="no">question.decline()</code></th><td>A question from the Agent; <code translate="no">on_question=</code> in <code translate="no">run()</code></td></tr>
 </tbody></table>
 <p class="note">An approval answered here is answered in the App too, and the other way round. The first answer counts; a later one raises <code translate="no">CommandRejected</code>.</p>
+<p>Reading <code translate="no">session.messages()</code> while a question or approval is open can bring back the same request. The current turn or Program run shows it once. Check changed requests separately. If your answer fails, the SDK reports the error and leaves the decision to you.</p>
 <h2 id="stop">Stop a turn</h2>
 <pre translate="no" tabindex="0"><code>turn = session.send("Rewrite every test")
 ...

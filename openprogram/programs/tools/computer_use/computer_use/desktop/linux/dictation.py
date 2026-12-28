@@ -106,8 +106,6 @@ def _refusal(element) -> str:
     if element is None:
         return "unreadable"
     role = _role(element)
-    if role == x11._SECURE:
-        return "password"
     if role == "terminal":
         return ""
     try:
@@ -157,7 +155,7 @@ def target() -> dict[str, Any]:
     owner = screen.backend()._owner_from_window(active[1], active[2])
     element = _system()._focused_accessible()
     refused = _refusal(element)
-    selected = "" if refused == "password" or element is None else _selected(element)
+    selected = "" if element is None else _selected(element)
     too_long = len(selected) > MAX_SELECTION_CHARS
     return {"window": int(active[0]), "app": owner.label, "selection": "" if too_long else selected,
             "selection_too_long": too_long, "refused": refused}

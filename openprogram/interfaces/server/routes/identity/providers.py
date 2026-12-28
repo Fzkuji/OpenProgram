@@ -10,9 +10,11 @@ state via ``global`` statements.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-import asyncio
+import threading
+import time
 
 from typing import Any
 
@@ -534,9 +536,46 @@ def register(app):
     # ``openprogram providers status --json``.
     from openprogram.models.usage.quota import default_store as _quota_store
 
+    _status_cache_ttl_s = 5.0
+    _status_cache_lock = threading.Lock()
+    _status_cache: dict[str, Any] = {"expires": 0.0, "key": None, "payload": None, "version": 0}
+
+    def _config_sig() -> tuple[int, int] | None:
+        try:
+            from openprogram.state.paths import get_config_path
+            st = os.stat(get_config_path())
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _status_cache_key() -> tuple[Any, ...]:
+        from openprogram.models.auth.store import get_store as _get_auth_store
+        from openprogram.models.listing import provider_status
+        import openprogram.models.usage.ledger as _ledger_mod
+        auth_store = _get_auth_store()
+        return (
+            _status_cache["version"],
+            id(auth_store),
+            getattr(auth_store, "_version", 0),
+            id(provider_status.connected_providers),
+            id(provider_status.keys_of),
+            id(provider_status.default_store),
+            id(_ledger_mod.default_ledger),
+            tuple(sorted(provider_status._checked.items())),
+            _config_sig(),
+        )
+
+    def _invalidate_status_cache() -> None:
+        with _status_cache_lock:
+            _status_cache["version"] += 1
+            _status_cache["expires"] = 0.0
+            _status_cache["key"] = None
+            _status_cache["payload"] = None
+
     def _push_quota(report: dict) -> None:
         """One key's new quota, with the provider's picker state recomputed
         so the model picker updates without a request (``ProviderQuotaEvent``)."""
+        _invalidate_status_cache()
         from openprogram.runtime.events import emit_ws_frame
         from openprogram.models.listing.provider_views import picker_states
         try:
@@ -547,6 +586,25 @@ def register(app):
 
     _quota_store.set_listener(_push_quota)
 
+    def _read_status() -> tuple[dict[str, Any], bool]:
+        from openprogram.models.listing import provider_status
+        now_m = time.monotonic()
+        with _status_cache_lock:
+            key = _status_cache_key()
+            if (
+                _status_cache["payload"] is not None
+                and _status_cache["key"] == key
+                and now_m < _status_cache["expires"]
+            ):
+                return _status_cache["payload"], True
+        payload = provider_status.build_status()
+        with _status_cache_lock:
+            if _status_cache["version"] == key[0]:
+                _status_cache["key"] = _status_cache_key()
+                _status_cache["payload"] = payload
+                _status_cache["expires"] = time.monotonic() + _status_cache_ttl_s
+        return payload, False
+
     @app.get("/api/providers/status")
     async def api_providers_status(request: Request = None):
         """Stored values now; quota endpoints older than ten minutes are read
@@ -554,15 +612,15 @@ def register(app):
         auth_err = _require_owner(request)
         if auth_err is not None:
             return auth_err
-        from openprogram.models.listing import provider_status
         from openprogram.models.usage.quota_fetchers import refresh as read_quota
         try:
-            payload = await asyncio.to_thread(provider_status.build_status)
+            payload, cache_hit = await asyncio.to_thread(_read_status)
         except Exception as exc:
             _log.exception("provider status failed")
             return JSONResponse(status_code=500, content={"error": f"{type(exc).__name__}: {exc}"[:500]})
-        ids = [row["id"] for row in payload["providers"]]
-        asyncio.get_running_loop().run_in_executor(None, lambda: read_quota(ids, reason="open"))
+        if not cache_hit:
+            ids = [row["id"] for row in payload["providers"]]
+            asyncio.get_running_loop().run_in_executor(None, lambda: read_quota(ids, reason="open"))
         return JSONResponse(content=payload)
 
     @app.post("/api/providers/status/refresh")
@@ -587,6 +645,7 @@ def register(app):
         if wanted is not None:
             rows = [row for row in rows if row["id"] in set(wanted)]
         provider_status.refresh_providers([row["id"] for row in rows])
+        _invalidate_status_cache()
         return JSONResponse(content=provider_status.build_status(providers=rows))
 
     @app.get("/api/providers/detected")
@@ -626,6 +685,7 @@ def register(app):
         if not rows:
             return JSONResponse(content={"error": "provider is not connected"}, status_code=404)
         provider_status.refresh_providers([name])
+        _invalidate_status_cache()
         return JSONResponse(content=provider_status.build_status(providers=rows)["providers"][0])
 
     @app.get("/api/providers/{name}/usage")
@@ -683,7 +743,9 @@ def register(app):
         if auth_err is not None:
             return auth_err
         from openprogram.models.providers.settings import storage as provider_storage
-        return JSONResponse(content=provider_storage.remove_custom_model(name, model_id))
+        res = provider_storage.remove_custom_model(name, model_id)
+        _invalidate_status_cache()
+        return JSONResponse(content=res)
 
     @app.get("/api/providers/{name}/configure")
     def get_provider_configure(name: str, request: Request = None):

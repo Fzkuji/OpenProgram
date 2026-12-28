@@ -201,7 +201,17 @@ def expression(query: Query, tree: str, *, pairs: bool, lookup: Lookup | None = 
     a piece from the middle of a word is found too. ``None`` when the text
     has no word that narrows a search down.
     """
-    words = _WORD.findall(_without_case(tree))
+    normalized = _without_case(tree)
+    matches = list(_WORD.finditer(normalized))
+    if not matches:
+        return None
+    words = [match[0] for match in matches]
+    # A non-word character beside the first or last word of a plain-text query forces a token
+    # boundary in every matching text (except U+0345, which re.IGNORECASE matches against Greek iota).
+    before = normalized[matches[0].start() - 1] if matches[0].start() > 0 else ""
+    after = normalized[matches[-1].end()] if matches[-1].end() < len(normalized) else ""
+    starts_at_boundary = not query.pattern and bool(before) and before != "\u0345"
+    ends_at_boundary = not query.pattern and bool(after) and after != "\u0345"
     cut = (lambda word: word[:LONGEST_WORD]) if pairs else (lambda word: word)
     parts: list[list[str]] = []     # one of each has to be there
 
@@ -217,16 +227,18 @@ def expression(query: Query, tree: str, *, pairs: bool, lookup: Lookup | None = 
             parts += [[term] for term in _cjk(word, pairs)]
         elif query.pattern and lookup is not None:
             holding(word)
-        elif lookup is not None and at == 0:
-            holding(word, at_end=not last)
+        elif lookup is not None and at == 0 and not starts_at_boundary:
+            holding(word, at_end=not last or (ends_at_boundary and len(word) <= LONGEST_WORD))
         else:
-            parts.append([f'"{cut(word)}"' + ("*" if last or len(word) > LONGEST_WORD else "")])
+            prefix = (last and not ends_at_boundary) or len(word) > LONGEST_WORD
+            parts.append([f'"{cut(word)}"' + ("*" if prefix else "")])
     if not parts:
         return None
     if not all(parts):
         return ""
     if lookup is None and not pairs:
-        return '"' + " ".join(" ".join(word) if _IS_CJK(word) else word for word in words) + '"*'
+        suffix = "" if ends_at_boundary and len(words[-1]) <= LONGEST_WORD else "*"
+        return '"' + " ".join(" ".join(word) if _IS_CJK(word) else word for word in words) + '"' + suffix
     return " AND ".join(f"({' OR '.join(part)})" for part in parts)
 
 

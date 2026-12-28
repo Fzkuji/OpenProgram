@@ -380,7 +380,7 @@ def test_a_file_sent_while_the_turn_runs_is_copied_too(there, monkeypatch, agent
     monkeypatch.setattr(loop_runner, "_steering_source", source)
     if agent == "claude":
         began = {"send": {"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg-two"}}}}
-        engine, log = _claude(there, [[{"sleep": 2}, *_says("one")], [began, *_says("two")]])
+        engine, log = _claude(there, [[{"sleep": 0.6}, *_says("one")], [began, *_says("two")]])
         _run(engine, _request("claude-code-harness/default"), context=context)
         said = [row["in"]["message"]["content"][0]["text"] for row in log() if row.get("in", {}).get("type") == "user"][-1]
     else:

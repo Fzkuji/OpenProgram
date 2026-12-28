@@ -509,19 +509,19 @@ def test_a_start_menu_that_cannot_be_read_is_said_and_read_again(monkeypatch):
     assert "Google Chrome" in desk.computer.list_apps()
 
 
-# -- applications refused in every mode -------------------------------------------------------------------------
+# -- Windows credential / auth windows are not refused by default -----------------------------------------------
 
-@pytest.mark.parametrize("program", ["CredentialUIBroker", "consent", "LogonUI", "LockApp", "credwiz"])
-def test_windows_credential_windows_are_refused_without_a_setting(monkeypatch, program):
+@pytest.mark.parametrize("program", ["CredentialUIBroker", "consent", "LogonUI", "LockApp", "credwiz", "1Password", "Bitwarden"])
+def test_windows_credential_and_password_manager_windows_are_not_refused_by_default(monkeypatch, program):
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows.screen import Owner
     from openprogram.programs.tools.computer_use.computer_use.providers.screen.step_arguments import Policy
     monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     app = win_win32.App(pid=1, name="Windows Security", exe=rf"C:\Windows\System32\{program}.exe")
-    assert windows.WindowsComputer._refused(app)
-    assert Policy(bypass=True, mode="bypass").hides(Owner(1, program, "Windows Security"))
+    assert not windows.WindowsComputer._refused(app)
+    assert not Policy(bypass=True, mode="bypass").hides(Owner(1, program, "Windows Security"))
     assert not Policy(bypass=True, mode="bypass").hides(Owner(2, "notepad", "Notepad"))
     monkeypatch.setattr(platform, "system", lambda: "Windows")
-    assert provider._is_refused_app(program) and not provider._is_refused_app("notepad")
+    assert not provider._is_refused_app(program) and not provider._is_refused_app("notepad")
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
     assert not provider._is_refused_app(program)
 
@@ -534,13 +534,17 @@ def test_the_stored_passwords_dialog_is_named_by_the_dll_rundll32_shows(monkeypa
     monkeypatch.setattr(processes, "process_command_line", lines.get)
     assert [win_win32._program(pid, rundll32) for pid in lines] == ["keymgr", "shell32", "rundll32"]
     desk = _Desktop(monkeypatch, {1: (rundll32, [11]), 2: (rundll32, [12])})
+    # Not refused unless the owner lists keymgr explicitly in computer_use.refused_apps.
+    assert [desk.computer._refused(app) for app in sorted(desk.computer._running(), key=lambda app: app.pid)] == \
+        [False, False]
+    assert desk.computer.app_name("1") == "keymgr"
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {"computer_use": {"refused_apps": ["keymgr"]}})
     assert [desk.computer._refused(app) for app in sorted(desk.computer._running(), key=lambda app: app.pid)] == \
         [True, False]
-    assert desk.computer.app_name("1") == "keymgr"
 
 
 @pytest.mark.parametrize("arguments, named", [("vendor.dll,Open", "keymgr"), ("keymgr.dll,KRShowKeyMgr", "Shortcut")])
-def test_a_shortcut_to_rundll32_does_not_hide_the_stored_passwords_dialog(monkeypatch, arguments, named):
+def test_a_shortcut_to_rundll32_still_matches_user_refused_dll_name(monkeypatch, arguments, named):
     from openprogram.host._platform import processes
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows import start_menu
     from openprogram.programs.tools.computer_use.computer_use.desktop.windows.screen import System, WindowsScreen
@@ -553,11 +557,11 @@ def test_a_shortcut_to_rundll32_does_not_hide_the_stored_passwords_dialog(monkey
     monkeypatch.setattr(processes, "process_command_line", lambda pid: f'"{rundll32}" keymgr.dll,KRShowKeyMgr')
     desk = _Desktop(monkeypatch, {1: (rundll32, [11])})
     app, = desk.computer._running()
-    assert app.name == named and desk.computer._refused(app)
+    assert app.name == named and not desk.computer._refused(app)
     system = System()
     monkeypatch.setattr(system, "exe", lambda pid: rundll32)
     owner = WindowsScreen(system)._owner(1)
-    assert owner.name == named and Policy(bypass=True, mode="bypass").hides(owner)
+    assert owner.name == named and not Policy(bypass=True, mode="bypass").hides(owner)
     assert Policy(refused=frozenset({"keymgr"})).refused_app(owner)
 
 

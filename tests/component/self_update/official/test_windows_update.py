@@ -200,6 +200,12 @@ def test_taken_and_gone_back(installation) -> None:  # A short name: the folder 
                 if path.name.startswith(".")], "nothing an update worked in is left"
 
 
+def _windows_git(monkeypatch, sleep) -> None:
+    # Only Git retries should see these replacements. subprocess uses the real platform and sleep to wait for Git.
+    monkeypatch.setattr(repository, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(repository, "time", SimpleNamespace(sleep=sleep))
+
+
 def test_an_object_a_scanner_has_open_is_written_again(tmp_path, monkeypatch) -> None:
     calls = []
 
@@ -209,12 +215,13 @@ def test_an_object_a_scanner_has_open_is_written_again(tmp_path, monkeypatch) ->
         return subprocess.CompletedProcess(command, 128 if refused else 0, b"" if refused else b"abc\n",
                                            b"error: unable to write file objects/96/15: Permission denied")
 
-    monkeypatch.setattr(repository.sys, "platform", "win32")
-    monkeypatch.setattr(repository.time, "sleep", lambda _seconds: None)
+    waits = []
+    _windows_git(monkeypatch, waits.append)
     monkeypatch.setattr(repository, "run_with_deadline", refuse_once)
 
     assert repository.git_output(tmp_path, "write-tree") == "abc"
     assert len(calls) == 2
+    assert len(waits) == 1
     calls.clear()
     assert repository.git(tmp_path, "cherry-pick", "abc").returncode == 128, "not repeatable, so not repeated"
     assert len(calls) == 1
@@ -245,9 +252,7 @@ def test_a_ref_that_is_read_meanwhile_still_moves(tmp_path, write) -> None:
 
 
 def test_a_ref_that_moved_is_refused_at_once(tmp_path, monkeypatch) -> None:
-    # This module alone: elsewhere the name decides how a process is started.
-    monkeypatch.setattr(repository, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"}))
-    monkeypatch.setattr(repository.time, "sleep", lambda _seconds: pytest.fail("the answer stays the same"))
+    _windows_git(monkeypatch, lambda _seconds: pytest.fail("the answer stays the same"))
     git(tmp_path, "init", "-q", "--bare", "--initial-branch=local", ".")
     tree = repository.git_output(tmp_path, "mktree", input="")
     old, new = (git(tmp_path, "commit-tree", tree, "-m", name) for name in ("old", "new"))

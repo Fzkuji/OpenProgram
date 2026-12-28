@@ -50,6 +50,11 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
     dragged_calls: list[tuple[tuple[float, float], tuple[float, float]]] = []
     posted_chords: list[tuple[int, object]] = []
     secure_field = [False]
+    ordinary_role = ["AXTextField"]
+    other_window = [False]
+    change_focus = [False]
+    focused = ["normal_el"]
+    inserted = []
     target_bundle = ["com.apple.Safari"]
 
     fake_sky = SimpleNamespace(
@@ -77,6 +82,7 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         },
     ]
     fake_cg = SimpleNamespace(
+        CGSessionCopyCurrentDictionary=lambda: {},
         kCGWindowListOptionAll=0, kCGWindowListOptionOnScreenOnly=1,
         kCGNullWindowID=0,
         CGWindowListCopyWindowInfo=lambda _opt, _wid: window_rows,
@@ -112,22 +118,30 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         def resolve_app(self, _name, launch=False):
             return FakeApp()
 
-        def _refuse_secure_input(self):
-            return None
-
         def window_ids(self, _pid):
             return set()
 
         def _focused_element(self, _pid):
-            return "el" if secure_field[0] else "normal_el"
+            return "el" if secure_field[0] else focused[0]
+
+        def _ax_window_id(self, window):
+            if change_focus[0]:
+                focused[0] = "changed"
+            return window
 
         def _attr(self, el, attr):
+            if attr == "AXWindow":
+                return 303 if other_window[0] else focused_calls[-1][1]
             if el == "el" and attr == "AXRole":
                 return "AXSecureTextField"
-            return "AXTextField"
+            return ordinary_role[0] if attr == "AXRole" else ""
 
-        def _insert(self, _pid, _text):
-            return True
+        def _settable(self, element, attr):
+            return attr == "AXSelectedText"
+
+        def _set(self, element, attr, text):
+            inserted.append((element, text))
+            return 0
 
         def _post_text(self, _pid, _text):
             return None
@@ -138,10 +152,11 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         def _primer(self, sky, cg, state, pid, point, group):
             moves.append((state.window_id, pid, point, group))
 
-        def _background_click(self, state, _pid, point, _button, _count, flags):
+        def _background_click(self, state, _pid, point, _button, _count, flags, *, in_place):
+            assert in_place
             clicked_states.append((state, point, flags))
 
-        def _background_drag(self, _state, _pid, start, end):
+        def _background_drag(self, _state, _pid, start, end, **_kwargs):
             dragged_calls.append((start, end))
 
         def _background_scroll(self, _state, _pid, _point, _dir, _pages, _px):
@@ -173,20 +188,39 @@ def test_background_executor_window_state_multi_window_focus_and_protections(mon
         assert posted_chords[-1][1].flags != 0
         await ex.execute(parse_line("release all"), frame)
 
-        # Drag destination landing on protected 1Password window is blocked
+        # Drag destination landing on 1Password is allowed by default
         res_drag = await ex.execute(parse_line("drag 100 100 1250 100"), frame)
-        assert res_drag.ok is False and "protected" in (res_drag.error or "")
+        assert res_drag.ok is True and dragged_calls
+
+        # Drag destination landing on an explicitly user-refused app is blocked
+        ex_refused = LiveExecutor(mode="background", target_app="Safari", refused=frozenset({"com.1password.1password"}))
+        dragged_calls.clear()
+        res_drag_refused = await ex_refused.execute(parse_line("drag 100 100 1250 100"), frame)
+        assert res_drag_refused.ok is False and "protected" in (res_drag_refused.error or "")
         assert not dragged_calls
 
-        # Focused AXSecureTextField in background app blocks typing
+        # Secure input (any PID) and focused AXSecureTextField do not block typing or shortcuts
+        secure_session = {"kCGSSessionSecureInputPID": 999}
+        fake_cg.CGSessionCopyCurrentDictionary = lambda: secure_session
+        before = len(posted_chords)
+        assert (await ex.execute(parse_line("press a"), frame)).ok
+        assert len(posted_chords) == before + 1 and posted_chords[-1][0] == 4242
+
+        secure_session["kCGSSessionSecureInputPID"] = 4242
+        assert (await ex.execute(parse_line("press a"), frame)).ok
+        assert len(posted_chords) == before + 2
+
         secure_field[0] = True
-        res_sec = await ex.execute(parse_line('type "hunter2"'), frame)
-        assert res_sec.ok is False and "AXSecureTextField" in (res_sec.error or "")
+        assert (await ex.execute(parse_line('type "hunter2"'), frame)).ok
+        assert ("el", "hunter2") in inserted
         secure_field[0] = False
 
-        # Protected target_app bundle is rejected
+        # System authentication / Keychain bundle is allowed by default, while user-refused bundle is rejected
+        secure_session.clear()
         target_bundle[0] = "com.apple.keychainaccess"
-        res_prot = await ex.execute(parse_line('type "secret"'), frame)
+        assert (await ex.execute(parse_line('type "secret"'), frame)).ok
+        ex_kc_refused = LiveExecutor(mode="background", target_app="Safari", refused=frozenset({"com.apple.keychainaccess"}))
+        res_prot = await ex_kc_refused.execute(parse_line('type "secret"'), frame)
         assert res_prot.ok is False and "protected" in (res_prot.error or "")
         target_bundle[0] = "com.apple.Safari"
 
@@ -273,9 +307,15 @@ def test_drive_executor_tags_synthetic_events_holds_releases_and_blocks_protecte
     ex = LiveExecutor(mode="drive", drive_consent=True)
 
     async def scenario():
-        # Protected front app blocks keyboard input even when cursor is None
+        # Password manager front app is allowed by default; user-configured refused app blocks keyboard input
         front_owner[0] = screen_mod.Owner(777, "com.1password.1password", "1Password")
-        blocked = await ex.execute(parse_line('type "hello"'), frame)
+        allowed = await ex.execute(parse_line('type "hello"'), frame)
+        assert allowed.ok is True and posted_events
+        posted_events.clear()
+
+        ex_refused = LiveExecutor(mode="drive", drive_consent=True, refused=frozenset({"com.example.secret"}))
+        front_owner[0] = screen_mod.Owner(778, "com.example.secret", "SecretApp")
+        blocked = await ex_refused.execute(parse_line('type "hello"'), frame)
         assert blocked.ok is False and blocked.error == "protected_target_window"
         assert not posted_events
 
@@ -1113,8 +1153,8 @@ def mac(monkeypatch):
     return state
 
 
-def _mac_executor(mac, mode):
-    executor = LiveExecutor(mode=mode, drive_consent=mode == "drive", refused=frozenset())
+def _mac_executor(mac, mode, *, refused=frozenset()):
+    executor = LiveExecutor(mode=mode, drive_consent=mode == "drive", refused=refused)
     executor.on_notice = lambda code, app: mac.notices.append((code, app))
 
     class Driver:
@@ -1253,10 +1293,15 @@ def test_the_first_keys_go_to_the_window_below_the_bar_on_macos(mac, mac_apps):
     assert mac.posted == [("type_into", 8, "hello", 21)]
     assert asyncio.run(executor.execute(parse_line("press cmd+t"), None)).ok
 
-    # A protected window there is refused, not passed over.
+    # A password manager window below the bar is operated by default.
     mac.over[1] = _mac_window(10, 41)
     other = _mac_executor(mac, "background")
-    result = asyncio.run(other.execute(parse_line('type "hello"'), None))
+    assert asyncio.run(other.execute(parse_line('type "hello"'), None)).ok
+    assert mac.posted[-1] == ("type_into", 10, "hello", 41)
+
+    # A user-configured refused window there is refused, not passed over.
+    refused_ex = _mac_executor(mac, "background", refused=frozenset({"1password"}))
+    result = asyncio.run(refused_ex.execute(parse_line('type "hello"'), None))
     assert result.error == "protected_target_window" and mac.notices == [("protected", "1Password")]
 
 
@@ -1311,21 +1356,37 @@ def test_a_new_instruction_types_where_the_user_is_now_on_macos(mac, mac_apps):
 
 
 def test_a_protected_app_is_not_opened(mac, mac_apps):
-    executor = _mac_executor(mac, "background")
-    result = asyncio.run(executor.execute(parse_line('open "1Password"'), None))
+    # User-refused app is not opened, while password managers are allowed when refused is empty.
+    refused_ex = _mac_executor(mac, "background", refused=frozenset({"1password"}))
+    result = asyncio.run(refused_ex.execute(parse_line('open "1Password"'), None))
     assert result.error == "protected_target_window" and mac.notices == [("protected", "1Password")] and mac_apps == []
+
+    mac.notices.clear()
+    mac.over.append(_mac_window(10, 41))
+    executor = _mac_executor(mac, "background")
+    assert asyncio.run(executor.execute(parse_line('open "1Password"'), None)).ok
+    assert mac.notices == []
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-@pytest.mark.parametrize(("line", "secure", "notice"), [
-    ("click 1050 10", False, ("covered", "OpenProgram")), ("click 1150 10", False, ("protected", "1Password")),
-    ("press return", True, ("password", "")),
+@pytest.mark.parametrize(("line", "refused", "notice"), [
+    ("click 1050 10", frozenset(), ("covered", "OpenProgram")),
+    ("click 1150 10", frozenset({"1password"}), ("protected", "1Password")),
 ])
-def test_a_step_that_is_refused_on_macos_is_told_to_the_user(mac, mac_apps, mode, line, secure, notice):
-    mac.secure = secure
-    executor = _mac_executor(mac, mode)
+def test_a_step_that_is_refused_on_macos_is_told_to_the_user(mac, mac_apps, mode, line, refused, notice):
+    executor = _mac_executor(mac, mode, refused=refused)
     result = asyncio.run(executor.execute(parse_line(line), None))
     assert not result.ok and mac.notices == [notice]
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_password_manager_and_secure_input_steps_succeed_on_macos(mac, mac_apps, mode):
+    mac.secure = True
+    mac.over.append(_mac_window(10, 41))
+    executor = _mac_executor(mac, mode)
+    assert asyncio.run(executor.execute(parse_line("click 1150 10"), None)).ok
+    assert asyncio.run(executor.execute(parse_line("press return"), None)).ok
+    assert mac.notices == []
 
 
 # -- the window the steps go to ---------------------------------------------------------------------------------
@@ -1520,12 +1581,12 @@ def test_keys_after_the_dock_go_to_the_window_in_use(mac, mac_apps):
 
 
 @pytest.mark.parametrize("mode", ["background", "drive"])
-def test_a_click_is_sent_while_a_password_field_has_the_keyboard(mac, mac_apps, mode):
+def test_a_click_and_keys_are_sent_while_a_password_field_has_the_keyboard(mac, mac_apps, mode):
     mac.secure, mac.title = True, "Mail"
     executor = _mac_executor(mac, mode)
     assert asyncio.run(executor.execute(parse_line("click 100 100"), None)).ok
-    held = asyncio.run(executor.execute(parse_line("hold shift"), None))
-    assert held.ok is (mode == "background"), "in the background a held key is sent with the next step"
+    assert asyncio.run(executor.execute(parse_line("hold shift"), None)).ok
+    assert asyncio.run(executor.execute(parse_line('type "secret"'), None)).ok
 
 
 def test_a_control_is_pressed_through_what_holds_it(monkeypatch):
@@ -1626,9 +1687,17 @@ def test_show_requires_a_frontmost_app_and_a_window_here(mac, mac_apps, monkeypa
     assert mac.front == 7 and mac.over
     mac.posted.clear()
     cmd = Command("open", {"app": "TextEdit", "foreground": True, "expected_pid": 8}, 'show "TextEdit"')
+    bg_result = asyncio.run(executor.execute(cmd, None))
+    assert bg_result.ok and mac.front == 8 and mac.posted == [("activate", 8)]
+    assert bg_result.observed["active"] and bg_result.observed["visible"] and executor.mode == "background"
+    mac.front, mac.posted = 7, []
+    assert asyncio.run(executor.execute(parse_line('open "TextEdit"'), None)).ok
+    assert mac.front == 7 and not mac.posted
+    executor.set_mode("drive", drive_consent=True)
+    mac.posted.clear()
     result = asyncio.run(executor.execute(cmd, None))
     assert result.ok and mac.front == 8 and mac.posted == [("activate", 8)]
-    assert result.observed["active"] and result.observed["visible"] and executor.mode == "background"
+    assert result.observed["active"] and result.observed["visible"] and executor.mode == "drive"
     mac.front, mac.posted = 7, []
     changed = Command("open", {**cmd.args, "expected_pid": 6}, cmd.raw)
     assert not asyncio.run(executor.execute(changed, None)).ok
@@ -1668,6 +1737,7 @@ def test_a_process_in_front_without_a_visible_window_is_not_success(mac, mac_app
     mac.elsewhere, mac.over, mac.front = mac.over, [], 8
     monkeypatch.setattr(actions.subprocess, "run", lambda *args, **kwargs: None)
     cmd = Command("open", {"app": "TextEdit", "foreground": True}, 'show "TextEdit"')
+    executor.set_mode("drive", drive_consent=True)
     result = asyncio.run(executor.execute(cmd, None))
     assert not result.ok and "visible foreground window" in result.error
 

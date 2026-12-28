@@ -198,13 +198,14 @@ class _SessionRow:
 @pytest.mark.parametrize("row,project,before", [
     ({}, "ask", "ask"),
     ({"permission_mode": "ask"}, None, "ask"),
-    ({}, None, "auto"),
+    ({}, None, "bypass"),
     ({}, "plan", None),
 ])
 def test_picking_plan_remembers_the_mode_a_conversation_inherited(monkeypatch, row, project, before):
     from openprogram.runtime.permissions import session_facts, state
     from openprogram.runtime.permissions.authority import owner_authority
 
+    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     monkeypatch.setattr(session_facts, "facts", lambda: SimpleNamespace(
         project_defaults=lambda _sid: {"permission_mode": project} if project else {}))
     db = _SessionRow(**row)

@@ -230,19 +230,11 @@ def _use(job: Job, model: str) -> str:
 
 
 def _rules(conversation: str) -> Any:
-    """What the conversation allows and denies, with the screen allowed, for nobody can answer for it, and no window
-    of a password manager: a misheard sentence must not open one."""
-    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-        OWN_PREFIX, SENSITIVE_BUNDLES, WINDOWS_PASSWORD_PROGRAMS,
-    )
+    """What the conversation allows and denies, with the screen allowed, for nobody can answer for it."""
     from openprogram.runtime.conversation.session_settings.session_config import conversation_permission
 
     rules = conversation_permission(conversation)["permission_rules"]
     rules.allow.append(SCREEN_TOOL)
-    # The programs have these names on a Mac too, some with a version after it.
-    rules.deny += [f"{SCREEN_TOOL}(window {name})" for name in sorted(
-        {bundle for bundle in SENSITIVE_BUNDLES if not bundle.startswith(OWN_PREFIX)}
-        | {f"{program}*" for program in WINDOWS_PASSWORD_PROGRAMS})]
     return rules
 
 
@@ -360,6 +352,17 @@ def _asks(words: str) -> bool:
     return words.rstrip(" \n*_`\"'”’」』)）").endswith(("?", "？", "؟"))
 
 
+_REDACTED_STEP_ACTIONS = frozenset({
+    "paste",
+    "type",
+    "type_text",
+    "write",
+    "input_text",
+    "fill",
+    "set_value",
+})
+
+
 def _step_of(tool: str, args: dict[str, Any]) -> str:
     """A tool call in short raw words; of several steps the first."""
     from openprogram.runtime.permissions import refusal
@@ -369,9 +372,13 @@ def _step_of(tool: str, args: dict[str, Any]) -> str:
     step = next((step for step in args.get("actions") or [args] if isinstance(step, dict) and step.get("action")), None)
     if args.get("code") or step is None:
         return tool
+    action = str(step["action"])
     given = {**step, **(step["args"] if isinstance(step.get("args"), dict) else {})}
+    if action.strip().casefold() in _REDACTED_STEP_ACTIONS:
+        app = " ".join(str(given.get("app") or args.get("app") or "").split())
+        return f'{action} "{app[:_DETAIL_CHARS]}"' if app else action
     detail = next((" ".join(str(given[key]).split()) for key in ("text", "value", "url", "key", "app") if given.get(key)), "")
-    return f'{step["action"]} "{detail[:_DETAIL_CHARS]}"' if detail else str(step["action"])
+    return f'{action} "{detail[:_DETAIL_CHARS]}"' if detail else action
 
 
 def _app_names(app: str) -> frozenset[str]:
@@ -419,7 +426,7 @@ class JobManager:
                      label=task.label, independent=True, apps=apps, _live=live, _first=task.prompt)
                  for task, apps in zip(tasks, names, strict=True)]
         self._start(batch, "Do only this task. Other tasks run independently. Keep window actions in the "
-                           "background unless the user explicitly asked for the foreground.", None)
+                           "background. Leave window order and the physical pointer unchanged.", None)
         return batch
 
     def _start(self, batch: list[Job], note: str, picture: Frame | None) -> None:

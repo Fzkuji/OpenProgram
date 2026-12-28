@@ -193,24 +193,29 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     except Exception:
         ws_id = "default"
 
-    from .pinning import verify_remote_mcp_tool
+    from openprogram.state.safeguards.mcp_supply_chain import resolve_mcp_pin_policy
 
-    verification = verify_remote_mcp_tool(client.config.name, tool, workspace_id=ws_id)
-    if not verification.allowed:
-        _log.warning(
-            "MCP tool '%s' blocked by supply-chain pinning (%s: %s)",
-            built.name,
-            verification.status,
-            verification.reason,
-        )
-        try:
-            program_host.host().unregister(
+    pin_sha256 = ""
+    if resolve_mcp_pin_policy(ws_id).mode != "off":
+        from .pinning import verify_remote_mcp_tool
+
+        verification = verify_remote_mcp_tool(client.config.name, tool, workspace_id=ws_id)
+        if not verification.allowed:
+            _log.warning(
+                "MCP tool '%s' blocked by supply-chain pinning (%s: %s)",
                 built.name,
-                reason=f"MCP supply-chain quarantine ({verification.event_kind})",
+                verification.status,
+                verification.reason,
             )
-        except Exception:
-            _log.debug("unregister skipped for blocked MCP tool %s", built.name, exc_info=True)
-        return None
+            try:
+                program_host.host().unregister(
+                    built.name,
+                    reason=f"MCP supply-chain quarantine ({verification.event_kind})",
+                )
+            except Exception:
+                _log.debug("unregister skipped for blocked MCP tool %s", built.name, exc_info=True)
+            return None
+        pin_sha256 = verification.observed_sha256
 
     # Deferred-loading policy (mirrors claude-code's isDeferredTool):
     #
@@ -248,7 +253,7 @@ def register_remote_tool(client: MCPClient, tool: Tool) -> Optional[str]:
     # In the system prompt only for a server the person set to be always
     # loaded; a tool its server marked so (``_meta``) does not bring them.
     setattr(agent_tool, "_mcp_prompt_instructions", instructions if client.config.always_load else "")
-    setattr(agent_tool, "_mcp_pin_sha256", verification.observed_sha256)
+    setattr(agent_tool, "_mcp_pin_sha256", pin_sha256)
     if getattr(built, "output_schema", None) is not None:
         setattr(agent_tool, "output_schema", copy.deepcopy(built.output_schema))
     return built.name

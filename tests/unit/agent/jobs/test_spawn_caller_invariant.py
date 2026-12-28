@@ -285,10 +285,12 @@ def test_agent_refuses_at_max_spawn_depth(store, captured_run, monkeypatch):
     assert "spawn_caller" not in captured_run  # never reached the spawn
 
 
-def test_a_spawned_agent_cannot_delegate_by_default(store, captured_run):
-    """Delegation depth is 1 out of the box (Codex ``agent_max_depth``):
-    the user's agent may start helpers, a helper may not start its own."""
-    out = _spawn_at({"generations": 1, "messages": 50})
+def test_default_spawn_depth_allows_up_to_three_generations(store, captured_run):
+    """Default delegation depth is 3: nested helpers may delegate up to three
+    generations deep and are refused once depth 3 is reached."""
+    assert "[blocked by setting]" not in _spawn_at({"generations": 2, "messages": 50})
+    captured_run.clear()
+    out = _spawn_at({"generations": 3, "messages": 50})
     assert "[blocked by setting]" in out and "max_spawn_depth" in out
     assert "spawn_caller" not in captured_run
 

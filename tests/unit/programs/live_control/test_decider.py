@@ -70,3 +70,24 @@ def test_gateway_decider_supports_images_and_a_text_only_one_gets_none():
         assert not any(p.get("type") == "input_image" for p in seen_parts)
 
     asyncio.run(scenario())
+
+
+def test_structured_decider_disables_reasoning(monkeypatch):
+    from types import SimpleNamespace
+    from openprogram.models.providers.catalog import models
+    from openprogram.programs.applications.live_control.decider import StructuredDecider
+
+    captured = {}
+
+    async def fake_complete(_model, _ctx, options):
+        captured["options"] = options
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text='{"answers":[{"name":"rate","score":4}]}')],
+        )
+
+    monkeypatch.setattr(models, "find_model_ref", lambda _ref: SimpleNamespace(input=["text"]))
+    decider = StructuredDecider("example/fast", complete_fn=fake_complete, supports_images=False)
+    answers = asyncio.run(decider.decide([RATE], text="check progress"))
+    assert answers[0].score == 4
+    assert captured["options"].reasoning == "off"
+    assert captured["options"].max_tokens == 250

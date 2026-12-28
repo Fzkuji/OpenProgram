@@ -61,6 +61,7 @@
 <p><code translate="no">watch(root, watcher)</code> 登记一个观察者：本进程第一次写入某个记录之前，以及合并关闭它时，都会在锁内通知观察者。<a href="conversation-catalog.zh.html#open">目录</a>由此知道哪些对话正在使用。<code translate="no">visit()</code> 查看没有在使用的记录，不在旁边留下文件；加上 <code translate="no">hold=True</code> 时，即使记录正在使用，期间也没有人能写入。</p>
 
 <h2 id="reading">读取</h2>
+<p>分支需要消息正文时，<code translate="no">SessionStore.history_in_effect</code> 在一个事务里最多读取 50 个已选节点。按键批量获取有序的消息分段、正文以及分段引用的工具调用。两个编号之间未选中的消息不读取。流式文本和附件仍由原有逻辑读取。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">读取</th><th scope="col">结果</th></tr></thead>
 <tbody>

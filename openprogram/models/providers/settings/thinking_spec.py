@@ -34,6 +34,9 @@ def provider_json_block(dir_name: str, key: str) -> Optional[dict[str, Any]]:
 # providers accept reasoning_effort as a pass-through string.
 # Providers that share another provider's thinking config (same API).
 _THINKING_ALIASES: dict[str, str] = {
+    "openai": "openai-responses",
+    "xai": "xai-subscription",
+    "gemini-subscription": "google",
 }
 
 _OPENAI_COMPAT_FALLBACK: dict[str, Any] = {
@@ -91,8 +94,53 @@ _GEMINI_3_FLASH_LEVELS = ("minimal", "low", "medium", "high")
 _GEMINI_3_PRO_LEVELS = ("low", "high")
 
 
+def _resolve_thinking_spec(provider_id: str, api: str | None = None) -> dict[str, Any]:
+    """Resolve a provider's thinking spec, falling back to its API spec when generic."""
+    spec = get_thinking_spec(provider_id)
+    if spec.get("_fallback") and api:
+        api_spec = get_thinking_spec(api)
+        if not api_spec.get("_fallback"):
+            return api_spec
+    return spec
+
+
+def _has_explicit_empty_map(spec: dict[str, Any], model_id: str) -> bool:
+    """Whether the spec or model override explicitly disables effort control."""
+    if spec.get("_fallback"):
+        return False
+    override = (spec.get("model_overrides") or {}).get(model_id)
+    if override:
+        emap = override.get("effort_map", override.get("budget_map"))
+        if emap is not None:
+            return len(emap) == 0
+    if spec.get("wire_format") in ("none", THINKS_ON_ITS_OWN):
+        return True
+    emap = spec.get("effort_map", spec.get("budget_map"))
+    return emap is not None and len(emap) == 0
+
+
+def _nearest_effort_key(available: list[str], level: str) -> str | None:
+    """Pick the nearest level in ``available`` (next stronger, else next weaker)."""
+    if not available:
+        return None
+    if level in available:
+        return level
+    if level in _LEVEL_LADDER:
+        at = _LEVEL_LADDER.index(level)
+        for candidate in (*_LEVEL_LADDER[at + 1:], *reversed(_LEVEL_LADDER[:at])):
+            if candidate in available:
+                return candidate
+    return None
+
+
 def _is_gemini_3(provider_id: str, model_id: str) -> bool:
-    return (provider_id or "").strip().lower() in {"google", "gemini", "google-vertex"} and "gemini-3" in (model_id or "").strip().lower()
+    return (provider_id or "").strip().lower() in {
+        "google",
+        "gemini",
+        "google-vertex",
+        "gemini-subscription",
+        "google-gemini-cli",
+    } and "gemini-3" in (model_id or "").strip().lower()
 
 
 def _translate_gemini_3_level(model_id: str, level: str) -> str:
@@ -113,6 +161,7 @@ def translate_reasoning(
     provider_id: str,
     model_id: str,
     level: str,
+    api: str | None = None,
 ) -> Any:
     """Translate a framework ThinkingLevel to the provider's API value.
 
@@ -124,7 +173,7 @@ def translate_reasoning(
             return None
         return _translate_gemini_3_level(model_id, level)
 
-    spec = get_thinking_spec(provider_id)
+    spec = _resolve_thinking_spec(provider_id, api)
     wire = spec.get("wire_format")
     if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return None
@@ -149,6 +198,9 @@ def translate_reasoning(
             provider_value = spec.get("effort_map", {}).get(level)
             if provider_value in emap.values():
                 return provider_value
+            nearest = _nearest_effort_key([k for k in emap if k != "off"], level)
+            if nearest is not None:
+                return emap[nearest]
             default = override.get("default_effort", spec.get("default_effort"))
             if default in emap:
                 return emap[default]
@@ -156,11 +208,21 @@ def translate_reasoning(
 
     if wire == "effort_string":
         emap = spec.get("effort_map", {})
-        return emap.get(level, spec.get("default_effort", "medium"))
+        if level in emap:
+            return emap[level]
+        nearest = _nearest_effort_key([k for k in emap if k != "off"], level)
+        if nearest is not None:
+            return emap[nearest]
+        return emap.get(spec.get("default_effort", "medium"), spec.get("default_effort", "medium"))
 
     if wire == "budget_tokens":
         bmap = spec.get("budget_map", {})
-        return bmap.get(level, 8192)
+        if level in bmap:
+            return bmap[level]
+        nearest = _nearest_effort_key([k for k in bmap if k != "off"], level)
+        if nearest is not None:
+            return bmap[nearest]
+        return 8192
 
     return None
 
@@ -188,9 +250,7 @@ def off_wire_value(provider_id: str, model_id: str, api: str | None = None) -> A
     to the generic map) reads the spec of the API it speaks, so
     ``openai/gpt-5.x`` over ``openai-responses`` sends ``effort: "none"``.
     """
-    spec = get_thinking_spec(provider_id)
-    if spec.get("_fallback") and api:
-        spec = get_thinking_spec(api)
+    spec = _resolve_thinking_spec(provider_id, api)
     wire = spec.get("wire_format")
     if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return None
@@ -225,9 +285,9 @@ def normalize_reasoning_level(model: Any, level: str | None) -> str | None:
     return default if default in levels else levels[0]
 
 
-def get_model_variant(provider_id: str, model_id: str) -> Optional[str]:
+def get_model_variant(provider_id: str, model_id: str, api: str | None = None) -> Optional[str]:
     """Return the thinking_variant for a model, or None."""
-    spec = get_thinking_spec(provider_id)
+    spec = _resolve_thinking_spec(provider_id, api)
     override = spec.get("model_overrides", {}).get(model_id)
     return override.get("variant") if override else None
 
@@ -236,6 +296,7 @@ def derive_thinking_levels(
     provider_id: str,
     model_id: str,
     reasoning: bool,
+    api: str | None = None,
 ) -> list[str]:
     """Derive the UI picker levels for a model from its provider's thinking.json.
 
@@ -248,7 +309,7 @@ def derive_thinking_levels(
     if _is_gemini_3(provider_id, model_id):
         return list(_GEMINI_3_PRO_LEVELS if "-pro" in (model_id or "").lower() else _GEMINI_3_FLASH_LEVELS)
 
-    spec = get_thinking_spec(provider_id)
+    spec = _resolve_thinking_spec(provider_id, api)
     wire = spec.get("wire_format")
     if not wire or wire in ("none", THINKS_ON_ITS_OWN):
         return []
@@ -266,10 +327,27 @@ def derive_thinking_levels(
     return [k for k in emap if k != "off"] if emap else []
 
 
-def get_default_effort(provider_id: str) -> Optional[str]:
+def get_default_effort(
+    provider_id: str,
+    model_id: str | None = None,
+    api: str | None = None,
+) -> Optional[str]:
     """Return the provider's default effort level, or None."""
-    spec = get_thinking_spec(provider_id)
-    return spec.get("default_effort")
+    if model_id and _is_gemini_3(provider_id, model_id) and "-pro" in model_id.lower():
+        return "high"
+    spec = _resolve_thinking_spec(provider_id, api)
+    default = spec.get("default_effort")
+    if model_id and default is not None and not _is_gemini_3(provider_id, model_id):
+        override = (spec.get("model_overrides") or {}).get(model_id)
+        if override:
+            if override.get("default_effort"):
+                default = override["default_effort"]
+            emap = override.get("effort_map", override.get("budget_map"))
+            if emap is not None:
+                levels = [k for k in emap if k != "off"]
+                if levels and default not in levels:
+                    return _nearest_effort_key(levels, default) or levels[0]
+    return default
 
 
 def invalidate_cache() -> None:
@@ -287,22 +365,30 @@ def derive_thinking_fields(
     model_id: str,
     reasoning: bool,
     supports_xhigh: bool = False,
+    api: str | None = None,
 ) -> tuple[list[str], str | None, str | None]:
     """Compute (thinking_levels, default_thinking_level, thinking_variant).
 
     Primary source: thinking.json via the spec helpers above. Falls back to
-    the old hardcoded logic only if thinking.json yields nothing.
+    the old hardcoded logic only if thinking.json yields nothing (and does
+    not explicitly declare an empty map or ``wire_format: "none"``).
     """
     if thinks_on_its_own(provider_id):
         return [], None, None
-    levels = derive_thinking_levels(provider_id, model_id, reasoning)
-    if levels:
-        return levels, get_default_effort(provider_id), get_model_variant(provider_id, model_id)
-
-    # Fallback: old logic for providers without thinking.json
     if not reasoning:
         return [], None, None
+    spec = _resolve_thinking_spec(provider_id, api)
+    levels = derive_thinking_levels(provider_id, model_id, reasoning, api=api)
+    if levels:
+        default = get_default_effort(provider_id, model_id=model_id, api=api)
+        if default is not None and default not in levels:
+            default = _nearest_effort_key(levels, default) or levels[0]
+        return levels, default, get_model_variant(provider_id, model_id, api=api)
 
+    if not _is_gemini_3(provider_id, model_id) and _has_explicit_empty_map(spec, model_id):
+        return [], None, None
+
+    # Fallback: old logic for providers without thinking.json
     minimal = ["minimal"] if supports_minimal_effort(model_id) else []
     if supports_xhigh:
         levels = minimal + ["low", "medium", "high", "xhigh", "max"]
@@ -336,7 +422,8 @@ def apply_thinking_fields(models: dict) -> None:
         if getattr(model, "thinking_levels", None):
             continue  # already declared exact levels
         levels, default, variant = derive_thinking_fields(
-            model.provider, model.id, model.reasoning, supports_xhigh(model)
+            model.provider, model.id, model.reasoning, supports_xhigh(model),
+            api=getattr(model, "api", None),
         )
         models[key] = model.model_copy(update={
             "thinking_levels": levels,

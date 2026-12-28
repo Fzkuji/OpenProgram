@@ -129,3 +129,158 @@ def test_queued_target_belongs_to_original_picture(monkeypatch, request_args):
     assert not out["ok"] and not out["dispatched"]
     if infer.await_count:
         assert infer.await_args.args[1] is before
+
+
+def test_vision_infer_disables_reasoning_and_caps_tokens(monkeypatch):
+    from openprogram.models.providers.catalog import models
+    from openprogram.models.providers.streaming import stream
+
+    captured = {}
+
+    async def fake_complete(_model, _context, options):
+        captured["options"] = options
+        return SimpleNamespace(
+            stop_reason="stop",
+            content=[SimpleNamespace(type="text", text='{"points":[[10,20]]}')],
+        )
+
+    monkeypatch.setattr(models, "find_model_ref", lambda _ref: SimpleNamespace(input=["text", "image"]))
+    monkeypatch.setattr(stream, "complete_simple", fake_complete)
+    frame = Frame(jpeg=b"img", width=100, height=100, ts=0, seq=1)
+    assert asyncio.run(vision._infer("example/test", frame, ["button"])) == [[10, 20]]
+    assert captured["options"].max_tokens == 128
+    assert captured["options"].reasoning == "off"
+    assert captured["options"].response_format is None
+
+
+@pytest.mark.parametrize("provider, model_id, api, expected_reasoning, expected_max", [
+    ("anthropic", "claude-haiku-5-5", "anthropic-messages", "off", 128),
+    ("anthropic", "claude-sonnet-5-5", "anthropic-messages", "off", 128),
+    ("anthropic", "claude-opus-5-5", "anthropic-messages", "low", 256),
+    ("openai", "gpt-6.2-sol", "openai-responses", "low", 256),
+    ("openai", "gpt-6.3-astra", "openai-responses", "low", 256),
+    ("openai", "gpt-6-luna", "openai-responses", "off", 128),
+])
+def test_vision_infer_picks_supported_reasoning_and_structured_schema(
+    monkeypatch, provider, model_id, api, expected_reasoning, expected_max
+):
+    captured = {}
+
+    async def fake_complete(_model, _context, options):
+        captured["options"] = options
+        return SimpleNamespace(
+            stop_reason="stop",
+            content=[SimpleNamespace(type="text", text='{"points":[[10,20]]}')],
+        )
+
+    fake_model = SimpleNamespace(
+        provider=provider,
+        id=model_id,
+        api=api,
+        reasoning=True,
+        structured_output=True,
+        input=["text", "image"],
+    )
+    monkeypatch.setattr(models, "find_model_ref", lambda _ref: fake_model)
+    monkeypatch.setattr(stream, "complete_simple", fake_complete)
+    frame = Frame(jpeg=b"img", width=100, height=100, ts=0, seq=1)
+    assert asyncio.run(vision._infer(f"{provider}/{model_id}", frame, ["button"])) == [[10, 20]]
+    opts = captured["options"]
+    assert opts.reasoning == expected_reasoning
+    assert opts.max_tokens == expected_max
+    assert opts.response_format is not None
+    items = opts.response_format.schema["properties"]["points"]["items"]
+    assert "minItems" not in items and "maxItems" not in items
+
+
+def _make_jpeg(width: int, height: int, *, quality: int = 90, noisy: bool = False) -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+
+    if noisy:
+        import os
+        img = Image.frombytes("RGB", (width, height), os.urandom(width * height * 3))
+    else:
+        img = Image.new("RGB", (width, height), (24, 28, 36))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((width // 4, height // 4, (width * 3) // 4, (height * 3) // 4), fill=(48, 130, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+def test_vision_infer_downscales_oversized_frame_and_maps_coordinates_back(monkeypatch):
+    import base64
+    import io
+    import json
+    from PIL import Image
+
+    raw = _make_jpeg(2000, 1250, quality=92, noisy=True)
+    frame = Frame(jpeg=raw, width=2000, height=1250, ts=0, seq=1)
+    seen = {}
+
+    async def fake_complete(_model, context, options):
+        parts = context.messages[0].content
+        seen["query"] = json.loads(parts[0].text)
+        seen["jpeg"] = base64.b64decode(parts[1].data)
+        seen["options"] = options
+        return SimpleNamespace(
+            stop_reason="stop",
+            content=[SimpleNamespace(type="text", text=seen.get("reply", '{"points":[[784,490]]}'))],
+        )
+
+    monkeypatch.setattr(models, "find_model_ref", lambda _ref: SimpleNamespace(input=["text", "image"]))
+    monkeypatch.setattr(stream, "complete_simple", fake_complete)
+
+    expected_edge = vision.VISION_MAX_EDGE
+    expected_h = int(round(1250 * expected_edge / 2000.0))
+    mapped = asyncio.run(vision._infer("example/test", frame, ["button"]))
+    assert seen["query"]["size"] == [expected_edge, expected_h]
+    with Image.open(io.BytesIO(seen["jpeg"])) as sent_img:
+        assert sent_img.size == (expected_edge, expected_h)
+    assert len(seen["jpeg"]) < len(raw)
+    assert mapped == [[int(round(784 * 2000 / expected_edge)), int(round(490 * 1250 / expected_h))]]
+
+    # Edge point clamps inside original bounds.
+    seen["reply"] = f'{{"points":[[{expected_edge - 1},{expected_h - 1}]]}}'
+    edge = asyncio.run(vision._infer("example/test", frame, ["corner"]))
+    assert 0 <= edge[0][0] < 2000 and 0 <= edge[0][1] < 1250
+
+    # Point outside scaled dimensions (even though inside original dimensions) is rejected.
+    seen["reply"] = f'{{"points":[[{expected_edge},10]]}}'
+    with pytest.raises(ValueError, match="no unique location"):
+        asyncio.run(vision._infer("example/test", frame, ["bad"]))
+
+
+def test_vision_infer_reencodes_large_compact_jpeg_and_preserves_small_verbatim(monkeypatch):
+    import base64
+    import json
+
+    noisy_compact = _make_jpeg(900, 600, quality=98, noisy=True)
+    assert len(noisy_compact) > vision.VISION_REENCODE_BYTES
+    seen = {}
+
+    async def fake_complete(_model, context, _options):
+        parts = context.messages[0].content
+        seen["query"] = json.loads(parts[0].text)
+        seen["jpeg"] = base64.b64decode(parts[1].data)
+        return SimpleNamespace(
+            stop_reason="stop",
+            content=[SimpleNamespace(type="text", text='{"points":[[450,300]]}')],
+        )
+
+    monkeypatch.setattr(models, "find_model_ref", lambda _ref: SimpleNamespace(input=["text", "image"]))
+    monkeypatch.setattr(stream, "complete_simple", fake_complete)
+
+    big_frame = Frame(jpeg=noisy_compact, width=900, height=600, ts=0, seq=1)
+    assert asyncio.run(vision._infer("example/test", big_frame, ["mid"])) == [[450, 300]]
+    assert seen["query"]["size"] == [900, 600]
+    assert len(seen["jpeg"]) < len(noisy_compact)
+
+    # Standard 1568px frame within byte threshold passes through verbatim with zero drift.
+    std_jpeg = _make_jpeg(1568, 879, quality=70, noisy=False)
+    assert len(std_jpeg) < vision.VISION_REENCODE_BYTES
+    std_frame = Frame(jpeg=std_jpeg, width=1568, height=879, ts=0, seq=2)
+    assert asyncio.run(vision._infer("example/test", std_frame, ["mid"])) == [[450, 300]]
+    assert seen["query"]["size"] == [1568, 879]
+    assert seen["jpeg"] == std_jpeg

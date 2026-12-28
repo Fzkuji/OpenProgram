@@ -97,7 +97,22 @@
     return answer;
   }
 
-  async function read({ editor: kind, editable }) {
+  // A spreadsheet undo can return to the original file after an edited copy
+  // was already saved. The same index can also hold a new edit after undo.
+  const points = new WeakMap();
+  let serial = 0;
+  function sheetPoint(commit) {
+    const api = native();
+    if (commit && api.asc_getCellEditMode() && api.asc_closeCellEditor(false) !== true) return { busy: true };
+    const history = editor.AscCommon.History;
+    if (history.Index === -1) return { point: "start" };
+    const current = history.Points[history.Index];
+    if (!points.has(current)) points.set(current, ++serial);
+    return { point: instance + ":" + points.get(current) };
+  }
+
+  async function read({ editor: kind, editable, checkpoint }) {
+    if (kind === "cell" && checkpoint) return sheetPoint(editable);
     if (kind === "cell" && editable) {
       // What is typed in a cell becomes part of the document only when its field is closed; false: the program refuses it.
       if (call(native(), "asc_closeCellEditor", false) === false) return { touched, busy: true };

@@ -856,14 +856,19 @@ class ControlPlaneDaemons:
         flushed = 0
         try:
             res = await asyncio.wait_for(coord.sync_all_peers(), timeout=15.0)
-            synced = sum(1 for item in res.values() if isinstance(item, dict) and item.get("ok"))
-            flushed = sum(
-                int(item.get("flushed_outbox") or 0)
-                for item in res.values()
-                if isinstance(item, dict) and item.get("ok")
-            )
+            for peer_id, item in (res or {}).items():
+                if not isinstance(item, dict):
+                    continue
+                if item.get("ok"):
+                    synced += 1
+                    flushed += int(item.get("flushed_outbox") or 0)
+                else:
+                    peer_err = str(item.get("error") or "sync failed")
+                    errs.append(f"mesh_sync({peer_id}): {peer_err}")
+                    _log.warning("mesh peer sync failed for %s: %s", peer_id, peer_err)
         except Exception as exc:
             errs.append(f"mesh_sync: {type(exc).__name__}: {exc}")
+            _log.warning("mesh sync failed: %s: %s", type(exc).__name__, exc)
         try:
             from openprogram.operations.mesh.workspace_sync import sync_all_workspace_pairs
 

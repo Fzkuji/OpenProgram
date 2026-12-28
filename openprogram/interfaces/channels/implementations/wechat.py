@@ -35,6 +35,7 @@ says personal-use only, not commercial. Ship accordingly.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import random
@@ -94,64 +95,76 @@ class WechatChannel(Channel):
         cursor = _load_cursor_for_account(self.account_id)
         consecutive_errors = 0
         backoff = 3
+        client = None
 
-        while not stop.is_set():
-            try:
-                with self.waiting_for_platform(), _wechat_client(base) as client:
-                    resp = client.post(
-                        f"{base}/ilink/bot/getupdates",
-                        headers=self._auth_headers(creds["bot_token"]),
-                        json={
-                            "get_updates_buf": cursor,
-                            "base_info": {"channel_version": "1.0.0"},
-                        },
-                        timeout=LONG_POLL_TIMEOUT,
-                    )
-                if stop.is_set():
-                    # The cursor stays where it was, so what this answer
-                    # carried is handed out again after the restart.
-                    return
-                resp.raise_for_status()
-                data = resp.json()
-            except Exception as e:  # noqa: BLE001
-                consecutive_errors += 1
-                wait = min(60, backoff * (2 ** min(consecutive_errors - 1, 4)))
-                _log.info("[wechat:%s] poll failed (%s); retry in %ss",
-                          self.account_id, type(e).__name__, wait)
-                stop.wait(wait)
-                continue
-
-            consecutive_errors = 0
-            errcode = data.get("errcode", 0)
-            if errcode == -14:
-                if cursor:
-                    _log.info("[wechat:%s] session expired; resetting cursor", self.account_id)
-                    cursor = ""
-                    _save_cursor_for_account(self.account_id, cursor)
-                    stop.wait(5)
-                    continue
-                _log.error("[wechat:%s] bot token invalid — relogin required.", self.account_id)
-                return
-            if data.get("ret", 0) != 0 and errcode != 0:
-                _log.warning("[wechat:%s] poll error ret=%s errcode=%s",
-                             self.account_id, data.get("ret"), errcode)
-                stop.wait(3)
-                continue
-
-            for msg in data.get("msgs", []) or []:
-                # parse 在 loop 里 (纯 dict 访问); dispatch 的
-                # per-message 线程派发在 base.handle_inbound.
+        try:
+            while not stop.is_set():
                 try:
-                    self._handle_message(msg)
-                except Exception:  # noqa: BLE001
-                    # 游标不动的话, 解析不了的这条会让每次重连都停在这里.
-                    _log.exception("[wechat:%s] message skipped", self.account_id)
+                    if client is None:
+                        client = _wechat_client(base)
+                    with self.waiting_for_platform():
+                        resp = client.post(
+                            f"{base}/ilink/bot/getupdates",
+                            headers=self._auth_headers(creds["bot_token"]),
+                            json={
+                                "get_updates_buf": cursor,
+                                "base_info": {"channel_version": "1.0.0"},
+                            },
+                            timeout=LONG_POLL_TIMEOUT,
+                        )
+                    if stop.is_set():
+                        # The cursor stays where it was, so what this answer
+                        # carried is handed out again after the restart.
+                        return
+                    resp.raise_for_status()
+                    data = resp.json()
+                except Exception as e:  # noqa: BLE001
+                    if client is not None:
+                        with contextlib.suppress(Exception):
+                            client.close()
+                        client = None
+                    consecutive_errors += 1
+                    wait = min(60, backoff * (2 ** min(consecutive_errors - 1, 4)))
+                    _log.info("[wechat:%s] poll failed (%s); retry in %ss",
+                              self.account_id, type(e).__name__, wait)
+                    stop.wait(wait)
+                    continue
 
-            # 游标一动 iLink 就不再发这些消息: 先由 handle_inbound 存好.
-            new_cursor = data.get("get_updates_buf") or ""
-            if new_cursor:
-                cursor = new_cursor
-                _save_cursor_for_account(self.account_id, cursor)
+                consecutive_errors = 0
+                errcode = data.get("errcode", 0)
+                if errcode == -14:
+                    if cursor:
+                        _log.info("[wechat:%s] session expired; resetting cursor", self.account_id)
+                        cursor = ""
+                        _save_cursor_for_account(self.account_id, cursor)
+                        stop.wait(5)
+                        continue
+                    _log.error("[wechat:%s] bot token invalid — relogin required.", self.account_id)
+                    return
+                if data.get("ret", 0) != 0 and errcode != 0:
+                    _log.warning("[wechat:%s] poll error ret=%s errcode=%s",
+                                 self.account_id, data.get("ret"), errcode)
+                    stop.wait(3)
+                    continue
+
+                for msg in data.get("msgs", []) or []:
+                    # parse 在 loop 里 (纯 dict 访问); dispatch 的
+                    # per-message 线程派发在 base.handle_inbound.
+                    try:
+                        self._handle_message(msg)
+                    except Exception:  # noqa: BLE001
+                        # 游标不动的话, 解析不了的这条会让每次重连都停在这里.
+                        _log.exception("[wechat:%s] message skipped", self.account_id)
+
+                # 游标一动 iLink 就不再发这些消息: 先由 handle_inbound 存好.
+                new_cursor = data.get("get_updates_buf") or ""
+                if new_cursor:
+                    cursor = new_cursor
+                    _save_cursor_for_account(self.account_id, cursor)
+        finally:
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    client.close()
 
     # -------------------------------------------------------------------
 
@@ -286,7 +299,7 @@ def _strange_status(status: object) -> Both:
     return Both(f"unexpected status {status!r}", f"意外的登录状态 {status!r}")
 
 
-def _qr_login() -> dict[str, str] | None:
+def _qr_login(*, timeout_s: float = 300.0) -> dict[str, str] | None:
     try:
         with _wechat_client(DEFAULT_BASE_URL) as client:
             resp = client.get(
@@ -322,45 +335,71 @@ def _qr_login() -> dict[str, str] | None:
     print()  # noqa: T201 - terminal prompt
     print("[wechat] " + tr("waiting for scan + confirm (up to a few minutes)...",  # noqa: T201 - terminal prompt
                            "正在等待扫描并确认（最多几分钟）……"))
-    while True:
-        try:
-            with _wechat_client(DEFAULT_BASE_URL) as client:
+    deadline = time.monotonic() + max(1.0, float(timeout_s))
+    client = None
+    strange_streak = 0
+    try:
+        while True:
+            if time.monotonic() >= deadline:
+                print("[wechat] " + tr("QR login timed out; rerun to fetch a new one.",  # noqa: T201 - terminal prompt
+                                       "二维码登录超时；请重新运行以获取新的二维码。"))
+                return None
+            poll_started = time.monotonic()
+            try:
+                if client is None:
+                    client = _wechat_client(DEFAULT_BASE_URL)
                 resp = client.get(
                     f"{DEFAULT_BASE_URL}/ilink/bot/get_qrcode_status?qrcode={token}",
                     timeout=40,
                 )
-            data = resp.json()
-        except Exception as e:  # noqa: BLE001
-            failed = _no_status(e)
-            print("[wechat] " + tr(f"{failed}; retrying...", f"{failed.zh}，正在重试……"))  # noqa: T201 - terminal prompt
-            time.sleep(3)
-            continue
+                data = resp.json()
+            except Exception as e:  # noqa: BLE001
+                if client is not None:
+                    with contextlib.suppress(Exception):
+                        client.close()
+                    client = None
+                failed = _no_status(e)
+                print("[wechat] " + tr(f"{failed}; retrying...", f"{failed.zh}，正在重试……"))  # noqa: T201 - terminal prompt
+                time.sleep(3)
+                continue
 
-        status = data.get("status")
-        if status == "wait":
-            continue
-        if status == "scaned":
-            print("[wechat] " + tr("scanned on phone — now tap 'confirm' there.", "手机已扫描，请在手机上点击“确认”。"))  # noqa: T201 - terminal prompt
-            continue
-        if status == "expired":
-            print("[wechat] " + tr("QR expired; rerun to fetch a new one.", "二维码已过期；请重新运行以获取新的二维码。"))  # noqa: T201 - terminal prompt
-            return None
-        if status == "confirmed":
-            creds = {
-                "bot_token": data.get("bot_token") or "",
-                "ilink_bot_id": data.get("ilink_bot_id") or "",
-                "baseurl": data.get("baseurl") or "",
-                "ilink_user_id": data.get("ilink_user_id") or "",
-            }
-            if not creds["bot_token"] or not creds["ilink_bot_id"]:
-                print("[wechat] " + tr("confirm response missing token/bot id; abort",  # noqa: T201 - terminal prompt
-                                       "确认的响应缺少令牌或机器人 ID，已停止登录"))
+            status = data.get("status")
+            if status == "wait":
+                strange_streak = 0
+                if time.monotonic() - poll_started < 0.25:
+                    time.sleep(0.5)
+                continue
+            if status == "scaned":
+                strange_streak = 0
+                print("[wechat] " + tr("scanned on phone — now tap 'confirm' there.", "手机已扫描，请在手机上点击“确认”。"))  # noqa: T201 - terminal prompt
+                if time.monotonic() - poll_started < 0.25:
+                    time.sleep(0.5)
+                continue
+            if status == "expired":
+                print("[wechat] " + tr("QR expired; rerun to fetch a new one.", "二维码已过期；请重新运行以获取新的二维码。"))  # noqa: T201 - terminal prompt
                 return None
-            bot = creds["ilink_bot_id"]
-            print("[wechat] " + tr(f"logged in (ilink_bot_id={bot})", f"已登录（ilink_bot_id={bot}）"))  # noqa: T201 - terminal prompt
-            return creds
-        strange = _strange_status(status)
-        print("[wechat] " + tr(f"{strange}; retrying...", f"{strange.zh}，正在重试……"))  # noqa: T201 - terminal prompt
+            if status == "confirmed":
+                creds = {
+                    "bot_token": data.get("bot_token") or "",
+                    "ilink_bot_id": data.get("ilink_bot_id") or "",
+                    "baseurl": data.get("baseurl") or "",
+                    "ilink_user_id": data.get("ilink_user_id") or "",
+                }
+                if not creds["bot_token"] or not creds["ilink_bot_id"]:
+                    print("[wechat] " + tr("confirm response missing token/bot id; abort",  # noqa: T201 - terminal prompt
+                                           "确认的响应缺少令牌或机器人 ID，已停止登录"))
+                    return None
+                bot = creds["ilink_bot_id"]
+                print("[wechat] " + tr(f"logged in (ilink_bot_id={bot})", f"已登录（ilink_bot_id={bot}）"))  # noqa: T201 - terminal prompt
+                return creds
+            strange_streak += 1
+            strange = _strange_status(status)
+            print("[wechat] " + tr(f"{strange}; retrying...", f"{strange.zh}，正在重试……"))  # noqa: T201 - terminal prompt
+            time.sleep(min(30.0, 2.0 * (2 ** min(strange_streak - 1, 4))))
+    finally:
+        if client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
 
 
 def _qr_to_ascii(payload: str) -> Optional[str]:

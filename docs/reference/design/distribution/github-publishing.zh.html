@@ -117,6 +117,8 @@ scripts/publishing/publish-github.sh -m "Sidebar fixes" --tag v1.6.1</code></pre
 <li>上传代码层：<code translate="no">publish-updates.py run --commit &lt;main&gt;</code>，只含代码的标签加 <code translate="no">--release</code>，带安装包的发布不跑。没有要同步的调用也会跑这一步，上传失败能自己补上。</li>
 <li>带 <code translate="no">--tag</code> 时给推上去的提交打标签、推送标签并启动 <code translate="no">docs-pages.yml</code>；之后按<a href="#sync-and-release">对应的那一行</a>继续发布。</li>
 </ol>
+<p>同步脚本和 <code translate="no">scripts/local-instances/update-stable.py</code> 都会检查所有新增提交的 <code translate="no">Destructive-Migration</code> 声明，包括合入的分支。本机安装保留迁移名称，公开提交只写 <code translate="no">Destructive-Migration: declared</code>，防止私有说明外泄。</p>
+<p>上次来源的文件树必须与父提交一致，并且该来源必须是新来源的祖先。正式更新后再从本机安装时，脚本会通过 <code translate="no">Official-Commit</code> 找到公开提交的 <code translate="no">Local-Source</code>。无法验证上次来源时，检查全部可达历史。浅克隆历史不完整时也会要求保护。</p>
 
 <table class="stack fixed">
 <thead><tr><th scope="col">带标签的运行在动任何东西之前拒绝</th><th scope="col">情况</th></tr></thead>

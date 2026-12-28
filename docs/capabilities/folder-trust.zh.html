@@ -2,7 +2,7 @@
 <meta name="description" content="打开的文件夹带有会向 Agent 下达指令或运行程序的文件时会发生什么，以及如何同意、拒绝或更改决定。">
 <meta name="covers" content="openprogram/state/store/project/folder_trust.py openprogram/state/store/project/git_programs.py openprogram/state/store/project/kept_document.py apps/web/components/folder-trust apps/cli/src/screens/repl/panels/TrustPanel.tsx">
 <h1>文件夹带有的文件</h1>
-<p>他人的文件夹（例如克隆的仓库）可能带有会向 Agent 下达指令，或不经询问就运行程序的文件。首次打开文件夹时，在你查看并同意之前，OpenProgram 不使用这些文件。</p>
+<p>他人的文件夹（例如克隆的仓库）可能带有会向 Agent 下达指令或运行程序的文件。开启<strong>查看新文件夹中的文件</strong>（<code translate="no">tools.review_new_folders</code>，默认关闭）后，OpenProgram 会在你查看并同意之前暂不使用这些文件。</p>
 
 <h2 id="answer">查看文件并作出决定</h2>
 <ol>
@@ -19,7 +19,7 @@
 <tr><th scope="row">以后再说</th><td>提示在下次启动前不再出现；文件仍不使用</td></tr>
 </tbody>
 </table>
-<p>没有这类文件的文件夹不会询问。此功能推出之前已有的项目不会询问，其中的文件继续使用；但技能、命令和 Agent 要等你<a href="#change">逐个信任</a>或信任整个文件夹之后才使用。worktree 按其主文件夹的决定处理。</p>
+<p>不含这类文件的文件夹不会提示。开启审查前已登记的项目继续使用，但其技能、命令、Agent 和输出风格要等你<a href="#change">逐个信任</a>或信任整个文件夹之后才使用。worktree 沿用主文件夹的决定。</p>
 
 <h2 id="files">哪些文件</h2>
 <table class="stack fixed">
@@ -53,7 +53,8 @@
 <tr><th scope="row"><a href="../interfaces/tui.zh.html">终端聊天</a></th><td><code translate="no">/trust</code></td></tr>
 <tr><th scope="row">iPhone 应用</th><td>在对话中发送消息后，如果其文件夹中有等待查看的文件，应用会列出这些文件、显示内容并询问。<code translate="no">/trust</code> 可再次查看这些文件或已作出的决定。在那里作出的决定针对全部文件；要排除个别文件，请使用 App 或浏览器</td></tr>
 <tr><th scope="row">命令行</th><td>在文件夹中运行 <code translate="no">openprogram projects trust</code>；加上 <code translate="no">--yes</code>、<code translate="no">--always</code>、<code translate="no">--never</code> 或 <code translate="no">--reset</code> 则不再提问。<code translate="no">--yes --only FILE</code> 只使用该文件及其脚本，不使用其余文件。<code translate="no">--agent claude-code</code> 会加入外部 Agent 的文件，<code translate="no">--machine ID /folder</code> 指定另一台机器上的文件夹。查看结果下方列出项目的技能、命令、Agent 和<a href="../reference/output-styles.zh.html">输出风格</a>，并注明是否已信任；<code translate="no">openprogram projects trust FILE</code> 显示其中一个文件并询问，<code translate="no">--withdraw</code> 撤回对它的信任</td></tr>
-<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以关闭此功能。技能、命令、Agent 和输出风格仍等待你的信任</td></tr>
+<tr><th scope="row">所有文件夹</th><td><strong>设置</strong> → <strong>权限</strong> → <strong>查看新文件夹中的文件</strong>可以开启或关闭此功能（默认关闭）。关闭时，文件夹中的所有文件——包括技能、命令、Agent 和输出风格——都无需逐个固定即可立即生效</td></tr>
 </tbody>
 </table>
-<p><code translate="no">openprogram -p</code> 无法提问：它不使用这些文件，并在标准错误中列出它们。在每个文件夹都属于你的电脑上，例如构建服务器，请设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>；要使用某个文件夹中的技能、命令、Agent 和输出风格，请在那里运行 <code translate="no">openprogram projects trust --always</code>。聊天渠道没有查看步骤；请先在 App、浏览器或 iPhone 应用中作出决定。</p>
+<p>开启文件夹审查后，<code translate="no">openprogram -p</code> 不使用未审查的文件，并在标准错误中列出它们。聊天渠道没有查看界面，请先在 App、浏览器或 iPhone 应用中作出决定。</p>
+<p>在每个文件夹都属于你的电脑上（例如构建服务器），可设置 <code translate="no">OPENPROGRAM_TRUST_FOLDERS=1</code>，无论设置如何都关闭审查（包括项目的技能、命令、Agent 和输出风格）。</p>

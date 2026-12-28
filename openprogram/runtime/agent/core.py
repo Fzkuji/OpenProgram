@@ -133,9 +133,10 @@ class Agent:
                                                          override=options.get("tools"))
         return options
 
-    def _role_site(self, frame):
+    def _role_site(self, frame, context):
         from openprogram.runtime.agent.scopes.site import capture_site, role_name
-        site = capture_site(frame)
+        defaults = self.context if context is not None else None
+        site = capture_site(frame, contexts=(Context.current(), defaults, context))
         if site is not None:
             role_name(self, site)
         return site
@@ -151,8 +152,8 @@ class Agent:
         from openprogram.runtime.agent.invoke import agent
         from openprogram.runtime.agent.scopes.agent import prepared_agent_call
         from openprogram.runtime.agent.scopes.site import bind_site
-        site = self._role_site(sys._getframe(1))
         context = overrides.pop("context", _UNSET)
+        site = self._role_site(sys._getframe(1), context)
         instructions = overrides.pop("instructions", self.instructions)
         with _configuration_scope(self, context=context, instructions=instructions,
                                   runtime=overrides.get("runtime", _UNSET), request=True) as link, \
@@ -179,7 +180,7 @@ class Agent:
         from openprogram.runtime.agent.scopes.call import managed_function
         from openprogram.runtime.agent.scopes.site import bind_site
         menu = _choice_menu(options)
-        site = self._role_site(sys._getframe(1))
+        site = self._role_site(sys._getframe(1), context)
 
         def choose(prompt, **options):
             with bind_site(site):
@@ -201,7 +202,7 @@ class Agent:
         from openprogram.runtime.agent.scopes.call import managed_function
         from openprogram.runtime.agent.scopes.site import bind_site
         menu = _choice_menu(options)
-        site = self._role_site(sys._getframe(1))
+        site = self._role_site(sys._getframe(1), context)
 
         async def choose(prompt, **options):
             with bind_site(site):
@@ -242,8 +243,8 @@ class Agent:
         from openprogram.runtime.agent.invoke import agent_async
         from openprogram.runtime.agent.scopes.agent import prepared_agent_call
         from openprogram.runtime.agent.scopes.site import bind_site
-        site = self._role_site(sys._getframe(1))
         context = overrides.pop("context", _UNSET)
+        site = self._role_site(sys._getframe(1), context)
         instructions = overrides.pop("instructions", self.instructions)
         with _configuration_scope(self, context=context, instructions=instructions,
                                   runtime=overrides.get("runtime", _UNSET), request=True) as link, \

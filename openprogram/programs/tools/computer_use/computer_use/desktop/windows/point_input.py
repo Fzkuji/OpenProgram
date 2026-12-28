@@ -13,9 +13,7 @@ from typing import Any
 
 from ..cross_platform.base import ComputerUseError
 from . import win32
-from .win32 import WindowState, _class, _is_edit, _pid, _rect, _text
-
-_ES_PASSWORD = 0x20
+from .win32 import WindowState, _pid, _rect, _text
 
 
 class PointInput:
@@ -40,11 +38,6 @@ class PointInput:
         if verb == "press" and "+" in chord.strip("+"):
             return True
         return self._foreground_only(WindowState(pid=0, window_title="", window_id=hwnd))
-
-    def focus_is_password(self, hwnd: int) -> bool:
-        """Whether the control that has the keyboard inside this window is the system's password field."""
-        focused = self._focus_hwnd(WindowState(pid=0, window_title="", window_id=hwnd))
-        return _is_edit(focused) and bool(win32._user32().GetWindowLongW(focused, -16) & _ES_PASSWORD)
 
     def move_point(self, hwnd: int, point: tuple[float, float]) -> None:
         """Send a mouse-moved message to the child under the given screen point."""

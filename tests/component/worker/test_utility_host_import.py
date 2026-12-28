@@ -506,7 +506,7 @@ def test_the_process_cannot_write_a_conversation_and_takes_file_events(monkeypat
 
     called = []
     monkeypatch.setattr(change_notices, "forbid_writes", lambda: called.append("no writes"))
-    monkeypatch.setattr(feed.file_events, "start", lambda: called.append("file events"))
+    monkeypatch.setattr(feed.file_events, "start", lambda *args, **kwargs: called.append("file events"))
     monkeypatch.setattr(feed, "_feed", None)
     monkeypatch.setattr(feed, "Feed", object)
     feed._this_process()
@@ -519,7 +519,7 @@ def test_the_follow_process_is_never_done_in_the_worker_and_has_its_limits(monke
     job = JOBS["follow.next"]
     assert job.process == "follow" and job.child_only
     limits = PROCESSES["follow"]
-    assert (limits.resident, limits.hard, limits.idle) == (300 * 1024 ** 2, 800 * 1024 ** 2, None)
+    assert (limits.resident, limits.hard, limits.idle) == (512 * 1024 ** 2, 800 * 1024 ** 2, None)
     monkeypatch.setenv(service.SWITCH, "off")
     host = service.UtilityHost("follow")
     try:

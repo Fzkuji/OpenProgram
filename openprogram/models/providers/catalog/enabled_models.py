@@ -33,16 +33,40 @@ _port = part_ports.filled(__name__)
 
 
 # 高速档声明表（用户裁决 2026-07-12：支持的写出来，其他的不写）。
-# 只有两个家族有 fast：GPT 5.4/5.5/5.6 系（service_tier="priority"）
-# 和 Claude Opus 4.6/4.7/4.8（speed:"fast" + beta 头）。按模型 id 判，
-# 与线路无关——同一个模型经网关转售照样有高速档。
-def default_fast(model_id: str) -> bool:
+# 只有两个家族有 fast：GPT 5.4/5.5/5.6/6.x 系（service_tier="priority"）
+# 和 Claude Opus 4.6/4.7/4.8/5.x（speed:"fast" + beta 头）。按模型 id 判，
+# 与线路无关——同一个模型经网关转售照样有高速档。若 models.dev 声明了
+# speed_modes，则优先尊重其声明。
+def default_fast(
+    model_id: str,
+    *,
+    provider_id: str | None = None,
+    speed_modes: list[dict] | None = None,
+) -> bool:
+    if speed_modes is not None:
+        return any(
+            isinstance(m, dict) and (m.get("id") == "fast" or m.get("service_tier") == "priority")
+            for m in speed_modes
+        )
+    if provider_id:
+        try:
+            from .sources import models_dev
+            row = models_dev.lookup(provider_id, model_id)
+            modes = row.get("speed_modes") if isinstance(row, dict) else None
+            if isinstance(modes, list):
+                return any(
+                    isinstance(m, dict) and (m.get("id") == "fast" or m.get("service_tier") == "priority")
+                    for m in modes
+                )
+        except Exception:  # noqa: BLE001 - optional metadata lookup falls back to id rules
+            _log.debug("models_dev lookup failed for %s/%s in default_fast", provider_id, model_id, exc_info=True)
     mid = (model_id or "").lower().split("/")[-1]
-    if mid.startswith(("gpt-5.4", "gpt-5.5", "gpt-5.6")):
+    if mid.startswith(("gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-6")):
         return True
     return any(t in mid for t in (
         "opus-4-6", "opus-4-7", "opus-4-8",
         "opus-4.6", "opus-4.7", "opus-4.8",
+        "opus-5",
     ))
 
 
@@ -131,9 +155,13 @@ def _build_model_from_row(
         data["base_url"] = ep.get("base_url", "")
     if base_url_override:
         data["base_url"] = base_url_override
-    # 高速档：配置行显式写了 fast 就听它的，没写的按声明表回填。
-    if "fast" not in data:
-        data["fast"] = default_fast(str(data.get("id") or ""))
+    # 高速档：配置行显式写了 fast 就听它的，没写或为空时按 models.dev / 声明表回填。
+    if "fast" not in data or data.get("fast") is None:
+        data["fast"] = default_fast(
+            str(data.get("id") or ""),
+            provider_id=provider_id,
+            speed_modes=data.get("speed_modes") if isinstance(data.get("speed_modes"), list) else None,
+        )
     return Model.model_validate(data)
 
 

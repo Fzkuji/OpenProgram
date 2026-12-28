@@ -588,10 +588,31 @@ class Database:
         """
         with self._locked(wait):
             commits = self._commits
-            if self._writer_connection is None and not os.path.exists(self._journal) and not self._watched:
-                self._drop()
-                self._close_gate()
-                return True
+            # Pure reads open mode=rw with NO_CKPT_ON_CLOSE=True and leave a 0-byte -wal and -shm.
+            # When nothing was written here or in the journal, closing our readers with
+            # NO_CKPT_ON_CLOSE=False on the last one lets SQLite unlink the empty -wal/-shm with
+            # zero writer open, zero PRAGMAs, zero fullfsync checkpoint, and zero fold-count bumps.
+            if (self._writer_connection is None and not self._watched and not self._unsure
+                    and self._flushed >= commits and not _size_of(self._journal)):
+                if not os.path.exists(self._journal):
+                    self._drop()
+                    self._close_gate()
+                    return True
+                readers: list[_Connection] = []
+                while self._readers:
+                    try:
+                        readers.append(self._readers.pop()[0])
+                    except IndexError:
+                        break
+                if readers:
+                    try:
+                        readers[-1].setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+                    finally:
+                        for reader in readers:
+                            reader.close()
+                        self._drop()
+                        self._close_gate()
+                    return True
             try:
                 connection = self._writer()
                 self._close_readers()

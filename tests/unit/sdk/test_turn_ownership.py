@@ -8,10 +8,12 @@ import pytest
 from websockets.exceptions import ConnectionClosed
 
 from openprogram.interfaces.sdk import (
+    ApprovalRequest,
     AsyncOpenProgram,
     CommandRejected,
     ConnectionLost,
     OpenProgram,
+    Question,
     RequestError,
     SDKMiddleware,
     TurnFailed,
@@ -793,5 +795,95 @@ def test_foreign_or_stale_status_cannot_override_the_bound_reply(monkeypatch):
                                    status="failed", status_version=version))
             peer.feed(_reply(msg_id="m", content="owned"))
             assert (await turn.result()).text == "owned"
+
+    _run(scenario())
+
+
+def test_wait_replay_distinguishes_branches_versions_and_reviewed_content(monkeypatch):
+    peer = _Socket()
+    _sockets(monkeypatch, peer)
+    data = {"session_id": "s", "execution_id": "e", "kind": "approval", "id": "w",
+            "wait_generation": 0, "expected_version": 3, "branch_id": "a",
+            "prompt": "Deploy?", "tool": "deploy", "args": {"target": "prod", "count": 1}}
+    missing = {k: v for k, v in data.items() if k != "branch_id"}
+    changes = [
+        {"branch_id": "b"}, {"id": "x"}, {"wait_generation": 1}, {"expected_version": 4},
+        {"allowed_scopes": ["once", "session"]}, {"tool": "remove"}, {"risk_level": "high"},
+        {"args": {"target": "prod", "count": True}}, {"prompt": "Changed?"}, {"options": ["a", "b"]},
+    ]
+
+    async def scenario():
+        async with AsyncOpenProgram(**_ENDPOINT) as api:
+            turn = await api.session("s").send("review")
+            variants = [data, *(data | fields for fields in changes)]
+            peer.feed(_ack(turn.request_id))
+            for item in [data | {"execution_id": "other"}, data | {"session_id": "other"}, data, missing,
+                         *variants, missing, data, data | {"branch_id": "b"}]:
+                peer.feed({"type": "question.asked", "data": item})
+            peer.feed(_reply(msg_id="m", content="done"))
+            assert [ev.raw async for ev in turn if isinstance(ev, ApprovalRequest)] == variants
+            assert len(peer.sent) == 1  # No decision without the caller.
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("code", ["wait_generation", "wait_expired", "forbidden"])
+def test_a_refused_answer_is_visible_and_the_wait_can_be_shown_again(monkeypatch, code):
+    def respond(peer, command):
+        if command["action"] == "execution.wait.answer":
+            peer.feed({"type": "execution.command.updated", "command": {
+                "command_id": command["command_id"], "status": "rejected", "rejection_code": code,
+            }})
+
+    peer = _Socket(respond)
+    _sockets(monkeypatch, peer)
+    question = {"type": "question.asked", "data": {
+        "session_id": "s", "execution_id": "e", "id": "w", "kind": "ask",
+        "wait_generation": 1, "expected_version": 2, "prompt": "Which?",
+    }}
+
+    async def scenario():
+        async with AsyncOpenProgram(**_ENDPOINT) as api:
+            turn = await api.session("s").send("ask")
+            a = {"type": "question.asked", "data": question["data"] | {"branch_id": "a"}}
+            b = {"type": "question.asked", "data": question["data"] | {"branch_id": "b"}}
+            peer.feed(_ack(turn.request_id), question, a, b)
+            seen = []
+            async for event in turn:
+                if isinstance(event, Question):
+                    seen.append(event.raw.get("branch_id"))
+                    if len(seen) == 1:
+                        with pytest.raises(CommandRejected) as refused:
+                            await event.answer("b")
+                        assert refused.value.code == code
+                        peer.feed(a, b, a, _reply(msg_id="m", content="done"))
+            assert seen == [None, "b", "a"]
+            assert len(peer.sent) == 2
+
+    _run(scenario())
+
+
+def test_a_replayed_wait_can_arrive_first_and_each_attachment_sees_it(monkeypatch):
+    peer = _Socket()
+    _sockets(monkeypatch, peer)
+    base = {"session_id": "s", "execution_id": "e", "id": "w", "kind": "ask",
+            "wait_generation": 0, "expected_version": 3, "prompt": "Which?"}
+
+    async def replay(_connection, execution_id, **_kwargs):
+        return {"execution_id": execution_id, "snapshot": {
+            "session_id": "s", "display": {"user_message_id": "m"}, "status": "running", "status_version": 3,
+        }}
+
+    monkeypatch.setattr(Connection, "replay_execution", replay)
+
+    async def scenario():
+        async with AsyncOpenProgram(**_ENDPOINT) as api:
+            first = await api.attach_turn("s", "e")
+            second = await api.attach_turn("s", "e")
+            for data in (base, base | {"branch_id": "a"}, base, base | {"branch_id": "b"}, base):
+                peer.feed({"type": "question.asked", "data": data})
+            peer.feed(_reply(msg_id="m", content="done"))
+            for turn in (first, second):
+                assert [ev.raw async for ev in turn if isinstance(ev, Question)] == [base, base | {"branch_id": "b"}]
 
     _run(scenario())

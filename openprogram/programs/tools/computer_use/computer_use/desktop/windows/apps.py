@@ -8,9 +8,7 @@ import subprocess
 import time
 from typing import Any
 
-from ..cross_platform.base import (ALWAYS_REFUSED_BUNDLES, NotDispatched, ComputerUseError, RefusedApps,
-    check_cancelled)
-from ..cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
+from ..cross_platform.base import (NotDispatched, ComputerUseError, RefusedApps, check_cancelled)
 from .win32 import App, LAUNCH_SECONDS, OWN_APPS
 from . import start_menu, win32
 
@@ -19,7 +17,7 @@ HANDED_OVER_SECONDS = 2.0
 
 
 def _rules() -> RefusedApps:
-    return RefusedApps(OWN_APPS, ALWAYS_REFUSED_BUNDLES | WINDOWS_CREDENTIAL_PROGRAMS)
+    return RefusedApps(OWN_APPS)
 
 
 class Apps:

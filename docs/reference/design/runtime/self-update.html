@@ -412,6 +412,7 @@ writer=controller</pre>
 <dt>Toolchain</dt><dd><code translate="no">node_modules</code> go 3 days after the last build that used them, the npm and uv caches after 30. <code translate="no">build-home</code> goes 30 days after it was made. A later build fetches again what it needs: the npm cache gives <code translate="no">node_modules</code> (1.2 GB) back in about 8 s.</dd>
 <dt>Cut-off updates</dt><dd>A crash or a power loss leaves the folders an update was working in: <code translate="no">.staging-*</code> under <code translate="no">versions/</code> and <code translate="no">bases/</code>, <code translate="no">.build-*</code> and <code translate="no">.frontend-*</code> under <code translate="no">work/</code>, <code translate="no">.fetch-*</code>. They go after a day.</dd>
 <dt>When</dt><dd>After an update ends, and in the background at worker start. Never while the slot is held.</dd>
+<dt>Concurrent cleanup</dt><dd>One file lock per installation protects builds from base assembly through sealing. Automatic retention locks before planning and holds through deletion. Clearing downloads uses the same lock. Both skip busy installations. The lock is released before trial or on process exit.</dd>
 </dl>
 
 <h2 id="launcher">Launcher and shell</h2>
@@ -448,7 +449,7 @@ writer=controller</pre>
 </table>
 <dl class="pairs">
 <dt>Recovery page</dt><dd>When the worker <a href="#silent-worker">stays silent</a> with no switch or migration, and the version is off probation or has no fallback. Lists the versions Settings shows, numbered from <code translate="no">version-numbers.json</code>, without never-committed candidates. Picking writes <code translate="no">writer=shell</code>. Offers re-seeding code, never over a non-empty <code translate="no">repo/</code>, and Download for a newer App. Needs neither Python nor the worker.</dd>
-<dt id="silent-worker">Silent worker</dt><dd><code translate="no">/healthz</code> has failed for 120 s, or for 10 minutes while the worker's process is alive. A live one is reported on the waiting page after 20 s, with <strong>Restart background process</strong>. At the 10 minutes, a live worker this App did not start is restarted once and the count begins again.</dd>
+<dt id="silent-worker">Silent worker</dt><dd>Recovery follows 120 s of failed <code translate="no">/healthz</code> checks, or 10 minutes for a live worker. The waiting page offers <strong>Restart background process</strong> after 20 s, deferred during version replacement for up to 60 s. At 10 minutes, the App first restarts an externally started worker once and resets the clock.</dd>
 <dt>Stopping the worker</dt><dd>Before the page moves <code translate="no">current</code> or a full App update restarts into a replacement shell. POSIX: <code translate="no">SIGTERM</code>, 8 s for an orderly exit, then <code translate="no">SIGKILL</code>. Windows: a <code translate="no">worker.stop</code> request the worker reads, 8 s for an orderly exit, then <code translate="no">taskkill /T /F</code>. A worker still alive after 20 s changes nothing.</dd>
 <dt><code translate="no">shell_compat</code></dt><dd>A range: the shell declares min and max, each new shell accepts the previous compat. <code translate="no">spawnWorker</code> and the recovery and undo lists filter by it.</dd>
 <dt>During a switch</dt><dd><code translate="no">appInstallInProgress()</code> reads <code translate="no">switching</code> on every platform: a live pid inside its deadline makes the shell wait instead of spawning or restarting.</dd>
@@ -464,7 +465,7 @@ writer=controller</pre>
 <tr><th scope="row">Schema and config</th><td>Changes are additive; old code tolerates unknown tables, columns and keys</td></tr>
 <tr><th scope="row">SQLite reader floor</th><td>A store keeps <code translate="no">min_reader_schema</code> beside <code translate="no">PRAGMA user_version</code> (<code translate="no">state/store/reader_floor.py</code>), refused only when newer than the code knows. Run state needs none: older readers skip unknown tables and columns.</td></tr>
 <tr><th scope="row">Migrating store</th><td>Writes its pid and start time to <code translate="no">boot/&lt;id&gt;.migrating</code> once and removes it when done; readers check that the process still runs (<code translate="no">versions/store.py</code> <code translate="no">migrating_process</code>)</td></tr>
-<tr><th scope="row">Destructive migration</th><td>Needs the trailer, is backed up at activation step 6, and is stated in the result, the rollback result and <code translate="no">versions list</code></td></tr>
+<tr><th scope="row">Destructive migration</th><td>A local trailer or a new <a href="../distribution/automatic-updates.html#official-replay">official declaration</a> requires a backup at activation step 6. Local declarations also appear in <code translate="no">versions list</code></td></tr>
 </tbody>
 </table>
 

@@ -221,3 +221,32 @@ def test_the_provider_routes_refuse_a_caller_with_no_authority():
     assert c.get("/api/providers/status").status_code == 401
     assert c.post("/api/providers/status/refresh", json={}).status_code == 401
     assert c.get("/api/models/enabled").status_code == 401
+
+
+def test_status_is_cached_briefly_and_invalidated_on_refresh_and_auth_change(client, monkeypatch):
+    calls = 0
+    real_build = provider_status.build_status
+
+    def counting_build(**kwargs):
+        nonlocal calls
+        calls += 1
+        return real_build(**kwargs)
+
+    monkeypatch.setattr(provider_status, "build_status", counting_build)
+
+    # First call builds, second call hits cache.
+    assert client.get("/api/providers/status").status_code == 200
+    assert client.get("/api/providers/status").status_code == 200
+    assert calls == 1
+
+    # Explicit refresh invalidates cache immediately.
+    assert client.post("/api/providers/status/refresh", json={"providers": ["openrouter"]}).status_code == 200
+    assert calls == 2
+    assert client.get("/api/providers/status").status_code == 200
+    assert calls == 3
+
+    # Auth store mutation invalidates cache immediately.
+    from openprogram.models.auth.store import get_store
+    get_store().changed("openrouter")
+    assert client.get("/api/providers/status").status_code == 200
+    assert calls == 4

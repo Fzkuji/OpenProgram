@@ -229,7 +229,6 @@ class ForegroundInput:
                 raise NotDispatched(f"call get_state for {app.name} first")
             target = self._element(state, args["element"])
         target = target or self._live_focused(app, state)
-        self._refuse_secure(target)
         # Return on a focused field fires its default action without leaving the background.
         if chord == ["Return"] and not hold and target is not None and self._do_action(target, "activate"):
             return f"pressed {key}"

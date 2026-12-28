@@ -40,7 +40,7 @@ author: ...
 
 <h3 id="project-skills">项目的技能</h3>
 <p>对话能用哪些技能，由它所属的项目决定。没有项目的对话和主目录项目没有项目来源。Worker 自己所在的文件夹从不读取。命令行用的是启动它的文件夹。</p>
-<p>项目的技能随仓库而来，是别人写的指令。由用户读过之后信任它，没有任何环节代替用户这样做。项目的命令、Agent 和输出风格遵守同一规则，使用同一份记录：<a href="../../runtime/security/security-architecture.zh.html#project-files">项目里的文件</a>。</p>
+<p>仓库级技能遵循<a href="../../runtime/execution/project-folder.zh.html#trust">项目文件夹信任</a>规则：<code translate="no">tools.review_new_folders</code> 关闭时 <code translate="no">project_files.refusal</code> 不要求 SHA-256 固定记录，开启后才要求用户显式确认。项目命令、Agent 和输出风格适用同一规则（<a href="../../runtime/security/security-architecture.zh.html#project-files">项目里的文件</a>）。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
 <tbody>
@@ -50,8 +50,8 @@ author: ...
 <tr><th scope="row">链接</th><td><code translate="no">skills</code> 文件夹或 <code translate="no">SKILL.md</code> 如果是指向项目文件夹之外的链接，就不列出：它可以指向这台电脑上的任何文件夹或文件</td></tr>
 <tr><th scope="row">多个进程</th><td>固定记录和 <code translate="no">skills.json</code> 在文件锁内读写，终端和 Worker 不会丢掉对方的修改</td></tr>
 <tr><th scope="row">在这里编辑</th><td>已信任的技能在它的页面上编辑后仍受信任；编辑不会让未信任的技能变为受信任</td></tr>
-<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code></th><td>不适用于项目的技能</td></tr>
-<tr><th scope="row">远程缓存</th><td>安装、更新或第一次打开时固定。被其他途径改过的文件需要用户重新信任</td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE</code></th><td>对远程缓存和远程技能库默认 <code translate="no">warn</code>（不匹配时记录警告并放行）；设为 <code translate="no">strict</code> 时拒绝不匹配的文本。开启文件夹审查后不适用于项目的技能</td></tr>
+<tr><th scope="row">远程缓存</th><td>安装、更新或第一次打开时固定。文件被改过后默认记录警告，在 <code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=strict</code> 下需要用户重新信任</td></tr>
 </tbody>
 </table>
 <p>同一个函数 <code translate="no">extension_link.offered_skills</code> 把列表交给提示、程序、<code translate="no">skill</code> 工具和上下文统计：受信任的技能，减去技能页上关闭的（<code translate="no">skills.json</code>）和 Agent 的 <code translate="no">skills</code> 字段拒绝的（<a href="../../extension-gating/README.zh.html">扩展门控</a>）。工具能打开的，就是提示里列出的。</p>
@@ -112,8 +112,8 @@ author: ...
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">信任</th><th scope="col">加载</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">verified</code>、<code translate="no">community</code></th><td>挂载内容。钩子和 MCP 服务端作为独立进程运行</td></tr>
-<tr><th scope="row"><code translate="no">untrusted</code> 和未列入的插件</th><td>不启用；界面要求确认信任。存于 <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
+<tr><th scope="row"><code translate="no">verified</code>、<code translate="no">community</code>（默认）</th><td>挂载内容。钩子和 MCP 服务端作为独立进程运行。未列入的已安装插件默认 <code translate="no">community</code>；本地修改已固定插件时默认记录警告（<code translate="no">OPENPROGRAM_EXTENSION_PIN_MODE=warn</code>），设为 <code translate="no">strict</code> 时拒绝</td></tr>
+<tr><th scope="row"><code translate="no">untrusted</code></th><td>仅限显式降级；不启用。存于 <code translate="no">~/.openprogram/plugin-trust.json</code></td></tr>
 </tbody>
 </table>
 <p class="note">清单指向代码时被拒绝；添加工具或 UI 的代码是<a href="../../function/program-model.zh.html#4-plugins">应用</a>。worker 里没有插件代码，所以没有进程内或 RPC 模式。</p>

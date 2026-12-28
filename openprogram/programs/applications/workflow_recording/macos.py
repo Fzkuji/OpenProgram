@@ -19,8 +19,7 @@ _log = logging.getLogger(__name__)
 
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import keys as keymap
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-    SENSITIVE_BUNDLES,
-    hidden_from_capture,
+    OWN_PREFIX,
 )
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos import event_hub
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _Frameworks
@@ -40,9 +39,32 @@ POLL_SECONDS = 0.4
 VALUE_DELAY = 0.25
 
 # Events and screenshots exclude OpenProgram itself (its recording bar
-# included), credential prompts, password managers (SENSITIVE_BUNDLES), and
-# the owner's computer_use.refused_apps list snapshotted when capture starts.
-DROPPED_BUNDLES = SENSITIVE_BUNDLES
+# included), credential prompts, password managers, and the owner's
+# computer_use.refused_apps list snapshotted when capture starts.
+DROPPED_BUNDLES = frozenset({
+    "ai.openprogram.desktop",
+    "ai.openprogram.runtime",
+    "com.apple.securityagent",
+    "com.apple.loginwindow",
+    "com.apple.keychainaccess",
+    "com.apple.passwords",
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.agilebits.onepassword-osx",
+    "com.bitwarden.desktop",
+    "com.lastpass.lastpassmacdesktop",
+    "com.dashlane.dashlanephonefinal",
+    "org.keepassxc.keepassxc",
+    "com.apple.coreservices.uiagent",
+})
+
+
+def _hidden_from_recording(bundle: str, name: str = "", *, refused: frozenset[str] = frozenset()) -> bool:
+    key = (bundle or "").strip().lower()
+    if key.startswith(OWN_PREFIX) or key in DROPPED_BUNDLES:
+        return True
+    names = {candidate for candidate in (key, (name or "").strip().lower()) if candidate}
+    return bool(names & refused)
 
 _SECURE = "AXSecureTextField"
 _TEXT_ROLE_NAMES = ("text field", "text area", "combo box", "search field")
@@ -420,7 +442,7 @@ class Capture:
             name = str(running.localizedName() or "") if running is not None else ""
             self._apps[pid] = {"name": name or bundle or f"process {pid}", "bundle": bundle}
         app = self._apps[pid]
-        if hidden_from_capture(app["bundle"], app["name"], refused=self.refused):
+        if _hidden_from_recording(app["bundle"], app["name"], refused=self.refused):
             return None
         return app
 
@@ -515,7 +537,7 @@ class Capture:
             out_h = max(1, int(round(height * scale)))
 
             def hidden(owner: Any) -> bool:
-                return owner.pid in self.own_pids or hidden_from_capture(
+                return owner.pid in self.own_pids or _hidden_from_recording(
                     owner.bundle,
                     owner.name,
                     refused=self.refused,

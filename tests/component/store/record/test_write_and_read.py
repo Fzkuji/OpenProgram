@@ -232,6 +232,43 @@ def _turns(record: Record, turns: int, calls: int) -> None:
             w.set(node, status="done")
 
 
+def test_whole_nodes_together_match_individual_reads(record: Record) -> None:
+    from openprogram.state.store.record import reading
+
+    question = user(record, "u", "question")
+    answer = reply(record, "a")
+    tool = call(record, answer, "c", {"command": ["a", "b"]})
+    with record.write(False) as w:
+        w.file(question, b"x" * (LARGE + 1), name="large.txt", type="text/plain")
+        w.body(tool, OUTPUT, {"raw": "tool response"})
+        w.body(tool, SEEN_INPUT, {"command": ["a"]})
+        w.body(tool, SEEN_OUTPUT, "short")
+        w.set(tool, status="done")
+        steer = w.node("s", "user", attrs={"during": "a"})
+        w.part(steer, "text", "additional detail")
+        w.part(answer, "steer", ref=steer)
+        idx = w.open_part(answer, "text")
+        w.add_text(answer, idx, "still writing", 0)
+    numbers = [answer, question, tool, answer]
+    first, message, called, last = record.read(
+        lambda db: list(reading.contents(db, record.files, numbers, {answer, question})))
+    assert first == last == ({}, record.parts("a", bodies=True))
+    assert message == ({}, record.parts("u", bodies=True))
+    assert called == (record.node("c").bodies, [])
+    assert first[1][0].node.seen_output == "short"
+    first[1][0].node.bodies[INPUT]["command"].append("local edit")
+    assert last[1][0].node.bodies[INPUT] == called[0][INPUT] == {"command": ["a", "b"]}
+
+
+def test_a_batch_can_refer_to_many_calls(record: Record) -> None:
+    from openprogram.state.store.record import reading
+
+    _turns(record, 1, 501)
+    answer = record.node("a0").n
+    contents, = record.read(lambda db: list(reading.contents(db, record.files, [answer], {answer})))
+    assert contents == ({}, record.parts("a0", bodies=True))
+
+
 def test_screens_join_without_a_gap(record: Record) -> None:
     _turns(record, 6, 9)
     seen: list[tuple[str, int]] = []

@@ -372,9 +372,9 @@ extension TelegramWorld {
     }
 
     private func entry(of wait: TelegramWaitItem, in chat: Chat, _ side: Side, id: Int32) -> Entry {
-        let rendered = wait.render()
+        let rendered = wait.render(in: chat)
         let date = wait.createdAt
-        return Entry(id: id, text: rendered.digest, out: false, make: { [unowned self] edited in
+        return Entry(id: id, text: rendered.digest, mark: rendered.mark, out: false, make: { [unowned self] edited in
             self.message(chat, side, id: id, out: false, text: "", date: date, edited: edited, formatted: rendered.formatted, replyMarkup: rendered.replyMarkup)
         })
     }

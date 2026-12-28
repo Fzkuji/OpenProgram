@@ -78,8 +78,6 @@ def test_a_line_is_typed_on_a_mac_and_longer_text_is_pasted(macbook):
 @pytest.mark.parametrize("change, reason", [
     ({"trusted": False}, "no-access"),
     ({"field": None}, "unreadable"),
-    ({"field": {"AXRole": "AXTextField", "AXSubrole": "AXSecureTextField"}}, "password"),
-    ({"secure": True}, "password"),
     ({"field": {"AXRole": "AXWebArea"}, "settable": set()}, "not-text"),
     ({"field": {"AXRole": "AXTextArea"}, "settable": set()}, "not-text"),
     ({"front": 0}, "no-window"),
@@ -89,6 +87,19 @@ def test_a_mac_program_that_takes_no_text_gets_none(macbook, change, reason):
         setattr(macbook, name, value)
     assert mac.insert("hello") == {"inserted": False, "reason": reason}
     assert macbook.done == []
+
+
+@pytest.mark.parametrize("change", [
+    {"field": {"AXRole": "AXSecureTextField"}},
+    {"field": {"AXRole": "AXTextField", "AXSubrole": "AXSecureTextField"}},
+    {"secure": True},
+])
+def test_a_mac_password_field_and_secure_input_take_dictation(macbook, change):
+    for name, value in change.items():
+        setattr(macbook, name, value)
+    assert mac.target()["refused"] == ""
+    assert mac.insert("hello") == {"inserted": True, "reason": ""}
+    assert macbook.done == [("type", "hello")]
 
 
 @pytest.mark.parametrize("framework, attribute", [
@@ -245,13 +256,19 @@ def test_a_linux_terminal_is_typed_into_and_never_given_a_line_break(x11_desktop
 
 
 @pytest.mark.parametrize("change, reason", [
-    ({"field": None}, "unreadable"), ({"field": Field("password text")}, "password"),
+    ({"field": None}, "unreadable"),
     ({"field": Field("push button", editable=False)}, "not-text"), ({"front": 0}, "no-window"),
 ])
 def test_a_linux_program_that_takes_no_text_gets_none(x11_desktop, change, reason):
     for name, value in change.items():
         setattr(x11_desktop, name, value)
     assert linux.insert("hello") == {"inserted": False, "reason": reason}
+
+
+def test_a_linux_password_field_takes_dictation(x11_desktop):
+    x11_desktop.field = Field("password text")
+    assert linux.target()["refused"] == ""
+    assert linux.insert("hello") == {"inserted": True, "reason": ""}
 
 
 def test_a_linux_selection_is_read_and_replaced_only_where_it_is(x11_desktop):

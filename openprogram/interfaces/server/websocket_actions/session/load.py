@@ -404,21 +404,29 @@ def _session_loaded_data(_s, cmd: dict, conv: dict, session_id, transcript: dict
     transcript. The others are neither sent nor worked out where that takes a
     read of its own, and the context is counted only for one that shows it.
     """
+    from openprogram.runtime.context.session_database import default_db
+    from openprogram.state.store.session.reading.one_look import one_reading
+
+    # Recheck the branch under its lock before sharing reads. Only the synchronous
+    # assembly of this frame may reuse a conversation, never a retry or the send.
+    row = _capture_load_settings(default_db(), session_id, selection, head)
+    with one_reading():
+        return _assemble_frame(_s, cmd, conv, session_id, transcript, head, spawned_branch, row)
+
+
+def _assemble_frame(_s, cmd, conv, session_id, transcript, head, spawned_branch, _db_sess):
     fields = cmd.get("fields")
     named = {*_LOADED_ALWAYS, *transcript, *(f for f in fields if isinstance(f, str))} if isinstance(fields, list) else None
 
     def reads(name: str) -> bool:
         return named is None or name in named
 
-    from openprogram.runtime.context.session_database import default_db as _ddb
     from openprogram.runtime.conversation.session_settings.session_config import (
         _config_from_row,
         permission_from_config,
         project_defaults,
     )
     from openprogram.host.sandbox import ui_state as _sandbox_ui
-    db = _ddb()
-    _db_sess = _capture_load_settings(db, session_id, selection, head)
     run_cfg = _config_from_row(_db_sess)
     from openprogram.runtime.permissions.state import permission_state_from_row
     from openprogram.interfaces.server.runtime_management import _provider_info_from_snapshot

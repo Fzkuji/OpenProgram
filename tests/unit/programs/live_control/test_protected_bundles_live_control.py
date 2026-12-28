@@ -23,11 +23,11 @@ def _isolate_locks(monkeypatch, tmp_path):
     monkeypatch.setattr(locks, "_root", lambda: tmp_path / "locks")
 
 
-def test_macos_capture_reuses_sensitive_bundles_without_duplicate():
-    assert macos_capture.DROPPED_BUNDLES is protected_bundles.SENSITIVE_BUNDLES
+def test_macos_capture_has_no_builtin_dropped_bundles():
+    assert not hasattr(macos_capture, "DROPPED_BUNDLES")
 
 
-def test_live_control_capture_excludes_dev_app_sensitive_and_refused_apps(monkeypatch):
+def test_live_control_capture_excludes_own_and_user_refused_apps_only(monkeypatch):
     config_state = {"computer_use": {"refused_apps": ["com.example.Vault", "Signal"]}}
     monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: config_state)
 
@@ -53,8 +53,12 @@ def test_live_control_capture_excludes_dev_app_sensitive_and_refused_apps(monkey
     hidden = captured_hidden[0]
 
     assert hidden(screen_mod.Owner(10, "ai.openprogram.desktop.dev", "OpenProgram Dev")) is True
-    assert hidden(screen_mod.Owner(11, "com.1password.1password", "1Password")) is True
-    assert hidden(screen_mod.Owner(12, "com.apple.keychainaccess", "Keychain Access")) is True
+    # Password managers and system auth windows are NOT hidden unless explicitly in refused_apps.
+    assert hidden(screen_mod.Owner(11, "com.1password.1password", "1Password")) is False
+    assert hidden(screen_mod.Owner(12, "com.apple.keychainaccess", "Keychain Access")) is False
+    assert hidden(screen_mod.Owner(17, "com.apple.securityagent", "SecurityAgent")) is False
+    assert hidden(screen_mod.Owner(18, "com.apple.passwords", "Passwords")) is False
+    assert hidden(screen_mod.Owner(19, "com.bitwarden.desktop", "Bitwarden")) is False
     assert hidden(screen_mod.Owner(13, "com.example.vault", "Vault")) is True
     assert hidden(screen_mod.Owner(14, "com.example.messenger", "Signal")) is True
     # Config changed mid-session does not affect the active stream's snapshot.
@@ -237,6 +241,7 @@ def test_only_the_bar_is_passed_over_and_openprograms_main_window_is_operated(mo
         1: screen_mod.Owner(1, "ai.openprogram.desktop", "OpenProgram"),
         2: screen_mod.Owner(2, "com.apple.TextEdit", "TextEdit"),
         3: screen_mod.Owner(3, "com.1password.1password", "1Password"),
+        4: screen_mod.Owner(4, "com.example.secret", "SecretApp"),
     }
     whole = {"X": 0, "Y": 0, "Width": 800, "Height": 600}
     shown = [(1, 3), (2, 0)]  # program and level: the bar floats over TextEdit
@@ -248,9 +253,8 @@ def test_only_the_bar_is_passed_over_and_openprograms_main_window_is_operated(mo
     monkeypatch.setattr(frameworks, "_frameworks", lambda: (None, None, cg, None))
     notices = []
     screen = SimpleNamespace(
-        owner_at=lambda _point: owners[1], _owner=lambda pid, name="": owners[pid],
-        secure_input=lambda: False, focus_is_password=lambda: False)
-    executor = LiveExecutor(mode="background")
+        owner_at=lambda _point: owners[1], _owner=lambda pid, name="": owners[pid])
+    executor = LiveExecutor(mode="background", refused=frozenset({"secretapp"}))
     executor.on_notice = lambda code, app="": notices.append((code, app))
     monkeypatch.setattr(screen_mod, "backend", lambda: screen)
     point, click = (10.0, 10.0), parse_line("click 10 10")
@@ -267,8 +271,12 @@ def test_only_the_bar_is_passed_over_and_openprograms_main_window_is_operated(mo
     executor.mode = "background"
     shown.insert(0, (1, 3))
     assert executor._program_for(click, None, point).name == "OpenProgram"
+    # Password manager is NOT blocked unless user listed it in refused_apps.
     shown[:] = [(1, 3), (3, 0)]
-    assert "1Password is protected" in executor._check_safe_target(screen, point)
+    assert executor._check_safe_target(screen, point) is None
+    # User-refused app is blocked.
+    shown[:] = [(1, 3), (4, 0)]
+    assert "SecretApp is protected" in executor._check_safe_target(screen, point)
     assert [code for code, _app in notices] == ["covered", "protected"]
 
 
@@ -280,5 +288,5 @@ def test_openprogram_is_an_app_like_another_for_live_control_only(monkeypatch):
     apps = base.RefusedApps(frozenset({"ai.openprogram.desktop"}))
     assert apps.hits(*own)
     with base.own_windows_operable():
-        assert not apps.hits(*own) and apps.hits("com.apple.passwords")
-    assert protected_bundles.hidden_from_capture(*own) and not protected_bundles.holds_secrets(*own)
+        assert not apps.hits(*own) and not apps.hits("com.apple.passwords")
+    assert protected_bundles.hidden_from_capture(*own) and not protected_bundles.is_refused(*own)

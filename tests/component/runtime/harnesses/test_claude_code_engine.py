@@ -238,6 +238,30 @@ def test_a_permission_prompt_waits_for_the_person(claude, monkeypatch, outcome, 
     assert answer["response"]["response"]["behavior"] == behavior
 
 
+def test_external_turn_with_deny_rule_starts_and_mediates_refusal(claude, monkeypatch):
+    from openprogram.runtime.harnesses.execution import external_turn
+    from openprogram.runtime.permissions.approvals import live
+    from openprogram.runtime.permissions.modes import PermissionRules
+
+    def must_not_prompt(*_a, **_k):
+        raise AssertionError("denied tool call must not open a live approval card")
+
+    monkeypatch.setattr(live, "ask_live_approval", must_not_prompt)
+    monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
+    claude.script([[{"ask": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm -rf build"},
+                             "tool_use_id": "t1"}}]])
+    req = _request(mode="auto")
+    req.permission_rules = PermissionRules(deny=["bash(rm:*)"])
+    turn = external_turn(req)
+    assert turn is not None
+    turn.run_turn(
+        req=req, history=[], on_event=lambda _: None, cancel_event=threading.Event(),
+        assistant_msg_id=f"{req.user_msg_id}_reply", ordered_blocks_out=[], execution_context=None,
+    )
+    [answer] = [m for m in claude.inputs() if m.get("type") == "control_response"]
+    assert answer["response"]["response"]["behavior"] == "deny"
+
+
 def test_stop_interrupts_and_keeps_the_process(claude):
     claude.pool.idle_seconds = 60
     cancel = threading.Event()
@@ -460,8 +484,14 @@ def test_openprograms_tools_are_called_over_the_engines_own_connection(claude, m
 
 def test_a_new_folders_own_files_stay_out_until_agreed_to(claude, monkeypatch):
     from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     folder_trust.opened(claude.workdir)
     claude.script([[], [], []])
     _run(_request(msg="m1"))
@@ -480,8 +510,14 @@ def test_a_new_folders_own_files_stay_out_until_agreed_to(claude, monkeypatch):
 
 def test_instructions_of_installed_packages_and_changed_scripts_stay_out(claude, monkeypatch):
     from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     folder_trust.opened(claude.workdir)
     claude.pool.idle_seconds = 60
     claude.script([[], [], []])

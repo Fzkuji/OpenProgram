@@ -354,8 +354,8 @@ def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, mo
     async def scenario(chat):
         voice, turns = Voice(), _turns(chat, monkeypatch)
         live = await LiveControlService.start(
-            mode="background", planner_model="provider/model", conversation=chat.session_id, realtime_backend=voice,
-            require_access=False, start_capture=False, start_input_tap=False)
+            mode="drive", drive_consent=True, planner_model="provider/model", conversation=chat.session_id,
+            realtime_backend=voice, require_access=False, start_capture=False, start_input_tap=False)
         monkeypatch.setattr(live.executor, "execute", execute)
         try:
             if words:
@@ -373,7 +373,7 @@ def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, mo
             assert [cmd.raw for cmd in commands] == ['show "Steam"']
             assert commands[0].args == {"app": "Steam", "foreground": True}
             assert checks == (["Steam"] if words else []) and not turns
-            assert "show_app" in voice.tools and live.executor.mode == "background"
+            assert "show_app" in voice.tools and live.executor.mode == "drive"
             result = next(r for k, r, _ in voice.told if k == "focus")
             assert result["ok"] and result["active"] and result["visible"]
             voice.say(LiveEvent("transcript", role="assistant", text="Steam 已在前台。"), LiveEvent("answered"))
@@ -391,6 +391,44 @@ def test_show_app_dispatches_the_model_call_without_matching_speech(tmp_path, mo
                      if block.get("tool") == "live_control"]
             assert [step["result"] for step in steps] == [
                 "running in background, window on current desktop", "visible in foreground"]
+
+
+def test_show_app_works_in_background_mode_without_changing_mode(tmp_path, monkeypatch):
+    """Background mode keeps normal actions in place, while explicit show_app brings an app to front."""
+    from openprogram.programs.applications.live_control import host
+    from openprogram.programs.applications.live_control.executor import ExecResult
+
+    monkeypatch.setattr(host, "system", lambda: "darwin")
+    commands = []
+
+    async def execute(cmd, _frame):
+        commands.append(cmd)
+        return ExecResult(ok=True, via="ax+pid", observed={
+            "pid": 42, "app": "Google Chrome", "active": bool(cmd.args.get("foreground")),
+            "visible": bool(cmd.args.get("foreground")), "current_desktop_window": True})
+
+    async def scenario(chat):
+        voice = Voice()
+        live = await LiveControlService.start(
+            mode="background", planner_model="provider/model", conversation=chat.session_id,
+            realtime_backend=voice, require_access=False, start_capture=False, start_input_tap=False)
+        monkeypatch.setattr(live.executor, "execute", execute)
+        try:
+            assert "show_app" in voice.tools and live.executor.mode == "background"
+            voice.say(LiveEvent("tool_call", name="show_app", arguments={"app": "Google Chrome"}, call_id="show-bg"))
+            await _until(lambda: any(k == "show-bg" for k, *_ in voice.told), 2)
+            result = next(r for k, r, _ in voice.told if k == "show-bg")
+            assert result["ok"] and result["active"] and result["visible"]
+            assert [cmd.raw for cmd in commands] == ['show "Google Chrome"']
+            assert commands[0].args == {"app": "Google Chrome", "foreground": True}
+            assert live.executor.mode == "background"
+        finally:
+            await LiveControlService.stop(live.id)
+            sessions._SESSIONS.clear()
+            await asyncio.to_thread(history.flush, 5)
+
+    with live_chat(tmp_path) as chat:
+        asyncio.run(scenario(chat))
 
 
 def test_voice_screen_action_delivers_post_input_pixels_before_answer(tmp_path, monkeypatch):
@@ -467,8 +505,8 @@ def test_voice_takes_over_only_its_target_app(tmp_path, monkeypatch):
     async def scenario(chat):
         voice = Voice()
         live = await LiveControlService.start(
-            mode="background", planner_model="provider/model", conversation=chat.session_id, realtime_backend=voice,
-            require_access=False, start_capture=False, start_input_tap=False)
+            mode="drive", drive_consent=True, planner_model="provider/model", conversation=chat.session_id,
+            realtime_backend=voice, require_access=False, start_capture=False, start_input_tap=False)
         foreground, other = [jobs.Job(name, live.id, chat.session_id, name, apps=frozenset({name}), _live=live)
                              for name in ("steam", "mail")]
         manager._jobs.update({j.id: j for j in (foreground, other)})

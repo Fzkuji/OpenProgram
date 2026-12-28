@@ -14,7 +14,6 @@ EscalationAction = Literal["none", "classify", "ask"]
 
 _SHELL_TOOLS = frozenset({"bash"})
 _MUTATING_TOOLS = frozenset({"bash", "write", "edit", "apply_patch"})
-_DELETE_WORDS = ("delete", "remove")
 
 # A plain curl or wget is an ordinary command: Sandbox decides whether it reaches
 # the network, as Codex's does. Piped into a shell it is critical (``command_acts``), and
@@ -153,15 +152,13 @@ def assess_tool_risk(
 
     found = tool_profiles.profile(tool_name)
     danger = found.danger(args_dict) if found is not None and found.danger is not None else None
-    if danger or destructive_hint or sends or any(word in name for word in _DELETE_WORDS):
+    if danger or destructive_hint or sends:
         if danger:
             reasons.append(danger)
         if destructive_hint:
             reasons.append("MCP tool marked destructiveHint")
         if sends:
             reasons.append("outbound communication capability")
-        if not reasons:
-            reasons.append("deletion tool")
         return RiskAssessment(
             tier="high",
             reasons=tuple(reasons),

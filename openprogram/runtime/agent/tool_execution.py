@@ -11,7 +11,7 @@ What this module owns
   agent loop bounds the result once (``spill.bound_text``).
 * The whole-text file a bounded result names (``_persist_full_result``).
 * ``asyncio.wait_for`` + sync in a thread (``invoke_callable``).
-* The result cache a tool with ``cache=True`` memoizes on (name, args)
+* The result cache a tool with ``cache=True`` scopes to each registration
   (``_cache_key`` / ``_cache_get`` / ``_cache_set``).
 * The timeout ``AgentToolResult`` text (``timeout_tool_result``).
 * Dispatch-layer sandbox / URL fail-closed
@@ -97,7 +97,10 @@ class _CacheEntry:
 
 import threading as _threading
 
-_cache: dict[str, _CacheEntry] = {}
+# Each registration owns a fresh object. A cache entry keeps only that token
+# and the request digest, never the callable or the Agent it was bound to.
+_CacheKey = tuple[object, str]
+_cache: dict[_CacheKey, _CacheEntry] = {}
 _cache_lock = _threading.Lock()
 _CACHE_MAX_ENTRIES = 512
 
@@ -125,9 +128,10 @@ def _cache_key(
     name: str,
     args: dict[str, Any],
     *,
+    registration: object = None,
     session_id: Optional[str] = None,
     workdir: Optional[str] = None,
-) -> str:
+) -> _CacheKey:
     cur_session, cur_workdir = _current_cache_scope()
     payload = json.dumps(
         {
@@ -139,10 +143,10 @@ def _cache_key(
         sort_keys=True,
         default=str,
     )
-    return hashlib.sha256(payload.encode()).hexdigest()
+    return registration, hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _cache_get(key: str) -> Optional[AgentToolResult]:
+def _cache_get(key: _CacheKey) -> Optional[AgentToolResult]:
     now = time.time()
     with _cache_lock:
         e = _cache.get(key)
@@ -154,7 +158,7 @@ def _cache_get(key: str) -> Optional[AgentToolResult]:
         return e.value
 
 
-def _cache_set(key: str, value: AgentToolResult, ttl: float) -> None:
+def _cache_set(key: _CacheKey, value: AgentToolResult, ttl: float) -> None:
     now = time.time()
     with _cache_lock:
         for k in [k for k, entry in _cache.items() if k == key or entry.expires_at < now]:

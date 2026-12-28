@@ -116,7 +116,7 @@ describe('CLI admission receipts and reconnection', () => {
       await sendText('later');
       for (let i = 0; i < 2; i++) reply({ type: 'error', code: 'request_pending', client_request_id: request,
         retry_after_ms: 100, msg_id: 'temporary', content: 'pending' });
-      await vi.waitFor(() => expect(chats()).toHaveLength(2));
+      await vi.waitFor(() => expect(chats()).toHaveLength(2), { interval: 10 });
       expectRepeat(chats()[1], original);
       reply({ type: 'error', code: 'request_admitted', client_request_id: request, msg_id: 'temporary-2',
         original_msg_id: 'original', execution_id: 'original-turn', status: 'running', status_version: 4, content: 'admitted' });
@@ -981,7 +981,7 @@ describe('conversation read recovery', () => {
       await view.settle();
       expect(chats()).toHaveLength(0);
       await vi.waitFor(() => expect(messages('load_session').at(-1)!.request_id).not.toBe(again.request_id),
-        { timeout: 2000 });
+        { timeout: 2000, interval: 10 });
       emit({ type: 'session_loaded', data: {
         id: 'other', active_branch_id: 'read', messages: [], run_active: false,
       } });
@@ -1006,7 +1006,7 @@ describe('conversation read recovery', () => {
       expect(failed.request_id).toBeTruthy();
       await sendText('waiting for right');
       emit({ type: 'operation_error', data: { ...failed, code: 'session_read_failed', retryable: true } });
-      await vi.waitFor(() => expect(reads().length).toBe(count + 1), { timeout: 2000 });
+      await vi.waitFor(() => expect(reads().length).toBe(count + 1), { timeout: 2000, interval: 10 });
       const retry = reads().at(-1)!;
       expect(retry.request_id).not.toBe(failed.request_id);
       const loaded = (request_id: unknown, active_branch_id: string, run_seq: number) => emit({

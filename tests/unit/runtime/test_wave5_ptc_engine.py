@@ -99,9 +99,11 @@ return {"denied": denied, "ok1": ok1, "over": over}
 
 def test_ptc_records_suspicious_taint_and_handles_timeout():
     from openprogram.runtime.security.taint import clear_session_taint, session_taint
+    from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger
 
     sid = "ptc-sess-taint"
     clear_session_taint(sid)
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True), scope_type="global", scope_id="global")
     try:
         tools = _sample_tools()
         req = SimpleNamespace(
@@ -123,6 +125,7 @@ def test_ptc_records_suspicious_taint_and_handles_timeout():
         res_to = asyncio.run(run_ptc_code("while True:\n    pass", broker=broker, timeout_s=0.3))
         assert not res_to.ok and "timed out" in (res_to.error or "")
     finally:
+        get_taint_ledger().set_policy(TaintSinkPolicy(enabled=False), scope_type="global", scope_id="global")
         clear_session_taint(sid)
 
 

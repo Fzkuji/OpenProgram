@@ -154,17 +154,17 @@ def test_mac_computer_read_elements_uses_read_tree_and_matches_window_id(monkeyp
 # ---------------------------------------------------------------------------
 
 
-def test_elements_filter_sort_cap_and_exclude_passwords():
+def test_elements_filter_sort_cap_and_include_passwords():
     win = _window(app_name="Mail", window_title="Inbox", bounds=(0.0, 0.0, 1440.0, 900.0))
     raw: list[tuple[Node, tuple[float, float, float, float] | None, Any]] = [
         # Valid buttons (out of order to test top-to-bottom, left-to-right sorting)
         (_node("AXTextField", "Search", actions=[]), (1000.0, 50.0, 80.0, 28.0), object()),
         (_node("AXButton", "New Message"), (800.0, 50.0, 24.0, 28.0), object()),
         (_node("AXButton", "Bottom"), (100.0, 400.0, 80.0, 30.0), object()),
-        # Excluded: password boxes (role, subrole, secure flag)
-        (_node("AXSecureTextField", "Password"), (200.0, 200.0, 160.0, 28.0), object()),
-        (_node("AXTextField", "Secret", subrole="AXSecureTextField"), (200.0, 240.0, 160.0, 28.0), object()),
-        (_node("AXTextField", "PIN", flags=["secure"]), (200.0, 280.0, 160.0, 28.0), object()),
+        # Password boxes are included like ordinary interactive inputs
+        (_node("AXSecureTextField", "Password", actions=[]), (200.0, 200.0, 160.0, 28.0), object()),
+        (_node("AXTextField", "Secret", subrole="AXSecureTextField", actions=[]), (200.0, 240.0, 160.0, 28.0), object()),
+        (_node("AXTextField", "PIN", flags=["secure"], actions=[]), (200.0, 280.0, 160.0, 28.0), object()),
         # Excluded: zero-size, missing frame, off-window, unlabeled, non-interactive
         (_node("AXButton", "ZeroWidth"), (100.0, 100.0, 0.0, 20.0), object()),
         (_node("AXButton", "NoFrame"), None, object()),
@@ -185,11 +185,11 @@ def test_elements_filter_sort_cap_and_exclude_passwords():
         assert lines[0] == 'Elements of "Mail – Inbox":'
         assert lines[1] == '#1 button "New Message" 812,64'
         assert lines[2] == '#2 textfield "Search" 1040,64'
-        assert lines[3] == '#3 button "Bottom" 140,415'
-        assert len(lines) == 4
-        assert "Password" not in text
-        assert "Secret" not in text
-        assert "PIN" not in text
+        assert lines[3] == '#3 securetextfield "Password" 280,214'
+        assert lines[4] == '#4 textfield "Secret" 280,254'
+        assert lines[5] == '#5 textfield "PIN" 280,294'
+        assert lines[6] == '#6 button "Bottom" 140,415'
+        assert len(lines) == 7
     finally:
         tracker.close()
 
@@ -223,8 +223,6 @@ def test_elements_capped_at_60_and_sorted():
     [
         ("self", "com.example.any", "Self", frozenset()),
         (5001, "ai.openprogram.desktop", "OpenProgram", frozenset({"openprogram"})),
-        (5002, "com.apple.securityagent", "SecurityAgent", frozenset()),
-        (5003, "com.1password.1password", "1Password", frozenset()),
         (5004, "com.example.banking", "MyBank", frozenset({"com.example.banking"})),
         (5005, "com.example.notes", "SecretNotes", frozenset({"secretnotes"})),
     ],
@@ -256,6 +254,31 @@ def test_protected_and_refused_apps_never_read_elements_or_ocr(pid, bundle, app_
         assert read_calls == 0
         assert ocr_calls == 0
         assert tracker.snapshot is None
+    finally:
+        tracker.close()
+
+
+@pytest.mark.parametrize(
+    ("pid", "bundle", "app_name"),
+    [
+        (5002, "com.apple.securityagent", "SecurityAgent"),
+        (5003, "com.1password.1password", "1Password"),
+        (5006, "com.apple.keychainaccess", "Keychain Access"),
+        (5007, "com.apple.Passwords", "Passwords"),
+    ],
+)
+def test_password_managers_and_system_auth_windows_read_elements(pid, bundle, app_name):
+    win = _window(pid=pid, bundle=bundle, app_name=app_name)
+    tracker = ElementTracker(
+        active_window_fn=lambda _f, _t: win,
+        read_elements_fn=lambda _p, _w: [(_node("AXSecureTextField", "Password", actions=[]), (100.0, 100.0, 120.0, 28.0), object())],
+        ocr_fn=lambda _b, _w, _h: [],
+        refused=frozenset(),
+    )
+    try:
+        text = tracker.get_prompt_elements(_frame(seq=1))
+        assert text is not None
+        assert '#1 securetextfield "Password" 160,114' in text
     finally:
         tracker.close()
 
@@ -548,11 +571,11 @@ def test_executor_rereads_element_moved_disappeared_renamed_and_role_changed(mon
         assert res_role.error == "target_changed"
         assert posted_points == []
 
-        # 5. Element became password box -> refused, zero events posted.
+        # 5. Element role changed from button to AXSecureTextField -> target_changed (role mismatch, not a password refusal).
         live_state["result"] = (_node("AXSecureTextField", "Reply"), (400.0, 200.0, 100.0, 40.0))
         res_pw = asyncio.run(ex.execute(cmd, frame))
         assert res_pw.ok is False
-        assert res_pw.error and "AXSecureTextField" in res_pw.error
+        assert res_pw.error == "target_changed"
         assert posted_points == []
 
         # 6. Annotate #1 uses fresh box bounds.

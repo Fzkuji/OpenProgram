@@ -454,3 +454,83 @@ test('details of a kept list are asked for once the page is connected, not befor
   assert.deepEqual(asked, ['a']);
   assert.match(host.textContent, /Because\./);
 });
+
+test('conversation details redraw only when their displayed time changes', async t => {
+  installDom();
+  globalThis.sidebarWs = async () => ({ items: [] });
+  const { SessionDetail, useSessionStore, clockTimersForTest, setLocale } = await bundle('sidebar-detail-clock', [
+    "export {SessionDetail} from './components/sidebar/sessions/session-detail';",
+    "export {useSessionStore} from './lib/session-store';",
+    "export {setLocale} from './lib/i18n';",
+    "export {clockTimersForTest} from './lib/clock/use-now';",
+  ].join('\n'), offline);
+  const { act, createElement, count, mount, host } = await view(t);
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } });
+  t.after(() => client.clear());
+  const start = Date.UTC(2026, 5, 20, 12, 0, 59);
+  const day = 86_400_000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: start });
+  const tick = ms => act(() => { t.mock.timers.tick(ms); });
+  const select = (id, updated_at, task) => act(() => {
+    useSessionStore.setState({ currentSessionId: id, conversations: { [id]: { id, title: id, updated_at } },
+      runningTasks: task ? { [id]: task } : {} });
+  });
+  useSessionStore.setState({ wsStatus: 'connecting' });
+  await select('old', (start - 38 * day) / 1000);
+  await mount(createElement(QueryClientProvider, { client }, createElement(SessionDetail, { detailClickRef: { current: null } })));
+  assert.match(host.textContent, /1 mo ago/);
+  const initial = count();
+  await tick(1000);
+  assert.equal(count(), initial, 'a wall-clock minute cannot change a month label');
+  await tick(day - 1000);
+  assert.equal(count(), initial, 'another day with the same month label');
+
+  await act(() => { setLocale('zh'); });
+  assert.match(host.textContent, /1 个月前/);
+  await act(() => { setLocale('en'); });
+  assert.match(host.textContent, /1 mo ago/);
+
+  await select('new', (Date.now() - 59_500) / 1000);
+  assert.match(host.textContent, /just now/);
+  await tick(500);
+  assert.match(host.textContent, /1 min ago/);
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(clockTimersForTest().armed, false);
+  await tick(60_000);
+  assert.match(host.textContent, /1 min ago/);
+  document.visibilityState = 'visible';
+  await act(() => { document.dispatchEvent(new window.Event('visibilitychange')); });
+  assert.match(host.textContent, /2 min ago/);
+
+  for (const [days, before, after] of [[30, '29 d ago', '1 mo ago'], [365, '12 mo ago', '1 y ago']]) {
+    await select('boundary', Date.now() - days * day + 1);
+    assert.ok(host.textContent.includes(before));
+    await tick(1);
+    assert.ok(host.textContent.includes(after));
+  }
+  await select('future', Date.now() + 1000);
+  assert.match(host.textContent, /just now/);
+  const future = count();
+  await tick(1000);
+  assert.equal(count(), future);
+  await tick(60_000);
+  assert.match(host.textContent, /1 min ago/);
+
+  await select('working', undefined, { started_at: Date.now() / 1000 + 2 });
+  assert.match(host.textContent, /0s/);
+  await tick(2000);
+  assert.match(host.textContent, /0s/);
+  await tick(500);
+  assert.match(host.textContent, /1s/);
+  await tick(60_000);
+  assert.match(host.textContent, /1m 1s/);
+  await select('working', start, {});
+  assert.equal(clockTimersForTest().slots, 0, 'no start time yet');
+  for (const invalid of [undefined, -1, NaN, Infinity]) {
+    await select('missing', invalid);
+    assert.equal(clockTimersForTest().slots, 0);
+    assert.doesNotMatch(host.textContent, /ago|NaN/);
+  }
+});

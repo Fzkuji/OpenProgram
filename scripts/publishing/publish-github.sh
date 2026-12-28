@@ -367,6 +367,7 @@ else
       printf 'First sync on this line.\n'
     fi
     printf '\nLocal-Source: %s\n' "$source_commit"
+    "$python" -I -B "$repo_root/scripts/publishing/migration_trailers.py" "$source_commit" "$main_head"
   } >"$message_file"
   sh scripts/git-hooks/commit-msg "$message_file"
   printf 'sync of %s on top of main %s\n\n' \

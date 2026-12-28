@@ -145,13 +145,13 @@ selected = selector.choose("Classify this message.", {"A": "Question", "B": "Sta
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Caps</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td><code translate="no">1</code>: your Agent may start helpers, a helper does its work itself</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td><code translate="no">3</code>: helpers may delegate up to three levels deep</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_running_agents</code></th><td><code translate="no">6</code> helpers running at once in a conversation; the rest wait</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td><code translate="no">2</code> dollars for everything one request delegates; then its helpers stop</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td><code translate="no">20</code> dollars for everything one request delegates; then its helpers stop</td></tr>
 <tr><th scope="row"><code translate="no">agent.stall_minutes</code></th><td><code translate="no">10</code> quiet minutes before a helper is reported stalled</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_agent_hours</code></th><td><code translate="no">2</code> hours before a helper is stopped</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td><code translate="no">4</code> times a message may be passed on</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td><code translate="no">20</code> messages a conversation sends per hour</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td><code translate="no">8</code> times a message may be passed on</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td><code translate="no">60</code> messages a conversation sends per hour</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>Messages in one chain; off by default</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>Agents one turn may create; off by default</td></tr>
 </tbody>

@@ -239,10 +239,13 @@ def test_a_result_is_screened_before_the_model_reads_it(runtime, request, monkey
     from openprogram.models.providers.shared import tool_attachments
     from openprogram.models.usage.context import usage_scope
     from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine
+    from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger
 
     policy = DLPPolicy(enabled=True, mode="redact", custom_patterns=(("codename", r"BLUEBIRD-\d+"),))
     get_dlp_engine().set_policy(policy, workspace_id="screened")
     request.addfinalizer(lambda: get_dlp_engine().set_policy(DLPPolicy(mode="off"), workspace_id="screened"))
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True), scope_type="workspace", scope_id="screened")
+    request.addfinalizer(lambda: get_taint_ledger().set_policy(TaintSinkPolicy(enabled=False), scope_type="workspace", scope_id="screened"))
     monkeypatch.setattr("openprogram.runtime.security.taint.keywords_escalate", lambda: True)
 
     def web_fetch(url: str) -> str:

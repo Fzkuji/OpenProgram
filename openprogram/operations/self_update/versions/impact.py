@@ -158,7 +158,7 @@ def between(layout: Layout, running: str, candidate: str, *, shell: str | None =
         old, new = (store.read_manifest(layout, name) for name in (running, candidate))
         if old["base"] != new["base"]:
             found.add(("packages", "core"))
-        if new.get("destructive_migration"):
+        if store.destructive_migration(old, new):
             found.add(("migration", "core"))
         if shell is not None and shell != candidate:
             found |= _differences(layout, shell, candidate, lambda part: part[1] == "app")

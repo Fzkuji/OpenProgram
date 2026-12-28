@@ -221,7 +221,14 @@ class FSEvents(Source):
     def place(self, flat: set[str], trees: set[str], exact: bool) -> Placed:
         refused = {folder for folder in flat if _wide(folder)}
         refused |= {folder for folder in (flat | trees) - refused if not (_nameable(folder) and _told_of(folder))}
-        roots = smallest(((flat | trees) - refused) | {self.probes})
+        wanted = (flat | trees) - refused
+        if not wanted:
+            if exact and self._streams:
+                for stream, _roots in self._streams:
+                    self._end(stream)
+                self._streams.clear()
+            return Placed(refused=frozenset(refused))
+        roots = smallest(wanted | {self.probes})
         if self._streams:
             now = self._streams[-1][1]
             if roots == now or (not exact and all(any(under(root, held) for held in now) for root in roots)):
@@ -304,11 +311,31 @@ class FSEvents(Source):
         self._api.release(waker)
 
 
+def _state_dir() -> str:
+    """This profile's state folder, resolved without importing upper layers."""
+    explicit = (os.environ.get("OPENPROGRAM_DATA_DIR") or "").strip()
+    if explicit:
+        return os.path.realpath(os.path.expanduser(explicit))
+    profile = (os.environ.get("OPENPROGRAM_PROFILE") or "").strip()
+    name = f".openprogram-{profile}" if profile else ".openprogram"
+    return os.path.realpath(os.path.join(os.path.expanduser("~"), name))
+
+
 def _wide(folder: str) -> bool:
     """Whether a stream over ``folder``, whose entries alone are asked for, would bring the
-    notices of the whole home folder or of every temporary file."""
+    notices of the whole home folder, of every temporary file, or of the state folder's
+    continuously written logs and conversation databases."""
     home = os.path.realpath(os.path.expanduser("~"))
-    return under(home, folder) or folder in ("/private/tmp", os.path.realpath(tempfile.gettempdir()))
+    state = _state_dir()
+    return (
+        under(home, folder)
+        or under(state, folder)
+        or folder in (
+            "/private/tmp",
+            os.path.realpath(tempfile.gettempdir()),
+            os.path.join(state, "logs"),
+        )
+    )
 
 
 def _nameable(folder: str) -> bool:

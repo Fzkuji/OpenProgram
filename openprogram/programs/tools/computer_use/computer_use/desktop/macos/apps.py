@@ -22,23 +22,29 @@ class Apps:
         return list(cg.CGWindowListCopyWindowInfo(
             cg.kCGWindowListOptionAll | cg.kCGWindowListExcludeDesktopElements, cg.kCGNullWindowID) or [])
 
+    def associated_pids(self, app_or_pid: Any, running_apps: list[Any] | None = None) -> tuple[int, ...]:
+        """Return ``(app_pid, *helper_pids)`` for an app and its window-owning helper processes."""
+        if isinstance(app_or_pid, int):
+            return processes.associated_pids_for_pid(app_or_pid)
+        return processes.associated_pids(app_or_pid, running_apps)
+
     def _app_rows(self) -> list[dict[str, Any]]:
         appkit, _, _, _ = frameworks._frameworks()
-        windows: dict[int, int] = {}
-        for row in self._window_rows():
-            if row.get("kCGWindowLayer") == 0 and row.get("kCGWindowAlpha", 1) > 0:
-                pid = int(row.get("kCGWindowOwnerPID", -1))
-                windows[pid] = windows.get(pid, 0) + 1
+        windows = self._window_counts()
+        all_apps = processes.running_applications(appkit)
         running = []
         refused = RefusedApps(OWN_BUNDLES)
-        for app in processes.running_applications(appkit):
+        for app in all_apps:
             if app.activationPolicy() != appkit.NSApplicationActivationPolicyRegular:
                 continue
             bundle = str(app.bundleIdentifier() or "")
+            pid = int(app.processIdentifier())
+            pids = processes.associated_pids(app, all_apps)
+            count = sum(windows.get(p, 0) for p in pids)
             running.append({
                 "name": str(app.localizedName() or ""), "bundle_id": bundle,
-                "pid": int(app.processIdentifier()), "active": bool(app.isActive()),
-                "hidden": bool(app.isHidden()), "windows": windows.get(int(app.processIdentifier()), 0),
+                "pid": pid, "active": bool(app.isActive()),
+                "hidden": bool(app.isHidden()), "windows": count,
                 "path": str(app.bundleURL().path()) if app.bundleURL() else "",
                 "refused": refused.hits(bundle),
             })
@@ -172,17 +178,20 @@ class Apps:
         return found
 
     def _window_counts(self) -> dict[int, int]:
-        """Normal windows per process id."""
+        """Normal visible-sized windows per process id (excludes zero-alpha and dummy strips)."""
         counts: dict[int, int] = {}
         for row in self._window_rows():
-            if row.get("kCGWindowLayer") == 0 and row.get("kCGWindowAlpha", 1) > 0:
+            if processes.is_real_window_row(row):
                 pid = int(row.get("kCGWindowOwnerPID", -1))
                 counts[pid] = counts.get(pid, 0) + 1
         return counts
 
+    def _app_window_count(self, app: Any, counts: dict[int, int], running_apps: list[Any] | None = None) -> int:
+        return sum(counts.get(p, 0) for p in self.associated_pids(app, running_apps))
+
     def _narrow(self, found: list, query: str, counts: dict[int, int]) -> list:
         """Of several candidates, those with a normal window; of those still several, the exact name."""
-        windowed = [app for app in found if counts.get(int(app.processIdentifier()), 0) > 0]
+        windowed = [app for app in found if self._app_window_count(app, counts) > 0]
         found = windowed or found
         if len(found) > 1:
             exact = [app for app in found if str(app.localizedName() or "") == query.strip()]
@@ -194,7 +203,7 @@ class Apps:
                  "Call again with one of:"]
         for app in found:
             pid = int(app.processIdentifier())
-            windows = counts.get(pid, 0)
+            windows = self._app_window_count(app, counts)
             url = app.bundleURL()
             facts = [str(app.bundleIdentifier() or "") or "no bundle id",
                      f"{windows} window" + ("" if windows == 1 else "s")]
@@ -366,9 +375,10 @@ class Apps:
 
     def _wait_for_window(self, pid: int, seconds: float) -> None:
         _, ax, _, _ = frameworks._frameworks()
-        root = ax.AXUIElementCreateApplication(pid)
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            if self._windows(root):
-                return
+            for target_pid in self.associated_pids(pid):
+                root = ax.AXUIElementCreateApplication(target_pid)
+                if self._windows(root):
+                    return
             time.sleep(0.15)

@@ -68,7 +68,7 @@ final class TelegramCatalogue {
     /// A computer answers at this address.
     var reached: ((TelegramWorld, String) -> Void)?
     /// A computer itself says that it does not accept the phone any more.
-    var refused: ((TelegramWorld) -> Void)?
+    var refused: ((TelegramWorld, String) -> Void)?
     /// The computer with this id proved that it gave the phone its credential.
     var proved: ((String) -> Void)?
     /// The computer proved its device key.
@@ -89,6 +89,7 @@ final class TelegramCatalogue {
     var arrangement = TelegramArrangement.kept()
 
     private(set) var worlds: [TelegramWorld] = []
+    private(set) var computerNames: [String: String] = [:]
     private(set) lazy var devices = MyDevices(catalogue: self)
     private(set) var projects: [Project] = []
     /// The tabs over the projects, as Telegram knows them.
@@ -165,15 +166,29 @@ final class TelegramCatalogue {
                 ComputerStore.shared.forget(key: key)
             }
         }
-        self.refused = { [weak self] world in
+        self.refused = { [weak self] world, token in
             guard let self else {
                 return
             }
             let (id, name) = (world.computer.id, self.name(of: world))
             DispatchQueue.main.async {
-                let text = (AppLanguage.isChinese ? "\(name) 不再接受这台手机，请重新配对。" : "\(name) no longer accepts this phone. Pair again.")
-                    + Self.lost(with: [id], ComputerStore.shared.list.gone(with: id, refused: true))
-                let isSaid = ComputerStore.shared.refuse(id, saying: text)
+                // Pairing may already have replaced the credential.
+                let store = ComputerStore.shared
+                guard let computer = store.list.computers.first(where: { $0.id == id }),
+                      !computer.isLinked, store.credential(for: id) == token else { return }
+                let lost = store.list.gone(with: id, refused: true)
+                let text: String
+                if computer.passages.isEmpty {
+                    text = (AppLanguage.isChinese ? "\(name) 不再接受这台手机，请重新配对。" : "\(name) no longer accepts this phone. Pair again.")
+                        + Self.lost(with: [id], lost)
+                } else if store.list.hasConflictingKeys(computer.host) {
+                    text = (AppLanguage.isChinese ? "\(name) 已撤销直连配对。多台电脑的主机 ID 相同，已暂停中转。" : "\(name) ended the direct pairing. Access through another computer is paused because multiple computers share the same host ID.")
+                        + Self.lost(with: [], lost)
+                } else {
+                    text = (AppLanguage.isChinese ? "\(name) 已撤销直连配对，仍可经其他电脑访问。" : "\(name) ended the direct pairing. It is still available through another computer.")
+                        + Self.lost(with: [], lost)
+                }
+                let isSaid = store.refuse(id, saying: text)
                 self.queue.async {
                     if !isSaid {
                         self.tell(text)
@@ -216,6 +231,7 @@ final class TelegramCatalogue {
         // Telegram is answered, and told of the tabs, once every computer's
         // part is here.
         self.adding = true
+        self.computerNames = Self.displayNames(shown.map(\.computer))
         for world in self.worlds where !shown.contains(where: { $0.computer.id == world.computer.id }) {
             world.end()
             self.worlds.removeAll(where: { $0 === world })
@@ -260,6 +276,9 @@ final class TelegramCatalogue {
     func add(_ computer: Computer) -> TelegramWorld {
         let world = TelegramWorld(computer: computer, catalogue: self)
         self.worlds.append(world)
+        if !self.adding {
+            self.computerNames = Self.displayNames(self.worlds.map(\.computer))
+        }
         world.start()
         return world
     }
@@ -553,10 +572,6 @@ final class TelegramCatalogue {
             }
         }
         return highest
-    }
-
-    func wait(id: String) -> (TelegramWorld.Chat, TelegramWaitItem)? {
-        return self.worlds.lazy.compactMap { $0.wait(id: id) }.first
     }
 
     /// The messages of the chats that went while the app was closed, by

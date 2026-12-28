@@ -12,6 +12,8 @@ and relays.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Sequence
@@ -80,6 +82,7 @@ class _Follower:
         self.status: str | None = None
         self._version: int | None = None
         self._events: asyncio.Queue = asyncio.Queue()
+        self._seen_waits: dict[bytes, dict[str, object]] = {}
         self._done = asyncio.get_running_loop().create_future()
         self._task: asyncio.Task | None = None
         self._end_by: float | None = None
@@ -101,6 +104,7 @@ class _Follower:
         else:
             self.status = outcome.status
             self._done.set_result(outcome)
+        self._seen_waits.clear()
         self._events.put_nowait(None)
 
     def __aiter__(self) -> AsyncIterator[ev.Event]:
@@ -142,7 +146,38 @@ class _Follower:
         """Emit the approval or question a ``question.asked`` frame opens for this execution."""
         if not self.execution_id or data.get("execution_id") != self.execution_id:
             return False
-        self._emit(ev.waiting_event(data, self._answer_wait))
+        if not data.get("id") or not isinstance(data.get("branch_id", ""), (str, type(None))):
+            self._emit(ev.waiting_event(data, self._answer_wait))
+            return True
+
+        # A session load replays an open wait. Keep the whole reviewed request,
+        # including its version and generation, distinct without retaining arguments.
+        request = data.copy()
+        branch = request.pop("branch_id", None) or ""
+        for key in ("allowed_scopes", "tool", "args", "risk_level"):
+            request.setdefault(key, None)  # Absent on a live Program question, null on replay.
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).digest()
+        branches = self._seen_waits.setdefault(digest, {})
+        if branches and (not branch or branch in branches):
+            return False
+        if "" in branches:
+            # Replay arrived first. Bind it to one named branch, never to a second.
+            branches[branch] = branches.pop("")
+            return False
+        delivery = branches[branch] = object()
+
+        async def answer(wait: ev.Event, how: str, value: Any) -> None:
+            try:
+                await self._answer_wait(wait, how, value)
+            except BaseException:
+                # A later replay can present the request again. Never retry a decision.
+                for name, owner in branches.items():
+                    if owner is delivery:
+                        del branches[name]
+                        break
+                raise
+
+        self._emit(ev.waiting_event(data, answer))
         return True
 
     # -- commands ------------------------------------------------------------

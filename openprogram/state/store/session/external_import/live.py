@@ -164,6 +164,9 @@ class Writer:
         verdicts = {agent: app_removals.listed(ids[agent]) for agent in (DEEPSEEK_HARNESS, CURSOR, HERMES)}
         for agent, archived in standing["archived"].items():
             verdicts[agent] = app_removals.marked(ids[agent], set(archived))
+        # An unavailable Codex catalogue leaves its linked threads undecided,
+        # including those sharing a conversation with a different app.
+        verdicts.setdefault(CODEX, lambda _source_id, _entry: None)
         return app_removals.follow(store, verdicts)
 
 
@@ -219,7 +222,7 @@ class Follower:
         self._waiting: set[Key] = set()
         self._hot: dict[Path, Optional[tuple[int, int]]] = {}
         self._held: dict[Path, Optional[tuple[int, int]]] = {}
-        self._codex_archived: tuple[Any, set[str]] = (None, set())
+        self._codex_archived: Optional[set[str]] = None
         #: The conversation here of each one being answered, and the app it is shown in.
         self._here: dict[Key, dict[str, str]] = {}
         self.activity: dict[str, dict] = {}
@@ -397,7 +400,12 @@ class Follower:
         held = [db, db.with_name(db.name + "-wal")] if db else []
         looked = [path for path in [*self.files.held, *held] if path.parent.is_dir()]
         self._held = {path: self._held[path] if path in self._held else _stat(path) for path in looked}
-        return codex_sync.threads(self.codex_home) if db else []
+        result = codex_threads.listing(self.codex_home) if db else None
+        if result is None:
+            self._codex_archived = None
+            return []
+        threads, self._codex_archived = result
+        return [codex_sync.item_of(thread) for thread in threads]
 
     def _look(self, lists: set[str], keys: set[Key], *, registered: bool, at_once: bool = False,
               everything: bool = False, priority: Optional[set[Key]] = None) -> Steps:
@@ -591,23 +599,22 @@ class Follower:
     def standing(self) -> dict[str, Any]:
         """What the apps show now, for ``Writer.removals``: the conversations each lists, those it
         archived where it says so, and the folders that says it of."""
+        archived = {ANTIGRAVITY: sorted(antigravity.archived_ids(self.antigravity_homes)),
+                    CLAUDE_CODE: sorted(app_sync.claude_archived)}
+        # An absent verdict leaves the conversation alone. An empty list is a
+        # successful read and lets a missing file confirm an actual deletion.
+        if (threads := self._archived_threads()) is not None:
+            archived[CODEX] = sorted(threads)
         return {
             "ids": {agent: sorted(items) for agent, items in self._items.items()},
-            "archived": {ANTIGRAVITY: sorted(antigravity.archived_ids(self.antigravity_homes)),
-                         CLAUDE_CODE: sorted(app_sync.claude_archived), CODEX: sorted(self._archived_threads())},
+            "archived": archived,
             "homes": {"codex_home": str(self.codex_home), "claude_app": str(self.claude_app),
                       "claude_homes": [str(path) for path in self.claude_homes], "dsh_home": str(self.dsh_home),
                       "antigravity_homes": [str(path) for path in self.antigravity_homes]},
         }
 
-    def _archived_threads(self) -> set[str]:
-        db = codex_threads.state_db(self.codex_home)
-        if db is None:
-            return set()
-        state = (str(db), _stat(db), _stat(f"{db}-wal"))
-        if self._codex_archived[0] != state:
-            self._codex_archived = (state, codex_threads.archived_ids(self.codex_home))
-        return self._codex_archived[1]
+    def _archived_threads(self) -> Optional[set[str]]:
+        return self._codex_archived
 
     def _activity(self) -> dict[str, dict]:
         """What each conversation here being answered in its app is doing, by its session id."""

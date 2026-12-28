@@ -87,7 +87,7 @@ class SkyLight:
         self.keyboard_auth = False
         self._cf_release = None
         self._lock = threading.Lock()
-        self._group = 0
+        self._group = time.time_ns() & 0x7FFFFFFF
         if platform.system() != "Darwin":
             return
         try:
@@ -160,7 +160,7 @@ class SkyLight:
     def next_group(self) -> int:
         """One id per gesture; every event of the gesture carries it."""
         with self._lock:
-            self._group = (int(time.time() * 1e9) & 0x7FFFFFFF) or 1
+            self._group = ((self._group + 1) & 0x7FFFFFFF) or 1
             return self._group
 
     def window_id(self, ax_element) -> int | None:

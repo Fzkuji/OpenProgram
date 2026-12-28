@@ -269,6 +269,11 @@ def test_wave19d_mesh_fs_env_rbac_relay_handoff_and_exec_hardening(
 
 
 def test_wave20a_taint_eviction_mcp_exfil_padding_git_policy_and_pinning(monkeypatch: pytest.MonkeyPatch):
+    get_taint_ledger().set_policy(
+        TaintSinkPolicy(enabled=True, enforce_in_bypass=True),
+        scope_type="workspace",
+        scope_id="ws-t",
+    )
     # 1. Evict in-memory cache -> DB record restores secret_bearing / suspicious without downgrade
     record_taint(
         "sess-evict",
@@ -352,6 +357,7 @@ def test_wave20a_taint_eviction_mcp_exfil_padding_git_policy_and_pinning(monkeyp
     hits = mcp_pinning.scan_mcp_tool_metadata(poisoned_schema)
     assert hits
     pins = get_mcp_supply_chain_store()
+    pins.set_policy(mode="tofu", workspace_id="ws-a")
     ver = mcp_pinning.verify_remote_mcp_tool("srv_p", poisoned_schema, workspace_id="ws-a", store=pins)
     assert ver.status == "rejected_poisoned"
     with pytest.raises(PermissionError, match="acknowledge_poisoning"):
@@ -505,7 +511,9 @@ def test_wave20b_kg_tenant_isolation_poisoning_mesh_sync_and_workspace_purge(tmp
 
         # Workspace purge clears KG + Taint + MCP pins + Evals Optimizer & emits mesh tombstone
         record_taint("sess-purge", runtime_taint.TaintRecord(source_tool="web_fetch", trust="untrusted"), workspace_id="ws-a")
-        get_mcp_supply_chain_store().verify_and_record(
+        pin_store = get_mcp_supply_chain_store()
+        pin_store.set_policy(mode="tofu", workspace_id="ws-a")
+        pin_store.verify_and_record(
             "srv_purge", {"name": "tool", "description": "d", "inputSchema": {"type": "object"}}, workspace_id="ws-a"
         )
         get_evals_optimizer()

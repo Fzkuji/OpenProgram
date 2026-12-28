@@ -40,7 +40,6 @@ import time
 from typing import Any, Callable, Iterable
 
 from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, check_cancelled
-from ..cross_platform.protected_bundles import WINDOWS_CREDENTIAL_PROGRAMS
 from .send_input import INPUT_TAG
 
 _log = logging.getLogger(__name__)
@@ -64,9 +63,6 @@ MOUSE_MOVE, MOUSE_ABSOLUTE, MOUSE_VIRTUALDESK = 0x0001, 0x8000, 0x4000
 MOUSE_WHEEL, MOUSE_HWHEEL = 0x0800, 0x1000
 BUTTON_FLAGS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
 VK_RETURN, VK_TAB, VK_CONTROL = 0x0D, 0x09, 0x11
-
-_UAC = ("The screen is held by Windows: a User Account Control prompt is on the secure desktop, where no "
-        "application can read or operate. Ask the user to answer it.")
 
 
 @dataclass(frozen=True)
@@ -97,11 +93,6 @@ class Owner:
     def own(self) -> bool:
         """OpenProgram itself: the App, the worker's runtime, or this process."""
         return self.bundle.lower().startswith(OWN_PREFIX) or self.pid == os.getpid()
-
-    @property
-    def credential(self) -> bool:
-        """A Windows sign-in or credential window, refused in every permission mode."""
-        return bool({self.bundle.lower(), self.name.lower(), self.dll.lower()} & WINDOWS_CREDENTIAL_PROGRAMS)
 
     @property
     def label(self) -> str:
@@ -214,8 +205,6 @@ class System:
         self.input_tag = int(input_tag)
         self._dlls: dict[str, Any] = {}
         self._dll_lock = threading.Lock()
-        self._automation: Any = None
-        self._automation_lock = threading.Lock()
 
     # Separate library objects, so the argument types set here never change another module's calls.
     def _dll(self, name: str):
@@ -226,7 +215,6 @@ class System:
                 win32._user32()  # makes the process per-monitor DPI aware
                 user32 = ctypes.WinDLL("user32", use_last_error=True)
                 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
                 dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
                 handle, pointer = ctypes.c_void_p, ctypes.c_void_p
                 for dll, function, restype, argtypes in (
@@ -262,16 +250,12 @@ class System:
                                                           ctypes.c_int, ctypes.c_int, wintypes.DWORD]),
                     (gdi32, "GetDIBits", ctypes.c_int, [handle, handle, ctypes.c_uint, ctypes.c_uint, pointer,
                                                         pointer, ctypes.c_uint]),
-                    (kernel32, "CloseHandle", wintypes.BOOL, [handle]),
-                    (kernel32, "CreateToolhelp32Snapshot", handle, [wintypes.DWORD, wintypes.DWORD]),
-                    (kernel32, "Process32FirstW", wintypes.BOOL, [handle, pointer]),
-                    (kernel32, "Process32NextW", wintypes.BOOL, [handle, pointer]),
                     (dwmapi, "DwmGetWindowAttribute", ctypes.c_long, [handle, wintypes.DWORD, pointer,
                                                                       wintypes.DWORD]),
                 ):
                     proc = getattr(dll, function)
                     proc.restype, proc.argtypes = restype, argtypes
-                self._dlls.update(user32=user32, gdi32=gdi32, kernel32=kernel32, dwmapi=dwmapi)
+                self._dlls.update(user32=user32, gdi32=gdi32, dwmapi=dwmapi)
             return self._dlls[name]
 
     # -- the computer -----------------------------------------------------------
@@ -290,33 +274,6 @@ class System:
         """Whether this session has the input desktop (the check the system-access report makes)."""
         from openprogram.host import system_access
         return system_access._windows_desktop_status()[0] != "unavailable"
-
-    def uac_prompt(self) -> bool:
-        """Whether the User Account Control prompt (consent.exe) is running."""
-        from ctypes import wintypes
-
-        class PROCESSENTRY32W(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
-
-        kernel32 = self._dll("kernel32")
-        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-        if not snapshot or snapshot == ctypes.c_void_p(-1).value:
-            return False
-        try:
-            entry = PROCESSENTRY32W()
-            entry.dwSize = ctypes.sizeof(entry)
-            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
-            while more:
-                if entry.szExeFile.lower() == "consent.exe":
-                    return True
-                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
-            return False
-        finally:
-            kernel32.CloseHandle(snapshot)
 
     def virtual_screen(self) -> tuple[int, int, int, int]:
         user32 = self._dll("user32")
@@ -467,30 +424,6 @@ class System:
             gdi32.DeleteDC(out_dc)
             user32.ReleaseDC(None, screen)
 
-    def _get_automation(self):
-        with self._automation_lock:
-            if self._automation is None:
-                from .automation import Automation
-                self._automation = Automation()
-            return self._automation
-
-    def _reset_automation(self, failed: Any) -> None:
-        with self._automation_lock:
-            if self._automation is failed:
-                self._automation = None
-
-    def focus_is_password(self) -> bool:
-        """Whether the element with keyboard focus is a password field (UI Automation's CurrentIsPassword)."""
-        for attempt in range(2):
-            reader = self._get_automation()
-            try:
-                element = reader._focused(None)
-                return bool(element is not None and reader._safe(lambda el=element: el.CurrentIsPassword, False))
-            except Exception:  # noqa: BLE001 - COM / UIA error: reset cached instance and retry once
-                _log.debug("UI Automation focus_is_password failed on attempt %d", attempt + 1, exc_info=True)
-                self._reset_automation(reader)
-        return False
-
     def vk_scan(self, char: str) -> int:
         return int(self._dll("user32").VkKeyScanW(char))
 
@@ -569,14 +502,8 @@ class WindowsScreen:
         return {"screen_recording": True, "accessibility": True}
 
     def locked(self) -> bool:
-        """Whether the screen is locked: the input desktop is gone and no UAC prompt holds it."""
-        return not self._system.desktop_available() and not self._system.uac_prompt()
-
-    def busy(self) -> str:
-        """Why the system holds the screen while it is not locked (a UAC prompt), or ""."""
-        if not self._system.desktop_available() and self._system.uac_prompt():
-            return _UAC
-        return ""
+        """Whether the screen is locked: the input desktop is unavailable."""
+        return not self._system.desktop_available()
 
     def version(self) -> str:
         return self._system.version()
@@ -706,13 +633,6 @@ class WindowsScreen:
         """The application whose window takes a click at ``point``."""
         hwnd = self._system.root_at(point)
         return self._owner(self._system.window_pid(hwnd)) if hwnd else None
-
-    def secure_input(self) -> bool:
-        """Windows has no secure keyboard entry; a password field is found through UI Automation instead."""
-        return False
-
-    def focus_is_password(self) -> bool:
-        return bool(self._system.focus_is_password())
 
     def pointer(self) -> tuple[float, float]:
         x, y = self._system.cursor()

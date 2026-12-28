@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any
+from typing import Any, Callable, Iterator, Protocol
 
 from ..cross_platform import keys as keymap
 from ..cross_platform.base import BadArgument, ComputerUseError, NotDispatched, StaleElement, check_cancelled as _check_cancelled
@@ -13,6 +13,29 @@ from .frameworks import (LINES_PER_TICK, MAX_DRAG_STEPS, PIXELS_PER_EVENT, SCROL
 from .geometry import _intersect, covering_rows, screen_point, window_location
 from . import frameworks
 from . import skylight
+
+
+Point = tuple[float, float]
+
+
+class DragMotion(Protocol):
+    """Optional live trajectory for one window. The native driver owns the button."""
+
+    def ready(self) -> None: ...
+    def pressed(self) -> None: ...
+    def points(self, check: Callable[[], None]) -> Iterator[Point]: ...
+    def moved(self, point: Point) -> None: ...
+    def released(self) -> None: ...
+
+
+def _trajectory(start: Point, end: Point, seconds: float) -> Iterator[Point]:
+    time.sleep(0.12)
+    steps = max(2, min(MAX_DRAG_STEPS, int(math.dist(start, end) / 12) + 1))
+    for step in range(1, steps + 1):
+        t = step / steps
+        yield start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t
+        time.sleep(max(0.016, seconds / steps))
+    time.sleep(0.08)
 
 
 class Pointer:
@@ -213,7 +236,7 @@ class Pointer:
                 time.sleep(0.008)
 
     def _background_click(self, state: WindowState, pid: int, point, button: str, count: int, flags: int,
-                          hold: float = 0.0) -> None:
+                          hold: float = 0.0, *, in_place: bool = False) -> None:
         sky = self._route(state)
         _, _, cg, _ = frameworks._frameworks()
         kinds = {
@@ -223,18 +246,19 @@ class Pointer:
         }
         down, up, code = kinds[button]
         number = _BUTTONS[button]
-        focus_key = (pid, state.window_id)
-        last_focus = self.__dict__.get("_last_pointer_focus")
-        now = time.monotonic()
-        sky.focus_without_raise(pid, state.window_id)
-        # First background focus of an inactive Chromium/Electron window needs
-        # ~150ms for NSWindowDidBecomeKeyNotification -> renderer SetFocus IPC
-        # before mouseDown, otherwise the first click is silently dropped.
-        if last_focus is not None and last_focus[0] == focus_key and (now - last_focus[1]) <= 1.5:
-            time.sleep(0.05)
-        else:
-            time.sleep(0.15)
-        self.__dict__["_last_pointer_focus"] = (focus_key, time.monotonic())
+        if not in_place:
+            focus_key = (pid, state.window_id)
+            last_focus = self.__dict__.get("_last_pointer_focus")
+            now = time.monotonic()
+            sky.focus_without_raise(pid, state.window_id)
+            # First background focus of an inactive Chromium/Electron window needs
+            # ~150ms for NSWindowDidBecomeKeyNotification -> renderer SetFocus IPC
+            # before mouseDown, otherwise the first click is silently dropped.
+            if last_focus is not None and last_focus[0] == focus_key and (now - last_focus[1]) <= 1.5:
+                time.sleep(0.05)
+            else:
+                time.sleep(0.15)
+            self.__dict__["_last_pointer_focus"] = (focus_key, time.monotonic())
         group = sky.next_group()
 
         def gesture():
@@ -252,43 +276,52 @@ class Pointer:
                 if count > 1:
                     time.sleep(0.08)
 
+        if in_place:
+            self._with_modifiers(pid, flags, gesture)
+            return
         covering = self._covering(state)
         try:
             self._with_modifiers(pid, flags, gesture)
         finally:
             self._restore_order(covering)
 
-    def _background_drag(self, state: WindowState, pid: int, start, end, seconds: float = 0.0) -> None:
+    def _background_drag(self, state: WindowState, pid: int, start, end, seconds: float = 0.0,
+                         *, check: Callable[[], None] = _check_cancelled, motion: DragMotion | None = None) -> None:
+        """One PID, window and event group from down through up. No focus or window-order operations."""
         sky = self._route(state)
         _, _, cg, _ = frameworks._frameworks()
-        left = cg.kCGMouseButtonLeft
-        covering = self._covering(state)
-        sky.focus_without_raise(pid, state.window_id)
-        time.sleep(0.05)
         group = sky.next_group()
+
+        def send(kind, point):
+            event = self._mouse_event(cg, kind, point, cg.kCGMouseButtonLeft)
+            self._post_mouse(sky, cg, state, pid, event, point, click_state=1, button=0,
+                             subtype=SUBTYPE_DEFAULT, group=group)
+
+        check()
+        self._primer(sky, cg, state, pid, start, group)
+        check()
+        if motion:
+            motion.ready()
+            check()
+            # Commit the group only after every window passed its final geometry check.
+            motion.ready()
+        last = start
+        send(cg.kCGEventLeftMouseDown, start)
         try:
-            self._primer(sky, cg, state, pid, start, group)
-            event = self._mouse_event(cg, cg.kCGEventLeftMouseDown, start, left)
-            self._post_mouse(sky, cg, state, pid, event, start, click_state=1, button=0, subtype=SUBTYPE_DEFAULT,
-                             group=group)
-            time.sleep(0.12)
-            distance = math.hypot(end[0] - start[0], end[1] - start[1])
-            steps = max(2, min(MAX_DRAG_STEPS, int(distance / 12) + 1))
-            # A slow drag (seconds) spreads the same moves over that time, for apps that wait for a hover.
-            pause = max(0.016, seconds / steps) if seconds else 0.016
-            for step in range(1, steps + 1):
-                t = step / steps
-                point = (start[0] + (end[0] - start[0]) * t, start[1] + (end[1] - start[1]) * t)
-                event = self._mouse_event(cg, cg.kCGEventLeftMouseDragged, point, left)
-                self._post_mouse(sky, cg, state, pid, event, point, click_state=1, button=0,
-                                 subtype=SUBTYPE_DEFAULT, group=group)
-                time.sleep(pause)
-            time.sleep(0.08)
-            event = self._mouse_event(cg, cg.kCGEventLeftMouseUp, end, left)
-            self._post_mouse(sky, cg, state, pid, event, end, click_state=1, button=0, subtype=SUBTYPE_DEFAULT,
-                             group=group)
+            if motion:
+                motion.pressed()
+            for point in motion.points(check) if motion else _trajectory(start, end, seconds):
+                check()
+                send(cg.kCGEventLeftMouseDragged, point)
+                last = point
+                if motion:
+                    motion.moved(point)
+            check()
         finally:
-            self._restore_order(covering)
+            # Never jump to a cancelled destination or retry a partially delivered gesture.
+            send(cg.kCGEventLeftMouseUp, last)
+            if motion:
+                motion.released()
 
     def _background_scroll(self, state: WindowState, pid: int, point, direction: str, pages: float,
                            pixels: float = 0.0) -> None:

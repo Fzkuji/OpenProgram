@@ -1183,3 +1183,43 @@ def test_turn_check_returns_inconclusive_on_transient_probe_error_when_healthy(m
 
     assert host.turn_check(machine.store.load(UPDATE)) == "inconclusive"
     assert health_calls == [True]
+
+
+@pytest.mark.parametrize("same", [True, False])
+@pytest.mark.parametrize("level", ["core", "pages"])
+def test_official_boundary_protects_the_running_version(machine: Machine, same: bool, level: str) -> None:
+    # Even if the initial impact assessment allowed an in-place switch, the
+    # final decision uses the version captured immediately before activation.
+    machine.host.changed = Impact(level, ("web",))
+    for version, boundary in ((OLD, "a" * 40), (NEW, ("a" if same else "b") * 40)):
+        path = machine.layout.version(version) / "version.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "migration_boundary": boundary}))
+
+    machine.drive()
+
+    assert machine.phase == UpdatePhase.SUCCEEDED
+    calls = machine.host.calls
+    if same:
+        assert "snapshot_databases" not in calls
+    else:
+        assert calls.index("stop_worker") < calls.index("snapshot_databases") < calls.index("start_worker")
+
+
+def test_official_boundary_skips_only_the_first_rollback_rehearsal(machine: Machine, monkeypatch) -> None:
+    from unittest.mock import Mock
+
+    from openprogram.operations.self_update.trial import engine
+
+    monkeypatch.setattr(engine, "FakeModel", Mock)
+    monkeypatch.setattr(engine.sandbox, "free_port", lambda: 0)
+    monkeypatch.setattr(engine.sandbox, "record_isolation", lambda path: None)
+    request = engine.TrialRequest(machine.layout, machine.store.load(UPDATE), machine.store, NEW, OLD,
+                                  machine.layout.root.parent)
+    for version in (NEW, OLD):
+        path = machine.layout.version(version) / "version.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "migration_boundary": "b" * 40}))
+        trial = engine._Run(request)
+        trial.candidate = Mock()
+        trial.rollback_rehearsal()
+        evidence = json.loads((trial.evidence / "01-rollback_rehearsal.json").read_text())
+        assert evidence["status"] == ("skipped" if version == NEW else "unavailable")

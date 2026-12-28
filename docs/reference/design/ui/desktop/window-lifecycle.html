@@ -78,7 +78,8 @@
 <h2>Not windows</h2>
 <ul>
 <li>The LaunchAgent <code translate="no">ai.openprogram.worker</code> keeps the worker on port 18100.</li>
-<li>Until the worker answers, a window shows an empty page in the App's background colour, then loads the UI in place. If the worker's process is alive but silent for 20 seconds, the page says so and offers Restart background process. The App itself restarts a live worker only after 10 minutes of silence.</li>
+<li>The window displays the waiting page until the worker responds. The main window then loads the application in place. If the DOM is still unavailable after 12 seconds, the window checks the connection and retries once. Closing the window cancels the timer.</li>
+<li>After 20 seconds of silence from a live worker, the waiting page offers Restart background process. During a version restart it waits for the <a href="../../runtime/self-update.html#silent-worker">version check</a> to end. Silence alone cannot trigger an automatic restart before 10 minutes.</li>
 <li>Worker start, <code translate="no">ui.open_browser</code> and packing the <code translate="no">.app</code> do not create the main <code translate="no">BrowserWindow</code>. With the desktop shell as UI, do not open the system browser to <code translate="no">127.0.0.1:18100</code>.</li>
 </ul>
 

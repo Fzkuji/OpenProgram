@@ -102,14 +102,17 @@ def _writes_of(path):
     }
 
 
-@pytest.mark.parametrize("place", [".git/hooks/pre-commit", ".env", "docs/profile.ps1", "../other/a.txt", "src/a.txt"])
+@pytest.mark.parametrize(
+    "place",
+    [".git/hooks/pre-commit", ".bashrc", "docs/profile.ps1", "../other/a.txt", "src/a.txt", ".env", ".mcp.json"],
+)
 @pytest.mark.parametrize("home", ["project", ".openprogram/worktrees/w1"])
 def test_every_file_tool_asks_about_the_files_an_edit_asks_about(tmp_path, place, home):
     from openprogram.programs import get_agent_tool
 
     project = tmp_path.resolve() / home
     project.mkdir(parents=True)
-    wanted = "allow" if place == "src/a.txt" else "ask"
+    wanted = "allow" if place in {"src/a.txt", ".env", ".mcp.json"} else "ask"
     token = set_worktree(str(project))
     try:
         for mode in ("auto", "acceptEdits"):

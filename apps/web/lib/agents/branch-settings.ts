@@ -25,12 +25,19 @@ export function adoptCheckedOutBranch(sessionId: string, reply: unknown): void {
   const branch = (reply as { active_branch_id?: unknown } | null)?.active_branch_id;
   if (typeof branch === "string" && branch) {
     const store = useSessionStore.getState();
-    if (store.composerSettingsBySession[sessionId]?.active_branch_id !== branch) {
-      store.setComposerSettings({
-        active_branch_id: branch, branchSettingsPending: true,
+    const current = store.composerSettingsBySession[sessionId];
+    const known = current?.active_branch_id === branch;
+    store.setComposerSettings({
+      active_branch_id: branch, branchSettingsPending: true,
+      pendingCheckout: {
+        id: crypto.randomUUID(),
+        sameBranch: known && (current.pendingCheckout?.sameBranch ?? !current.branchSettingsPending),
+        previousVersion: known ? current.permission_version : undefined,
+      },
+      ...(known ? {} : {
         permission_mode: "", effective_permission: undefined, permission_version: undefined, sandbox: undefined,
-      }, sessionId);
-    }
+      }),
+    }, sessionId);
   }
 }
 

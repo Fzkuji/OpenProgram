@@ -1,7 +1,9 @@
 """A conversation that goes on at another computer: history, files and project; coming back; what stands in the way."""
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -107,10 +109,128 @@ def break_uploads(times: int) -> None:
     moves._TRIES = 1
 
 
+def _capture_worker_originals() -> None:
+    """Remember mutable module attributes so worker reuse restores them exactly."""
+    from openprogram.operations.own_computers import computer, moves, project_files
+
+    if getattr(sys, "_test_own_computers_orig", None) is None:
+        sys._test_own_computers_orig = {
+            "ask": computer.Computer.ask,
+            "tries": moves._TRIES,
+            "keep_long_paths": project_files.keep_long_paths,
+            "complete": project_files.complete,
+            "lay_out": project_files._lay_out,
+        }
+
+
+def _reset_worker() -> None:
+    """Reset per-test state inside a reused own-computers worker while keeping pairing."""
+    from openprogram.operations.own_computers import computer, kept, moves, project_files
+    from openprogram.runtime.scheduler import service as scheduler_service
+    from openprogram.state import paths
+    from openprogram.state.store.project import folder_trust, project_store
+    from openprogram.state.user import config as user_config
+
+    orig = getattr(sys, "_test_own_computers_orig", None)
+    if orig is not None:
+        computer.Computer.ask = orig["ask"]
+        moves._TRIES = orig["tries"]
+        project_files.keep_long_paths = orig["keep_long_paths"]
+        project_files.complete = orig["complete"]
+        project_files._lay_out = orig["lay_out"]
+    else:
+        _capture_worker_originals()
+
+    with moves._lock:
+        carrying = list(moves._carrying.values())
+    for event in carrying:
+        event.set()
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        with moves._lock:
+            if not moves._carrying:
+                break
+        time.sleep(0.02)
+
+    db = _db()
+    conversations = Path(db.conversations_path)
+    session_ids = {row["id"] for row in db.list_sessions(limit=None, include_archived=True)}
+    if conversations.is_dir():
+        for entry in list(conversations.iterdir()):
+            if entry.is_dir() and not entry.name.startswith("."):
+                session_ids.add(entry.name)
+    for session_id in session_ids:
+        db.delete_session(session_id)
+    from openprogram.state.store.record import record as record_mod
+    with record_mod._opening:
+        for key, rec in list(record_mod._open.items()):
+            if Path(key).parent == conversations:
+                rec.close()
+                record_mod._open.pop(key, None)
+    for hidden_dir in (".deleted", ".trash"):
+        shutil.rmtree(conversations / hidden_dir, ignore_errors=True)
+    with db._index_lock:
+        db._own_rows.clear()
+
+    for task in scheduler_service.list_tasks():
+        scheduler_service.delete_task(task["id"])
+
+    state_dir = paths.get_state_dir()
+    projects_root = state_dir / "projects"
+    if projects_root.is_dir():
+        for entry in list(projects_root.iterdir()):
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+    project_store.clear_project_settings_cache()
+
+    for name in ("folder-trust.json", "folder-trust.json.bak", "own-computers.json", "own-computers.json.bak"):
+        (state_dir / name).unlink(missing_ok=True)
+    folder_trust._document._read = None
+
+    for name in ("leaving", "arriving", "moves", "runs"):
+        target = kept.folder(name)
+        for entry in list(target.iterdir()):
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+
+    user_config.update_config(lambda cfg: cfg.get("tools", {}).pop("review_new_folders", None) if isinstance(cfg.get("tools"), dict) else None)
+    user_config.clear_config_cache()
+
+
+def _ensure_worker_up(comp) -> None:
+    if comp.process.poll() is not None:
+        comp.start()
+        comp.call(_capture_worker_originals)
+
+
+@pytest.fixture(scope="module")
+def _shared_two(tmp_path_factory):
+    root = tmp_path_factory.mktemp("own_computers")
+    with computers(root, "Studio", "Laptop") as (studio, laptop):
+        studio.call(_capture_worker_originals)
+        laptop.call(_capture_worker_originals)
+        other = pair(studio, laptop)
+        yield studio, laptop, other
+
+
 @pytest.fixture
-def two(tmp_path):
-    with computers(tmp_path, "Studio", "Laptop") as (studio, laptop):
-        yield studio, laptop, pair(studio, laptop)
+def two(_shared_two):
+    studio, laptop, other = _shared_two
+    _ensure_worker_up(studio)
+    _ensure_worker_up(laptop)
+    studio.call(_reset_worker)
+    laptop.call(_reset_worker)
+    try:
+        yield studio, laptop, other
+    finally:
+        _ensure_worker_up(studio)
+        _ensure_worker_up(laptop)
+        studio.call(_reset_worker)
+        laptop.call(_reset_worker)
 
 
 def moved(studio, body: dict, *, state: str = "done") -> dict:
@@ -272,6 +392,8 @@ def test_a_move_that_breaks_off_goes_on_and_one_that_cannot_says_why(two):
 
 def test_files_git_ignores_go_along_when_named_and_the_files_there_stay(two, tmp_path):
     studio, laptop, other = two
+    studio.call(enable_review)
+    laptop.call(enable_review)
     here, there = str(tmp_path / "work" / "parser"), str(tmp_path / "laptop work" / "parser")
     project = studio.call(make_repository, here)
     studio.call(write, here, {"AGENTS.md": "Be brief.\n"})
@@ -320,6 +442,12 @@ def test_a_project_does_not_go_forward_over_a_file_git_ignores_there(two, tmp_pa
     move = moved(studio, {**asked, "choice": choices["worktree"]})
     assert Path(move["project"]["folder"], "local.env").read_text() == "from the studio\n"
     assert Path(there, "local.env").read_text() == "of the laptop\n"
+
+
+def enable_review() -> None:
+    from openprogram.state.user import config as user_config
+    user_config.update_config(lambda cfg: cfg.setdefault("tools", {}).update({"review_new_folders": True}))
+    user_config.clear_config_cache()
 
 
 def agree(folder: str) -> None:

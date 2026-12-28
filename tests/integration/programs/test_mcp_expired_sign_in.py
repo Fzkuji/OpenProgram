@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -74,26 +76,14 @@ def service(tmp_path, monkeypatch):
 
     def open_page(url, new=0):
         opened.append(url)
-        return True
-
-    def sign_in(url):
-        query = dict(part.split("=", 1) for part in url.partition("?")[2].split("&"))
-        address = f"{urllib.request.unquote(query['redirect_uri'])}?code=c&state={query['state']}"
-        with urllib.request.urlopen(address, timeout=10) as response:
-            assert response.status == 200
-
-    wait = oauth_flow.LocalhostCallback.wait
-
-    async def answer(callback):
-        # The SDK opens the page before starting its listener. Submit the
-        # simulated person's answer once listening, using the real HTTP route.
-        assert len(opened) == 1
-        await asyncio.to_thread(sign_in, opened[0])
-        return await wait(callback)
+        # A browser with an existing session may redirect before open() returns.
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+        answer = urllib.parse.urlencode({"code": "c", "state": query["state"][0]})
+        with urllib.request.urlopen(f"{query['redirect_uri'][0]}?{answer}", timeout=5) as response:
+            return response.status == 200
 
     monkeypatch.setattr(oauth_flow, "_can_open_browser", lambda: True)
     monkeypatch.setattr(oauth_flow.webbrowser, "open", open_page)
-    monkeypatch.setattr(oauth_flow.LocalhostCallback, "wait", answer)
 
     async def signed_in():
         storage = FileTokenStorage("svc")
@@ -138,11 +128,122 @@ def test_a_call_does_not_open_the_browser_and_connecting_again_does(service):
             assert answer.is_error and time.monotonic() - began < 10
             assert not opened and _status() == (False, "needs_reauth", NEEDED, None)
             assert oauth_flow.get_all_pending_auth() == pending
-            assert (await registry.restart_server("svc"))["ready"] and len(opened) == 1
+            restarted = await asyncio.wait_for(registry.restart_server("svc"), 15)
+            assert restarted["ready"] and len(opened) == 1
+            assert _status()[3] is None and oauth_flow.get_all_pending_auth() == pending
         finally:
             await registry.shutdown_mcp_servers()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["paste", "timeout"])
+def test_a_browser_that_waits_for_its_window_does_not_hold_up_sign_in(service, monkeypatch, answer):
+    config, opened = service
+    pending = oauth_flow.get_all_pending_auth()
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def browser(url, new=0):
+        opened.append(url)
+        started.set()
+        try:
+            return release.wait(15)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(oauth_flow.webbrowser, "open", browser)
+    if answer == "timeout":
+        listener = oauth_flow.LocalhostCallback
+        monkeypatch.setattr(oauth_flow, "LocalhostCallback", lambda port, timeout: listener(port=port, timeout=0.2))
+
+    async def run():
+        _Server.accepted = "another"
+        connecting = asyncio.create_task(registry.add_server(config))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            if answer == "paste":
+                url, = opened
+                assert _status()[3] == url
+                state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+                registry.answer_sign_in("svc", urllib.parse.urlencode({"code": "c", "state": state}))
+            await asyncio.wait_for(connecting, 5)
+            assert not finished.is_set()
+            assert _status()[0] == (answer == "paste")
+            if answer == "timeout":
+                assert _status()[1:3] == ("needs_reauth", "the sign-in was not finished in time")
+            assert _status()[3] is None and oauth_flow.get_all_pending_auth() == pending
+        finally:
+            release.set()
+            await registry.shutdown_mcp_servers()
+            await asyncio.gather(connecting, return_exceptions=True)
+            assert await asyncio.to_thread(finished.wait, 5)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_while", ["binding", "waiting"])
+def test_cancelling_restart_closes_its_sign_in(service, monkeypatch, cancel_while):
+    config, opened = service
+    pending = oauth_flow.get_all_pending_auth()
+    monkeypatch.setattr(oauth_flow.webbrowser, "open", lambda url, **kw: opened.append(url) or True)
+    listener = oauth_flow.LocalhostCallback
+
+    async def run():
+        reached, resume = asyncio.Event(), asyncio.Event()
+        callbacks = []
+
+        class PausingListener(listener):
+            async def start(self):
+                await super().start()
+                callbacks.append(self)
+                if cancel_while == "binding":
+                    reached.set()
+                    await resume.wait()
+
+            async def wait(self):
+                reached.set()
+                return await super().wait()
+
+        monkeypatch.setattr(oauth_flow, "LocalhostCallback", PausingListener)
+        _Server.accepted = "another"
+        restart = asyncio.create_task(registry.restart_server("svc", new_cfg=config))
+        try:
+            await asyncio.wait_for(reached.wait(), 10)
+            assert bool(_status()[3]) == (cancel_while == "waiting")
+            restart.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await restart
+            resume.set()
+            assert callbacks[0]._server is None
+            assert _status()[3] is None and oauth_flow.get_all_pending_auth() == pending
+            if cancel_while == "binding":
+                assert not opened
+        finally:
+            resume.set()
+            await registry.shutdown_mcp_servers()
+            await asyncio.gather(restart, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_an_occupied_redirect_port_does_not_open_a_page(service, monkeypatch):
+    config, opened = service
+    pending = oauth_flow.get_all_pending_auth()
+    monkeypatch.setattr(oauth_flow.webbrowser, "open", lambda url, **kw: opened.append(url) or True)
+
+    async def run():
+        _Server.accepted = "another"
+        try:
+            await asyncio.wait_for(registry.add_server(config), 15)
+            assert _status() == (False, "needs_reauth", "the local port for the sign-in's answer is in use", None)
+            assert not opened and oauth_flow.get_all_pending_auth() == pending
+        finally:
+            await registry.shutdown_mcp_servers()
+
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", FileTokenStorage("svc").stored_redirect_port()))
+        occupied.listen()
+        asyncio.run(run())
 
 
 def test_a_connection_made_again_does_not_open_the_browser(service):

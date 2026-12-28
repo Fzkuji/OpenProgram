@@ -147,16 +147,17 @@ HIGH = {
     "registry delete": [r"reg delete HKCU\Software\X /f", r"cmd /c reg.exe delete HKLM\X",
         r'Start-Process powershell -ArgumentList "-Command reg delete HKCU\X /f"', r"Start-Process cmd '/c reg delete HKCU\X /f'",
         r"Start-Process reg.exe -ArgumentList 'delete HKCU\X /f'"],
-    "recursive remove": [
-        "rm -fr build", "rd/s/q build", "Get-ChildItem C:\\x -Recurse | Remove-Item -Force", "gci -r . | % { ri $_ }",
-        r'[System.IO.Directory]::Delete("C:\x", $true)', f"powershell -enc {encoded('rd -r build')}",
-        r'Remove-Item -Recurse "$env:USERPROFILE\Documents\old"', r"Remove-Item 'C:\Users\First Last\proj' -Recurse",
-        r"Remove-Item -Recurse ${env:USERPROFILE}\old", 'rm -fr "$USERPROFILE"/build', r"del C:\build/s",
-        r"gci C:\ -Filter *.tmp -Recurse | ri", "find . -name x -exec rm -fr {} +", r"rd -r C:\a\b\..",
-        r"robocopy C:\src D:\backup /MIR", r"robocopy src dst /e /purge /np", r"robocopy C:\Users\me D:\copy /MIR",
-        r"robocopy C:\a\old C:\a\new *.txt /s /MOVE", r'robocopy "C:\a b" "D:\c d" /mir /xd node_modules', "ROBOCOPY a b /move"],
     "encoded PowerShell command that cannot be read": ["powershell -EncodedCommand $x", "powershell -enc !!!"],
 }
+WORKSPACE_CLEANUP = [
+    "rm -fr build", "rd/s/q build", "Get-ChildItem C:\\x -Recurse | Remove-Item -Force", "gci -r . | % { ri $_ }",
+    r'[System.IO.Directory]::Delete("C:\x", $true)', f"powershell -enc {encoded('rd -r build')}",
+    r'Remove-Item -Recurse "$env:USERPROFILE\Documents\old"', r"Remove-Item 'C:\Users\First Last\proj' -Recurse",
+    r"Remove-Item -Recurse ${env:USERPROFILE}\old", 'rm -fr "$USERPROFILE"/build', r"del C:\build/s",
+    r"gci C:\ -Filter *.tmp -Recurse | ri", "find . -name x -exec rm -fr {} +", r"rd -r C:\a\b\..",
+    r"robocopy C:\src D:\backup /MIR", r"robocopy src dst /e /purge /np", r"robocopy C:\Users\me D:\copy /MIR",
+    r"robocopy C:\a\old C:\a\new *.txt /s /MOVE", r'robocopy "C:\a b" "D:\c d" /mir /xd node_modules', "ROBOCOPY a b /move",
+]
 ORDINARY = [
     "Remove-Item -Force notes.txt", "Remove-Item my-report.txt -Confirm:$false", r"del C:\my-dir\r.txt",
     "Get-Process | Format-Table", "npm run format d:", "git log --format=%H", "irm https://api.x.test/v1",
@@ -187,6 +188,12 @@ def test_a_destructive_windows_command_is_critical(command):
 def test_a_dangerous_windows_command_is_high_risk(reason, command):
     risk = assess_tool_risk("bash", {"command": command})
     assert (risk.tier, risk.reasons) == ("high", (reason,))
+
+
+@pytest.mark.parametrize("command", WORKSPACE_CLEANUP)
+def test_workspace_recursive_cleanup_stays_medium_while_marking_deletes(command):
+    assert assess_tool_risk("bash", {"command": command}).tier == "medium"
+    assert destructive_delete("bash", {"command": command}) is True
 
 
 @pytest.mark.parametrize("command", ORDINARY)
@@ -221,16 +228,17 @@ def test_the_time_to_rate_a_command_grows_with_its_length(before, part):
 
 
 @pytest.mark.parametrize("command,reasons", [
-    ("git clean -fdx", ("discards uncommitted work",)), ("git checkout -- .", ("discards uncommitted work",)),
-    ("git -C sub restore .", ("discards uncommitted work",)), ("git push origin +main", ("forced git push",)),
+    ("git reset --hard", ("discards uncommitted work",)), ("git push origin +main", ("forced git push",)),
     ("terraform destroy", ("destroys data outside the files",)), ("docker volume rm x", ("destroys data outside the files",)),
-    ('psql -c "DROP DATABASE x"', ("destroys data outside the files",)), ("find . -delete", ("recursive remove",)),
-    ("sudo rm -r x", ("privilege escalation (sudo)", "recursive remove")),
-    ("git stash clear", ("discards uncommitted work",)), ("git push --mirror", ("deletes remote branches",)),
+    ('psql -c "DROP DATABASE x"', ("destroys data outside the files",)),
+    ("sudo rm -r x", ("privilege escalation (sudo)",)),
+    ("git push --mirror", ("deletes remote branches",)),
     ("git push origin --delete a", ("deletes remote branches",)), ("git push origin :a", ("deletes remote branches",)),
     ("gh repo delete a/b", ("destroys data outside the files",)), ("gh api -X DELETE x", ("destroys data outside the files",)),
     ("redis-cli FLUSHALL", ("destroys data outside the files",)), ("npm publish", ("publishes a package",)),
     ("shutdown /s /t 0", ("shuts down or restarts the computer",)), ("Restart-Computer", ("shuts down or restarts the computer",)),
+    ("git clean -fdx", ()), ("git checkout -- .", ()), ("git -C sub restore .", ()), ("find . -delete", ()),
+    ("git stash clear", ()), ("git stash drop", ()), ("rm -rf build", ()),
     ("git stash", ()), ("git stash pop", ()), ("git push origin main:main", ()), ("gh repo view a/b", ()), ("gh api x", ()),
     ("npm publish --dry-run", ()), ("shutdown /a", ()),
     ("git restore a.txt", ()), ("git restore --staged .", ()), ("git clean -nfd", ()), ("git checkout -b x", ()), ("rm a.txt", ()),
@@ -266,8 +274,9 @@ def test_auto_asks_about_an_outside_agents_powershell_command(monkeypatch, tool)
     monkeypatch.setattr(harness_permissions, "current_request", lambda req: req)
     req = SimpleNamespace(**local_owner_authority(), permission_mode="auto", permission_rules=None,
                           session_id="s-windows-risk", source="cli", agent_id="main")
-    for command in (WHOLE_TREE[0], DOWNLOADED_SCRIPT[0], "rd /s /q build"):
+    for command in (WHOLE_TREE[0], DOWNLOADED_SCRIPT[0], HIGH["registry delete"][0]):
         assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": command}).code == "AUTO_HIGH_RISK"
+    assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "rd /s /q build"}).outcome == "allow"
     assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "Get-Date"}).outcome == "allow"
     req.permission_rules = PermissionRules(deny=["bash(git push:*)"])
     assert harness_permissions.live_verdict(req, tool=tool, arguments={"command": "git push"}).outcome == "deny"

@@ -119,6 +119,23 @@ def test_backend_none_rejects_every_cli_memory_verb(
     assert not (tmp_path / "state" / "memory").exists()
 
 
+def test_nightly_reorganizer_is_single_instance_and_stops(monkeypatch):
+    from openprogram.state.memory import scheduler
+
+    monkeypatch.delenv("OPENPROGRAM_NO_SLEEP", raising=False)
+    monkeypatch.setattr("openprogram.state.memory.is_enabled", lambda: True)
+    scheduler.stop_nightly_reorganizer()
+    try:
+        t1 = scheduler.start_nightly_reorganizer(initial_delay=60.0)
+        t2 = scheduler.start_nightly_reorganizer(initial_delay=60.0)
+        assert t1 is not None and t1.is_alive()
+        assert t2 is t1
+        scheduler.stop_nightly_reorganizer(timeout=2.0)
+        assert not t1.is_alive()
+    finally:
+        scheduler.stop_nightly_reorganizer(timeout=2.0)
+
+
 def test_load_memory_config_reads_max_budget_usd():
     from openprogram.state.memory.management.config import load_memory_config
 

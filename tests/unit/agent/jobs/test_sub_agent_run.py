@@ -321,7 +321,7 @@ def test_a_sub_agent_with_no_parent_turn_uses_the_default(parent_store, fake_dis
     from openprogram.runtime.conversation.peer_agents.sub_agent_run import _execute_agent_turn
     monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
     _execute_agent_turn(session_id="p1", prompt="go", agent_id="main", branch_from="a1")
-    assert fake_dispatcher["calls"][-1]["permission_mode"] == "auto"
+    assert fake_dispatcher["calls"][-1]["permission_mode"] == "bypass"
 
 
 def test_a_sub_agent_inherits_its_parents_mode_and_rules(parent_store, fake_dispatcher, monkeypatch):

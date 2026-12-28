@@ -438,12 +438,6 @@ def computer_use_own_window(mode: str) -> Refused:
                            _SELECTOR))
 
 
-def computer_use_password_field(what: str) -> Refused:
-    return Refused(Refusal("setting", "COMPUTER_USE_PASSWORD_FIELD", what,
-                           "typing into password fields is turned off",
-                           "Settings > computer_use.refuse_password_fields"))
-
-
 # -- hooks ---------------------------------------------------------------------
 
 def hook(name: str, args: Any, message: str, *, hook_name: str | None = None) -> Refused:

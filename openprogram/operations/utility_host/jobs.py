@@ -34,7 +34,7 @@ class Limits:
 _MB = 1024 ** 2
 PROCESSES = {
     # Asked again as soon as it answered, for as long as other apps' conversations are followed.
-    "follow": Limits(resident=300 * _MB, hard=800 * _MB, idle=None, least=60.0),
+    "follow": Limits(resident=512 * _MB, hard=800 * _MB, idle=None, least=120.0),
     "bulk": Limits(resident=300 * _MB, hard=2048 * _MB, idle=60.0),
     # Lives while conversations of the old form wait: somebody may open one at any moment, and starting the
     # process would be half of the time that takes. Two convert in the background, and up to three more what is opened.

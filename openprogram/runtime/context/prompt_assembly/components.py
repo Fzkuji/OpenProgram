@@ -402,6 +402,15 @@ def split_sections(text: str, sections: list[dict]) -> list[tuple[str, str]]:
     return out
 
 
+def _short_repo_map(block: str) -> str:
+    """Fit the generated map before its section lengths and cache identity are recorded."""
+    body = block.removeprefix("<repo-map>").removesuffix("</repo-map>").strip()
+    if len(body) <= 1600:
+        return block
+    excerpt = body[:1600].rsplit("\n", 1)[0].strip()
+    return f"<repo-map>\n{excerpt}\n...\n</repo-map>"
+
+
 def build_system_prompt(
     agent: Any,
     *,
@@ -411,6 +420,7 @@ def build_system_prompt(
     plan_mode: bool = False,
     chat_delivery: Optional[str] = None,
     catalog_beside: bool = False,
+    context_window: int | None = None,
 ) -> str:
     """Compose the system prompt from registered L0 + L1-project components.
 
@@ -438,6 +448,9 @@ def build_system_prompt(
             plan_mode=plan_mode,
             chat_delivery=chat_delivery,
         )
+        if context_window is not None and context_window <= 16_384:
+            sections = [(name, _short_repo_map(block) if name == "repo_map" else block)
+                        for name, block in sections]
         tpl = get_active_rollout_template()
         if isinstance(tpl, dict):
             raw_body = tpl.get("template_body")

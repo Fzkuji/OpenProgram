@@ -71,9 +71,26 @@ def office_window(tmp_path, monkeypatch, office_window_bundle):
     register_files(app)
     monkeypatch.setattr("openprogram.state.attachments.readable_roots", lambda session=None: [project_root])
 
+    # The isolated bundle does not include Tailwind. Give the real editor the same
+    # full-height flex pane as the application, not the browser’s 150px iframe default.
     @app.get("/")
     async def index():
-        return HTMLResponse('<style>:root{--bg-primary:#1e1e20;--text-secondary:#a1a1aa;--text-tertiary:#71717a;--border-subtle:#333}</style><style>' + Path('apps/web/components/files/surfaces/office-surface.module.css').read_text() + '</style>' + '''<style>html,body,#root{height:100%;margin:0}.fixture-pane{height:100%;min-height:0}.window{flex:1;min-width:0;width:100%;height:100%;display:flex;flex-direction:column}.body{flex:1;min-height:0;overflow:auto}.toolbar{min-height:40px;display:flex;gap:8px}.history{max-height:150px;overflow:auto}</style><div id="root"></div><script src="/_next/static/office-window.js"></script>''')
+        surfaces = Path("apps/web/components/files/surfaces")
+        styles = "\n".join((surfaces / name).read_text() for name in (
+            "office-surface.module.css", "document-window.module.css",
+        ))
+        return HTMLResponse("<!doctype html><style>" + styles + """
+            :root{--bg-primary:#1e1e20;--text-secondary:#a1a1aa;--text-tertiary:#71717a;--border-light:#333}
+            html,body,#root{height:100%;margin:0}
+            .fixture-pane,.h-full{height:100%;min-height:0}
+            .flex:not([hidden]){display:flex}
+            .flex-col{flex-direction:column}
+            .flex-1{flex:1}
+            .min-h-0{min-height:0}
+            .relative{position:relative}
+            .overflow-hidden{overflow:hidden}
+            .toolbar{min-height:40px;display:flex;gap:8px}
+            </style><div id="root"></div><script src="/_next/static/office-window.js"></script>""")
 
     @app.get("/_next/static/office-window.js")
     async def bundle():
@@ -107,12 +124,21 @@ def office_window(tmp_path, monkeypatch, office_window_bundle):
         sock.close()
 
 
+def _document_write(response):
+    return response.request.method == "PUT" and "/api/documents/content?" in response.url
+
+
+def _fill_destination(page, button, path):
+    button.click()
+    dialog = page.get_by_role("dialog", name="Save converted file as")
+    dialog.get_by_role("textbox").fill(path)
+
+
 @pytest.mark.parametrize("extension", ["docx", "pptx", "xlsx", "odt", "odp", "ods"])
-def test_real_office_window_preview_and_edit(office_window, extension):
+def test_real_office_window_opens_editable(office_window, extension):
     from playwright.sync_api import expect
     page, origin, _, errors = office_window
     page.goto(origin + f"/?file=baseline.{extension}")
-    expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
     expect(page.locator('[data-office-editor]')).to_be_visible(timeout=45000)
     expect(page.locator('[data-office-editor] > iframe')).to_have_count(1)
     native = next(frame for frame in page.frames if "/web-apps/apps/" in frame.url and "/main/index.html" in frame.url)
@@ -120,9 +146,14 @@ def test_real_office_window_preview_and_edit(office_window, extension):
     expect(save_slot).to_have_count(1)
     expect(save_slot).not_to_be_visible()
     original = page.locator('[data-office-editor] > iframe').element_handle()
-    page.get_by_role("button", name="Edit", exact=True).click()
     expect(page.locator('[data-office-editor]:visible')).to_have_attribute("aria-busy", "false")
-    expect(page.get_by_role("button", name="Edit", exact=True)).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_role("button", name="Edit", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Preview", exact=True)).to_have_count(0)
+    expect(native.get_by_role("button", name=re.compile(r"^Undo "))).to_be_visible()
+    page.get_by_role("button", name="Other tab", exact=True).click()
+    expect(page.locator('[data-office-editor]')).not_to_be_visible()
+    page.get_by_role("button", name="Return to file", exact=True).click()
+    expect(page.locator('[data-office-editor]')).to_be_visible()
     assert page.locator('[data-office-editor] > iframe').evaluate('(node,original) => node === original', original)
     page.get_by_role("button", name="Close file", exact=True).click()
     expect(page.get_by_text("File closed", exact=True)).to_be_visible(timeout=20000)
@@ -135,7 +166,6 @@ def test_sheet_close_persists_pending_cell_input(office_window):
     page, origin, project, errors = office_window
     page.goto(origin + "/?file=baseline.xlsx")
     expect(page.locator('[data-office-editor]')).to_be_visible(timeout=45000)
-    page.get_by_role("button", name="Edit", exact=True).click()
     expect(page.locator('[data-office-editor]:visible')).to_have_attribute("aria-busy", "false")
     bounds = page.locator('[data-office-editor] > iframe').bounding_box()
     assert bounds
@@ -143,6 +173,8 @@ def test_sheet_close_persists_pending_cell_input(office_window):
     page.keyboard.press("F2")
     page.keyboard.press("End")
     page.keyboard.type(" PENDING_CELL_CLOSE")
+    native = next(frame for frame in page.frames if "/spreadsheeteditor/main/index.html" in frame.url)
+    expect(native.locator("#ce-cell-content")).to_have_value(re.compile(r" PENDING_CELL_CLOSE$"))
     page.get_by_role("button", name="Close file", exact=True).click()
     expect(page.get_by_text("File closed", exact=True)).to_be_visible(timeout=20000)
     with ZipFile(project / "baseline.xlsx") as archive:
@@ -151,24 +183,23 @@ def test_sheet_close_persists_pending_cell_input(office_window):
     assert errors == []
 
 
-def test_sheet_history_and_preview_preserve_native_undo(office_window):
+def test_sheet_history_and_pane_switches_preserve_native_undo(office_window):
     from zipfile import ZipFile
     from playwright.sync_api import expect
     page, origin, project, errors = office_window
     page.goto(origin + "/?file=baseline.xlsx")
-    host = page.locator('[data-office-editor]').first
+    host = page.locator('[data-file-pane-id="file"] [data-office-editor]').first
     expect(host).to_be_visible(timeout=45000)
     original = host.locator(":scope > iframe").element_handle()
-    page.get_by_role("button", name="Edit", exact=True).click()
     expect(page.locator('[data-office-editor]:visible')).to_have_attribute("aria-busy", "false")
     bounds = host.bounding_box()
     page.mouse.click(bounds["x"] + 140, bounds["y"] + 135)
     page.keyboard.press("F2")
     page.keyboard.press("End")
     page.keyboard.type(" UNDO_AFTER_PREVIEW")
-    page.keyboard.press("Enter")
-    page.get_by_role("button", name="Preview", exact=True).click()
-    expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
+    with page.expect_response(_document_write, timeout=15000) as published:
+        page.keyboard.press("Enter")
+    assert published.value.status == 200
     with ZipFile(project / "baseline.xlsx") as archive:
         assert any(b"UNDO_AFTER_PREVIEW" in archive.read(name)
                    for name in archive.namelist() if name.endswith(".xml"))
@@ -210,14 +241,17 @@ def test_sheet_history_and_preview_preserve_native_undo(office_window):
     page.remove_listener("request", capture_write)
     assert writes == []
     assert (project / "baseline.xlsx").read_bytes() == before_history_input
-    page.get_by_role("button", name="Edit", exact=True).click()
+    assert host.locator(":scope > iframe").evaluate("(node,original)=>node===original", original)
     expect(page.locator('[data-office-editor]:visible')).to_have_attribute("aria-busy", "false")
     bounds = host.bounding_box()
     page.mouse.click(bounds["x"] + 140, bounds["y"] + 135)
     native = next(frame for frame in page.frames if "/spreadsheeteditor/main/index.html" in frame.url)
-    native.get_by_role("button", name=re.compile(r"^Undo ")).click()
-    page.get_by_role("button", name="Preview", exact=True).click()
-    expect(page.get_by_role("button", name="Preview", exact=True)).to_have_attribute("aria-pressed", "true")
+    with page.expect_response(_document_write, timeout=15000) as published:
+        native.get_by_role("button", name=re.compile(r"^Undo ")).click()
+        expect(native.get_by_role("button", name=re.compile(r"^Redo "))).to_be_enabled()
+        page.get_by_role("button", name="Close file", exact=True).click()
+    expect(page.get_by_text("File closed", exact=True)).to_be_visible(timeout=20000)
+    assert published.value.status == 200
     with ZipFile(project / "baseline.xlsx") as archive:
         assert not any(b"UNDO_AFTER_PREVIEW" in archive.read(name)
                        for name in archive.namelist() if name.endswith(".xml"))
@@ -235,9 +269,9 @@ def test_legacy_conversion_creates_new_file(office_window, extension, target):
     page.goto(origin + f"/?file=legacy.{extension}")
     button = page.get_by_role("button", name=f"Convert to {target.upper()}", exact=True)
     expect(button).to_be_enabled(timeout=15000)
-    page.once("dialog", lambda dialog: dialog.accept(f"converted.{target}"))
-    with page.expect_response(lambda response: response.request.method == "PUT" and "/api/documents/content?" in response.url, timeout=45000) as published:
-        button.click()
+    _fill_destination(page, button, f"converted.{target}")
+    with page.expect_response(_document_write, timeout=45000) as published:
+        page.get_by_role("button", name="Convert", exact=True).click()
     assert published.value.status == 200
     expect(button).to_be_enabled(timeout=10000)
     assert (project / f"legacy.{extension}").read_bytes() == original
@@ -249,7 +283,9 @@ def test_legacy_conversion_creates_new_file(office_window, extension, target):
     assert history.status == 200 and len(history.json()["entries"]) == 1
     page.goto(origin + f"/?file=converted.{target}")
     expect(page.locator('[data-office-editor]')).to_be_visible(timeout=45000)
-    expect(page.get_by_role("button", name="Edit", exact=True)).to_be_enabled()
+    expect(page.locator("[data-office-editor]")).to_have_attribute("aria-busy", "false")
+    native = next(frame for frame in page.frames if "/main/index.html" in frame.url)
+    expect(native.get_by_role("button", name=re.compile(r"^Undo "))).to_be_visible()
     assert errors == []
 
 
@@ -263,12 +299,19 @@ def test_legacy_conversion_does_not_overwrite_existing_target(office_window):
     page.goto(origin + "/?file=legacy.doc")
     button = page.get_by_role("button", name="Convert to DOCX", exact=True)
     expect(button).to_be_enabled(timeout=15000)
-    page.once("dialog", lambda dialog: dialog.accept("existing.docx"))
-    button.click()
-    expect(page.get_by_role("alert")).to_contain_text("destination already exists", timeout=45000)
+    _fill_destination(page, button, "existing.docx")
+    page.get_by_role("button", name="Convert", exact=True).click()
+    expect(page.locator('[data-toast-tone="error"][role=alert]')).to_contain_text("destination already exists", timeout=45000)
     assert destination.read_bytes() == before
     assert (project / "legacy.doc").read_bytes() == source
     assert errors == []
+
+
+def _focus_word_document(page):
+    from playwright.sync_api import expect
+    native = next(frame for frame in page.frames if "/documenteditor/main/index.html" in frame.url)
+    native.locator("#id_viewer_overlay").click()
+    expect(native.locator("#area_id")).to_be_focused()
 
 
 def test_word_edits_autosave_without_preview_or_close(office_window):
@@ -278,12 +321,10 @@ def test_word_edits_autosave_without_preview_or_close(office_window):
     page.goto(origin + "/?file=baseline.docx")
     host = page.locator('[data-office-editor]')
     expect(host).to_be_visible(timeout=45000)
-    page.get_by_role("button", name="Edit", exact=True).click()
     expect(page.locator('[data-office-editor]:visible')).to_have_attribute("aria-busy", "false")
-    bounds = host.bounding_box()
-    page.mouse.click(bounds["x"] + 300, bounds["y"] + 215)
+    _focus_word_document(page)
     page.keyboard.press("ControlOrMeta+End")
-    with page.expect_response(lambda response: response.request.method == "PUT" and "/api/documents/content?" in response.url, timeout=15000) as published:
+    with page.expect_response(_document_write, timeout=15000) as published:
         page.keyboard.type(" WORD_AUTOSAVE")
     assert published.value.status == 200
     with ZipFile(project / "baseline.docx") as archive:
@@ -304,9 +345,11 @@ def test_office_attachment_is_readonly_and_reads_original_bytes(office_window):
     expect(page.get_by_role("button", name="Edit", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="History", exact=True)).to_have_count(0)
     bounds = page.locator('[data-office-editor]').bounding_box()
-    page.mouse.click(bounds["x"] + 300, bounds["y"] + 215)
+    page.mouse.click(bounds["x"] + bounds["width"] / 2, bounds["y"] + 300)
     page.keyboard.type("NO_ATTACHMENT_WRITE")
-    page.get_by_role("button", name="Preview", exact=True).click()
+    with page.expect_download() as download:
+        page.get_by_role("link", name="Download disk file", exact=True).click()
+    assert download.value.path().read_bytes() == before
     assert source.read_bytes() == before
     assert writes == [] and errors == []
 
@@ -338,9 +381,11 @@ def test_office_loading_failure_can_retry(office_window):
     page.route("**/api/documents/office-host?*", lambda route: route.fulfill(status=503), times=1)
     page.goto(origin + "/?file=baseline.pptx")
     alert = page.get_by_role("alert")
-    expect(alert).to_contain_text("Unable to open document")
+    expect(alert).to_contain_text("The editor could not open this document.")
+    expect(alert).to_contain_text("Office resources are unavailable (503).")
     expect(page.get_by_role("status")).to_have_count(0)
-    page.get_by_role("button", name="Retry", exact=True).click()
+    expect(page.locator(".officeLoading")).to_have_count(0)
+    alert.get_by_role("button", name="Retry", exact=True).click()
     expect(page.locator('[data-office-editor]')).to_be_visible(timeout=45000)
     expect(alert).to_have_count(0)
     expect(page.locator('[data-office-editor] > iframe')).to_have_count(1)
@@ -352,26 +397,42 @@ def test_office_loading_is_localized_centered_and_cancellable(office_window):
     page, origin, _, errors = office_window
     page.add_init_script("localStorage.setItem('agentic_locale', 'zh')")
     page.emulate_media(reduced_motion="reduce")
-    availability = []
+    # Opening an installed editor is silent. Cancelling before its module
+    # arrives must not leave an editor or start a late instance.
     modules = []
-    page.route("**/api/documents/office-host?*", lambda route: availability.append(route))
     page.route("**/api/documents/office-module/*", lambda route: modules.append(route))
-    with page.expect_request("**/api/documents/office-host?*"):
+    with page.expect_request("**/api/documents/office-module/*"):
         page.goto(origin + "/?file=baseline.pptx", wait_until="domcontentloaded")
-    status = page.get_by_role("status")
-    expect(status).to_contain_text("正在准备文档预览")
-    assert len(availability) == 1
-    availability[0].continue_()
-    expect(status).to_contain_text("正在打开文档")
+    expect(page.locator("[data-office-editor]")).to_have_attribute("aria-busy", "true")
+    expect(page.locator(".officeLoading")).to_have_count(0)
+    page.get_by_role("button", name="Close file", exact=True).click()
+    expect(page.get_by_text("File closed", exact=True)).to_be_visible()
+    assert len(modules) == 1
+    modules[0].continue_()
+    expect(page.locator("[data-office-editor] iframe")).to_have_count(0)
+    assert errors == []
+
+    # Only an explicit installation shows the localized progress panel.
+    pending = []
+    page.route("**/api/documents/office-host?*", lambda route: route.fulfill(
+        json={"available": False, "installable": True, "downloadBytes": 732695641}))
+    page.route("**/api/documents/office-install", lambda route: pending.append(route))
+    page.route("**/api/features", lambda route: route.fulfill(json={"features": [{"id": "office", "progress": 0.12}]}))
+    page.goto(origin + "/?file=baseline.pptx", wait_until="domcontentloaded")
+    with page.expect_request("**/api/documents/office-install"):
+        page.get_by_role("button", name="安装", exact=True).click()
+    status = page.locator(".officeLoading[role=status]")
+    expect(status).to_contain_text("正在下载并安装 Office 支持… 12%")
     assert status.evaluate("e => getComputedStyle(e).position") == "absolute"
     assert status.evaluate("e => getComputedStyle(e).alignItems") == "center"
+    assert status.locator("[data-turning]").evaluate("e => e.getAnimations().length") == 0
     assert status.locator("svg").evaluate("e => getComputedStyle(e).animationName") == "none"
     expect(status).to_contain_text("baseline.pptx")
     page.get_by_role("button", name="Close file", exact=True).click()
     expect(status).to_have_count(0)
     expect(page.get_by_text("File closed", exact=True)).to_be_visible()
-    for route in modules:
-        route.continue_()
+    assert len(pending) == 1
+    pending[0].fulfill(status=409, json={"code": "office_install_cancelled"})
     expect(page.locator('[data-office-editor] iframe')).to_have_count(0)
     assert errors == []
 
@@ -448,12 +509,14 @@ def test_what_is_selected_in_the_editor_is_found_in_the_file(office_window, exte
     host = page.locator('[data-office-editor]')
     expect(host).to_be_visible(timeout=45000)
     expect(host).to_have_attribute("aria-busy", "false", timeout=45000)
-    bounds = host.bounding_box()
-    # The page of a document, the second row of a sheet, the title of a slide.
-    across, down = {"docx": (bounds["width"] / 2, 300), "xlsx": (140, 155), "pptx": (bounds["width"] / 2, bounds["height"] / 2)}[extension]
-    page.mouse.click(bounds["x"] + across, bounds["y"] + down)
     if extension == "docx":
+        _focus_word_document(page)
         page.keyboard.press("ControlOrMeta+A")
+    else:
+        bounds = host.bounding_box()
+        # The second row of a sheet or the title of a slide.
+        across, down = {"xlsx": (140, 135), "pptx": (bounds["width"] / 2, bounds["height"] / 2)}[extension]
+        page.mouse.click(bounds["x"] + across, bounds["y"] + down)
     with page.expect_response(lambda response: "/api/documents/office-place" in response.url, timeout=20000) as answered:
         page.get_by_role("button", name="Ask for a change", exact=True).click()
     told, found = answered.value.request.post_data_json, answered.value.json()

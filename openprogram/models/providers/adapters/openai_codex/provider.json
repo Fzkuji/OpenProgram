@@ -17,14 +17,29 @@
   },
   "default_effort": "xhigh",
   "model_overrides": {
-   "gpt-5.5": {
-    "effort_map": {
-     "low": "low",
-     "medium": "medium",
-     "high": "high",
-     "xhigh": "xhigh",
-     "max": "xhigh"
-    }
+   "gpt-6-luna": {
+    "off": "none"
+   },
+   "gpt-6-sol": {
+    "off": "none"
+   },
+   "gpt-6.1-terra": {
+    "off": "none"
+   },
+   "gpt-6-astra": {
+    "off": null
+   },
+   "gpt-6.1-sol": {
+    "off": null
+   },
+   "gpt-6.2-astra": {
+    "off": null
+   },
+   "gpt-6.2-sol": {
+    "off": null
+   },
+   "gpt-6.3-astra": {
+    "off": null
    }
   }
  },

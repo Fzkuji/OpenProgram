@@ -9,6 +9,7 @@ import { AgentButton } from "./agent-controls";
 import { lastKept } from "@/lib/abilities/kept-read";
 import { MODELS_KEY, watchAgentModels, type CatalogModel, type ModelList } from "@/lib/agents/agent-models";
 import { AUTO, AUTO_DEFAULT_LEVEL, AUTO_LEVELS, autoDetail, autoLabel, isAuto } from "@/lib/models/auto-model";
+import { formatEffortLabel } from "@/lib/effort/effort-color";
 import { useTranslation } from "@/lib/i18n";
 import type { Agent, Text } from "./agent-types";
 import styles from "./agents-page.module.css";
@@ -60,9 +61,9 @@ export function ModelPicker({ draft, update, catalog, text, idPrefix = "agent", 
   const modelDetail = inherited ? catalog.inherited ? `${catalog.inherited.provider} / ${catalog.inherited.id}` : text("No model used yet", "还没有使用过模型") : isAuto(draft.model.provider) ? autoDetail(text) : `${draft.model.provider}${!current && !catalog.loading ? text(" · Unavailable", " · 不可用") : ""}`;
   const activeProvider = inherited ? catalog.inherited?.provider : draft.model.provider;
   const effort = <SimpleSelect label={text("Thinking effort", "思考强度")} id={`${idPrefix}-effort`} className={layout === "rows" ? "w-auto min-w-48 max-w-72" : "w-full max-w-none"} value={draft.thinking_effort} onValueChange={(value) => update({ thinking_effort: value })} aria-describedby={!effortSupported ? `${idPrefix}-effort-warning` : undefined} options={[
-    { value: "", label: `${text("Inherit model default", "继承模型默认值")}${current?.default_thinking_level ? ` (${current.default_thinking_level})` : ""}` },
-    ...(!effortSupported && draft.thinking_effort ? [{ value: draft.thinking_effort, label: `${draft.thinking_effort} — ${text("not supported by this model", "当前模型不支持")}` }] : []),
-    ...(current?.thinking_levels || []).map((level) => ({ value: level, label: level })),
+    { value: "", label: `${text("Inherit model default", "继承模型默认值")}${current?.default_thinking_level ? ` (${formatEffortLabel(current.default_thinking_level)})` : ""}` },
+    ...(!effortSupported && draft.thinking_effort ? [{ value: draft.thinking_effort, label: `${formatEffortLabel(draft.thinking_effort)} — ${text("not supported by this model", "当前模型不支持")}` }] : []),
+    ...(current?.thinking_levels || []).map((level) => ({ value: level, label: formatEffortLabel(level) })),
   ]} />;
   return <>
     {layout === "rows" ? <>

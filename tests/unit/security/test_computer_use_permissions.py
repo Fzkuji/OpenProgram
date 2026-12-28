@@ -369,12 +369,18 @@ def test_allow_any_app_respects_deny_and_ask_rules_in_action_and_code_mode(decid
     finally:
         turn_request.reset_turn_request(tok)
 
-    # Auto mode is unaffected by allow_any_app=True.
+    # Auto mode also honours allow_any_app=True while preserving deny/ask rules and browser prompts.
     req_auto = decide.request("auto")
     tok = turn_request.set_turn_request(req_auto)
     try:
+        assert decide(notes_call, "auto") == ("allow", "APP_GRANT_FREE")
+        assert decide(terminal_call, "auto", deny=["computer_use(window terminal)"]) == ("deny", "RULE_DENY")
+        assert decide(terminal_call, "auto", ask=["computer_use(window terminal)"]) == ("ask", "RULE_ASK")
+        assert decide(chrome_call, "auto") == ("auto", "AUTO_CLASSIFY")
+        cfg["allow_any_app"] = False
         assert decide(notes_call, "auto") == ("auto", "AUTO_CLASSIFY")
     finally:
+        cfg["allow_any_app"] = True
         turn_request.reset_turn_request(tok)
 
 

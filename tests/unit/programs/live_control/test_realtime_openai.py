@@ -1093,6 +1093,29 @@ def test_earlier_work_is_told_at_every_connection_and_looked_up_when_asked_for(m
     voice.run(scenario)
 
 
+def test_handoff_and_reconnect_each_use_one_copy_of_recent_speech(monkeypatch):
+    reads = []
+
+    def background():
+        reads.append(True)
+        return "Move the orange square. (steps: drag 1 2 3 4)"
+
+    voice = _Voice(monkeypatch, background=background)
+    voice.rt.remember([{"role": "user", "item_id": "a", "text": "Move the orange square."}])
+
+    async def scenario():
+        await voice.says("__CLOSE__")
+        while voice.rt._conn_gen < 1:
+            await asyncio.sleep(0.001)
+        for connection in voice.ups:
+            instructions = connection.sent[0]["session"]["instructions"]
+            assert instructions.count("Move the orange square.") == 1
+            assert "drag 1 2 3 4" not in instructions
+        assert not reads
+
+    voice.run(scenario)
+
+
 def test_a_quick_step_is_one_small_line_and_works_only_when_its_effect_is_seen(monkeypatch):
     from openprogram.programs.applications.live_control import realtime
     from openprogram.programs.applications.live_control.executor import ExecResult

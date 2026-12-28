@@ -1,21 +1,34 @@
+import CryptoKit
 import Foundation
 import TelegramApi
 
 extension TelegramWaitItem {
+    // Keep callbacks short even when the source supplies long identifiers.
+    // Stable across restarts, different for each device, wait, version and step.
+    func buttonKey(in chat: TelegramWorld.Chat) -> String {
+        let fields = [chat.world.computer.id, chat.id, self.id, self.executionId,
+                      String(self.waitGeneration), String(self.expectedVersion), String(self.current)]
+        let bytes = fields.map { "\($0.utf8.count):\($0)" }.joined().utf8
+        return Data(SHA256.hash(data: Data(bytes)).prefix(16)).base64EncodedString()
+    }
+
     /// The wait as Telegram's message: a page of blocks, with an inline keyboard under it.
-    func render() -> (formatted: TelegramRich.Formatted, digest: String, replyMarkup: Api.ReplyMarkup?) {
+    func render(in chat: TelegramWorld.Chat) -> (formatted: TelegramRich.Formatted, digest: String, mark: Int, replyMarkup: Api.ReplyMarkup?) {
         let content = self.content
+        let key = self.buttonKey(in: chat)
         let rows = content.rows.map { row -> Api.KeyboardInlineButtonRow in
             .keyboardInlineButtonRow(.init(buttons: row.map { button in
-                .keyboardInlineButton(.init(
+                let payload = "opw2:\(key):" + button.payload.dropFirst("opw:\(self.id):".count)
+                return .keyboardInlineButton(.init(
                     flags: 0,
                     style: nil,
                     text: button.title,
-                    type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data(button.payload.utf8))))
+                    type: .inlineButtonTypeCallback(.init(flags: 0, data: Buffer(data: Data(payload.utf8))))
                 ))
             }))
         }
-        return (TelegramRich.format(content.parts), content.digest, rows.isEmpty ? nil : .replyInlineMarkup(.init(flags: 0, rows: rows)))
+        let mark = TelegramRich.mark(content.digest + (rows.isEmpty ? "" : key))
+        return (TelegramRich.format(content.parts), content.digest, mark, rows.isEmpty ? nil : .replyInlineMarkup(.init(flags: 0, rows: rows)))
     }
 }
 
@@ -70,22 +83,32 @@ extension TelegramServer {
                     reply(self.pressed(chat.failure?.text))
                 }
             } else {
-                reply(self.pressed(payload.hasPrefix("opw:") ? self.pressWait(payload) : nil))
+                let wait = payload.hasPrefix("opw:") || payload.hasPrefix("opw2:")
+                reply(self.pressed(wait ? self.pressWait(request, payload) : nil))
             }
         }
     }
 
-    /// A button of a wait's message: `opw:<wait>:<action>:<argument>`. Gives
-    /// what is said over the chat at once: the message itself shows the result
-    /// when the computer reports it.
-    private func pressWait(_ payload: String) -> String? {
+    /// Only the message that showed this button can answer the request.
+    private func pressWait(_ request: TelegramRequest, _ payload: String) -> String? {
+        let message = request.int32("msg_id")
         let words = payload.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-        guard words.count >= 3, let (chat, wait) = self.catalogue.wait(id: words[1]) else {
+        guard words.count >= 3, let peer = self.catalogue.named(request["peer"]),
+              let chat = self.catalogue.chat(peer, message: message) else {
             return TelegramWaitItem.expired
         }
-        // A button of a keyboard Telegram has not taken away yet does nothing.
-        guard wait.acceptsAnswer else {
-            return nil
+        let source = chat.world.counted(chat, peer.side)
+        guard let place = self.catalogue.identity.spot(in: source.space, id: message), place.chat == source.chat,
+              case let .wait(id) = place.spot, let wait = chat.waits.first(where: { $0.id == id }),
+              wait.sessionId == chat.id, !wait.executionId.isEmpty, wait.acceptsAnswer else {
+            return TelegramWaitItem.expired
+        }
+        let key = wait.buttonKey(in: chat)
+        let legacy = words[0] == "opw"
+        let button = "opw:\(id):" + words.dropFirst(2).joined(separator: ":")
+        guard legacy ? (wait.acceptsLegacyButtons && words[1] == id) : words[1] == key,
+              wait.content.rows.joined().contains(where: { $0.payload == button }) else {
+            return TelegramWaitItem.expired
         }
         let zh = TelegramWaitItem.isChinese
         let argument = words.count > 3 ? words[3] : ""
@@ -127,6 +150,8 @@ extension TelegramServer {
             DispatchQueue.main.async {
                 SecureFormAlert.show(form, isPlainConnection: isPlain) { values in
                     queue.async {
+                        guard chat.world.chats[chat.id] === chat, chat.waits.contains(where: { $0 === wait }),
+                              wait.buttonKey(in: chat) == key else { return }
                         chat.world.fillWait(wait, in: chat, values: values, summary: zh ? "已填入，未保存" : "Filled in; not saved")
                     }
                 }

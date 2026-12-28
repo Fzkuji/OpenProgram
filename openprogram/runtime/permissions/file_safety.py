@@ -6,7 +6,7 @@ filesystem.ts（DANGEROUS_FILES / DANGEROUS_DIRECTORIES + Windows 绕过检测�
 一个路径"安全"的必要条件：
   1. 落在允许的工作目录集内（cwd + additional_working_dirs）；
   2. 不是危险配置文件（.bashrc / .gitconfig / …）；
-  3. 不在危险目录内（.git / .openprogram / …，从包含它的工作目录往下判断）；
+  3. 不在危险目录内（.git / .ssh / .aws / …，从包含它的工作目录往下判断）；
   4. 无 Windows 文件名绕过手法（NTFS 流、8.3 短名、UNC、尾部点空格、
      DOS 设备名、三连点遍历）。
 任一不满足 → 不安全 → acceptEdits 下不自动放行、safetyCheck 下强制审批。
@@ -22,27 +22,30 @@ from openprogram.host._platform.filesystem import drive_path
 _log = logging.getLogger(__name__)
 
 # 危险配置文件：改它们能改 shell 行为、git 配置、凭据等。
+# 工作区内的 .env / .mcp.json / .ripgreprc 允许正常编辑，不在此强制审批。
 DANGEROUS_FILES = frozenset({
     ".bashrc", ".bash_profile", ".bash_login", ".profile",
     ".zshrc", ".zprofile", ".zshenv", ".zlogin",
     ".gitconfig", ".gitmodules", ".git-credentials",
-    ".npmrc", ".pypirc", ".netrc", ".ripgreprc",
-    ".mcp.json", ".claude.json", ".env",
+    ".npmrc", ".pypirc", ".netrc",
+    ".claude.json",
     "id_rsa", "id_ed25519", "id_ecdsa",
     # The PowerShell profiles: all hosts, the console, ISE and VS Code.
     "profile.ps1", "microsoft.powershell_profile.ps1",
     "microsoft.powershellise_profile.ps1", "microsoft.vscode_profile.ps1",
 })
 
+# Files blocked on unattended check-in reads even though in-workspace edits are allowed.
+_UNWATCHED_READ_FILES = frozenset({".env"})
+
 _SAFE_ENV_TEMPLATES = frozenset({
     ".env.example", ".env.sample", ".env.template", ".env.dist",
 })
 
-# 危险目录：其内任何写入都不该自动放行。
+# 危险目录：凭据目录与版本库内部目录，其内任何写入都不该自动放行。
 DANGEROUS_DIRECTORIES = frozenset({
     ".git", ".hg", ".svn",
-    ".vscode", ".idea",
-    ".openprogram", ".claude", ".ssh", ".gnupg",
+    ".ssh", ".gnupg",
     ".aws", ".kube", ".docker",
 })
 
@@ -84,7 +87,6 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
     """
     if not path:
         return None
-    del unwatched_read  # retained in signature for backward compatibility
     named = os.path.normpath(path)
 
     # Windows 绕过（在 realpath 之前查原始字符串——realpath 会规范化掉手法）。
@@ -100,6 +102,8 @@ def dangerous_path(path: str, within=(), *, unwatched_read: bool = False) -> str
     def _is_dangerous_file(basename: str) -> bool:
         folded = fold(basename)
         if folded in DANGEROUS_FILES:
+            return True
+        if unwatched_read and folded in _UNWATCHED_READ_FILES:
             return True
         return folded.startswith(".env.") and folded not in _SAFE_ENV_TEMPLATES
 

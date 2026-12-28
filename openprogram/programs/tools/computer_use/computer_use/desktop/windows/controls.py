@@ -19,8 +19,8 @@ from .win32 import CONTROL_TYPES
 # Property ids of UIAutomationClient.h.
 _VALUE = 30045  # ValueValue
 _PAGE = ("http://", "https://", "file://")
-_BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _PASSWORD, _OFFSCREEN = 30001, 30003, 30005, 30010, 30013, 30019, 30022
-_CACHED = (_BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _PASSWORD, _OFFSCREEN)
+_BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _OFFSCREEN = 30001, 30003, 30005, 30010, 30013, 30022
+_CACHED = (_BOUNDS, _CONTROL_TYPE, _NAME, _ENABLED, _HELP, _OFFSCREEN)
 _DESCENDANTS = 0x4
 MAX_CONTROLS = 400
 
@@ -52,8 +52,6 @@ def _request(automation: Any) -> Any:
 def _reading(element: Any) -> Reading:
     """One cached element as the node, the frame in physical pixels and the element itself."""
     flags = []
-    if element.CachedIsPassword:
-        flags.append("secure")
     if not element.CachedIsEnabled:
         flags.append("disabled")
     if element.CachedIsOffscreen:

@@ -57,7 +57,7 @@
 <table class="stack">
 <thead><tr><th scope="col">Setting, default 0 = no limit</th><th scope="col">Counts</th><th scope="col">When exceeded</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>Generations of new branches, default 1. Only creation adds. 1: a worker cannot spawn; 2: one more generation.</td><td>The creation is refused with a reason ("complete it yourself"). Messages stay if the hop and message budgets remain.</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>Generations of new branches, default 3. Only creation adds. 1: a worker cannot spawn; 3: up to three nested levels.</td><td>The creation is refused with a reason ("complete it yourself"). Messages stay if the hop and message budgets remain.</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>Creation and <code translate="no">send_message</code> across the chain, including A and B exchanges</td><td>New delivery refused. <code translate="no">read_conversation</code> and <code translate="no">close_agent</code> are unaffected.</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>Agents created per (session, turn). A spawn passes counters to the child and leaves the parent's, so chain counters cannot count siblings.</td><td>That call is refused and tools stay: the list is frozen at turn start.</td></tr>
 </tbody>

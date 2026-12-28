@@ -16,10 +16,16 @@ from tests.support.conversations import use_state
 
 @pytest.fixture
 def folder(tmp_path, monkeypatch):
-    use_state(monkeypatch, tmp_path / "state")
+    from openprogram.state.user import config as user_config
+
+    state = tmp_path / "state"
+    use_state(monkeypatch, state)
     monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
     monkeypatch.setattr(command_settings._document, "_read", None)
     monkeypatch.setattr(folder_trust._document, "_read", None)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "config.json").write_text(json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8")
+    monkeypatch.setattr(user_config, "_config_cache", None)
     place = tmp_path / "work"
     (place / ".git").mkdir(parents=True)
     monkeypatch.chdir(place)

@@ -30,9 +30,18 @@ def site(tmp_path, monkeypatch):
     import openprogram.state.paths as paths
     from openprogram.interfaces.server.routes.catalog import commands, project_files
     from openprogram.runtime.permissions.authority import owner_authority
+    from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     for module in (paths, pins):
         monkeypatch.setattr(module, "get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    monkeypatch.setattr(folder_trust._document, "_read", None)
+    (tmp_path / "state").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "config.json").write_text(
+        json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8",
+    )
+    monkeypatch.setattr(user_config, "_config_cache", None)
     folder = (tmp_path / "work").resolve()
     files = {
         "command": folder / ".openprogram" / "commands" / "ship.md",
@@ -344,3 +353,16 @@ def test_the_terminal_shows_the_file_and_asks(site, monkeypatch, capsys):
     monkeypatch.chdir(site.folder)
     capsys.readouterr()
     assert _cmd_trust(None) == 0 and "trusted" not in capsys.readouterr().out
+
+
+def test_project_files_require_no_pins_when_folder_review_is_off(site, monkeypatch):
+    from openprogram.state.user import config as user_config
+
+    (site.state / "config.json").unlink(missing_ok=True)
+    monkeypatch.setattr(user_config, "_config_cache", None)
+    assert names(site) == {"ship"}
+    shown = listed(site)
+    assert set(shown) == set(site.files) and all(file["trusted"] for file in shown.values())
+    drafted = site.client.post("/api/commands/invoke", json={"text": "/ship prod", "session_id": "s1"}).json()
+    assert drafted["ok"] and drafted["rendered"].startswith("ship")
+    assert all(file.refusal is None for file in output_style.project_files(site.folder))

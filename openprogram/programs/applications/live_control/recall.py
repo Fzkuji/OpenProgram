@@ -1,7 +1,6 @@
 """What the voice model is told of earlier work: at the start of a session, and when it asks."""
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from itertools import islice
@@ -11,8 +10,6 @@ import re
 import time
 from types import SimpleNamespace
 from typing import Any
-
-from .history import STEP_TOOL
 
 _log = logging.getLogger(__name__)
 
@@ -30,7 +27,6 @@ _HERE_TOKENS, _ELSEWHERE_TOKENS, _MEMORY_TOKENS = 500, 350, 250
 #: One message at the start, the newest longer: what the user says next is mostly about it.
 _MESSAGE_CHARS, _NEWEST_CHARS = 280, 700
 _EXCERPT_CHARS = 260
-_STEP_CHARS = 100
 #: How long the other conversations are searched, and changed memory files read before memory is.
 _SEARCH_S, _INDEX_S = 0.15, 0.05
 _MOST_WORDS = 6
@@ -185,22 +181,6 @@ def _marked(text: str, ending: str) -> str:
     return f"{text} [{ending}]".strip() if ending else text
 
 
-def _steps(store: Any, conversation: str, reply_id: str) -> str:
-    """What a reply did, on one short line."""
-    from openprogram.state.store.session.reading.parts import arguments_of, call_of, caller_of
-
-    names: Counter[str] = Counter()
-    for row in store.get_descendants(conversation, reply_id):
-        if row.get("role") != "tool" or caller_of(row) != reply_id:
-            continue
-        call = call_of(row)
-        name = call.name or ""
-        if name == STEP_TOOL:
-            name = arguments_of(call.seen_input).get("line") or name
-        names[str(name)] += 1
-    return _line(", ".join(f"{name} ×{count}" if count > 1 else name for name, count in names.items() if name), _STEP_CHARS)
-
-
 def _conversation_so_far(conversation: str) -> str:
     store = _store()
     rows = store.history_in_effect(conversation) if conversation else []
@@ -214,9 +194,8 @@ def _conversation_so_far(conversation: str) -> str:
     def newest_first() -> Iterator[str]:
         for at, row in enumerate(reversed(_said(rows))):
             text = _marked(_line(row["content"], _MESSAGE_CHARS if at else _NEWEST_CHARS), _ending(row))
-            steps = _steps(store, conversation, row["id"]) if row["role"] == "assistant" else ""
-            if text or steps:
-                yield f"{_when(row)} {_speaker(row)}: {text}" + (f" (steps: {steps})" if steps else "")
+            if text:
+                yield f"{_when(row)} {_speaker(row)}: {text}"
 
     said = list(_fitting(newest_first(), _TALK_TOKENS))[::-1]
     return "\n".join([*parts, *(["What was said last, the newest at the end:", *said] if said else [])])

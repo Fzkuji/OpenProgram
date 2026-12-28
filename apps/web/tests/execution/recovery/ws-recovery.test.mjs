@@ -10,8 +10,9 @@ const hookURL = new URL('../../../lib/net/ws/use-ws.ts', import.meta.url).href;
 const exportsByModule = new Map();
 // The hook and the frame handlers it hands every frame to stay real; what they import is stubbed.
 const framesURL = new URL('./frames/', hookURL).href;
-const ownFile = url => url===hookURL || url?.startsWith(framesURL);
-const source = [new URL(hookURL), ...readdirSync(new URL(framesURL)).map(name => new URL(name, framesURL))].map(url => readFileSync(url, 'utf8')).join('\n');
+const ownerURL = new URL('../../../lib/runtime-bridge/session/session-load.ts', import.meta.url);
+const ownFile = url => url===hookURL || url===ownerURL.href || url?.startsWith(framesURL);
+const source = [new URL(hookURL), ownerURL, ...readdirSync(new URL(framesURL)).map(name => new URL(name, framesURL))].map(url => readFileSync(url, 'utf8')).join('\n');
 for (const match of source.matchAll(/import\s+(?!type\b)\{([^}]+)\}\s+from\s+["']([^"']+)["']/g)) {
   exportsByModule.set(match[2], [...(exportsByModule.get(match[2])??[]), ...match[1].split(',').map(s=>s.trim()).filter(s=>s && !s.startsWith('type ')).map(s=>s.split(/\s+as\s+/)[0])]);
 }
@@ -26,7 +27,7 @@ const hooks=registerHooks({resolve(specifier, context, next) {
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/agents/branch-settings') return {url:'data:text/javascript,export const pendingBranchSettings=()=>undefined;export const adoptCheckedOutBranch=()=>{};',shortCircuit:true};
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/net/ws/text-frames') return {url:'data:text/javascript,export const flushTextFrames=()=>{};',shortCircuit:true};
   // No view was read here before: every read is a whole one.
-  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/history/session-history') return {url:'data:text/javascript,export const positionHeld=()=>undefined;export const forgetPosition=()=>{};',shortCircuit:true};
+  if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/history/session-history') return {url:'data:text/javascript,export const positionHeld=()=>undefined;export const forgetPosition=()=>{};export const staleHistoryRead=()=>false;',shortCircuit:true};
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/send/send-queue') return {url:'data:text/javascript,export const selectedSendBranch=()=>undefined;',shortCircuit:true};
   if(context.parentURL?.endsWith('/runtime-bridge/session/session-load.ts') && specifier==='@/lib/chat/transcript/model/resume') return {url:'data:text/javascript,export const wholeTurns=turns=>turns;',shortCircuit:true};
   if(specifier==='@/lib/net/ws/shown-conversations') return {url:'data:text/javascript,export const showing=(_socket,frame)=>frame;',shortCircuit:true};

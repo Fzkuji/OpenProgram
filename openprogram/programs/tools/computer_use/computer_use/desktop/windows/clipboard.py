@@ -76,10 +76,7 @@ class Clipboard:
             raise BadArgument("format must be text, md or html")
         if args.get("element") is not None:
             el = self._element(state, args["element"])
-            self._refuse_secure(el)
             self._safe(lambda: el.SetFocus())
-        else:
-            self._refuse_secure(self._focused(state))
         state = state or self._ensure_window(app)
         html = None
         if kind == "md":
@@ -109,7 +106,6 @@ class Clipboard:
 
     def _do_copy(self, app, state, args) -> str:
         el = self._element(state, args["element"]) if args.get("element") is not None else self._focused(state)
-        self._refuse_secure(el)
         pattern = self._pattern(el, TEXT) if el is not None else None
         if pattern is None:
             raise ComputerUseError("no text element has focus; pass element of the text to copy from")

@@ -258,13 +258,13 @@ usage: 2 min 10 s · 18 tool calls · 41.2k tokens · $0.084
 <table class="stack">
 <thead><tr><th scope="col">设置</th><th scope="col">默认</th><th scope="col">计数</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>1</td><td>链上的代数：用户的 Agent 可以启动助手，助手不能。分叉保留 <code translate="no">agent</code> 工具，使工具列表与调用方的缓存前缀一致；它的派生在运行时被拒绝。</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>3</td><td>链上的代数：默认允许助手按需向下委派最多三层（设为 1 则助手不能再派生）。分叉保留 <code translate="no">agent</code> 工具，使工具列表与调用方的缓存前缀一致；超出上限的派生在运行时被拒绝。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_running_agents</code></th><td>6</td><td>一个对话同时运行的 Job；其余排队等待。显式设置的 <code translate="no">resource_limits.max_live_per_session</code> 优先。</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>2.0</td><td>从一个回合启动的所有助手及其后代的已知价格花费</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_tree_usd</code></th><td>20.0</td><td>从一个回合启动的所有助手及其后代的已知价格花费</td></tr>
 <tr><th scope="row"><code translate="no">agent.stall_minutes</code></th><td>10</td><td>没有模型或工具活动多少分钟后报告助手卡住，只报一次</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_agent_hours</code></th><td>2</td><td>助手最多运行几小时，之后被停止</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>4</td><td>消息沿链被转交的次数</td></tr>
-<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>20</td><td>一个对话每小时发送的消息数，计在它的文件夹里（<code translate="no">sends.json</code>），重启不重新计时</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_hops</code></th><td>8</td><td>消息沿链被转交的次数</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_sends_per_hour</code></th><td>60</td><td>一个对话每小时发送的消息数，计在它的文件夹里（<code translate="no">sends.json</code>），重启不重新计时</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>0（关）</td><td>每个调用回合的新分支数</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>0（关）</td><td>旧的链上消息预算；设置了仍然生效</td></tr>
 </tbody>

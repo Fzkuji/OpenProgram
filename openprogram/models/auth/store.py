@@ -191,6 +191,7 @@ class AuthStore:
         self._sync_lock = threading.RLock()
         self._async_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
         self._listeners: list[AuthEventListener] = []
+        self._version = 0
         if carry_over:
             from .provider_port import local_catalogue
             with local_catalogue():
@@ -255,6 +256,8 @@ class AuthStore:
 
     def changed(self, provider_id: str, **detail) -> None:
         """Tell subscribers that ``provider_id``'s list changed."""
+        with self._sync_lock:
+            self._version += 1
         self.emit(AuthEvent(type=AuthEventType.CREDENTIALS_CHANGED,
                             provider_id=canonical_provider(provider_id), detail=detail))
 

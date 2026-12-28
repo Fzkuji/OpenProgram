@@ -238,12 +238,12 @@ def test_message_budget_guard(parent_turn, monkeypatch):
     assert refused.value.text.startswith("[blocked by setting]") and "messages" in refused.value.text
 
 
-def test_hop_limit_refuses_the_fifth_hop(parent_turn):
+def test_hop_limit_refuses_past_default_hops(parent_turn):
     from openprogram.runtime.jobs.chain_budgets import (
         set_chain_messages, _chain_messages,
     )
     from openprogram.runtime.permissions.refusal import Refused
-    tok = set_chain_messages(4)
+    tok = set_chain_messages(8)
     try:
         with pytest.raises(Refused) as refused:
             send("deeper", to="p1:a0")

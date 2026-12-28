@@ -151,7 +151,7 @@ def test_a_computers_tab_counts_the_projects_unread_on_it() -> None:
 
 def test_a_project_opens_as_telegrams_chat_with_tabs() -> None:
     """The owner chose Telegram's chat with an AI bot for projects and agents:
-    a tap opens the chat, the tabs of the others stand at its left, the first
+    a tap opens the chat, Telegram positions its tabs, the first
     one is New. No list of chats comes between, and the tabs are not hidden."""
     for module in ("ChatListUI", "ChatListV2Screen"):
         assert not re.search(r"^\+.*navigateToForumChannel\(", _patch(module), re.MULTILINE), module
@@ -159,14 +159,36 @@ def test_a_project_opens_as_telegrams_chat_with_tabs() -> None:
     assert not re.search(r"^[+-].*viewForumAsMessages = \.single\(", telegram, re.MULTILINE)
     assert len(re.findall(r"^\+\s+kind: .*displayForumAsTabs\) \? \.botForum\(forumManagedByUser: true\)", telegram, re.MULTILINE)) == 2
     assert not re.search(r"^\+.*displayForumAsTabs \{\n[+ ]\s+return nil$", telegram, re.MULTILINE)
-    assert len(re.findall(r"^\+.*topicListPanelLocation.*\.side$|^\+.*\?\? \.side$", _patch("ChatPresentationInterfaceState"), re.MULTILINE)) == 2
+    placement = IOS / "TelegramKit/Patches/Modules/ChatPresentationInterfaceState.patch"
+    changes = [line for line in placement.read_text(encoding="utf-8").splitlines() if line.startswith("+")]
+    assert not any("encode(" in line or ".side" in line or "case topicListPanelLocation =" in line for line in changes)
+    assert any("topicListPanelPlace" in line for line in changes)
+    assert "topicListPanelPlace" not in telegram
 
 
-def test_the_avatar_of_a_project_is_round() -> None:
-    """The owner's choice: Telegram draws a forum's as a rounded square."""
-    assert "+            context.addEllipse(in: " in _patch("AvatarNode")
-    for module in ("PeerInfoScreen", "ProfileScreen"):
-        assert re.search(r"^-.*isForumOrMonoForum", _patch(module), re.MULTILINE), module
+def test_project_and_agent_avatars_keep_telegrams_native_shapes() -> None:
+    """Every project row uses the ordinary round crop for both photos and letters."""
+    item = _patch("ChatListUI").split("+++ b/Sources/Node/ChatListItem.swift\n", 1)[1].split("\n--- a/", 1)[0]
+    row = "\n".join(line[1:].strip() for line in item.splitlines() if not line.startswith("-"))
+    # Both list implementations pass their location to ChatListItem. Filters
+    # change the visible peers, not the location or the avatar's shape.
+    assert ("if case .chatList(.root) = item.chatListLocation, case let .channel(channel) = peer, channel.isForum {\n"
+            "avatarClipStyle = .round\n} else if isForumAvatar {\navatarClipStyle = .roundedRect") in row
+    calls = re.findall(r"self\.avatarNode\.(setPeer(?:V2)?)\(.*?clipStyle: avatarClipStyle,", row)
+    assert calls == ["setPeer", "setPeerV2", "setPeer"]
+    patches = IOS / "TelegramKit/Patches/Modules"
+    for module in ("AvatarNode", "ProfileScreen", "PeerInfoScreen", "ChatListUI", "ChatListV2Screen"):
+        path = patches / f"{module}.patch"
+        if path.exists():
+            changes = "\n".join(line for line in _patch(module).splitlines() if line.startswith(("+", "-")))
+            if module == "ChatListUI":
+                assert changes.count("avatarClipStyle") == 1
+                changes = changes.replace("+                avatarClipStyle = .round", "")
+            assert not re.search(r"avatarClipStyle|avatarCornerRadius|isForumShape|isForum = false|addEllipse|clipStyle =|imageNode.cornerRadius", changes), module
+    objects = (IOS / "OpenProgram/Backend/TelegramObjects.swift").read_text(encoding="utf-8")
+    assert "flags2: bits(19), id: project.channel" in objects
+    assert "id: agent.user, accessHash: 1, firstName: agent.name" in objects
+    assert not re.search(r"^\+.*navigateToForumChannelImpl\(", _patch("TelegramUI"), re.MULTILINE)
 
 
 def test_a_chat_offers_no_list_in_place_of_its_tabs() -> None:
@@ -193,8 +215,16 @@ def test_a_message_an_agent_has_read_has_two_ticks_in_its_chat() -> None:
     assert re.search(r"^\+.*applyUpdateReadThread\(messageId\.peerId, threadId, messageId\.id, false, nil\)", states, re.MULTILINE)
 
 
-def test_a_rows_computer_is_smaller_than_its_message() -> None:
-    assert re.search(r"^\+.*computerFont = Font\.regular\(floor\(.*\* 11\.0 / 17\.0\)\)$", _patch("ChatListUI"), re.MULTILINE)
+def test_device_names_use_the_native_preview_and_voiceover_without_resizing_rows() -> None:
+    item = _patch("ChatListUI").split("+++ b/Sources/Node/ChatListItem.swift\n", 1)[1].split("\n--- a/", 1)[0]
+    changes = "\n".join(line for line in item.splitlines() if line.startswith("+"))
+    assert not re.search(r"computerNode|computerFont|itemHeight|TextNode\(|Font\.|addSubnode", changes)
+    assert "textAttributedString = " in changes
+    assert "OpenProgramComputers.name(" in changes
+    assert "result += " in changes
+    assert "peerData.messages.first?.threadId" in changes
+    for module in ("ChatListUI", "ChatListV2Screen"):
+        assert "OpenProgramComputers.changed" in _patch(module)
 
 
 def test_the_pull_past_the_end_of_a_chat_is_telegrams() -> None:
@@ -208,8 +238,11 @@ def test_the_pull_past_the_end_of_a_chat_is_telegrams() -> None:
 
 def test_a_chats_tabs_and_message_box_look_as_telegrams() -> None:
     """The title of a chat and the rows of the lists name its computer."""
-    for module in ("ChatSideTopicsPanel", "ChatTextInputPanelNode"):
-        assert "OpenProgramComputers" not in _patch(module), module
+    assert "OpenProgramComputers" not in _patch("ChatTextInputPanelNode")
+    panel = _patch("ChatSideTopicsPanel")
+    assert "OpenProgramComputers.topicSources(component.peerId)" in panel
+    assert panel.count("titleText = component.item.displayTitle ?? threadData.info.title") == 2
+    assert not re.search(r"^[+-].*(Font\.|\.frame|avatarIconContent|makeEditForumTopicScreen|threadData.info.title =)", panel, re.MULTILINE)
 
 
 def test_the_apps_texts_are_in_the_language_of_telegrams() -> None:

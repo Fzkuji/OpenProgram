@@ -57,7 +57,8 @@ def test_drafts_of_the_earlier_text_editor_move_once_across_connections() -> Non
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                page = browser.new_page()
+                context = browser.new_context()
+                page = context.new_page()
                 page.goto(f"http://127.0.0.1:{server.server_port}/")
                 page.add_script_tag(path=str(bundle))
                 page.evaluate(
@@ -80,7 +81,7 @@ def test_drafts_of_the_earlier_text_editor_move_once_across_connections() -> Non
                     })
                     """
                 )
-                other = page.context.new_page()
+                other = context.new_page()
                 other.goto(page.url)
                 other.add_script_tag(path=str(bundle))
                 read = """

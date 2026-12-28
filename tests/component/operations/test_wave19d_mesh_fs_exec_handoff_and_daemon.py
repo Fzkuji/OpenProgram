@@ -18,11 +18,13 @@ from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerA
 from openprogram.interfaces.server.rbac import request_usage_scope, reset_api_key_store
 from openprogram.interfaces.server.routes.identity import mesh as _routes_mesh
 from openprogram.interfaces.server.routes.identity import mesh_exec as _routes_mesh_exec
+from openprogram.operations.mesh.continuity import reset_mesh_continuity_hub
 from openprogram.operations.mesh.coordinator import MeshCoordinator
 from openprogram.operations.worker.control_plane_daemons import ControlPlaneDaemons
 from openprogram.state.audit_chain import get_audit_chain_store, reset_audit_chain_store
 from openprogram.state.safeguards.dlp import DLPPolicy, get_dlp_engine, reset_dlp_engine
 from openprogram.state.mesh_state import DEFAULT_PEER_PERMISSIONS, MeshStateStore
+from openprogram.state.store.session.session_store import shared as _session_store_shared
 
 
 @dataclass
@@ -110,23 +112,28 @@ def _make_3node_mesh(tmp_path: Path):
 
 
 @pytest.fixture
-def _dlp_policy_removed():
-    """The policy is kept on disk and in the engine: neither is left to later tests."""
+def _isolated_mesh_test_state(monkeypatch: pytest.MonkeyPatch):
+    """Isolate process-global stores and continuity hub before and after the test."""
+    monkeypatch.setattr(_session_store_shared, "_default_store", None)
+    reset_mesh_continuity_hub()
+    reset_api_key_store()
+    reset_dlp_engine()
+    reset_audit_chain_store()
     yield
     get_dlp_engine().delete_policy(workspace_id="default")
     reset_dlp_engine()
+    reset_mesh_continuity_hub()
+    reset_api_key_store()
+    reset_audit_chain_store()
 
 
 def test_wave19d_mesh_fs_exec_handoff_daemon_and_sdk_e2e(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _dlp_policy_removed: None,
+    _isolated_mesh_test_state: None,
 ) -> None:
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-must-be-scrubbed")
-    reset_api_key_store()
-    reset_dlp_engine()
-    reset_audit_chain_store()
 
     node_a, node_b, node_c, blocked_edges, offline_urls = _make_3node_mesh(tmp_path)
     repo_a = tmp_path / "repo_a"
@@ -355,14 +362,17 @@ def test_wave19d_mesh_fs_exec_handoff_daemon_and_sdk_e2e(
                 mesh_coordinator=node_a.coord,
                 mesh_sync_interval_s=0.1,
             )
-            report = await daemons.run_once()
-            assert report.mesh_peers_synced >= 1
-            assert report.mesh_outbox_flushed >= 1
-            assert ("sess-handoff", "queued while B slept") in node_b.handled
-            # Second daemon tick should NOT duplicate execution
-            report2 = await daemons.run_once()
-            assert report2.mesh_outbox_flushed == 0
-            assert sum(1 for s, t in node_b.handled if (s, t) == ("sess-handoff", "queued while B slept")) == 1
+            try:
+                report = await daemons.run_once()
+                assert report.mesh_peers_synced >= 1, f"sync failed: {report}"
+                assert report.mesh_outbox_flushed >= 1
+                assert ("sess-handoff", "queued while B slept") in node_b.handled
+                # Second daemon tick should NOT duplicate execution
+                report2 = await daemons.run_once()
+                assert report2.mesh_outbox_flushed == 0
+                assert sum(1 for s, t in node_b.handled if (s, t) == ("sess-handoff", "queued while B slept")) == 1
+            finally:
+                await daemons._leave_mesh()
 
             # 5) SDK v2 async parity
             class _ASGIAdapter:

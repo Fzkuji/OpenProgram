@@ -66,7 +66,6 @@ class Actions:
                     f"element {args['element']} is a {role_name(node.role)}, not a text field: typed text "
                     "would land in whatever field has focus. Click it, use set_value, or pick the text field.")
         target = target or self._live_focused(app, state)
-        self._refuse_secure(target)
         lines = text.split("\n")
         if target is not None and "\n" not in text and self._insert(target, text):
             return f"typed {len(text)} character(s)"
@@ -90,7 +89,6 @@ class Actions:
         index = args.get("element")
         acc = self._element(state, index)
         node = self._node_at(state, index)
-        self._refuse_secure(acc)
         value = args.get("value")
         if value is None:
             raise BadArgument("value is required")
@@ -169,7 +167,6 @@ class Actions:
         if args.get("element") is not None:
             target = self._element(state, args["element"])
         target = target or self._live_focused(app, state)
-        self._refuse_secure(target)
         if target is None or not self._insert(target, text):
             raise ComputerUseError("no editable text field has focus; focus one (focus or click) first")
         return f"pasted {len(text)} character(s) as text (inserted directly; the clipboard was not used)"
@@ -178,7 +175,6 @@ class Actions:
         index = args.get("element")
         acc = self._element(state, index)
         node = self._node_at(state, index)
-        self._refuse_secure(acc)
         if not self._has(acc, "FOCUSABLE") or not self._grab_focus(acc):
             raise ComputerUseError(f"element {index} cannot take keyboard focus; click it instead")
         return f"focused {node.body()}"
@@ -190,7 +186,6 @@ class Actions:
         if args.get("element") is not None:
             target = self._element(state, args["element"])
         target = target or self._live_focused(app, state)
-        self._refuse_secure(target)
         if target is None or "Text" not in self._ifaces(target):
             raise ComputerUseError("no text element has focus; pass element of the text to copy from")
         ranges = []

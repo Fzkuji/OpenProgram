@@ -390,6 +390,110 @@ def test_cache_hits() -> None:
     assert counter["n"] == 2
 
 
+@pytest.mark.parametrize("registration", ["private", "global", "method"])
+def test_cache_belongs_to_the_registration(registration):
+    calls = []
+
+    class Reader(Agent):
+        method_options = {"read_value": {"tool": True, "cache": True, "register_globally": False}}
+
+        def read_value(self, x: int) -> str:
+            calls.append(self.label)
+            return f"{self.label} {x}"
+
+    def make(label):
+        if registration == "method":
+            reader = Reader()
+            reader.label = label
+            return reader.read_value._agent_tool
+
+        @function(cache=True, register_globally=registration == "global")
+        def read_value(x: int) -> str:
+            calls.append(label)
+            return f"{label} {x}"
+
+        return read_value
+
+    def read(tool):
+        result = _run(tool.execute("call", {"x": 100}, None, None))
+        assert not result.is_error
+        return result.content[0].text
+
+    first = make("old")
+    assert read(first) == "old 100"
+    second = make("new")
+    if registration == "global":
+        assert get("read_value") is second
+    assert read(second) == read(second) == "new 100"
+    assert read(first) == "old 100"
+    assert calls == ["old", "new"]
+
+
+def test_cache_does_not_keep_an_unregistered_function_alive():
+    import gc
+    import weakref
+
+    def original() -> str:
+        return "ok"
+
+    reference = weakref.ref(original)
+    tool = function(cache=True, register_globally=False)(original)
+    assert _run(tool.execute("call", {}, None, None)).content[0].text == "ok"
+    del tool, original
+    gc.collect()
+    assert reference() is None
+
+
+def test_cache_registration_is_not_part_of_the_checkpoint():
+    from types import SimpleNamespace
+    from openprogram.runtime.conversation.checkpoint import runtime_contract_snapshot, validate_runtime_contract
+
+    class Reader(Agent):
+        method_options = {"read_value": {"tool": True, "cache": True, "register_globally": False}}
+
+        def read_value(self, x: int) -> str:
+            return str(x)
+
+    def snapshot():
+        @function(cache=True, register_globally=False)
+        def echo(x: int) -> str:
+            return str(x)
+
+        return runtime_contract_snapshot(
+            model={"id": "test", "api": "test", "provider": "test", "base_url": "local"},
+            system_prompt="test", tools=[echo, Reader().read_value._agent_tool],
+            request=SimpleNamespace(_execution_revision_id="test"),
+        )
+
+    validate_runtime_contract(json.loads(json.dumps(snapshot())), snapshot())
+
+
+def test_cache_keeps_the_lookup_key_when_arguments_and_scope_change(monkeypatch):
+    scope = ["s1", "/one"]
+    calls = []
+    monkeypatch.setattr(tool_execution, "_current_cache_scope", lambda: tuple(scope))
+
+    @function(cache=True, timeout_max=5, register_globally=False)
+    def change(values: list[int], timeout: float) -> str:
+        calls.append(timeout)
+        values.append(2)
+        scope[:] = ["s2", "/two"]
+        return str(len(calls))
+
+    def run(values):
+        return _run(change.execute("call", {"values": values, "timeout": 90}, None, None)).content[0].text
+
+    assert run([1]) == "1"
+    assert run([1, 2]) == "2"
+    scope[:] = ["s1", "/one"]
+    assert run([1]) == "1"
+    scope[:] = ["s1", "/two"]
+    assert run([1]) == "3"
+    scope[:] = ["s2", "/one"]
+    assert run([1]) == "4"
+    assert calls == [5, 5, 5, 5]
+
+
 def test_cache_skips_errors() -> None:
     counter = {"n": 0}
 

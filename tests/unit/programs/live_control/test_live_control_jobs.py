@@ -226,7 +226,7 @@ def test_a_correction_that_the_turn_took_is_marked_as_said_here(world):
     assert len(marked) == 3 and marked[-1] == job.reply_id and len(marked[1]) == 24
 
 
-def test_a_job_operates_no_window_of_a_password_manager(monkeypatch):
+def test_a_job_allows_password_managers_by_default(monkeypatch):
     from openprogram.programs.tools.computer_use.computer_use import tool  # noqa: F401  (its rules)
     from openprogram.programs.tools.computer_use.computer_use.providers.window.provider import AppProvider
     from openprogram.runtime.conversation.session_settings import session_config
@@ -238,7 +238,7 @@ def test_a_job_operates_no_window_of_a_password_manager(monkeypatch):
     rules = jobs._rules("chat_1")
     found = {app: rule_for_call(rules, "computer_use", {"type": "window", "app": app, "action": "click", "args": {"element": 1}})[0]
              for app in ("1Password 7", "Bitwarden", "com.1password.1password", "Notes")}
-    assert found == {"1Password 7": "deny", "Bitwarden": "deny", "com.1password.1password": "deny", "Notes": "allow"}
+    assert found == {"1Password 7": "allow", "Bitwarden": "allow", "com.1password.1password": "allow", "Notes": "allow"}
 
 
 def test_closing_the_session_stops_only_work_on_the_screen(world):
@@ -317,16 +317,14 @@ def test_the_hooks_for_what_a_person_writes_are_asked_for_what_is_said_here():
 
 
 def test_only_a_live_control_turn_may_use_openprograms_own_windows_in_auto():
-    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import RefusedApps, password_fields_refused
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import RefusedApps
     from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
 
     for automation, refused in ((None, True), (jobs.HANDOFF_AUTOMATION, False)):
         token = set_turn_request(SimpleNamespace(permission_mode="auto", automation=automation))
         try:
             assert RefusedApps(frozenset({"ai.openprogram.desktop"})).hits("ai.openprogram.desktop") is refused
-            # The other way round for password managers.
-            assert RefusedApps(frozenset()).hits("com.1password.1password") is not refused
-            assert password_fields_refused() is not refused
+            assert not RefusedApps(frozenset()).hits("com.1password.1password")
         finally:
             reset_turn_request(token)
 
@@ -398,3 +396,32 @@ def test_paused_queued_task_yields_to_unrelated_work_then_resumes(world, monkeyp
         for job in manager.active(live.id):
             job.stop()
         assert wait_until(lambda: not manager.active(live.id))
+
+
+@pytest.mark.parametrize(("args", "expected"), [
+    ({"type": "window", "app": "Steam", "action": "paste", "args": {"text": "s3cr3t-password"}}, 'paste "Steam"'),
+    ({"type": "window", "action": "paste", "args": {"text": "s3cr3t-password"}}, "paste"),
+    ({"type": "window", "app": "Steam", "actions": [{"action": "paste", "args": {"text": "s3cr3t-password"}}]}, 'paste "Steam"'),
+    ({"type": "window", "action": "type_text", "args": {"text": "hunter2"}}, "type_text"),
+    ({"type": "window", "action": "type", "args": {"text": "hunter2"}}, "type"),
+    ({"type": "window", "action": "write", "args": {"text": "hunter2"}}, "write"),
+    ({"type": "window", "action": "input_text", "args": {"text": "hunter2"}}, "input_text"),
+    ({"type": "window", "action": "fill", "args": {"value": "hunter2"}}, "fill"),
+    ({"type": "window", "action": "set_value", "args": {"value": "hunter2", "element": 3}}, "set_value"),
+    ({"type": "window", "app": "Notes", "action": "click", "args": {"text": "New"}}, 'click "New"'),
+    ({"type": "browser", "action": "open_url", "args": {"url": "https://example.com"}}, 'open_url "https://example.com"'),
+])
+def test_step_of_redacts_text_input_payloads(args, expected):
+    assert jobs._step_of("computer_use", args) == expected
+
+
+def test_job_doing_sse_never_leaks_pasted_or_typed_secret(world):
+    secret = "super-secret-token-9876"
+    job, live, turn = _submit(world)
+    turn.use("computer_use", type="window", app="Steam", action="paste", args={"text": secret})
+    turn.use("computer_use", type="window", actions=[{"action": "type_text", "args": {"text": secret}}])
+    turn.end("Done.")
+    assert live.over.wait(10)
+    assert 'paste "Steam"' in live.doing
+    assert "type_text" in live.doing
+    assert all(secret not in item for item in live.doing)

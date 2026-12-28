@@ -644,15 +644,22 @@ def test_screenshot_only_read_on_new_window_upgrades_to_all_on_macos(monkeypatch
 # ----------------------------------------------------------------- allow_any_app (B11)
 
 
-def test_allow_any_app_setting_is_registered_and_off_by_default():
+def test_allow_any_app_setting_is_registered_and_on_by_default(monkeypatch):
     from openprogram.state import settings as state_settings
+    from openprogram.state.user import config as user_config
 
     spec = state_settings._BY_KEY.get("computer_use.allow_any_app")
     assert spec is not None
     assert spec.path == ("computer_use", "allow_any_app")
     assert spec.widget == "toggle"
-    assert spec.default is False
+    assert spec.default is True
     assert spec.apply == state_settings.APPLY_LIVE
+
+    # Missing config falls back to the True default; explicit False disables immediately.
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: None)
+    assert desktop._allow_any_app_enabled() is True
+    monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: {"allow_any_app": False})
+    assert desktop._allow_any_app_enabled() is False
 
 
 def test_allow_any_app_requires_all_five_conditions_and_keeps_rule_key(computer, monkeypatch):
@@ -752,22 +759,26 @@ def test_allow_any_app_requires_all_five_conditions_and_keeps_rule_key(computer,
     finally:
         turn_request.reset_turn_request(tok)
 
-    # Auto mode is NOT changed by allow_any_app.
+    # Auto mode is also waived when allow_any_app=True, and asks when turned off.
     tok = turn_request.set_turn_request(make_req(permission_mode="auto"))
     try:
         asked = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
-        assert asked is not None and asked.shown == "computer_use controls notes"
+        assert asked is not None and asked.shown is None and asked.rule == "window notes"
+        cfg["allow_any_app"] = False
+        asked_off = _app().approval({"app": "Notes"}, [("click", {"element": 1})])
+        assert asked_off is not None and asked_off.shown == "computer_use controls notes"
     finally:
+        cfg["allow_any_app"] = True
         turn_request.reset_turn_request(tok)
 
 
-def test_allow_any_app_never_bypasses_keychain_refused_apps_own_windows_or_password_fields(computer, monkeypatch):
+def test_allow_any_app_never_bypasses_refused_apps_or_own_windows_and_allows_system_auth(computer, monkeypatch):
     from types import SimpleNamespace
     from openprogram.runtime.agent.turns import request as turn_request
     from openprogram.runtime.permissions.refusal import Refused
     from openprogram.state.user import config as user_config
 
-    cfg = {"allow_any_app": True, "refused_apps": ["SecretVault", "com.example.secret"], "refuse_password_fields": True}
+    cfg = {"allow_any_app": True, "refused_apps": ["SecretVault", "com.example.secret"]}
     monkeypatch.setattr(user_config, "read_config_value", lambda key, default=None: cfg if key == "computer_use" else default)
     monkeypatch.setattr(user_config, "read_config", lambda: {"computer_use": cfg})
 
@@ -775,24 +786,25 @@ def test_allow_any_app_never_bypasses_keychain_refused_apps_own_windows_or_passw
                           automation=None, goal_trigger=False, session_id="s-b11")
     tok = turn_request.set_turn_request(req)
     try:
-        # Protected/refused/own apps never receive shown=None from allow_any_app.
-        for protected in ("Keychain Access", "com.apple.keychainaccess", "com.apple.passwords",
-                          "com.apple.securityagent", "com.apple.loginwindow",
-                          "SecretVault", "com.example.secret",
+        # User-refused and own apps never receive shown=None from allow_any_app.
+        for protected in ("SecretVault", "com.example.secret",
                           "OpenProgram", "OpenProgram Dev", "ai.openprogram.desktop", "ai.openprogram.desktop.dev"):
             asked = _app().approval({"app": protected}, [("click", {"element": 1})])
             assert asked is not None and asked.shown is not None, protected
 
-        # Runtime RefusedApps and refuse_password_field remain strictly enforced.
+        # System authentication windows and password managers are no longer hardcoded-refused.
+        for allowed in ("Keychain Access", "com.apple.keychainaccess", "com.apple.passwords",
+                        "com.apple.securityagent", "com.apple.loginwindow", "1Password", "Bitwarden"):
+            asked = _app().approval({"app": allowed}, [("click", {"element": 1})])
+            assert asked is not None and asked.shown is None, allowed
+
+        # Runtime RefusedApps enforces explicit refused_apps and own windows, not system auth.
         guard = base.RefusedApps(frozenset({"openprogram", "openprogram dev", "ai.openprogram.desktop"}))
-        with pytest.raises(Refused):
-            guard.refuse("Keychain Access", "com.apple.keychainaccess", "Keychain Access")
+        guard.refuse("Keychain Access", "com.apple.keychainaccess", "Keychain Access")
         with pytest.raises(Refused):
             guard.refuse("SecretVault", "com.example.secret", "SecretVault")
         with pytest.raises(Refused):
             guard.refuse("OpenProgram", "ai.openprogram.desktop.dev", "OpenProgram Dev")
-        with pytest.raises(Refused):
-            base.refuse_password_field("type_text")
     finally:
         turn_request.reset_turn_request(tok)
 

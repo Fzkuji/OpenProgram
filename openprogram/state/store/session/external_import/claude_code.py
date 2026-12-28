@@ -43,11 +43,242 @@ from .model import CLAUDE_CODE, Candidate, ExternalSession, ToolBlock, Turn, cha
 from .sanitize import clean_user_text, identity_text, is_command, shown_user_text
 from .timeparse import fallback_title, last_message_time, parse_timestamp
 
-_TITLE_MARKER = re.compile(rb'"(?:custom-title|ai-title|summary|relocated)"')
-_CHUNK = 8 << 20
+_TITLE_MARKER = re.compile(rb'"type"[ \t\r\n]*:[ \t\r\n]*"(?:custom-title|ai-title|summary|relocated)"')
+_CHUNK = 256 << 10
+_PEEK_BYTES = 4096
+_ENTRYPOINT_DIRECT_LIMIT = 16384
 #: Raised when what a message shows changes (``sanitize.clean_user_text``): a scan kept
 #: from before holds a first message read the old way, and is made again.
 _CLEANER = 2
+
+_WS_OPEN = re.compile(rb"[ \t\r\n]*\{[ \t\r\n]*")
+_COLON = re.compile(rb"[ \t\r\n]*:[ \t\r\n]*")
+_NEXT_MEMBER = re.compile(rb"[ \t\r\n]*([,}])[ \t\r\n]*")
+_JSON_STRING = re.compile(rb'"[^"\\\x00-\x1f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*)*"')
+_JSON_SCALAR = re.compile(rb"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null")
+_JSON_STRUCT = re.compile(rb'"[^"\\\x00-\x1f]*(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*)*"|[{}[\]]')
+_FAST_TYPE_FIRST = re.compile(rb'[ \t\r\n]*\{[ \t\r\n]*"type"[ \t\r\n]*:[ \t\r\n]*"([^"\\\x00-\x1f]*)"[ \t\r\n]*[,}]')
+_TITLE_TYPES = frozenset({"custom-title", "ai-title", "summary", "relocated"})
+#: Claude Code bookkeeping records that never carry conversation messages, ``uuid`` links,
+#: ``cwd``, titles, or live-tail state (``api-request`` is kept out because ``claude_live`` uses it).
+_IGNORED_TYPES = frozenset({
+    "api-request-blob",
+    "api-request-shape",
+    "api-request-route",
+    "prompt_snapshot",
+    "deferred_tools_record",
+    "file-history-snapshot",
+    "file-history-delta",
+    "data-flow-records",
+    "data-flow-incomplete",
+    "last-prompt",
+    "queue-operation",
+    "agent-name",
+    "atis-latch",
+    "mode",
+    "call-started",
+    "pr-link",
+    "frame-link",
+    "worktree-state",
+    "artifact-autoreact-ledger",
+    "artifact-comment-monitor",
+    "cost-state",
+    "tools-used",
+    "derived-from",
+    "session-owner",
+    "isolation-latch",
+})
+_IGNORED_PARSE_TYPES = _IGNORED_TYPES | frozenset({"api-request"})
+
+
+def _decode_json_string(raw: bytes, start: int, end: int) -> Optional[str]:
+    if end - start > _PEEK_BYTES:
+        return None
+    token = raw[start:end]
+    if b"\\" not in token:
+        try:
+            return token[1:-1].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    try:
+        value = _fast_json.loads(token)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _skip_json_scalar(raw: bytes, pos: int, end: int) -> int:
+    if pos >= end:
+        return -1
+    match = _JSON_STRING.match(raw, pos, end) if raw[pos] == 0x22 else _JSON_SCALAR.match(raw, pos, end)
+    return match.end() if match is not None else -1
+
+
+def _skip_json_value(raw: bytes, pos: int, end: int) -> int:
+    if pos >= end:
+        return -1
+    byte = raw[pos]
+    if byte in (0x7B, 0x5B):  # '{' or '['
+        stack: list[int] = []
+        for match in _JSON_STRUCT.finditer(raw, pos, end):
+            ch = raw[match.start()]
+            if ch == 0x7B:
+                stack.append(0x7D)
+            elif ch == 0x5B:
+                stack.append(0x5D)
+            elif ch in (0x7D, 0x5D):
+                if not stack or stack.pop() != ch:
+                    return -1
+                if not stack:
+                    return match.end()
+        return -1
+    return _skip_json_scalar(raw, pos, end)
+
+
+def _peek_record_type(raw: bytes, *, start: int = 0, limit: int = _PEEK_BYTES) -> Optional[str]:
+    """Read top-level ``type`` from a JSONL line prefix using exact RFC 8259 grammar.
+
+    Returns ``None`` on unusual key order (non-scalar before ``type``), missing ``type``,
+    or syntax ambiguity so callers fall back safely to ``_fast_json.loads``.
+    """
+    end = min(len(raw), start + limit)
+    fast = _FAST_TYPE_FIRST.match(raw, start, end)
+    if fast is not None:
+        try:
+            return fast.group(1).decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    om = _WS_OPEN.match(raw, start, end)
+    if om is None:
+        return None
+    pos = om.end()
+    while pos < end:
+        if raw[pos] == 0x7D:
+            return None
+        km = _JSON_STRING.match(raw, pos, end)
+        if km is None:
+            return None
+        key = _decode_json_string(raw, km.start(), km.end())
+        if key is None:
+            return None
+        cm = _COLON.match(raw, km.end(), end)
+        if cm is None:
+            return None
+        pos = cm.end()
+        if key == "type":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None or _NEXT_MEMBER.match(raw, vm.end(), end) is None:
+                return None
+            return _decode_json_string(raw, vm.start(), vm.end())
+        pos = _skip_json_scalar(raw, pos, end)
+        if pos < 0:
+            return None
+        nm = _NEXT_MEMBER.match(raw, pos, end)
+        if nm is None or nm.group(1) == b"}":
+            return None
+        pos = nm.end()
+    return None
+
+
+def _discard_line_tail(fh) -> tuple[int, bool]:
+    """Skip the rest of a line in bounded ``_CHUNK`` slices; returns ``(bytes_read, saw_newline)``."""
+    total = 0
+    while True:
+        chunk = fh.readline(_CHUNK)
+        if not chunk:
+            return total, False
+        total += len(chunk)
+        if chunk.endswith(b"\n"):
+            return total, True
+
+
+def _scan_entrypoint(raw: bytes, stem: str) -> tuple[Optional[bool], Optional[str]]:
+    """Extract top-level ``entrypoint`` matching ``sessionId == stem`` (or absent ``sessionId``)
+    without decoding large nested ``message`` or ``attachment`` values.
+
+    Returns ``(True, entrypoint)``, ``(False, None)`` when definitely absent/mismatched, or
+    ``(None, None)`` to fall back to ``_fast_json.loads``.
+    """
+    end = len(raw)
+    om = _WS_OPEN.match(raw, 0, end)
+    if om is None:
+        return None, None
+    pos = om.end()
+    entrypoint: Optional[str] = None
+    session_id: Optional[str] = None
+    saw_session_id = False
+    while pos < end:
+        if raw[pos] == 0x7D:
+            pos += 1
+            break
+        km = _JSON_STRING.match(raw, pos, end)
+        if km is None:
+            return None, None
+        key = _decode_json_string(raw, km.start(), km.end())
+        if key is None:
+            return None, None
+        cm = _COLON.match(raw, km.end(), end)
+        if cm is None:
+            return None, None
+        pos = cm.end()
+        if key == "entrypoint":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None:
+                return None, None
+            val = _decode_json_string(raw, vm.start(), vm.end())
+            if val is None:
+                return None, None
+            entrypoint = val
+            pos = vm.end()
+        elif key == "sessionId":
+            vm = _JSON_STRING.match(raw, pos, end)
+            if vm is None:
+                return None, None
+            val = _decode_json_string(raw, vm.start(), vm.end())
+            if val is None:
+                return None, None
+            session_id = val
+            saw_session_id = True
+            pos = vm.end()
+        else:
+            pos = _skip_json_value(raw, pos, end)
+            if pos < 0:
+                return None, None
+        nm = _NEXT_MEMBER.match(raw, pos, end)
+        if nm is None:
+            return None, None
+        pos = nm.end()
+        if nm.group(1) == b"}":
+            break
+    else:
+        return None, None
+    while pos < end and raw[pos] in (0x20, 0x09, 0x0A, 0x0D):
+        pos += 1
+    if pos != end:
+        return None, None
+    if entrypoint and (not saw_session_id or session_id == stem):
+        return True, entrypoint
+    return False, None
+
+
+def _extract_entrypoint(raw: bytes, stem: str) -> Optional[str]:
+    """Top-level ``entrypoint`` of ``raw`` when it belongs to ``stem``, else None."""
+    if b'"entrypoint"' not in raw and b"\\u" not in raw:
+        return None
+    if len(raw) > _ENTRYPOINT_DIRECT_LIMIT:
+        ok, found = _scan_entrypoint(raw, stem)
+        if ok is True:
+            return found
+        if ok is False:
+            return None
+    try:
+        record = _fast_json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if (isinstance(record, dict) and record.get("entrypoint")
+            and record.get("sessionId", stem) == stem):
+        return str(record["entrypoint"])
+    return None
 
 
 def default_home() -> Path:
@@ -233,28 +464,60 @@ def summarize(path: Path, scan: Optional[dict[str, Any]] = None) -> Optional[Can
             scan.update(inode=stat.st_ino, offset=0, titles={}, cwd=None, first_user="",
                         cleaner=_CLEANER)
         offset = int(scan["offset"])
-        with open(path, "rb") as fh:
+        with open(path, "rb", buffering=_CHUNK) as fh:
             fh.seek(offset)
             # Until the first user message and cwd are known, every record.
             while not scan["first_user"] or scan["cwd"] is None:
-                raw = fh.readline()
-                if not raw.endswith(b"\n"):
+                head = fh.readline(_PEEK_BYTES)
+                if not head:
+                    break
+                if head.endswith(b"\n"):
+                    offset += len(head)
+                    if _peek_record_type(head) not in _IGNORED_PARSE_TYPES:
+                        _absorb(head, scan)
+                    continue
+                if len(head) < _PEEK_BYTES:
                     break  # end of file, or a record still being written
+                if _peek_record_type(head) in _IGNORED_PARSE_TYPES:
+                    tail_len, ended = _discard_line_tail(fh)
+                    if not ended:
+                        break
+                    offset += len(head) + tail_len
+                    continue
+                rest = fh.readline()
+                if not rest.endswith(b"\n"):
+                    break
+                raw = head + rest
                 offset += len(raw)
                 _absorb(raw, scan)
             else:
-                # After that only title records matter: search big chunks
+                # After that only title and relocation records matter: search bounded chunks
                 # for their markers rather than splitting every line.
                 pending = b""
                 while chunk := fh.read(_CHUNK):
-                    buf = pending + chunk
+                    buf = pending + chunk if pending else chunk
                     end = buf.rfind(b"\n") + 1  # complete lines only
+                    if end == 0:
+                        if len(buf) >= _PEEK_BYTES:
+                            kind = _peek_record_type(buf)
+                            if kind is not None and kind not in _TITLE_TYPES:
+                                tail_len, ended = _discard_line_tail(fh)
+                                if not ended:
+                                    break
+                                offset += len(buf) + tail_len
+                                pending = b""
+                                continue
+                        pending = buf
+                        continue
                     done = 0
                     for hit in _TITLE_MARKER.finditer(buf, 0, end):
                         if hit.start() < done:
                             continue
                         start = buf.rfind(b"\n", 0, hit.start()) + 1
                         done = buf.index(b"\n", hit.end()) + 1
+                        kind = _peek_record_type(buf, start=start, limit=min(done - start, _PEEK_BYTES))
+                        if kind is not None and kind not in _TITLE_TYPES:
+                            continue
                         _absorb(buf[start:done], scan)
                     offset += end
                     pending = buf[end:]
@@ -334,7 +597,7 @@ class Transcript:
     newest conversation record; then only the chain's records are read, one at a time
     (:meth:`records`). Kept parsed, a transcript's records take several times its size."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, skip_api_request: bool = False) -> None:
         self.titles: dict[str, str] = {}
         self.cwd: Optional[str] = None
         #: The record each one follows, by ``uuid``.
@@ -344,10 +607,17 @@ class Transcript:
         self._places: dict[str, tuple[int, int]] = {}
         self._models: dict[str, str] = {}
         self._end = 0
+        self._ignored = _IGNORED_PARSE_TYPES if skip_api_request else _IGNORED_TYPES
+
+    def skip(self, length: int) -> None:
+        """Advance the byte offset past an ignored line without reading it into memory."""
+        self._end += length
 
     def feed(self, raw: bytes) -> Optional[dict[str, Any]]:
         """Take the file's next line; its record, None when it holds none."""
         at, self._end = self._end, self._end + len(raw)
+        if _peek_record_type(raw) in self._ignored:
+            return None
         try:
             record = _fast_json.loads(raw)
         except (ValueError, UnicodeDecodeError):
@@ -550,12 +820,27 @@ def parse_parts(path: Path, characters: Optional[int]) -> Iterator[ExternalSessi
 
     It is the same session each time. The caller lets go of the turns it no longer needs
     (``shown.let_go``), so a long transcript is never held whole."""
-    transcript = Transcript()
-    with open(path, "rb") as fh:
-        for count, line in enumerate(fh, 1):
+    transcript = Transcript(skip_api_request=True)
+    with open(path, "rb", buffering=_CHUNK) as fh:
+        count = 0
+        while True:
+            head = fh.readline(_PEEK_BYTES)
+            if not head:
+                break
+            count += 1
             if (count & 255) == 0:
                 time.sleep(0)
-            transcript.feed(line)
+            if _peek_record_type(head) in transcript._ignored:
+                if head.endswith(b"\n"):
+                    transcript.skip(len(head))
+                else:
+                    tail_len, ended = _discard_line_tail(fh)
+                    transcript.skip(len(head) + tail_len)
+                    if not ended:
+                        break
+                continue
+            raw = head if head.endswith(b"\n") else head + fh.readline()
+            transcript.feed(raw)
     fold = _Fold(path)
     chain = transcript.chain()
     model, read = transcript.model(chain), 0

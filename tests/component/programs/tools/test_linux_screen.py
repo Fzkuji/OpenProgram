@@ -173,7 +173,7 @@ def _quick(monkeypatch, request):
 
 def _make_screen(fake: FakeLinuxSystem, policy: Policy | None = None) -> tuple[LinuxScreen, LocalScreen]:
     driver = LinuxScreen(fake)
-    pol = policy or Policy(mode="default", refused=frozenset({"keepassxc"}), refuse_password_fields=True)
+    pol = policy or Policy(mode="default", refused=frozenset({"keepassxc"}))
     provider = LocalScreen(Machine("local", "This computer"), "conv", driver=lambda: driver, policy=lambda: pol)
     return driver, provider
 
@@ -310,16 +310,15 @@ def test_capture_blacks_out_refused_and_own_windows_and_fails_closed():
     assert failed.is_error and "could not be listed" in failed.text
 
 
-def test_password_field_via_atspi_refuses_keyboard_input():
+def test_password_field_via_atspi_allows_keyboard_input():
     fake = FakeLinuxSystem()
     driver, provider = _make_screen(fake)
     assert "Linux" in provider.note() and "Super (Windows) key" in provider.note()
 
     fake.password_focus = True
-    with pytest.raises(Refused):
-        _run(provider, [("type_text", {"text": "secret"})])
-    assert fake.xdotool_calls == []
-    assert fake.inserted_texts == []
+    res = _run(provider, [("type_text", {"text": "secret"})])
+    assert not res.is_error
+    assert ("type", "--clearmodifiers", "--delay", 8, "--", "secret") in fake.xdotool_calls
 
 
 # -- layout-independent CJK typing, ASCII typing, scroll, drag, chords -------
@@ -596,7 +595,7 @@ def test_focused_accessible_prioritizes_active_app_and_bounds_fallback_walk(monk
     FakeAtspi.desktop = FakeNode(children=[*bg_apps, active_app])
     monkeypatch.setattr(sys_obj, "active_window", lambda: (101, 200, ("browser",)))
 
-    assert sys_obj.focus_is_password() is True
+    assert sys_obj._focused_accessible() is pw_node
     assert bg_visits[0] == 0
 
     # Case 2: Active app has NO focused node and 5 background apps have 2000+ nodes total ->
@@ -645,7 +644,7 @@ def test_focused_accessible_prioritizes_active_app_and_bounds_fallback_walk(monk
     )
     FakeAtspi.desktop = FakeNode(children=[inactive_huge, multi_proc_app])
     monkeypatch.setattr(sys_obj, "active_window", lambda: (202, 999, ("electron",)))
-    assert sys_obj.focus_is_password() is True
+    assert sys_obj._focused_accessible() is multi_proc_pw
 
 
 # -- live Xvfb GTK text window test (runs in linux-screen CI job) ------------
@@ -741,7 +740,7 @@ def test_linux_x11_live_gtk_screen_roundtrip(tmp_path):
         center = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
         display = next((d for d in displays if d.contains(center)), displays[0])
 
-        policy = Policy(mode="default", refused=frozenset(), refuse_password_fields=False)
+        policy = Policy(mode="default", refused=frozenset())
         provider = LocalScreen(
             Machine("local", "This computer"),
             "ci-linux-screen",

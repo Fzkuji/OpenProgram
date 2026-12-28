@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import shutil
 import threading
 from types import SimpleNamespace
 
@@ -205,3 +207,183 @@ def test_a_finished_pass_is_not_restarted_by_the_read_its_own_notice_causes(tmp_
             assert "unseen" not in topics._running
     finally:
         topics._retry_at.pop("unseen", None)
+
+
+def test_missing_session_dir_before_sort_skips_model_and_leaves_no_state(tmp_path, monkeypatch, caplog):
+    from openprogram.runtime.context import session_database
+
+    sid = "self-update-check-missing"
+    missing_dir = tmp_path / sid
+    notices, index_reads = [], []
+    store = SimpleNamespace(
+        read_index=lambda _sid, _reader: index_reads.append(_sid),
+        _session_dir=lambda _sid: missing_dir,
+    )
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    monkeypatch.setattr(topics, "_runs_changed", notices.append)
+    monkeypatch.setattr(topics, "_running", {sid})
+    monkeypatch.setattr(topics, "_waiting_charts", {sid})
+    monkeypatch.setattr(topics, "_retry_at", {sid: topics.time.monotonic() + 600})
+    cached_path = missing_dir / topics.TOPICS_FILE
+    monkeypatch.setattr(topics, "_books", topics.OrderedDict([(cached_path, ((1, 1, 1), topics.TopicBook()))]))
+    calls = answering(monkeypatch, ["Update check"])
+
+    with caplog.at_level(logging.DEBUG, logger=topics._log.name):
+        topics._sort_session(sid, after_turn=True)
+
+    assert calls == []
+    assert index_reads == []
+    assert notices == []
+    assert sid not in topics._running
+    assert sid not in topics._waiting_charts
+    assert sid not in topics._retry_at
+    assert cached_path not in topics._books
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    assert any(r.levelno == logging.DEBUG for r in caplog.records)
+
+    written = []
+    assert sort_asks(missing_dir, [ask(1, "check updates")], on_written=lambda: written.append(1)) is False
+    assert calls == []
+    assert written == []
+
+
+def test_session_deleted_mid_sort_while_model_runs_cleans_up_without_warning(tmp_path, monkeypatch, caplog):
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.projections import activity_runs
+
+    sid = "self-update-check-mid-sort"
+    session_dir = tmp_path / sid
+    session_dir.mkdir()
+    (session_dir / topics.TOPICS_FILE).write_text(json.dumps({
+        "topics": [{"id": "t1", "title": "Init"}], "messages": {"u0": "t1"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(topics, "_books", topics.OrderedDict())
+    assert topics._book_as_stored(session_dir).messages == {"u0": "t1"}
+    cached_path = session_dir / topics.TOPICS_FILE
+    assert cached_path in topics._books
+
+    msgs = {"u0": "initial prompt", "u1": "check for updates now"}
+    index = SimpleNamespace(
+        head_id="last",
+        get=lambda mid: SimpleNamespace(id=mid, output=msgs[mid]),
+    )
+    store = SimpleNamespace(
+        read_index=lambda _sid, reader: reader(index),
+        _session_dir=lambda _sid: session_dir,
+    )
+    notices = []
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    monkeypatch.setattr(activity_runs, "branch_view", lambda *_: SimpleNamespace(asks=lambda: ["u0", "u1"]))
+    monkeypatch.setattr(topics, "_runs_changed", notices.append)
+    monkeypatch.setattr(topics, "_running", {sid})
+    monkeypatch.setattr(topics, "_waiting_charts", {sid})
+    monkeypatch.setattr(topics, "_retry_at", {})
+
+    model_calls = []
+
+    def delete_during_model(book, previous, asks):
+        model_calls.append([item.message_id for item in asks])
+        shutil.rmtree(session_dir)
+        return ["Update check"] * len(asks)
+
+    monkeypatch.setattr(topics, "_ask_model", delete_during_model)
+
+    with caplog.at_level(logging.DEBUG, logger=topics._log.name):
+        topics._sort_session(sid, after_turn=True)
+
+    assert model_calls == [["u1"]]
+    assert not session_dir.exists()
+    assert notices == []
+    assert sid not in topics._running
+    assert sid not in topics._waiting_charts
+    assert sid not in topics._retry_at
+    assert cached_path not in topics._books
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    assert any(r.levelno == logging.DEBUG for r in caplog.records)
+
+
+def test_session_deleted_during_write_book_replace_file_is_handled_cleanly(tmp_path, monkeypatch, caplog):
+    from openprogram.runtime.context import session_database
+    from openprogram.runtime.execution.projections import activity_runs
+
+    sid = "self-update-check-mid-write"
+    session_dir = tmp_path / sid
+    session_dir.mkdir()
+    (session_dir / topics.TOPICS_FILE).write_text(json.dumps({
+        "topics": [{"id": "t1", "title": "Init"}], "messages": {"u0": "t1"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(topics, "_books", topics.OrderedDict())
+    assert topics._book_as_stored(session_dir).messages == {"u0": "t1"}
+    cached_path = session_dir / topics.TOPICS_FILE
+
+    index = SimpleNamespace(
+        head_id="last",
+        get=lambda mid: SimpleNamespace(id=mid, output="check updates"),
+    )
+    store = SimpleNamespace(
+        read_index=lambda _sid, reader: reader(index),
+        _session_dir=lambda _sid: session_dir,
+    )
+    notices = []
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    monkeypatch.setattr(activity_runs, "branch_view", lambda *_: SimpleNamespace(asks=lambda: ["u0", "u1"]))
+    monkeypatch.setattr(topics, "_runs_changed", notices.append)
+    monkeypatch.setattr(topics, "_running", {sid})
+    monkeypatch.setattr(topics, "_waiting_charts", set())
+    monkeypatch.setattr(topics, "_retry_at", {})
+    answering(monkeypatch, ["Update check"])
+
+    real_replace = topics.replace_file
+
+    def delete_before_replace(source, target):
+        shutil.rmtree(session_dir)
+        return real_replace(source, target)
+
+    monkeypatch.setattr(topics, "replace_file", delete_before_replace)
+
+    with caplog.at_level(logging.DEBUG, logger=topics._log.name):
+        topics._sort_session(sid)
+
+    assert not session_dir.exists()
+    assert notices == []
+    assert sid not in topics._running
+    assert sid not in topics._retry_at
+    assert cached_path not in topics._books
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    assert any(r.levelno == logging.DEBUG for r in caplog.records)
+
+
+def test_expired_retry_deadlines_are_pruned_and_bounded(tmp_path, monkeypatch):
+    from openprogram.runtime.context import session_database
+
+    now = [1000.0]
+    monkeypatch.setattr(topics.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(topics, "_running", set())
+    monkeypatch.setattr(topics, "_waiting_charts", set())
+    monkeypatch.setattr(topics, "_retry_at", {
+        "expired-past": 900.0,
+        "expired-now": 1000.0,
+        "still-waiting": 1500.0,
+    })
+
+    # Checking a session under backoff still suppresses retry AND prunes expired entries.
+    assert annotate_runs("still-waiting", tmp_path, [], ["u1"]) is False
+    assert topics._retry_at == {"still-waiting": 1500.0}
+
+    # Once time advances past the deadline, finishing another session prunes it.
+    now[0] = 1500.0
+    store = SimpleNamespace(read_index=lambda _sid, _reader: None, _session_dir=lambda _sid: tmp_path)
+    monkeypatch.setattr(session_database, "default_db", lambda: store)
+    monkeypatch.setattr(topics, "_runs_changed", lambda _sid: None)
+    topics._running.add("active-1")
+    topics._sort_session("active-1")
+    assert topics._retry_at == {"active-1": 1500.0 + topics._RETRY_AFTER_SECONDS}
+
+    # Even with many unexpired entries, the table stays bounded by dropping the soonest deadlines.
+    monkeypatch.setattr(topics, "_RETRY_ENTRIES_KEPT", 3)
+    topics._retry_at.update({"keep-a": 1600.0, "keep-b": 1700.0, "keep-c": 1800.0})
+    now[0] = 1550.0
+    topics._running.add("active-2")
+    topics._sort_session("active-2")
+    assert len(topics._retry_at) == 3
+    assert set(topics._retry_at) == {"keep-c", "active-1", "active-2"}

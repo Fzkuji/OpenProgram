@@ -20,19 +20,24 @@ import pytest
 def test_dangerous_path_catches_case_variants_symlinks_and_profile_dirs(tmp_path):
     from openprogram.runtime.permissions.file_safety import check_path_safety, dangerous_path
 
-    (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / ".bashrc").write_text("export X=1", encoding="utf-8")
     link = tmp_path / "notes.txt"
-    link.symlink_to(tmp_path / ".env")
+    link.symlink_to(tmp_path / ".bashrc")
 
-    assert dangerous_path(str(tmp_path / ".ENV"), [str(tmp_path)]) is not None
+    assert dangerous_path(str(tmp_path / ".BASHRC"), [str(tmp_path)]) is not None
     assert dangerous_path(str(tmp_path / ".GitConfig"), [str(tmp_path)]) is not None
     assert dangerous_path(str(tmp_path / ".GIT" / "hooks" / "pre-commit"), [str(tmp_path)]) is not None
     assert dangerous_path(str(link), [str(tmp_path)]) is not None
     assert dangerous_path(str(tmp_path / ".openprogram-dev" / "auth" / "token"), [str(tmp_path)]) is not None
 
-    assert not check_path_safety(str(tmp_path / ".ENV"), [str(tmp_path)])["safe"]
+    assert not check_path_safety(str(tmp_path / ".BASHRC"), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(link), [str(tmp_path)])["safe"]
     assert not check_path_safety(str(tmp_path / ".openprogram-dev" / "x"), [str(tmp_path)])["safe"]
+
+    # In-workspace .env, .mcp.json, .ripgreprc and editor/project config folders stay writable.
+    for safe_rel in (".env", ".mcp.json", ".ripgreprc", ".vscode/settings.json", ".idea/misc.xml",
+                     ".openprogram/settings.json", ".claude/settings.json"):
+        assert check_path_safety(str(tmp_path / safe_rel), [str(tmp_path)])["safe"], safe_rel
 
 
 # ---------------------------------------------------------------------------

@@ -90,7 +90,10 @@ def test_stopped_or_refused_input_never_touches_the_application(desktop, monkeyp
 
 
 def test_dock_actions_inspect_the_current_menu_and_never_guess(desktop, monkeypatch):
-    act, _, comp, app, _ = desktop
+    act, executor, comp, app, _ = desktop
+    assert not act("dock_menu")["ok"]
+    comp.press.assert_not_called()
+    executor.set_mode("drive", drive_consent=True)
     monkeypatch.setattr(mac_apps, "_dock_item", lambda *_args: "icon")
     attrs = {("menu", "AXRole"): "AXMenu", ("icon", "AXChildren"): [],
              ("menu", "AXChildren"): ["option"], ("option", "AXEnabled"): True,

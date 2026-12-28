@@ -127,7 +127,9 @@ def test_a_pairing_opens_the_connections_and_the_last_revocation_closes_them(net
             assert udp.local_port > 0 and tcp.local_port > 0
             await asyncio.to_thread(store.upsert_peer, node_id="node-b", **PEER)
             synced = await daemons._sync_mesh_if_due()
-            assert synced[-1] == [] and network["announcement"] >= 1 and network["stun"] >= 1
+            assert [e for e in synced[-1] if not e.startswith("mesh_sync(node-b):")] == []
+            assert any(e.startswith("mesh_sync(node-b):") for e in synced[-1])
+            assert network["announcement"] >= 1 and network["stun"] >= 1
             assert "process" not in network, "a synchronisation asks no helper process for the listening ports"
 
             await asyncio.to_thread(store.revoke_peer, "node-b")

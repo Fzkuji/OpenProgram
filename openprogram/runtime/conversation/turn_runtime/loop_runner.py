@@ -504,6 +504,8 @@ def resolve_agent_runtime(
         if verification is not None:
             tools = [verification.wrap_read(tool, req) if tool.name == "read" else tool for tool in tools]
     from openprogram.runtime.context.prompt_assembly.components import build_system_prompt
+    from openprogram.runtime.context.token_accounting.tokens import real_context_window
+
     owner = owns_conversation_contract(req)
     saved_system_prompt = None if saved_runtime_contract is None else saved_prompt(saved_runtime_contract, req)
     # A continuation uses the prompt that produced its saved decision.
@@ -526,6 +528,7 @@ def resolve_agent_runtime(
         # keeps it at the end of that prompt.
         plan_mode=not owner and in_plan_mode(req),
         catalog_beside=catalog_beside,
+        context_window=real_context_window(model),
     )
     if catalog_beside:
         programs = program_host.host()

@@ -38,7 +38,7 @@ RELEASE_SECONDS = 3.0
 #: How long the application the text belongs to may take to come to the front.
 FORWARD_SECONDS = 1.0
 
-_TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox"})
+_TEXT_ROLES = frozenset({"AXTextField", "AXSecureTextField", "AXTextArea", "AXComboBox"})
 _MODIFIERS = keymap.SHIFT | keymap.CONTROL | keymap.OPTION | keymap.COMMAND
 _ANY_SOURCE = 0  # kCGEventSourceStateCombinedSessionState
 
@@ -104,10 +104,6 @@ def _refusal(ax, owner, element) -> str:
     if element is None:
         return "unreadable"
     role = str(_attribute(ax, element, "AXRole") or "")
-    if frameworks._SECURE in (role, str(_attribute(ax, element, "AXSubrole") or "")):
-        return "password"
-    if screen.backend().secure_input():
-        return "password"
     if _settable(ax, element, "AXSelectedText"):
         return ""
     if role not in _TEXT_ROLES:
@@ -140,8 +136,6 @@ def target() -> dict[str, Any]:
         return {**found, "refused": "no-window"}
     element = _focused_in(ax, owner, TARGET_SECONDS)
     refused = _refusal(ax, owner, element)
-    if refused == "password":
-        return {**found, "refused": refused}
     selected = _selected(ax, element)
     too_long = len(selected) > MAX_SELECTION_CHARS
     return {**found, "selection": "" if too_long else selected, "selection_too_long": too_long, "refused": refused}

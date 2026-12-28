@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import threading
-import time
 import weakref
 
 import pytest
@@ -134,17 +133,35 @@ def test_an_ended_execution_that_still_holds_an_admission_is_closed_before_the_d
 
 def test_a_request_gets_the_run_tables_while_conversations_are_read(tmp_path, monkeypatch):
     """The lock is free between two conversations for long enough to be taken."""
-    read = []
+    sessions = [f"s{i}" for i in range(60)]
+    read, waits, requests = [], [], []
     tables = RunTables(RunRecords(tmp_path))
-    monkeypatch.setattr(tables.records, "left_open", lambda: [f"s{i}" for i in range(60)])
-    monkeypatch.setattr(tables, "_follow", lambda session_id: (time.sleep(0.005), read.append(session_id)))
-    reader = threading.Thread(target=tables.take_up_open)
-    reader.start()
-    waits = []
-    while reader.is_alive():
+    monkeypatch.setattr(tables.records, "left_open", lambda: sessions)
+
+    def follow(session_id):
         before = len(read)
-        with tables.lock:
-            waits.append(len(read) - before)
-        time.sleep(0.01)
-    reader.join()
-    assert len(read) == 60 and max(waits) <= 10
+        if before % 10 == 0:
+            # Start measuring only once a real request has found the lock
+            # occupied. An unscheduled observer has not requested it yet.
+            waiting = threading.Event()
+
+            def request():
+                if tables.lock.acquire(blocking=False):
+                    tables.lock.release()
+                    return
+                waiting.set()
+                with tables.lock:
+                    waits.append(len(read) - before)
+
+            thread = threading.Thread(target=request)
+            requests.append(thread)
+            thread.start()
+            assert waiting.wait(5)
+        read.append(session_id)
+
+    monkeypatch.setattr(tables, "_follow", follow)
+    tables.take_up_open()
+    for thread in requests:
+        thread.join(5)
+    assert read == sessions
+    assert len(waits) == 6 and 1 <= min(waits) <= max(waits) <= 10

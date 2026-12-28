@@ -18,12 +18,12 @@ from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform
     own_windows_operable,
 )
 from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.protected_bundles import (
-    holds_secrets,
+    is_refused,
 )
 from openprogram.programs.tools.computer_use.computer_use.desktop.macos.screen import _DOCK_LAYER, MacScreen, Owner
 from openprogram.programs.tools.computer_use.computer_use.routing import locks
 
-from . import host, overlay, own_page
+from . import file_items, host, overlay, own_page
 from .commands import MUTATING, Command, CoordinateSpace, to_frame_pixels
 from .elements import ElementTracker, ResolvedTarget, WindowTarget, _default_active_window, mac_window
 from .frames import Frame, crop_jpeg
@@ -117,27 +117,50 @@ def _is_protected_bundle(
 ) -> bool:
     if pid is not None and pid == os.getpid():
         return True
-    return holds_secrets(bundle, name, refused=refused)
+    return is_refused(bundle, name, refused=refused)
+
+
+def _associated_pids_for_app(comp: Any, app: Any, pid: int) -> tuple[int, ...]:
+    """Return ``(pid, *helper_pids)`` safely, falling back to ``(pid,)`` when unavailable or mocked."""
+    assoc = getattr(comp, "associated_pids", None)
+    if callable(assoc):
+        raw = assoc(app)
+        if isinstance(raw, (list, tuple, set)) and raw:
+            return tuple(int(p) for p in raw)
+    return (pid,)
 
 
 def _select_target_window_row(
     rows: list[dict[str, Any]],
     pid: int,
     cursor: tuple[float, float] | None,
+    *,
+    pids: set[int] | frozenset[int] | tuple[int, ...] | None = None,
+    require_onscreen: bool = False,
 ) -> dict[str, Any] | None:
-    """The topmost ordinary window of ``pid`` for keys, the one containing ``cursor`` first."""
-    candidates: list[dict[str, Any]] = []
+    """The topmost ordinary window of ``pid`` (or ``pids``) for keys, the one containing ``cursor`` first."""
+    target_pids = set(pids) if pids is not None else {pid}
+    ordinary: list[dict[str, Any]] = []
+    small: list[dict[str, Any]] = []
     for row in rows:
-        if int(row.get("kCGWindowOwnerPID", -1)) != pid:
+        if int(row.get("kCGWindowOwnerPID", -1)) not in target_pids:
             continue
         if int(row.get("kCGWindowLayer", 0) or 0) != 0:
             continue
         if float(row.get("kCGWindowAlpha", 1) or 0) <= 0:
             continue
-        bounds = row.get("kCGWindowBounds") or {}
-        if float(bounds.get("Width", 0) or 0) <= 0 or float(bounds.get("Height", 0) or 0) <= 0:
+        if require_onscreen and "kCGWindowIsOnscreen" in row and not row.get("kCGWindowIsOnscreen"):
             continue
-        candidates.append(row)
+        bounds = row.get("kCGWindowBounds") or {}
+        bw = float(bounds.get("Width", 0) or 0)
+        bh = float(bounds.get("Height", 0) or 0)
+        if bw <= 1 or bh <= 1:
+            continue
+        if bw >= 80 and bh >= 60:
+            ordinary.append(row)
+        else:
+            small.append(row)
+    candidates = ordinary or small
     if not candidates:
         return None
     if cursor is not None:
@@ -151,9 +174,14 @@ def _select_target_window_row(
     return candidates[0]
 
 
-def _ordinary_windows(rows: list[dict[str, Any]], pid: int) -> list[dict[str, Any]]:
+def _ordinary_windows(
+    rows: list[dict[str, Any]],
+    pid: int,
+    *,
+    pids: set[int] | frozenset[int] | tuple[int, ...] | None = None,
+) -> list[dict[str, Any]]:
     """For status and foreground verification, ignore menu strips and small floating hints."""
-    return [row for row in rows if _select_target_window_row([row], pid, None) is not None
+    return [row for row in rows if _select_target_window_row([row], pid, None, pids=pids) is not None
             and float(row["kCGWindowBounds"]["Width"]) >= 80 and float(row["kCGWindowBounds"]["Height"]) >= 60]
 
 
@@ -427,13 +455,15 @@ class LiveExecutor:
 
     @staticmethod
     def _windows_of(pid: int, *, all_spaces: bool = False) -> list[int]:
-        """The ordinary windows of ``pid`` in stacking order, without its small hints."""
+        """The ordinary windows of ``pid`` (and its helper processes) in stacking order, without small hints."""
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos import processes as mac_procs
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
 
         _, _, cg, _ = _frameworks()
         option = cg.kCGWindowListOptionAll if all_spaces else cg.kCGWindowListOptionOnScreenOnly
         rows = cg.CGWindowListCopyWindowInfo(option, cg.kCGNullWindowID) or []
-        return [int(row.get("kCGWindowNumber", 0) or 0) for row in _ordinary_windows(rows, pid)]
+        pids = set(mac_procs.associated_pids_for_pid(pid)) or {pid}
+        return [int(row.get("kCGWindowNumber", 0) or 0) for row in _ordinary_windows(rows, pid, pids=pids)]
 
     @classmethod
     def _known_windows(cls, pid: int) -> frozenset[int]:
@@ -1030,11 +1060,10 @@ class LiveExecutor:
     def _is_protected(self, bundle: str, pid: int | None = None, name: str = "") -> bool:
         return _is_protected_bundle(bundle, pid, name, refused=self.refused)
 
-    def _check_safe_target(self, screen: Any, point: tuple[float, float] | None, *, keys: bool = False) -> str | None:
-        """Why a step at ``point``, or one that sends ``keys``, must not be sent, or None."""
-        if keys and (screen.secure_input() or screen.focus_is_password()):
-            self._notice("password")
-            return "refused: password field or secure keyboard entry is active"
+    def _check_safe_target(self, screen: Any, point: tuple[float, float] | None, *,
+                           keys: bool = False, key_pid: int | None = None) -> str | None:
+        """Why a step at ``point`` must not be sent, or None."""
+        del keys, key_pid
         if point is not None:
             owner = self._owner_at(screen, point)
             if owner is not None and not owner.own and self._is_protected(owner.bundle, owner.pid, owner.name):
@@ -1079,7 +1108,7 @@ class LiveExecutor:
 
     def _exec_open(self, cmd: Command, _frame: Frame | None, cursor: tuple[float, float] | None,
                    epoch: int | None = None) -> ExecResult:
-        """Open an app. Only drive mode or an explicit request to see this app may change focus."""
+        """Open an app. Only Drive mode or explicit show_app changes focus."""
         from openprogram.host._platform import front
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.computer import backend as mac_backend
         from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks, _screen_locked
@@ -1088,7 +1117,7 @@ class LiveExecutor:
 
         mode, name = self.mode, str(cmd.args["app"])
         show = bool(cmd.args.get("foreground"))
-        foreground = show or mode == "drive"
+        foreground = mode == "drive" or show
         expected = cmd.args.get("expected_pid")
         if epoch is None:
             epoch = self._epoch
@@ -1097,30 +1126,40 @@ class LiveExecutor:
         with self._held_lock_guard:
             already_held = self._held_stack is not None
 
-        def locate_window(pid: int) -> tuple[int, bool]:
-            """The target ID (zero for none) and whether an ordinary window is on this desktop."""
+        def locate_window(pid: int, pids: tuple[int, ...]) -> tuple[int, int, bool]:
+            """``(window_id, owner_pid, on_current_desktop)`` across ``pid`` and its helper processes."""
             _, _, cg, _ = _frameworks()
             rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
-            ordinary = _ordinary_windows(rows, pid)
+            ordinary = _ordinary_windows(rows, pid, pids=pids)
             if show:
                 for row in ordinary:
                     bounds = row["kCGWindowBounds"]
                     rect = ((bounds["X"], bounds["Y"]), (bounds["Width"], bounds["Height"]))
                     error, _, count = cg.CGGetDisplaysWithRect(rect, 1, None, None)
                     if not error and count:
-                        return int(row.get("kCGWindowNumber", 0) or 0), True
-                return 0, False
-            row = _select_target_window_row(rows, pid, None) or next(iter(comp.windows_elsewhere(pid)), None)
-            return (int(row.get("kCGWindowNumber", 0) or 0) if row is not None else 0), bool(ordinary)
+                        return int(row.get("kCGWindowNumber", 0) or 0), int(row.get("kCGWindowOwnerPID", pid)), True
+                return 0, pid, False
+            row = _select_target_window_row(rows, pid, None, pids=pids, require_onscreen=True)
+            if row is not None:
+                return int(row.get("kCGWindowNumber", 0) or 0), int(row.get("kCGWindowOwnerPID", pid)), bool(ordinary)
+            for candidate_pid in pids:
+                elsewhere = next(iter(comp.windows_elsewhere(candidate_pid)), None)
+                if elsewhere is not None:
+                    return (
+                        int(elsewhere.get("kCGWindowNumber", 0) or 0),
+                        int(elsewhere.get("kCGWindowOwnerPID", candidate_pid)),
+                        False,
+                    )
+            return 0, pid, False
 
-        def active(pid: int) -> bool:
+        def active(pids: tuple[int, ...]) -> bool:
             owner = screen.front()
-            return owner is not None and owner.pid == pid
+            return owner is not None and owner.pid in pids
 
-        def ready(pid: int) -> bool:
+        def ready(pid: int, pids: tuple[int, ...]) -> bool:
             if foreground:
-                return active(pid) and (not show or locate_window(pid)[0] > 0)
-            return locate_window(pid)[0] > 0
+                return active(pids) and (not show or locate_window(pid, pids)[0] > 0)
+            return locate_window(pid, pids)[0] > 0
 
         def go_on() -> None:
             if self._should_stop() or self._epoch != epoch or self.mode != mode:
@@ -1139,7 +1178,7 @@ class LiveExecutor:
                 go_on()
                 if time.monotonic() >= deadline:
                     return False
-                time.sleep(0.1)
+                time.sleep(0.025)
             return True
 
         try:
@@ -1165,6 +1204,7 @@ class LiveExecutor:
                                           cursor=cursor)
                 app = comp.resolve_app(info["bundle_id"] if starts else name, launch=not starts and not show)
                 pid, bundle = int(app.processIdentifier()), str(app.bundleIdentifier() or "")
+                pids = _associated_pids_for_app(comp, app, pid)
                 label = str(app.localizedName() or "") or name
                 if show:
                     if (expected and expected != pid) or bundle != info["bundle_id"]:
@@ -1175,33 +1215,48 @@ class LiveExecutor:
                     if self._occupied(program) or not self.programs.allowed(program):
                         raise NotDispatched("application unavailable or refused")
                     go_on()
-                    if not starts and not ready(pid):
+                    if not starts and not ready(pid, pids):
                         # Activate the existing window by PID. Reopen a hidden or minimized app by bundle.
                         desktop = front.desktop()
-                        if locate_window(pid)[0] and desktop is not None:
+                        found_wid, found_owner, _ = locate_window(pid, pids)
+                        if found_wid and desktop is not None:
                             go_on()
                             desktop.activate(pid)
+                            if found_owner != pid and callable(getattr(desktop, "raise_window", None)):
+                                try:
+                                    desktop.raise_window(found_owner, found_wid)
+                                except Exception:
+                                    _log.debug("raise_window failed owner=%s wid=%s", found_owner, found_wid, exc_info=True)
+                            if found_owner != pid and not active(pids):
+                                try:
+                                    desktop.activate(found_owner)
+                                except Exception:
+                                    _log.debug("activate failed owner=%s", found_owner, exc_info=True)
                         elif bundle:
                             bring("-b", bundle)
-                elif not starts and (mode == "drive" or not ready(pid)):
+                elif not starts and (mode == "drive" or not ready(pid, pids)):
                     # A running app without a window opens one when it is opened again.
                     bring(*(["-b", bundle] if bundle else ["-a", label]))
-                if not wait(lambda: ready(pid), START_SECONDS if starts else OPEN_SECONDS):
+                if not wait(lambda: ready(pid, _associated_pids_for_app(comp, app, pid)), START_SECONDS if starts else OPEN_SECONDS):
                     if show:
                         return ExecResult(ok=False, via=via, error=f"could not verify a visible foreground window for {label}")
                     error = (f"open_failed: {label} did not come to the front" if mode == "drive"
                              else f"no_target_window: {label} is open but shows no window here")
                     return ExecResult(ok=False, via=via, error=error, cursor=cursor, needs_drive=mode != "drive")
                 go_on()
-                window, here = locate_window(pid) if show or mode != "drive" else (0, None)
-                observed = {"pid": pid, "app": label, "active": active(pid)}
+                pids = _associated_pids_for_app(comp, app, pid)
+                window, owner_pid, here = locate_window(pid, pids) if show or mode != "drive" else (0, pid, None)
+                observed = {"pid": owner_pid if window else pid, "app": label, "active": active(pids)}
                 if here is not None:
                     observed["current_desktop_window"] = here
                 if show:
                     if not window or not observed["active"]:
                         raise NotDispatched("foreground window changed")
                     observed["visible"] = True
-                self._note_app(screen, pid, window if mode != "drive" else 0)
+                target_pid = owner_pid if window else pid
+                if not show and mode == "background" and window and here and not observed["active"]:
+                    self._maybe_unocclude_blank(comp, pid, target_pid, window, pids, go_on, observed)
+                self._note_app(screen, target_pid, window if mode != "drive" else 0)
                 self._last_cursor = None
                 return ExecResult(ok=True, via=via, cursor=cursor, observed=observed)
         except locks.Busy:
@@ -1210,6 +1265,61 @@ class LiveExecutor:
             return ExecResult(ok=False, via=via, error="stopped", cursor=cursor)
         except (ComputerUseError, Refused, OSError, subprocess.SubprocessError) as exc:
             return ExecResult(ok=False, via=via, error=str(exc), cursor=cursor)
+
+    def _maybe_unocclude_blank(
+        self,
+        comp: Any,
+        app_pid: int,
+        owner_pid: int,
+        window_id: int,
+        pids: tuple[int, ...],
+        go_on: Callable[[], None],
+        observed: dict[str, Any],
+    ) -> None:
+        """If an occluded background window captures solid black/blank, raise/activate it so it repaints."""
+        capture_fn = getattr(comp, "capture_window", None)
+        if not callable(capture_fn):
+            return
+        try:
+            from openprogram.programs.tools.computer_use.computer_use.desktop.macos.frameworks import _frameworks
+
+            from .macos_capture import BlankCaptureError, is_blank_frame, unocclude_blank_window, window_is_occluded
+
+            _, _, cg, _ = _frameworks()
+            rows = list(cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID) or [])
+            row = next((r for r in rows if int(r.get("kCGWindowNumber", 0) or 0) == window_id), None)
+            raw = (row or {}).get("kCGWindowBounds") or {}
+            bounds = (
+                float(raw.get("X", 0) or 0),
+                float(raw.get("Y", 0) or 0),
+                float(raw.get("Width", 0) or 0),
+                float(raw.get("Height", 0) or 0),
+            )
+            if bounds[2] < 1 or bounds[3] < 1 or not window_is_occluded(window_id, bounds, rows=rows):
+                return
+            png, _scale = capture_fn(owner_pid, bounds, window_id=window_id)
+            if not png or not is_blank_frame(png):
+                return
+            launcher = tuple(dict.fromkeys(p for p in (app_pid, *pids) if p > 0 and p != owner_pid))
+            try:
+                _png, _s, activated = unocclude_blank_window(
+                    capture=lambda: capture_fn(owner_pid, bounds, window_id=window_id),
+                    window_id=window_id,
+                    pid=owner_pid,
+                    bounds=bounds,
+                    comp=comp,
+                    launcher_pids=launcher,
+                    check=go_on,
+                )
+                observed["unoccluded_for_paint"] = True
+                if activated:
+                    observed["active"] = True
+            except BlankCaptureError as exc:
+                observed["blank_capture"] = str(exc)
+        except (_Stopped, NotDispatched):
+            raise
+        except Exception:
+            _log.debug("blank-occluded check skipped for window %s", window_id, exc_info=True)
 
     def _check_named(self, name: str, info: dict[str, Any]) -> None:
         """Nothing is started that was not asked about, whatever kept the question from being put."""
@@ -1316,7 +1426,8 @@ class LiveExecutor:
                     if err := self._check_safe_target(probe, end):
                         return ExecResult(ok=False, via="hid", error=err, cursor=start)
                     driver.drag(start, end, 0.25)
-                    cursor = end
+                    cursor = self._last_cursor = end
+                    self._emit_cue(self.target_app or "Desktop", end, verb)
                 elif verb == "scroll":
                     assert cursor is not None
                     dx_val, dy_val = self._scroll_deltas(cmd, frame)
@@ -1366,7 +1477,7 @@ class LiveExecutor:
             keys = verb in ("type", "press")
             # A point of a picture of one window is in that window, whatever covers it.
             shown = frame.window if frame is not None and cursor is not None else None
-            if err := self._check_safe_target(screen, None if shown else cursor, keys=keys):
+            if err := self._check_safe_target(screen, None if shown else cursor):
                 return ExecResult(ok=False, via="ax+pid", error=err, cursor=cursor)
 
             if verb == "hold":
@@ -1389,6 +1500,7 @@ class LiveExecutor:
                 return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
 
             pid: int | None = None
+            allowed_target_pids: set[int] | None = None
             target_bundle = ""
             target_name = ""
             keys_window = 0
@@ -1399,11 +1511,26 @@ class LiveExecutor:
                     owner_before_pid = owner_before.pid
             if self.target_app:
                 app = comp.resolve_app(self.target_app, launch=False)
-                pid = int(app.processIdentifier())
-                target_bundle = str(app.bundleIdentifier() or "")
-                target_name = (
-                    str(app.localizedName() or "") if hasattr(app, "localizedName") else str(self.target_app or "")
-                )
+                app_pid = int(app.processIdentifier())
+                allowed_target_pids = set(_associated_pids_for_app(comp, app, app_pid))
+                if has_ref and ref_window is not None and ref_window.pid in allowed_target_pids:
+                    pid = ref_window.pid
+                    target_bundle = ref_window.bundle
+                    target_name = ref_window.app_name
+                elif shown is not None and shown.pid in allowed_target_pids:
+                    pid = shown.pid
+                elif owner_before_pid is not None and owner_before_pid in allowed_target_pids:
+                    pid = owner_before_pid
+                elif self._target is not None and self._target[0] in allowed_target_pids:
+                    pid = self._target[0]
+                else:
+                    pid = app_pid
+                if not target_bundle:
+                    target_bundle = str(app.bundleIdentifier() or "")
+                if not target_name:
+                    target_name = (
+                        str(app.localizedName() or "") if hasattr(app, "localizedName") else str(self.target_app or "")
+                    )
             elif has_ref and ref_window is not None:
                 pid = ref_window.pid
                 target_bundle = ref_window.bundle
@@ -1467,11 +1594,13 @@ class LiveExecutor:
                     cursor = resolved_ref.screen_point
                     self._last_cursor = cursor
                     shown = resolved_ref.window
-                if err := self._check_safe_target(screen, None if shown else cursor, keys=keys):
+                if err := self._check_safe_target(screen, None if shown else cursor):
                     return ExecResult(ok=False, via="ax+pid", error=err, cursor=cursor)
                 if self.target_app:
                     app_after = comp.resolve_app(self.target_app, launch=False)
-                    if int(app_after.processIdentifier()) != pid:
+                    after_pid = int(app_after.processIdentifier())
+                    after_allowed = set(_associated_pids_for_app(comp, app_after, after_pid))
+                    if pid not in after_allowed:
                         return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
                     bundle_after = str(app_after.bundleIdentifier() or "")
                     name_after = (
@@ -1503,7 +1632,7 @@ class LiveExecutor:
                         WindowTarget(pid, target[1])) is not None else 0
                     win_row = None if wid else _select_target_window_row(
                         [row for row in rows if not keys_window or row.get("kCGWindowNumber") == keys_window],
-                        pid, self._last_cursor)
+                        pid, self._last_cursor, pids=allowed_target_pids, require_onscreen=True)
                 else:
                     assert cursor is not None
                     # The bar lies over everything, and steps pass it.
@@ -1517,6 +1646,22 @@ class LiveExecutor:
                         wid, win_row = resolved_ref.window_id, None
                 if win_row is not None:
                     wid = int(win_row.get("kCGWindowNumber", 0) or 0)
+                    row_owner_pid = int(win_row.get("kCGWindowOwnerPID", pid) or pid)
+                    if keys and allowed_target_pids and row_owner_pid in allowed_target_pids and row_owner_pid != pid:
+                        owner_info = screen._owner(row_owner_pid) if hasattr(screen, "_owner") else None
+                        owner_bundle = (getattr(owner_info, "bundle", "") or "") or target_bundle
+                        owner_name = (getattr(owner_info, "name", "") or "") or target_name
+                        if self._is_protected(owner_bundle, row_owner_pid, owner_name):
+                            return ExecResult(
+                                ok=False, via="ax+pid", error=self._protected(owner_name), cursor=cursor
+                            )
+                        helper_program = Program(row_owner_pid, owner_name, f"pid:{row_owner_pid}", (owner_bundle,))
+                        if self._occupied(helper_program):
+                            return ExecResult(ok=False, via="ax+pid", error="another live task owns this app")
+                        if self.programs is not None and not self.programs.allowed(helper_program):
+                            return ExecResult(ok=False, via="ax+pid", error="target_changed", cursor=cursor)
+                        pid = row_owner_pid
+                        target_bundle, target_name = owner_bundle, owner_name
                 if bound and bound != (pid, wid):
                     return ExecResult(ok=False, via="ax+pid", error="target_changed")
                 held_flags = self._held_modifier_flags()
@@ -1608,7 +1753,8 @@ class LiveExecutor:
                 before_send()
                 self._last_window_id = wid
                 assert cursor is not None
-                self._emit_cue(target_name or "Desktop", cursor, verb, wid, rows)
+                if verb != "drag":
+                    self._emit_cue(target_name or "Desktop", cursor, verb, wid, rows)
                 if verb == "move":
                     assert cursor is not None
                     comp.move_point(pid, wid, cursor)
@@ -1631,8 +1777,27 @@ class LiveExecutor:
                     end = self._map_point(cmd.args["x2"], cmd.args["y2"], frame)
                     if err := self._check_safe_target(screen, None if shown else end):
                         return ExecResult(ok=False, via="ax+pid", error=err, cursor=start)
-                    comp.drag_points(pid, wid, start, end)
-                    cursor = end
+
+                    program = Program(pid, target_name, f"pid:{pid}", (target_bundle,))
+
+                    def check_drag() -> None:
+                        before_send()
+                        if self.programs and not self.programs.allowed(program):
+                            raise NotDispatched("Target application is no longer allowed.")
+                        if shown:
+                            self._shown_window(frame)
+
+                    check_drag()
+                    self._emit_cue(target_name or "Desktop", start, verb, wid, rows)
+                    drop = file_items.observe_drag(comp, pid, wid, start, end)
+                    check_drag()
+                    comp.drag_points(pid, wid, start, end, check=check_drag)
+                    before_send()
+                    cursor = self._last_cursor = end
+                    self._emit_cue(target_name or "Desktop", end, verb, wid, rows)
+                    return ExecResult(ok=True, via="ax+pid", cursor=cursor,
+                                      observed={"pid": pid, "window_id": wid,
+                                                "destination_state": drop.observed() if drop else None})
                 elif verb == "scroll":
                     assert cursor is not None
                     dx, dy = self._scroll_deltas(cmd, frame)

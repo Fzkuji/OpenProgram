@@ -634,6 +634,118 @@ def test_the_destructive_trailer_is_recorded(layout, repo, log):
     assert store.read_manifest(layout, second.version)["destructive_migration"] == "drop-old-table"
 
 
+def _squash_source(repo, tmp_path, monkeypatch):
+    """Both real scripts, in a dev checkout without remotes, with no App and no website to check."""
+    for key, value in {
+        "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "OPENPROGRAM_DOCS_PYTHON": sys.executable,
+    }.items():
+        monkeypatch.setenv(key, value)
+    git(repo, "switch", "-qc", "dev")
+    for folder in ("git-hooks", "publishing"):
+        shutil.copytree(REPOSITORY / "scripts" / folder, repo / "scripts" / folder,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    script = Path("scripts/local-instances/update-stable.py")
+    (repo / script.parent).mkdir()
+    shutil.copy2(REPOSITORY / script, repo / script)
+    (repo / "scripts/docs_site").mkdir()
+    for path in ("__init__.py", "docs_site/__init__.py", "docs_site/check.py", "docs_site/check_landing.py"):
+        (repo / "scripts" / path).write_text("")
+    commit_change(repo, "docs/index.md", "ready")
+    local = tmp_path / ".openprogram/runtime/repo"
+    local.mkdir(parents=True)
+    git(local, "init", "-q", "--initial-branch=local")
+    git(local, "commit", "--allow-empty", "-qm", "initial")
+    return local
+
+
+def _squash(repo, local, public):
+    if public:
+        subprocess.run(["bash", "scripts/publishing/publish-github.sh", "--no-push", "-m", "sync"],
+                       check=True, cwd=repo, capture_output=True, text=True)
+        return git(repo, "rev-parse", "main")
+    import runpy
+
+    script = runpy.run_path(str(repo / "scripts/local-instances/update-stable.py"))
+    assert script["REPO"] == local and script["HERE"] == repo.resolve()
+    commit = script["carry_over"]("dev")
+    git(local, "update-ref", "refs/heads/local", commit)
+    return commit
+
+
+@pytest.mark.parametrize("public", [False, True], ids=["stable", "publish"])
+def test_squashing_keeps_migrations_from_merged_commits_until_the_next_build(
+    repo, layout, log, tmp_path, monkeypatch, public,
+):
+    local = _squash_source(repo, tmp_path, monkeypatch)
+    target = repo if public else local
+
+    def make(update, parent=None):
+        return builder.build_version(layout, builder.BuildRequest(
+            update, _squash(repo, local, public), repository=target, parent=parent,
+        ))
+
+    first = make("u1")
+    assert store.read_manifest(layout, first.version)["destructive_migration"] is None
+    git(repo, "switch", "-qc", "feature")
+    git(repo, "switch", "-qc", "nested")
+    commit_change(repo, "openprogram/module.py", "number = 2\n",
+                  "private subject\n\nDestructive-Migration: drop-private-table")
+    git(repo, "switch", "-q", "feature")
+    git(repo, "merge", "-q", "--no-ff", "nested", "-m", "join nested")
+    git(repo, "switch", "-q", "dev")
+    git(repo, "merge", "-q", "--no-ff", "feature", "-m", "merge\n\nDestructive-Migration: rewrite-items")
+    commit_change(repo, "docs/index.md", "after")
+    second = make("u2", first.version)
+    manifest = store.read_manifest(layout, second.version)
+    assert manifest["destructive_migration"] == ("declared" if public else "rewrite-items drop-private-table")
+    if public:
+        assert "private" not in git(repo, "log", "-1", "--format=%B", "main")
+        assert _squash(repo, local, public) == manifest["commit"]
+    commit_change(repo, "docs/index.md", "ordinary")
+    third = make("u3", second.version)
+    assert store.read_manifest(layout, third.version)["destructive_migration"] is None
+
+
+def test_a_local_install_after_an_official_release_includes_only_migrations_since_that_release(
+    repo, tmp_path, monkeypatch,
+):
+    local = _squash_source(repo, tmp_path, monkeypatch)
+    commit_change(repo, "docs/index.md", "old", "old\n\nDestructive-Migration: already-done")
+    released = _squash(repo, local, True)
+    git(local, "fetch", "--quiet", str(repo), "main")
+    imported = git(local, "commit-tree", "FETCH_HEAD^{tree}", "-m", f"Installed\n\nOfficial-Commit: {released}")
+    git(local, "update-ref", "refs/heads/local", imported)
+    commit_change(repo, "docs/index.md", "new", "preview\n\nDestructive-Migration: still-needed")
+    _squash(repo, local, True)  # Published later, but never installed on this computer.
+    commit_change(repo, "docs/index.md", "latest")
+    candidate = _squash(repo, local, False)
+    assert builder._manifest_notes(local, imported, candidate)["destructive_migration"] == "still-needed"
+    repeat = _squash(repo, local, False)
+    assert builder._manifest_notes(local, candidate, repeat)["destructive_migration"] is None
+
+
+@pytest.mark.parametrize("source", ["", "invalid", "0" * 40, "wrong-tree", "unrelated"])
+def test_an_unverified_source_cannot_hide_earlier_declarations(repo, tmp_path, monkeypatch, source):
+    local = _squash_source(repo, tmp_path, monkeypatch)
+    migrated = commit_change(repo, "docs/index.md", "new", "change\n\nDestructive-Migration: protect")
+    if source == "wrong-tree":
+        source = migrated
+    if source == "unrelated":
+        source = git(repo, "commit-tree", "local^{tree}", "-m", "another root")
+        git(local, "fetch", "--quiet", str(repo), "local")
+        tree = "FETCH_HEAD^{tree}"
+    else:
+        tree = "HEAD^{tree}"
+    parent = git(local, "commit-tree", tree, "-m", f"Previous\n\nThis computer's {source}")
+    git(local, "update-ref", "refs/heads/local", parent)
+    commit_change(repo, "docs/index.md", "latest")
+    candidate = _squash(repo, local, False)
+    assert builder._manifest_notes(local, parent, candidate)["destructive_migration"] == "protect"
+
+
 def test_a_rerun_after_a_crash_replaces_old_staging(layout, repo, log):
     layout.versions.mkdir(parents=True)
     leftover = layout.staging("u1")
@@ -655,6 +767,15 @@ def test_component_limited_build_matches_the_generator_inputs():
     assert "openprogram.state.settings" in source
     assert "openprogram/models/providers/" in source
     assert builder.frontend_changes(["openprogram/runtime/agent/x.py"]) is False
+    assert builder.frontend_changes(["openprogram/models/providers/adapters/anthropic/anthropic.py"]) is False
+    assert builder.frontend_changes(["openprogram/models/providers/shared/simple_options.py"]) is False
+    assert builder.frontend_changes(["openprogram/models/providers/adapters/anthropic/provider.json"]) is True
+    assert builder.frontend_change_scope(["openprogram/models/providers/adapters/anthropic/provider.json"]) == "docs"
+    assert builder.frontend_change_scope(["docs/index.md"]) == "docs"
+    assert builder.frontend_change_scope(["openprogram/state/settings.py"]) == "docs"
+    assert builder.frontend_change_scope(["apps/web/page.tsx"]) == "full"
+    assert builder.frontend_change_scope(["apps/cli/index.ts"]) == "full"
+    assert builder.frontend_change_scope(["docs/index.md", "apps/web/page.tsx"]) == "full"
     assert builder.frontend_changes(["openprogram/state/settings.py"]) is True
     assert builder.frontend_changes(["uv.lock"]) is True
     assert builder.frontend_changes(None) is True
@@ -1086,3 +1207,277 @@ def test_build_succeeds_when_parent_commit_is_absent_from_repo(layout, repo, log
     assert not upgraded.frontend_rebuilt
     site = paths.site_packages(upgraded.path, upgraded.base)
     assert (paths.frontend_bundle(site) / "index.html").read_text(encoding="utf-8") == "official\n"
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_retention_during_build_preserves_unpublished_files(layout, repo, log, monkeypatch, retry):
+    """While the new archive is visible but its version is not, another process cleans up."""
+    git(layout.root, "init", "-q", str(layout.repo))
+    first = build(layout, repo)
+    pointer.create(layout, pointer.Pointer(generation=1, version=first.version, base=first.base, writer="test"))
+    commit_change(repo, "uv.lock", "another base\n")
+    commit_change(repo, "apps/web/page.tsx", "export default 2\n")
+    original = store.write_files_tsv
+    observed = []
+    interrupted = []
+
+    def before_publish(staging):
+        manifest = json.loads((staging / "version.json").read_text())
+        base = layout.base(manifest["base"])
+        archive = layout.frontends / f"{manifest['frontend_sha']}.zip"
+        assert base != layout.base(first.base) and base.is_dir() and archive.is_file()
+        if retry:
+            if not interrupted:
+                interrupted.append((base.name, archive.name))
+                raise KeyboardInterrupt
+            assert interrupted == [(base.name, archive.name)]
+        result = subprocess.run([sys.executable, "-c", """
+from pathlib import Path
+import sys
+from openprogram.operations.self_update.versions import retention
+from openprogram.host._platform.runtime_layout import Layout
+layout = Layout(Path(sys.argv[1]))
+print(retention.run(layout, layout.root.parent).held)
+print(retention.clear_downloads(layout, layout.root.parent)[0])
+""", str(layout.root)], cwd=REPOSITORY, capture_output=True, text=True, timeout=30, check=True)
+        observed.append((base.is_dir(), archive.is_file(), result.stdout.splitlines()))
+        original(staging)
+
+    monkeypatch.setattr(store, "write_files_tsv", before_publish)
+    if retry:
+        with pytest.raises(KeyboardInterrupt):
+            build(layout, repo, update="interrupted", parent=first.version)
+        stale = retention.plan(layout, layout.root.parent)
+        assert (stale.bases, stale.frontends) == ([interrupted[0][0]], [interrupted[0][1]])
+    build(layout, repo, update="u2", parent=first.version)
+    assert observed == [(True, True, ["True", "0"])]
+    final = retention.run(layout, layout.root.parent)
+    assert not final.held and not final.bases and not final.frontends
+
+
+def test_python_only_build_without_worktree_skips_checkout_and_reuses_parent_bytecode(
+    layout, repo, log, monkeypatch,
+):
+    first = build(layout, repo, update="u1")
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    head = git(repo, "rev-parse", "HEAD")
+
+    git_calls = []
+    real_git = builder._git
+
+    def record_git(arguments, cwd, **kwargs):
+        git_calls.append(list(arguments))
+        return real_git(arguments, cwd, **kwargs)
+
+    compile_calls = []
+    real_run = builder._run
+
+    def record_run(command, **kwargs):
+        if "compileall" in command:
+            compile_calls.append(list(command))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(builder, "_git", record_git)
+    monkeypatch.setattr(builder, "_run", record_run)
+
+    # Track clone_file so we verify bytecode reuse only when filesystem clones work.
+    clone_supported = False
+    real_clone = filesystem.clone_file
+
+    def record_clone(source, target):
+        nonlocal clone_supported
+        ok = real_clone(source, target)
+        if ok:
+            clone_supported = True
+        return ok
+
+    monkeypatch.setattr(filesystem, "clone_file", record_clone)
+
+    second = builder.build_version(
+        layout,
+        builder.BuildRequest("u2", head, repository=repo, parent=first.version, built_by="this computer's checkout"),
+    )
+    assert not second.new_base and not second.frontend_rebuilt
+    assert second.components == ("python",)
+    assert not any(call[:2] == ["worktree", "add"] for call in git_calls)
+    assert not layout.work.exists()
+    assert venv_run(layout, second.version, "import openprogram.module as x; print(x.number)").stdout.strip() == "2"
+    if clone_supported:
+        assert len(compile_calls) == 1
+        assert any(arg.endswith("openprogram/module.py") for arg in compile_calls[0])
+        assert "-f" in compile_calls[0]
+        assert not any(arg.endswith("openprogram/__init__.py") for arg in compile_calls[0])
+
+
+def test_web_or_dependency_change_falls_back_to_temp_worktree(layout, repo, log, monkeypatch):
+    first = build(layout, repo, update="u1")
+    commit_change(repo, "apps/web/page.tsx", "export default 2\n")
+    web_head = git(repo, "rev-parse", "HEAD")
+    assert not builder._can_build_without_worktree(
+        layout,
+        builder.BuildRequest("u2", web_head, repository=repo, parent=first.version),
+        repo,
+    )
+    second = builder.build_version(
+        layout,
+        builder.BuildRequest("u2", web_head, repository=repo, parent=first.version),
+    )
+    assert second.frontend_rebuilt and not second.new_base
+
+    commit_change(repo, "uv.lock", "lock two\n")
+    dep_head = git(repo, "rev-parse", "HEAD")
+    assert not builder._can_build_without_worktree(
+        layout,
+        builder.BuildRequest("u3", dep_head, repository=repo, parent=second.version),
+        repo,
+    )
+    third = builder.build_version(
+        layout,
+        builder.BuildRequest("u3", dep_head, repository=repo, parent=second.version),
+    )
+    assert third.new_base and third.base != second.base
+
+
+def test_syntax_error_in_changed_file_still_fails_with_parent_bytecode_reuse(layout, repo, log):
+    first = build(layout, repo, update="u1")
+    commit_change(repo, "openprogram/module.py", "def broken(:\n")
+    head = git(repo, "rev-parse", "HEAD")
+    with pytest.raises(builder.BuildError, match="compiling the package failed"):
+        builder.build_version(
+            layout,
+            builder.BuildRequest("u2", head, repository=repo, parent=first.version),
+        )
+
+
+def test_desktop_clone_reused_when_unchanged_and_updated_when_changed(layout, repo, log):
+    first = build(layout, repo, update="u1")
+    commit_change(repo, "openprogram/module.py", "number = 2\n")
+    head_py = git(repo, "rev-parse", "HEAD")
+    second = builder.build_version(
+        layout,
+        builder.BuildRequest("u2", head_py, repository=repo, parent=first.version),
+    )
+    assert (second.path / "desktop/main.js").read_text() == (first.path / "desktop/main.js").read_text()
+
+    commit_change(repo, "apps/desktop/main.js", "exports.start = () => 2;\n")
+    head_desk = git(repo, "rev-parse", "HEAD")
+    third = builder.build_version(
+        layout,
+        builder.BuildRequest("u3", head_desk, repository=repo, parent=second.version),
+    )
+    assert (third.path / "desktop/main.js").read_text() == "exports.start = () => 2;\n"
+
+
+def test_provider_python_and_model_overrides_skip_frontend_and_worktree(layout, repo, log):
+    manifest = "openprogram/models/providers/adapters/anthropic/provider.json"
+    adapter = "openprogram/models/providers/adapters/anthropic/anthropic.py"
+    commit_change(
+        repo,
+        manifest,
+        json.dumps({
+            "id": "anthropic",
+            "endpoints": {"default": {"api": "anthropic-messages", "base_url": "https://api.example.com"}},
+            "thinking": {"default_effort": "medium", "effort_map": {"low": 1000, "high": 4000}},
+            "cache": {"strategy": "ephemeral"},
+            "model_overrides": {"m1": {"max_tokens": 4096}},
+        }),
+    )
+    commit_change(repo, adapter, "VALUE = 1\n")
+    first = build(layout, repo, update="u1")
+
+    # Pure-Python adapter change stays object-only and reuses the parent frontend bundle.
+    commit_change(repo, adapter, "VALUE = 2\n")
+    py_head = git(repo, "rev-parse", "HEAD")
+    assert builder._can_build_without_worktree(
+        layout,
+        builder.BuildRequest("u2", py_head, repository=repo, parent=first.version),
+        repo,
+    )
+    second = builder.build_version(
+        layout,
+        builder.BuildRequest("u2", py_head, repository=repo, parent=first.version),
+    )
+    assert not second.frontend_rebuilt and second.components == ("python",)
+
+    # model_overrides-only change in provider.json does not affect generate_reference.py output.
+    commit_change(
+        repo,
+        manifest,
+        json.dumps({
+            "id": "anthropic",
+            "endpoints": {"default": {"api": "anthropic-messages", "base_url": "https://api.example.com"}},
+            "thinking": {"default_effort": "medium", "effort_map": {"low": 1000, "high": 4000}},
+            "cache": {"strategy": "ephemeral"},
+            "model_overrides": {"m1": {"max_tokens": 8192}, "m2": {"max_tokens": 1024}},
+        }),
+    )
+    override_head = git(repo, "rev-parse", "HEAD")
+    assert builder._can_build_without_worktree(
+        layout,
+        builder.BuildRequest("u3", override_head, repository=repo, parent=second.version),
+        repo,
+    )
+    third = builder.build_version(
+        layout,
+        builder.BuildRequest("u3", override_head, repository=repo, parent=second.version),
+    )
+    assert not third.frontend_rebuilt
+
+    # Changing a key rendered by generate_reference.py triggers docs-scope rebuild.
+    commit_change(
+        repo,
+        manifest,
+        json.dumps({
+            "id": "anthropic",
+            "endpoints": {"default": {"api": "anthropic-messages", "base_url": "https://api.example.com"}},
+            "thinking": {"default_effort": "high", "effort_map": {"low": 1000, "high": 4000}},
+            "cache": {"strategy": "ephemeral"},
+            "model_overrides": {"m1": {"max_tokens": 8192}, "m2": {"max_tokens": 1024}},
+        }),
+    )
+    ref_head = git(repo, "rev-parse", "HEAD")
+    assert builder.frontend_change_scope(
+        [manifest], repository=repo, parent_commit=override_head, commit=ref_head,
+    ) == "docs"
+    assert not builder._can_build_without_worktree(
+        layout,
+        builder.BuildRequest("u4", ref_head, repository=repo, parent=third.version),
+        repo,
+    )
+
+
+def test_docs_only_rebuild_clones_parent_web_and_tui_without_full_stage(layout, repo, log, monkeypatch):
+    # Add minimal docs builder, prune script, and favicon so the docs-only fast path runs.
+    commit_change(
+        repo,
+        "scripts/docs_site/build.py",
+        "from pathlib import Path\n"
+        "out = Path('docs/_site')\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'index.html').write_text('docs v2', encoding='utf-8')\n",
+    )
+    commit_change(
+        repo,
+        "scripts/release/prune-bundled-docs.py",
+        "import sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[1], 'pruned.txt').write_text('ok', encoding='utf-8')\n",
+    )
+    commit_change(repo, "apps/web/app/favicon.ico", "ico")
+    first = build(layout, repo, update="u1")
+    first_bundle = paths.frontend_bundle(paths.site_packages(first.path, first.base))
+    assert (first_bundle / "index.html").is_file()
+    log.write_text("")
+
+    commit_change(repo, "docs/index.md", "# updated docs\n")
+    head = git(repo, "rev-parse", "HEAD")
+    second = builder.build_version(
+        layout,
+        builder.BuildRequest("u2", head, repository=repo, parent=first.version),
+    )
+    assert second.frontend_rebuilt and not second.new_base
+    assert "stage --node-modules" not in log.read_text()
+    second_bundle = paths.frontend_bundle(paths.site_packages(second.path, second.base))
+    assert (second_bundle / "index.html").read_text() == (first_bundle / "index.html").read_text()
+    assert (second_bundle / "tui/index.cjs").read_text() == (first_bundle / "tui/index.cjs").read_text()
+    assert (second_bundle / "docs/index.html").read_text() == "docs v2"
+    assert (second_bundle / "docs/pruned.txt").read_text() == "ok"

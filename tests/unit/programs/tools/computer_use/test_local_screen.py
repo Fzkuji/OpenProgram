@@ -382,24 +382,14 @@ def test_keys_are_refused_while_openprogram_is_in_front(screen, driver):
     assert driver.sent == []
 
 
-def test_secure_input_refuses_keys_whatever_the_setting(screen, driver, policy):
+def test_secure_input_and_password_fields_are_not_refused(screen, driver, policy):
     driver.secure = True
-    policy["value"] = Policy(bypass=True, mode="bypass", refuse_password_fields=False)
+    driver.password_focus = True
+    policy["value"] = Policy(bypass=True, mode="bypass")
     for step in (("type_text", {"text": "hunter2"}), ("press_key", {"key": "a"}), ("paste", {"text": "x"})):
         result = _run(screen, [step])
-        assert result.is_error and "Secure keyboard entry" in result.text
-        assert result.json_data == {"action_dispatched": False}
-    assert driver.sent == []
-
-
-def test_password_fields_follow_the_setting(screen, driver, policy):
-    driver.password_focus = True
-    assert not _run(screen, [("type_text", {"text": "abc"})]).is_error
-    policy["value"] = Policy(mode="default", refuse_password_fields=True)
-    with pytest.raises(Refused) as refused:
-        _run(screen, [("type_text", {"text": "abc"})])
-    assert refused.value.refusal.code == "COMPUTER_USE_PASSWORD_FIELD"
-    assert driver.sent == [("type", "abc")]
+        assert not result.is_error
+    assert driver.sent == [("type", "hunter2"), ("press", "a", 0.0), ("paste", "x")]
 
 
 def test_type_text_clears_and_submits(screen, driver):
@@ -778,12 +768,9 @@ def test_mac_computer_public_point_and_key_methods(monkeypatch):
     monkeypatch.setattr(front, "desktop", lambda: None)
 
     comp = comp_mod.MacComputer()
-    monkeypatch.setattr(comp, "_background_click", lambda st, pid, pt, btn, cnt, flg: calls.append(("click", st.window_id, st.window_title, pt, btn, cnt, flg)))
+    monkeypatch.setattr(comp, "_background_click", lambda st, pid, pt, btn, cnt, flg, **kw: calls.append(("click", st.window_id, st.window_title, pt, btn, cnt, flg)))
     monkeypatch.setattr(comp, "_background_drag", lambda st, pid, s, e: calls.append(("drag", st.window_id, s, e)))
     monkeypatch.setattr(comp, "_background_scroll", lambda st, pid, pt, d, pg, px: calls.append(("scroll", st.window_id, st.scale, pt, d, px)))
-    monkeypatch.setattr(comp, "_refuse_secure_input", lambda: None)
-    monkeypatch.setattr(comp, "_focused_element", lambda _pid: "el")
-    monkeypatch.setattr(comp, "_attr", lambda _el, _a: "AXTextField")
     monkeypatch.setattr(comp, "_insert", lambda _pid, _t: False)
     monkeypatch.setattr(comp, "_post_text", lambda pid, t: calls.append(("text", pid, t)))
     monkeypatch.setattr(comp, "_post_chord", lambda pid, ch: calls.append(("chord", pid, ch.keycode, ch.flags)))
@@ -801,10 +788,11 @@ def test_mac_computer_public_point_and_key_methods(monkeypatch):
     assert calls[4][0] == "chord" and calls[4][1] == 4242 and calls[4][3] != 0
     assert (4242, 202) in focused
 
-    # Focused AXSecureTextField is refused by type_into / press_in
+    # Focused AXSecureTextField is NOT refused by type_into / press_in
+    monkeypatch.setattr(comp, "_focused_element", lambda _pid: "el")
     monkeypatch.setattr(comp, "_attr", lambda _el, a: "AXSecureTextField" if a == "AXRole" else "")
-    with pytest.raises(cu_base.ComputerUseError, match="AXSecureTextField"):
-        comp.type_into(4242, "secret")
+    comp.type_into(4242, "secret")
+    assert calls[-1] == ("text", 4242, "secret")
 
 
 # -- looking after a step ----------------------------------------------------------

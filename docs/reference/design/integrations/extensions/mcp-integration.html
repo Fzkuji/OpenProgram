@@ -131,7 +131,7 @@
 <tr><th scope="row">Shutdown during startup</th><td>Startup cancelled and drained; clients, supervisors, callback resources and registrations released; no late registration</td></tr>
 <tr><th scope="row">Owner deletes or disables a queued server</th><td>Stays absent or disabled; no new process or tools; a management replacement wins over the startup snapshot</td></tr>
 <tr><th scope="row">Requests for one server at the same time</th><td>The last one counts. It takes the name and its tools at once and starts its server when every former one of the name has stopped (<code translate="no">registry._replace</code>), so no process is left over</td></tr>
-<tr><th scope="row">Owned OAuth callback cancelled</th><td>Socket, thread and waiter released, no false code; normal code and state validation intact</td></tr>
+<tr><th scope="row">OAuth on <code translate="no">registry.restart_server</code></th><td>Listen before showing the link or opening the browser. Keep accepting redirects and pasted answers while the browser starts. Match replies by <code translate="no">state</code>. A busy port reports <code translate="no">needs_reauth</code> without prompting. Cancellation releases this attempt’s waiter and closes the socket and thread after the last sign-in. No code is fabricated.</td></tr>
 </tbody>
 </table>
 <details>
@@ -237,7 +237,7 @@
 <li>Persisted across restarts: tokens with absolute <code translate="no">expires_at</code>; the dynamic client registration, whose loopback port is reused so re-auth presents a registered <code translate="no">redirect_uri</code>; the discovered server metadata, so a cold-start refresh reaches the real token endpoint.</li>
 <li>An expired token renews in the background. Client, gateway and worker do it under one lock (<code translate="no">FileTokenStorage.renewing</code>): a refresh token may work once. A 429 or 5xx is a connection failure, tried again later; a rejected refresh is <code translate="no">error_kind="needs_reauth"</code>.</li>
 <li>The browser opens for consent only when someone connects the server in the App or CLI. A connection nobody waits for ends at once as <code translate="no">needs_reauth</code>: the worker's start, a plugin's or an imported server (<code translate="no">oauth_flow.unattended</code>), a reconnect, and a request of a tool call or a scheduled run on a connection that is open (<code translate="no">SignInNeeded</code>).</li>
-<li>Signing in does not count against <code translate="no">timeout_seconds</code>; its own limit is 240 s. While it runs, the server's status has <code translate="no">sign_in_url</code>; <code translate="no">/api/mcp/auth/pending</code> lists the page for a worker without a browser.</li>
+<li>Sign-in gets at least 240 s outside <code translate="no">timeout_seconds</code>. Both <code translate="no">sign_in_url</code> and <code translate="no">/api/mcp/auth/pending</code> expose the link for manual use.</li>
 <li>A sign-in that is refused or not finished ends as <code translate="no">needs_reauth</code> and is not retried: that would open the browser again.</li>
 <li>While a server signs in anew, the token file keeps the present sign-in (<code translate="no">former</code>), which a cancel, refusal or restart brings back.</li>
 <li>Stored tokens belong to one address and one client ID (<code translate="no">FileTokenStorage.keep_only_for</code>); with another they are deleted.</li>

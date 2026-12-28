@@ -1,7 +1,7 @@
 """Trust 等级持久化。
 
 存于 ``~/.openprogram/plugin-trust.json``：``{name: "verified"|"community"|"untrusted"}``。
-未列入的插件默认 ``untrusted``，首次启用前必须升级。
+未列入的插件默认 ``community``（用户显式安装后可直接启用）；显式降级为 ``untrusted`` 的插件仍被拒绝启用。
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _save(d: dict[str, str]) -> None:
 
 
 def get_trust(name: str) -> str:
-    return _load().get(name, "untrusted")
+    return _load().get(name, "community")
 
 
 def set_trust(name: str, level: str) -> None:

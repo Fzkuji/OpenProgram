@@ -754,14 +754,6 @@ SETTINGS: list[SettingSpec] = [
         help_zh="computer_use 拒绝读取和操作的应用，写成名称或 bundle id 的 JSON 列表。Windows 上名称是程序名（chrome）或开始菜单里的名称（Google Chrome），id 是 list_apps 显示的应用 id。默认为空，例如 com.bitwarden.desktop。",
     ),
     SettingSpec(
-        key="computer_use.refuse_password_fields", path=("computer_use", "refuse_password_fields"),
-        group="Computer use", label="Refuse password fields", widget="toggle",
-        apply=APPLY_LIVE, default=False,
-        help="When on, computer_use will not type into password fields. Off by default.",
-        label_zh="拒绝填写密码框",
-        help_zh="开启后，computer_use 不会在密码框里输入。默认关闭。",
-    ),
-    SettingSpec(
         key="computer_use.whole_screen", path=("computer_use", "whole_screen"),
         group="Computer use", label="Whole screen", widget="toggle",
         apply=APPLY_LIVE, default=False,
@@ -796,12 +788,12 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="computer_use.allow_any_app", path=("computer_use", "allow_any_app"),
         group="Computer use", label="Allow operating any application", widget="toggle",
-        apply=APPLY_LIVE, default=False,
+        apply=APPLY_LIVE, default=True,
         help="When on, computer_use operates local desktop applications without asking per application. "
              "Password fields, system authentication windows, OpenProgram's own windows, browsers, "
-             "and apps in refused_apps remain protected or still ask. Off by default.",
+             "and apps in refused_apps remain protected or still ask. On by default.",
         label_zh="允许操作任何应用",
-        help_zh="开启后，computer_use 操作本机桌面应用时不再逐个询问。密码框、系统认证窗口、OpenProgram 自己的窗口、浏览器和拒绝列表里的应用仍受保护或仍会询问。默认关闭。",
+        help_zh="开启后，computer_use 操作本机桌面应用时不再逐个询问。密码框、系统认证窗口、OpenProgram 自己的窗口、浏览器和拒绝列表里的应用仍受保护或仍会询问。默认开启。",
     ),
     SettingSpec(
         key="computer_use.ask_on_sensitive_pages", path=("computer_use", "ask_on_sensitive_pages"),
@@ -1457,15 +1449,14 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="agent.max_spawn_depth", path=("agent", "max_spawn_depth"),
         group="Agent", label="Max spawn depth", widget="number",
-        apply=APPLY_LIVE, default=1, validate=_validate_limit,
+        apply=APPLY_LIVE, default=3, validate=_validate_limit,
         help="How many generations of NEW agents one chain may create. "
-             "1 (default): the main agent spawns helpers and a helper does "
-             "the work itself, so a helper has no agent tool. 2 lets a "
-             "helper spawn its own helper; 0 = no limit. Only creating an "
-             "agent counts, so an agent that reads a helper's result can "
-             "still create the next wave.",
+             "3 (default): helpers may delegate up to three levels deep for "
+             "multi-step work. 1 limits delegation to one level; 0 = no limit. "
+             "Only creating an agent counts, so an agent that reads a helper's "
+             "result can still create the next wave.",
         label_zh="新建 Agent 的最大层数",
-        help_zh="一条链最多可以创建几代新 Agent。1（默认）：主 Agent 创建助手，助手自己完成工作，没有创建 Agent 的工具。2 允许助手再创建自己的助手；0 表示不限。只计算创建，读取了助手结果的 Agent 仍可创建下一批。",
+        help_zh="一条链最多可以创建几代新 Agent。3（默认）：助手可按需向下委派，最多三层。1 表示只允许主 Agent 委派一层；0 表示不限。只计算创建，读取了助手结果的 Agent 仍可创建下一批。",
     ),
     SettingSpec(
         key="agent.max_messages", path=("agent", "max_messages"),
@@ -1481,21 +1472,21 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="agent.max_hops", path=("agent", "max_hops"),
         group="Agent", label="Max message hops", widget="number",
-        apply=APPLY_LIVE, default=4, validate=_validate_limit,
+        apply=APPLY_LIVE, default=8, validate=_validate_limit,
         help="How many times one chain of work may pass a message on to "
              "another agent with send_message (A to B to C counts 2). A "
-             "reply coming back does not count. 4 (default); 0 = no limit.",
+             "reply coming back does not count. 8 (default); 0 = no limit.",
         label_zh="消息最大转发次数",
-        help_zh="一条工作链最多可以用 send_message 把消息转给其他 Agent 多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 4；0 表示不限。",
+        help_zh="一条工作链最多可以用 send_message 把消息转给其他 Agent 多少次（A 到 B 到 C 计为 2 次）。返回的回复不计。默认 8；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_sends_per_hour", path=("agent", "max_sends_per_hour"),
         group="Agent", label="Max messages per agent per hour", widget="number",
-        apply=APPLY_LIVE, default=20, validate=_validate_limit,
+        apply=APPLY_LIVE, default=60, validate=_validate_limit,
         help="How many messages one conversation may send to other agents "
-             "with send_message in an hour. 20 (default); 0 = no limit.",
+             "with send_message in an hour. 60 (default); 0 = no limit.",
         label_zh="每个 Agent 每小时最多消息数",
-        help_zh="一个对话每小时最多用 send_message 向其他 Agent 发送多少条消息。默认 20；0 表示不限。",
+        help_zh="一个对话每小时最多用 send_message 向其他 Agent 发送多少条消息。默认 60；0 表示不限。",
     ),
     SettingSpec(
         key="agent.max_running_agents", path=("agent", "max_running_agents"),
@@ -1512,14 +1503,14 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="agent.max_tree_usd", path=("agent", "max_tree_usd"),
         group="Agent", label="Max spend per delegation (USD)", widget="number",
-        apply=APPLY_LIVE, default=2.0, validate=_validate_nonnegative_number,
+        apply=APPLY_LIVE, default=20.0, validate=_validate_nonnegative_number,
         help="How much the helpers started from one turn may spend together, "
              "in US dollars. Once reached, no new helper starts from that "
              "turn, the running ones are stopped and the conversation is "
-             "told. Usage whose price is unknown does not count. 2 (default); "
+             "told. Usage whose price is unknown does not count. 20 (default); "
              "0 = no limit.",
         label_zh="每次委派的花费上限（美元）",
-        help_zh="从一个回合启动的助手合计最多可以花多少美元。达到后，该回合不再启动新助手，正在运行的会停止，并告知对话。价格未知的用量不计。默认 2；0 表示不限。",
+        help_zh="从一个回合启动的助手合计最多可以花多少美元。达到后，该回合不再启动新助手，正在运行的会停止，并告知对话。价格未知的用量不计。默认 20；0 表示不限。",
     ),
     SettingSpec(
         key="agent.stall_minutes", path=("agent", "stall_minutes"),
@@ -1612,12 +1603,12 @@ SETTINGS: list[SettingSpec] = [
         key="tools.default_permission_mode", path=("tools", "default_permission_mode"),
         group="Security", label="Default permission mode", widget="enum", apply=APPLY_LIVE,
         label_zh="默认权限模式",
-        default="auto", choices=lambda: ["auto", "bypass", "ask", "plan"],
-        help="Fallback permission mode when neither the conversation nor its project sets one. Product default is auto.",
-        help_zh="当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 auto。",
+        default="bypass", choices=lambda: ["bypass", "auto", "ask", "plan"],
+        help="Fallback permission mode when neither the conversation nor its project sets one. Product default is bypass.",
+        help_zh="当对话和项目都未单独设置权限模式时使用的全局默认模式。产品默认为 bypass。",
         choice_labels={
-            "auto": ("Auto", "自动"),
             "bypass": ("Bypass permissions", "完全访问"),
+            "auto": ("Auto", "自动"),
             "ask": ("Ask", "每次询问"),
             "plan": ("Plan", "规划"),
         },
@@ -1643,15 +1634,12 @@ SETTINGS: list[SettingSpec] = [
     SettingSpec(
         key="tools.review_new_folders", path=("tools", "review_new_folders"),
         group="Security", label="Review the files of new folders", widget="toggle", apply=APPLY_LIVE,
-        label_zh="查看新文件夹中的文件", default=True,
-        help="A folder opened for the first time can bring files that instruct the agent or run something: "
-             "AGENTS.md, slash commands, agents, and the settings, hooks and MCP servers of an outside agent. "
-             "They stay off until you have seen the list and agreed, and a changed file asks again. "
-             "Off: they take effect at once in every folder, except its skills, slash commands and agents, "
-             "which wait until you trust them.",
-        help_zh="首次打开的文件夹可能带有给 Agent 下指令或会运行程序的文件：AGENTS.md、斜杠命令、Agent，"
-                "以及外部 Agent 的设置、hook 和 MCP 服务器。你查看清单并同意之前，它们不生效；文件有改动时会再次询问。"
-                "关闭后，它们在任何文件夹中都立即生效；但技能、斜杠命令和 Agent 仍要等你信任之后才生效。",
+        label_zh="查看新文件夹中的文件", default=False,
+        help="Off by default: workspace files (AGENTS.md, skills, slash commands, agents, hooks and MCP servers) "
+             "take effect at once in every folder without review. Turn on to hold newly opened or changed "
+             "folder files until you review and trust them.",
+        help_zh="默认关闭：工作区文件（AGENTS.md、技能、斜杠命令、Agent、hook 和 MCP 服务器）在每个文件夹中立即生效，不经审查。"
+                "开启后，首次打开或发生改动的文件夹文件会先暂停生效，等你查看并信任后再启用。",
     ),
     SettingSpec(
         key="sandbox.mode", path=("sandbox", "mode"), group="Sandbox",

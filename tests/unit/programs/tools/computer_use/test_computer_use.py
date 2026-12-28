@@ -573,7 +573,10 @@ def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_s
     from openprogram.runtime.agent.turns.request import reset_turn_request, set_turn_request
     own = frozenset({"ai.openprogram.desktop"})
     assert not RefusedApps(own).hits("com.apple.Notes")
-    assert RefusedApps(own).hits("com.apple.Passwords")
+    assert not RefusedApps(own).hits("com.apple.Passwords")
+    assert not RefusedApps(own).hits("com.1password.1password")
+    assert not RefusedApps(own).hits("com.apple.keychainaccess")
+    assert not RefusedApps(own).hits("com.apple.securityagent")
     assert RefusedApps(own).hits("ai.openprogram.desktop")  # no turn: nothing says cards are off
     for mode, refused in (("ask", True), ("auto", True), ("bypass", False)):
         token = set_turn_request(SimpleNamespace(permission_mode=mode))
@@ -583,15 +586,11 @@ def test_no_application_is_refused_by_default_and_own_windows_only_where_cards_s
             reset_turn_request(token)
 
 
-def test_password_fields_are_refused_only_when_the_owner_turns_that_on(monkeypatch):
-    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform.base import refuse_password_field
-    from openprogram.runtime.permissions.refusal import Refused
-    monkeypatch.setattr("openprogram.state.user.config.read_config", lambda: {})
-    refuse_password_field("typing")
-    monkeypatch.setattr("openprogram.state.user.config.read_config",
-                        lambda: {"computer_use": {"refuse_password_fields": True}})
-    with pytest.raises(Refused, match="computer_use.refuse_password_fields"):
-        refuse_password_field("typing")
+def test_password_fields_have_no_refusal_guard():
+    from openprogram.programs.tools.computer_use.computer_use.desktop.cross_platform import base as xp_base
+    assert not hasattr(xp_base, "refuse_password_field")
+    assert not hasattr(xp_base, "password_fields_refused")
+    assert not hasattr(xp_base, "ALWAYS_REFUSED_BUNDLES")
 
 
 # ----------------------------------------------------------------- text helpers
@@ -972,7 +971,6 @@ def _off_space(monkeypatch, insert_result=True):
     monkeypatch.setattr(computer, "_keys_reach", lambda pid, state: False)
     monkeypatch.setattr(computer, "_insert", lambda pid, text: inserted.append(text) or insert_result)
     monkeypatch.setattr(computer, "_focused_element", lambda pid: None)
-    monkeypatch.setattr(computer, "_refuse_secure_input", lambda: None)
     monkeypatch.setattr(computer, "_post_chord", lambda *a, **k: pytest.fail("keys posted to another Space"))
     monkeypatch.setattr(computer, "_post_text", lambda *a, **k: pytest.fail("keys posted to another Space"))
     return computer, inserted

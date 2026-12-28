@@ -71,6 +71,7 @@ class SettingSpec:
 <tbody>
 <tr><th scope="row">schema 分组</th><td>Ports、Models、Memory、Search、Tools、Execution、Security、Voice 以及 <code translate="no">SETTINGS</code> 的其余分组，按注册顺序</td></tr>
 <tr><th scope="row">动作行</th><td>模型、thinking effort、权限模式、主题和 Claude 账户分别启动 <code translate="no">/model</code>、<code translate="no">/effort</code>、<code translate="no">/permissions</code>、<code translate="no">/theme</code>、<code translate="no">/login</code>，不重复实现</td></tr>
+<tr><th scope="row">权限更改</th><td>服务端拒绝当前对话和分支上正在等待的权限请求后，终端立即结束等待。结果不确定时，终端重新读取当前模式。终端不会自行重发写入请求或清空草稿。</td></tr>
 <tr><th scope="row">端口</th><td><code translate="no">config set</code> 通过 <code translate="no">with_port_owner_note</code> 附上占用者。面板只报告，不抢占</td></tr>
 <tr><th scope="row">主题</th><td>光标移动时预览，ESC 回滚；没有 Apply 步骤</td></tr>
 <tr><th scope="row">Provider、channel</th><td>显示状态和动作，绝不内联输入密钥；OAuth 不在文本框里重做</td></tr>

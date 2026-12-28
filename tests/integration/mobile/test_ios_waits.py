@@ -16,6 +16,8 @@ from tests.integration.mobile.test_ios_send import (  # noqa: F401
     again,
     client_binary,
     connect,
+    lists,
+    offline,
     pytestmark,
 )
 from tests.support.waiting import wait_until
@@ -270,3 +272,101 @@ def test_a_request_after_a_new_start_does_not_take_the_place_of_an_earlier_one(c
     phone.do("read", chat="c")
     phone.until("read", found=True)
     assert place(phone, "second", 2_000_000_100.0) > first
+
+
+def _cards(offline, tmp_path, *, shared=True, expires=0):
+    for computer in ("one", "two"):
+        lists(tmp_path, computer, "git:host/a/b", "c")
+    phone = offline("repeat_send")
+    phone.do("add", id="two")
+    for computer in ("one", "two"):
+        phone.do("offline connection", open=True, on=computer)
+        phone.do("read", chat="c", on=computer)
+        phone.do("wait frames", on=computer)
+        request = phone.until("wait frames")["load"]
+        phone.do("frame", on=computer, frame={"type": "session_loaded", "data": {
+            "id": "c", "action": "load_session", "request_id": request, "active_branch_id": computer,
+            "turns": [], "window": {"start": 0, "total": 0, "revision": 1}}})
+        assert phone.until("read")["found"]
+        data = {"id": "w" if shared or computer == "two" else "other", "session_id": "c",
+                "kind": "approval", "execution_id": "e-" + computer, "wait_generation": 2,
+                "expected_version": 5, "allowed_scopes": ["once"], "created_at": 5.0, "expires_at": expires}
+        phone.do("frame", on=computer, frame={"type": "question.asked", "data": data})
+    return phone, data
+
+
+def _sent(phone, computer):
+    phone.do("wait frames", on=computer)
+    return phone.until("wait frames")["frames"]
+
+
+def _save(phone, button="Allow Once", direct=False):
+    phone.do("press", on="two", chat="c", button=button, save=True, direct=direct)
+    phone.until("saved button", timeout=3)
+
+
+def _tap(phone, **options):
+    phone.do("press saved", on="two", chat="c", **options)
+    phone.until("pressed")
+
+
+@pytest.mark.parametrize("button,action", [("Allow Once", "answer"), ("Decline", "decline")])
+@pytest.mark.parametrize("shared,legacy", [(True, False), (False, False), (True, True)])
+def test_offline_wait_button_follows_its_message(offline, tmp_path, button, action, shared, legacy):  # noqa: F811
+    phone, _ = _cards(offline, tmp_path, shared=shared)
+    _save(phone, button)
+    phone.do("readBranch", chat="c", branch="another", on="two")
+    payload = "opw:w:approve:once" if action == "answer" else "opw:w:decline"
+    for _ in range(2):
+        _tap(phone, **({"payload": payload} if legacy else {}))
+    assert not _sent(phone, "one")
+    [frame] = _sent(phone, "two")
+    assert frame["action"] == "execution.wait." + action
+    assert (frame["execution_id"], frame["expected_version"]) == ("e-two", 5)
+    assert (frame["payload"]["wait_id"], frame["payload"]["generation"]) == ("w", 2)
+
+
+@pytest.mark.parametrize("change", ["ended", "wrong", "missing", "action", "version", "execution"])
+def test_offline_wait_stale_button_cannot_answer_another_request(offline, tmp_path, change):  # noqa: F811
+    phone, data = _cards(offline, tmp_path)
+    _save(phone)
+    if change == "ended":
+        phone.do("frame", on="two", frame={"type": "question.replied", "data": {"id": "w"}})
+    if change == "missing":
+        phone.do("frame", on="two", frame={"type": "session_deleted", "session_id": "c"})
+    if change in ("version", "execution"):
+        next_data = {"execution_id": "new"} if change == "execution" else {"expected_version": 6, "wait_generation": 3}
+        phone.do("frame", on="two", frame={"type": "question.asked", "data": {**data, **next_data}})
+    phone.do("press saved", on="one", chat="c", wrong=change == "wrong",
+             **({"payload": "opw:w:approve:session"} if change == "action" else {}))
+    phone.until("pressed")
+    assert not _sent(phone, "one")
+    if change != "missing":
+        assert not _sent(phone, "two")
+
+
+def test_offline_wait_direct_new_execution_rejects_previous_keyboard(offline, tmp_path):  # noqa: F811
+    phone, data = _cards(offline, tmp_path)
+    phone.do("read", chat="c", on="two", direct=True)
+    assert phone.until("read")["found"]
+    _save(phone, direct=True)
+    phone.do("frame", on="two", frame={"type": "question.asked", "data": {
+        **data, "execution_id": "new", "created_at": 6.0}})
+    phone.do("frame", on="two", frame={"type": "question.replied", "data": {
+        "id": "w", "session_id": "c", "execution_id": "e-two"}})
+    _tap(phone)
+    _tap(phone, payload="opw:w:approve:once")
+    assert not _sent(phone, "two")
+    _save(phone, direct=True)
+    _tap(phone)
+    assert not _sent(phone, "one")
+    [frame] = _sent(phone, "two")
+    assert frame["execution_id"] == "new"
+
+
+def test_offline_wait_no_actions_for_expired_request(offline, tmp_path):  # noqa: F811
+    phone, _ = _cards(offline, tmp_path, expires=time.time() - 60)
+    phone.do("messages", on="two", chat="c")
+    [card] = phone.until("messages")["messages"]
+    assert card["buttons"] == []
+    assert not _sent(phone, "one") and not _sent(phone, "two")

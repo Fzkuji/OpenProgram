@@ -1,9 +1,12 @@
 """Real owner-auth HTTP and WebSocket observations, without another worker."""
+import atexit
+import contextlib
 from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -16,22 +19,103 @@ from tests.component.agent import async_job_support as _async_job_support
 from tests.component.self_update.delivery.test_install_transaction import INSTALLER, version, phase
 from tests.component.self_update.delivery import test_install_transaction as _test_install_transaction
 from tests.component.config.test_distribution_release._support import MACOS_DESKTOP_INSTALL
+from tests.support.state_backend import isolated_state_backend
 
 # Shared pytest fixtures, bound at module level so pytest collects them here.
 store_fixture = _async_job_support.store_fixture
 installation = _test_install_transaction.installation
 
 
+class _SharedListener:
+    """One Uvicorn TCP listener reused across tests; each test mounts its own isolated ASGI app."""
+
+    def __init__(self) -> None:
+        self.port: int = 0
+        self._app = None
+        self._server = None
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def start(self) -> int:
+        with self._lock:
+            if self._server is not None and self._thread is not None and self._thread.is_alive():
+                return self.port
+            import asyncio
+            import uvicorn
+            from tests.component.webui.owner_auth import test_web_owner_auth_listener as listener
+
+            self.port = listener._free_port()
+
+            async def dispatch(scope, receive, send):
+                app = self._app
+                if app is None:
+                    raise RuntimeError("No active ASGI app bound to shared test listener")
+                return await app(scope, receive, send)
+
+            config = uvicorn.Config(
+                dispatch,
+                host="127.0.0.1",
+                port=self.port,
+                log_level="warning",
+                access_log=False,
+                proxy_headers=False,
+                lifespan="off",
+            )
+            server = uvicorn.Server(config)
+            thread = threading.Thread(target=lambda: asyncio.run(server.serve()), daemon=True)
+            thread.start()
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not server.started:
+                time.sleep(0.01)
+            assert server.started, "uvicorn did not bind in time"
+            self._server, self._thread = server, thread
+            return self.port
+
+    @contextlib.contextmanager
+    def mount(self, app):
+        self._app = app
+        try:
+            yield self.port
+        finally:
+            self._app = None
+
+    def close(self) -> None:
+        with self._lock:
+            server, thread = self._server, self._thread
+            self._server = self._thread = None
+            self._app = None
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=10.0)
+
+
+_SHARED_LISTENER = _SharedListener()
+atexit.register(_SHARED_LISTENER.close)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _close_shared_listener():
+    yield
+    _SHARED_LISTENER.close()
+
+
 @pytest.fixture
 def live(tmp_path, monkeypatch):
+    # Other modules bind this fixture as live or http_live. Its isolation
+    # must follow the fixture without depending on their local fixture names.
+    with isolated_state_backend(monkeypatch):
+        yield from _live(tmp_path, monkeypatch)
+
+
+def _live(tmp_path, monkeypatch):
     from openprogram.operations.self_update.verification import system_probe
     from openprogram.interfaces.server.routes.settings import system as system_routes
     from openprogram.interfaces.server.owner_auth import OwnerAuthMiddleware, OwnerAuthState
     from openprogram.operations.diagnostics import checks as doctor
-    from tests.component.webui.owner_auth import test_web_owner_auth_listener as listener
 
     profile = tmp_path / "profile"
-    port = listener._free_port()
+    port = _SHARED_LISTENER.start()
     owner = "owner/install/0123456789abcdef"
     flags = {"doctor": True, "web": True, "ws": True, "pid": os.getpid()}
     monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: profile)
@@ -75,7 +159,6 @@ def live(tmp_path, monkeypatch):
             if scope["path"] == flags.get("redirect_entry"):
                 return await RedirectResponse("/redirect-target", status_code=302)(scope, receive, send)
         return await authenticated_app(scope, receive, send)
-    monkeypatch.setattr(listener, "_app", lambda _: controlled_redirect)
     store = SelfUpdateStore()
     request = UpdateRequest(update_id="su_probe", session_id="s", origin_turn_id="u", origin_assistant_id="a", agent_id="main",
                             repo=str(tmp_path), worktree_id="wt", base_sha="1" * 40, candidate_sha="2" * 40,
@@ -84,7 +167,7 @@ def live(tmp_path, monkeypatch):
     for phase in (UpdatePhase.BUILDING, UpdatePhase.READY, UpdatePhase.ACTIVATING):
         store.transition(request.update_id, phase)
     try:
-        with listener._listener(state, port):
+        with _SHARED_LISTENER.mount(controlled_redirect):
             yield store.load(request.update_id), flags, state
     finally:
         state.close()

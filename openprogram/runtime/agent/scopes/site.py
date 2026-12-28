@@ -147,12 +147,21 @@ def capture_frames(start=None) -> tuple[SiteFrame, ...]:
     return tuple(found)
 
 
-def capture_site(start=None) -> CallSite | None:
+def capture_site(start=None, *, contexts=()) -> CallSite | None:
     """The call site of a role call made by the frame ``start`` (default: caller)."""
     frames = capture_frames(start if start is not None else sys._getframe(1))
     entry = _current_entry.get()
     if not frames and entry is None:
         return None
+    if entry is not None:
+        # The role may open a child graph. Keep restrictions on the invoking
+        # chat here, separate from the child's node IDs.
+        from dataclasses import replace
+        from openprogram.runtime.context.model import Context
+        excluded = entry.excluded_call_ids.union(
+            *(ctx.excluded_call_ids for ctx in contexts if isinstance(ctx, Context))
+        )
+        entry = replace(entry, excluded_call_ids=excluded)
     return CallSite(frames=frames, entry=entry)
 
 
@@ -197,9 +206,12 @@ class bind_entry:
     def __enter__(self):
         from openprogram.runtime.agent.tool_defaults import _host_default_toolset
         from openprogram.state.store import _store
+        from openprogram.runtime.context.model import Context
         from .state import current_call_id
 
-        entry = ProgramEntry(self.function, _store.get(), current_call_id() or "")
+        context = Context.current()
+        entry = ProgramEntry(self.function, _store.get(), current_call_id() or "",
+                             context.excluded_call_ids if context is not None else frozenset())
         self.token = _current_entry.set(entry)
         if _host_default_toolset.get() is None:
             self._tool_default_token = _host_default_toolset.set("full")
@@ -287,22 +299,30 @@ def thread_messages(thread: list[dict]) -> list:
 
 def entry_chat_messages(entry: ProgramEntry, context) -> list:
     """The conversation before the Program entry was called."""
-    writer = entry.writer
-    if writer is None or not entry.call_id:
-        return []
+    from openprogram.runtime.context.content import select_history, validate_history_selector
     from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import render_dag_messages
-    graph = writer.load()
-    node = graph.nodes.get(entry.call_id)
+    graph = entry.writer.load() if entry.writer is not None and entry.call_id else None
+    node = graph.nodes.get(entry.call_id) if graph is not None else None
     if node is None:
+        validate_history_selector(context.history)
         return []
     head, seen = node, set()
     while head.caller and head.caller != "ROOT" and head.caller in graph.nodes and head.id not in seen:
         seen.add(head.id)
         head = graph.nodes[head.caller]
-    read_ids = render_context(graph, head_id=head.id, head_seq=node.seq - 1)
-    if callable(context.history):
-        read_ids = [node_id for node_id in read_ids if context.history(graph.nodes[node_id], context)]
+    read_ids = render_context(
+        graph, head_id=head.id, head_seq=node.seq - 1, frame_entry_seq=node.seq,
+        render_range=(node.metadata or {}).get("render_range"),
+    )
+    # Only the visible node crosses from the invoking chat. A role's private
+    # store can have unrelated nodes with the same IDs. Keep the entry ID
+    # internal to task filtering and leave the active role binding alone.
+    selection = context.derive(
+        store=None, head_id=None, call_id=None,
+        excluded_call_ids=entry.excluded_call_ids | context.excluded_call_ids,
+    )
+    read_ids = select_history(selection, graph, read_ids, call_id=entry.call_id)
     return render_dag_messages(graph, read_ids, None)
 
 

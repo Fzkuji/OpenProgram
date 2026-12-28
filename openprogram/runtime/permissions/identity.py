@@ -4,8 +4,7 @@ It is the first step of ``permission_decision``. The capability table decides
 what a tier may do at all; the scope limits below hold what a turn someone else
 started may reach within that; a page script runs only in work the owner
 started; work that came from text the owner did not write runs no page script
-and no destructive delete. None of it depends on the permission mode, so
-Bypass does not widen it.
+and no destructive delete outside a local owner turn in Bypass mode.
 """
 from __future__ import annotations
 
@@ -225,6 +224,33 @@ def scope_violation(tool_name: str, args: dict, req: Any) -> str | None:
     return None
 
 
+def _owner_bypass_outside_text(req) -> bool:
+    """Whether a local owner turn in ``bypass`` mode relaxes the
+    ``outside_text`` block on destructive deletes and page scripts.
+
+    Non-owner turns (``paired`` or missing tier), unattended turns (MCP or
+    paired schedules/spawns), and external chat-channel turns remain strictly
+    guarded even in ``bypass`` mode.
+    """
+    if req is None or getattr(req, "permission_mode", None) != "bypass":
+        return False
+    if getattr(req, "authority_tier", None) != "owner" or unattended(req):
+        return False
+    if getattr(req, "peer_kind", None) or getattr(req, "peer_id", None):
+        return False
+    from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
+    if getattr(req, "source", None) in CHANNEL_SOURCES:
+        return False
+    principal = getattr(req, "principal_id", None)
+    if not isinstance(principal, str) or not principal:
+        return False
+    from openprogram.runtime.permissions.authority import owner_principal_id
+    try:
+        return principal == owner_principal_id()
+    except Exception:
+        return False
+
+
 def decide(tool, req, args) -> Decision | None:
     """Refuse a call the turn's identity does not cover; ``None`` lets it continue."""
     from openprogram.runtime.permissions.tool_authority import decide_tool_authority
@@ -243,7 +269,7 @@ def decide(tool, req, args) -> Decision | None:
     scripts = page_script(name, args)
     if scripts and unattended(req):
         return _denied(refusal.page_script_denial(name, args))
-    if (scripts or destructive_delete(name, args)) and outside_text(req):
+    if (scripts or destructive_delete(name, args)) and outside_text(req) and not _owner_bypass_outside_text(req):
         return _denied(refusal.outside_text(name, args))
     return None
 

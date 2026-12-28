@@ -403,7 +403,13 @@ def test_codex_compacts_no_thread_while_settings_of_the_folder_wait(codex_env, m
     settings = codex_env.tmp / "work" / ".codex" / "config.toml"
     settings.parent.mkdir()
     settings.write_text("x = 1")
+    from openprogram.state.user import config as user_config
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     events: list[dict] = []
     title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
     [failed] = [e["data"] for e in events if e.get("data", {}).get("type") == "compaction_failed"]

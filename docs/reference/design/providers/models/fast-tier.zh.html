@@ -6,7 +6,7 @@
 <tbody>
 <tr><th scope="row"><code translate="no">openai-codex</code></th><td>请求体 <code translate="no">service_tier: "priority"</code></td><td>账号目录的 <code translate="no">service_tiers</code></td></tr>
 <tr><th scope="row">OpenAI Responses 和 Completions</th><td>请求体 <code translate="no">service_tier</code></td><td>配置行 <code translate="no">fast</code>，然后 models.dev <code translate="no">speed_modes</code></td></tr>
-<tr><th scope="row"><code translate="no">anthropic</code>，Opus 4.6、4.7、4.8</th><td><code translate="no">extra_body={"speed":"fast"}</code> 和 <code translate="no">anthropic-beta: fast-mode-2026-02-01</code>，追加且不覆盖其他 beta</td><td><code translate="no">Model.fast</code>，默认表</td></tr>
+<tr><th scope="row"><code translate="no">anthropic</code>，Opus 4.6、4.7、4.8、5.x</th><td><code translate="no">extra_body={"speed":"fast"}</code> 和 <code translate="no">anthropic-beta: fast-mode-2026-02-01</code>，追加且不覆盖其他 beta</td><td><code translate="no">Model.fast</code>，默认表</td></tr>
 <tr><th scope="row"><code translate="no">xai</code>，<code translate="no">grok-4.6</code>，<code translate="no">https://api.x.ai/v1</code></th><td><code translate="no">service_tier</code></td><td>限定服务商和端点的声明</td></tr>
 <tr><th scope="row"><code translate="no">xai-subscription</code>，<code translate="no">grok-4.6</code></th><td><code translate="no">service_tier</code></td><td>已声明；其他模型 <code translate="no">unknown</code></td></tr>
 <tr><th scope="row">其他线路</th><td>不传出进程</td><td>无</td></tr>
@@ -23,7 +23,7 @@
 <li>models.dev <code translate="no">speed_modes</code> 有 <code translate="no">priority</code> 或 <code translate="no">fast</code>：支持</li>
 <li>否则 <code translate="no">unknown</code></li>
 </ol>
-<p class="note"><code translate="no">Model.fast</code>：配置行的 <code translate="no">fast</code> 优先；没有时由 <code translate="no">enabled_models.default_fast</code> 回填。</p>
+<p class="note"><code translate="no">Model.fast</code>：配置行显式的布尔 <code translate="no">fast</code> 优先；缺失或为 <code translate="no">null</code> 时由 <code translate="no">enabled_models.default_fast</code> 回填（优先看 models.dev <code translate="no">speed_modes</code>，否则匹配 <code translate="no">gpt-5.4</code>–<code translate="no">5.6</code>、<code translate="no">gpt-6*</code> 和 <code translate="no">opus-4-6</code>–<code translate="no">4-8</code> / <code translate="no">opus-5*</code>）。</p>
 <h2>Codex 来源</h2>
 <p><code translate="no">GET https://chatgpt.com/backend-api/codex/models?client_version=&lt;ver&gt;</code>，带订阅 bearer 和 <code translate="no">chatgpt-account-id</code>。</p>
 <table class="stack fixed">

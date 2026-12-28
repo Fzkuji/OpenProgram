@@ -39,16 +39,18 @@ _log = logging.getLogger(__name__)
 
 #: Raised when :func:`row_of` gives another row for the same record, or ``NAMED`` names other documents: every row is
 #: then made again.
-RULE = 7
+RULE = 8
 #: Instead of it in the row of a conversation that has no record yet: any row made from a record replaces it.
 _OLD = 0
 #: The fields of a conversation a list shows or filters by, besides those with a column of their own.
 SHOWN = ("channel", "account_id", "peer_display", "peer_id", "group", "sort_at", "sort_since", "unread_at", "agent_trial",
-         "harness", "model_override", "external_archive_sync", "private", "private_of", "arriving")
+         "harness", "provider_override", "model_override", "work_dir", "external_archive_sync", "private", "private_of",
+         "arriving")
 #: What the row of a conversation without a record says besides: ``waiting`` or ``refused``, and why.
 OLD_FORM, OLD_FORM_REASON = "old_form", "old_form_reason"
 _FIELDS = ("title", "project", "agent_id", "source", "created", "updated", "archived", "pinned", "unread", "status",
            "removed", "branch", "imported_from", *SHOWN)
+_FIELD_SET = frozenset(("id", *_FIELDS))
 #: The followed sources, as a space of a record.
 SOURCES = "source"
 #: A conversation waits so many seconds for the catalog as it begins or ends to be written. When a process that was
@@ -96,7 +98,7 @@ class Conversation(NamedTuple):
     unread: bool
     status: str                 # running while a node of it is not over
     messages: int               # on the branch it is on
-    more: dict[str, Any]        # the fields of ``SHOWN`` it has, ``origin``: the agent it was brought in from, and ``last``
+    more: dict[str, Any]        # ``SHOWN`` fields it has, ``origin``, ``imported_cwd``, ``branch_names``, and ``last``
     size: int                   # bytes of its record
 
 
@@ -145,11 +147,22 @@ def stamp_of(db: sqlite3.Connection) -> int:
 
 
 def _facts_of(record: Record, db: sqlite3.Connection, since: int) -> _Facts:
-    fields = {key: reading.json_cell(value) for key, value in db.execute(
-        f"SELECT key, value FROM item WHERE space='field' AND key IN ({','.join('?' * len(_FIELDS))})", _FIELDS)}
-    id = _id_of(record.folder, db)
+    fields: dict[str, Any] = {}
+    branches: dict[str, Any] = {}
+    sources: dict[str, Any] = {}
+    for space, key, value in db.execute(
+        "SELECT space, key, value FROM item WHERE space IN ('branch', 'field', ?) AND value IS NOT NULL",
+        (SOURCES,),
+    ):
+        if space == "field":
+            if key in _FIELD_SET:
+                fields[key] = reading.json_cell(value)
+        elif space == "branch":
+            branches[key] = reading.json_cell(value)
+        else:
+            sources[key] = reading.json_cell(value)
+    id = fields.get("id") or id_of(os.path.basename(record.folder))
     stamp = stamp_of(db)
-    sources = reading.items(db, SOURCES)
     named = db.execute(f"SELECT space, key, value FROM item INDEXED BY {'item_changed' if since else 'sqlite_autoindex_item_1'} "
                        f"WHERE changed>? AND space IN ('clean',?,?,{','.join('?' * len(UNFINISHED))})",
                        (since, DOCUMENT, recordings.SPACE, *UNFINISHED)).fetchall()
@@ -159,25 +172,39 @@ def _facts_of(record: Record, db: sqlite3.Connection, since: int) -> _Facts:
     documents = {key: None if (text := reading.json_cell(cell)) is None else is_open(key, text)
                  for space, key, cell in named if space == DOCUMENT and key in NAMED}
     documents |= recordings.documents_of(db, (key for space, key, _cell in named if space == recordings.SPACE))
-    return _Facts(id, None if fields.get("removed") else row_of(record, db, id, fields, sources, stamp), stamp,
+    return _Facts(id, None if fields.get("removed") else row_of(record, db, id, fields, sources, stamp, branches=branches), stamp,
                   [key for space, key, cell in named if space == EXECUTIONS and cell is not None], unfinished, documents, sources,
                   any(space == "clean" for space, _key, _cell in named))
 
 
 def row_of(record: Record, db: sqlite3.Connection, id: str, fields: Mapping[str, Any], sources: Mapping[str, Any],
-           stamp: int) -> tuple[Any, ...]:
+           stamp: int, *, branches: Mapping[str, Any] | None = None) -> tuple[Any, ...]:
     """The row of a conversation. Its cost grows only with the messages since a person last wrote."""
-    head = (reading.item(db, "branch", fields.get("branch") or "main") or {}).get("head")
+    if branches is None:
+        branches = reading.items(db, "branch")
+    head = (branches.get(fields.get("branch") or "main") or {}).get("head")
     messages = 0 if head is None else (db.execute("SELECT depth FROM node WHERE n=?", (head,)).fetchone() or (0,))[0]
     last, unfinished, pages, page = db.execute(
         "SELECT (SELECT created FROM node ORDER BY n DESC LIMIT 1), EXISTS(SELECT 1 FROM node WHERE ended IS NULL), "
         "page_count, page_size FROM pragma_page_count, pragma_page_size").fetchone()
     more = {name: fields[name] for name in SHOWN if fields.get(name) is not None}
     came_from = next((key for key, how_far in sources.items() if not _runs_in(how_far)), None)
+    brought = fields.get("imported_from")
     if came_from:
         more["origin"] = came_from.partition(":")[0]
-    elif isinstance(brought := fields.get("imported_from"), dict) and brought.get("agent"):
+    elif isinstance(brought, dict) and brought.get("agent"):
         more["origin"] = brought["agent"]       # an import that is not followed names no source
+    if isinstance(brought, dict) and isinstance(cwd := brought.get("cwd"), str) and cwd.strip():
+        more["imported_cwd"] = cwd
+    if not fields.get("private"):
+        branch_names = sorted({
+            name.strip() for value in branches.values()
+            if isinstance(value, Mapping) and value.get("status") != "aborted"
+            and (value.get("head_id") or value.get("head") is not None)
+            and isinstance(name := value.get("name"), str) and name.strip()
+        })
+        if branch_names:
+            more["branch_names"] = branch_names
     asked, spoken = ("", None) if fields.get("private") else _lines(record, db, head)
     if spoken is not None:
         more["last"] = spoken
@@ -199,7 +226,10 @@ def _row_of_old(id: str, about: Mapping[str, Any]) -> tuple[Any, ...]:
         value = about.get(name)
         return round(value * 1000) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
     created, updated, status = at("created_at"), at("updated_at"), about.get("status")
-    more = {name: about[name] for name in (*SHOWN, "origin") if about.get(name) is not None}
+    more = {name: about[name] for name in (*SHOWN, "origin", "imported_cwd") if about.get(name) is not None}
+    if "imported_cwd" not in more and isinstance(brought := about.get("imported_from"), dict):
+        if isinstance(cwd := brought.get("cwd"), str) and cwd.strip():
+            more["imported_cwd"] = cwd
     more[OLD_FORM] = about.get("old_form") or "waiting"
     if about.get("reason"):
         more[OLD_FORM_REASON] = about["reason"]
@@ -689,20 +719,22 @@ CREATE INDEX document_named ON document(name, open)
         return self.ask(lambda db: [conversation for conversation, in db.execute(
             "SELECT conversation FROM document WHERE name=? ORDER BY 1", (recordings.document(id),))])
 
+    def older_rows(self) -> list[str]:
+        """Ids of conversations whose row an older ``RULE`` made, excluding unconverted old-form rows."""
+        return self.ask(lambda db: [id for id, in db.execute(
+            "SELECT id FROM conversation WHERE gone=0 AND rule IS NOT ? AND rule IS NOT ? ORDER BY id", (RULE, _OLD))])
+
     def renew_older_rows(self) -> list[str]:
         """Compare the conversations whose row an older ``RULE`` made: it may say nothing of a document they have.
 
         Returns those that still have such a row, because their record is damaged, say, or another process holds it.
         One without a record is not among them: there is nothing to compare, and it gets its row with its record.
         """
-        def older() -> list[str]:
-            return self.ask(lambda db: [id for id, in db.execute(
-                "SELECT id FROM conversation WHERE gone=0 AND rule IS NOT ? AND rule IS NOT ? ORDER BY id", (RULE, _OLD))])
-        found = older()
+        found = self.older_rows()
         if not found:
             return []
         self.compare(found)
-        return older()
+        return self.older_rows()
 
     def settled(self, record: Record, is_running: Callable[[str], bool] | None = None) -> None:
         """What a dead writer left in this conversation is settled: its row is current and it is not named again.

@@ -451,14 +451,14 @@ async function checkMainAuthCacheAndRecovery() {
       this.calls = [];
       this.webContents = Object.assign(new EventEmitter(), {
         setWindowOpenHandler() {},
-        getURL: () => "",
-        stop() {},
+        getURL: () => this.url,
+        stop: () => this.calls.push(["stop"]),
       });
     }
     setBounds(b) { this.calls.push(["setBounds", b]); }
     maximize() { this.calls.push(["maximize"]); }
     show() { this.calls.push(["show"]); }
-    loadURL(url) { this.calls.push(["loadURL", url]); return Promise.resolve(); }
+    loadURL(url) { this.url = url; this.calls.push(["loadURL", url]); return new Promise(() => {}); }
     isDestroyed() { return false; }
   }
   const winCalls = [];
@@ -493,6 +493,55 @@ async function checkMainAuthCacheAndRecovery() {
   assert.deepEqual(winCalls, [["applyRestoredChrome", true]]);
   created.win.webContents.emit("did-finish-load");
   created.win.emit("closed");
+
+  // The wait page starts the shell. The first application page may still stall.
+  throwOnReopen = false;
+  const timers = new Map();
+  winCtx.setTimeout = (run, ms) => { timers.set(run, ms); return run; };
+  winCtx.clearTimeout = (run) => timers.delete(run);
+  winCtx.resolveStartUrl = async () => "data:text/html,waiting";
+  winCtx.isErrorPageUrl = ctx.isErrorPageUrl;
+  winCtx.startWindowRecovery = (item) => startRecoveryCycle(item.recovery);
+  let handshakes = 0;
+  winCtx.firstWindowLoaded = () => { handshakes += 1; };
+  const delayed = async (platform = "win32") => {
+    const before = handshakes;
+    winCtx.process.platform = platform;
+    const main = await winCtx.createWindow();
+    main.win.emit("ready-to-show");
+    main.win.webContents.emit("dom-ready");
+    main.win.webContents.emit("did-finish-load");
+    assert.equal(handshakes, before + 1, "an in-place update can finish its handshake on the wait page");
+    assert.equal(timers.size, 0, "waiting for a worker consumes no application-page timeout");
+    await ctx.runWindowRecoveryProbe(main);
+    assert.equal(main.win.url, `http://127.0.0.1:18100/chat#token=${rotatedToken}`);
+    assert.deepEqual([...timers.values()], [12_000], "the recovered application page is watched");
+    return main;
+  };
+  const stalled = await delayed();
+  const [timeout] = timers.keys();
+  timers.delete(timeout);
+  timeout();
+  assert.equal(stalled.win.calls.filter(([name]) => name === "stop").length, 1);
+  assert.equal(stalled.recovery.active, true);
+  stalled.recovery.nextProbeAt = 0;
+  await ctx.runWindowRecoveryProbe(stalled);
+  assert.equal(stalled.recovery.active, false);
+  assert.equal(timers.size, 0, "no loop of timed reloads");
+  stalled.win.emit("closed");
+  for (const platform of ["win32", "darwin"]) {
+    const loaded = await delayed(platform);
+    loaded.win.webContents.emit("dom-ready");
+    assert.equal(timers.size, 0, "do not interrupt an interactive page");
+    loaded.win.emit("closed");
+  }
+  const closed = await delayed();
+  closed.win.emit("closed");
+  assert.equal(timers.size, 0, "closing cancels the load timeout");
+  const failed = await delayed();
+  failed.win.webContents.emit("did-fail-load", {}, -2, "failed", failed.win.url, true);
+  assert.equal(timers.size, 0, "a failed load has already started recovery");
+  failed.win.emit("closed");
 
   // 3. Verify readUpdateSnapshot() consumes the snapshot file on first read.
   const snapDir = fs.mkdtempSync(path.join(os.tmpdir(), "op-snap-"));
@@ -610,6 +659,124 @@ async function checkSilentWorker() {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "op-silent-"));
   try {
     fs.writeFileSync(path.join(stateDir, "worker.lock"), "4242\n");
+
+    // A worker can first answer while the window is already waiting.
+    const versioned = () => {
+      const app = open(stateDir);
+      app.alive.add(4242);
+      app.ctx.process.platform = "win32";
+      app.ctx.app.isPackaged = true;
+      app.ctx.process.execPath = "/test/app";
+      app.ctx.path = path;
+      app.ctx.shellContext.versionId = "new";
+      app.ctx.runningReleaseVersion = () => "1.2.1";
+      app.ctx.START_URL = "http://127.0.0.1:18100/";
+      app.ctx.resolveDirectAuthenticatedStartUrl = async () => app.ctx.START_URL;
+      app.ctx.readLocalJson = async () => ({ version: app.version });
+      app.ctx.probeLocalHealth = async () => ({
+        listening: !!app.version, healthy: !!app.version, health: { version: app.version },
+      });
+      app.ctx.selfUpdateReopen = { resolveStartUrl: async (_, url) => url };
+      app.ctx.applyPendingOpenSession = (_, url) => url;
+      app.loads = [];
+      app.win.win.loadURL = async (url) => { app.loads.push(url); };
+      return app;
+    };
+    // Older workers only report the release on the authenticated endpoint.
+    // Closing the last window while that request is pending cancels recovery.
+    const dismissed = versioned();
+    dismissed.ctx.probeLocalHealth = async () => ({ listening: true, healthy: true, health: { status: "ok" } });
+    dismissed.ctx.ownerAuthTokenFromStartUrl = () => "test";
+    dismissed.ctx.URL = URL;
+    let reply;
+    dismissed.ctx.readLocalJson = () => new Promise((resolve) => { reply = resolve; });
+    const checking = dismissed.ctx.runWindowRecoveryProbe(dismissed.win);
+    await settle();
+    assert.equal(typeof reply, "function");
+    dismissed.win.win.isDestroyed = () => true;
+    dismissed.ctx.stopWindowRecovery(dismissed.win);
+    dismissed.ctx.windows.clear();
+    reply({ currentVersion: "1.2.0" });
+    await checking;
+    assert.equal(dismissed.stops, 0, "a closed window cannot restart the worker");
+    assert.equal(dismissed.ctx.recoveryCoordinator.workerVersionChecked, false);
+    assert.deepEqual(dismissed.loads, []);
+
+    const store = require("../../shell/store");
+    const switching = path.join(stateDir, "switching");
+    for (const finish of ["commit", "deadline", "controller exit"]) {
+      const app = versioned();
+      let alive = true;
+      fs.writeFileSync(switching, JSON.stringify({ pid: 42, deadline: 5 }));
+      app.ctx.shellContext.switchingInProgress = () => store.switchingInProgress(stateDir, {
+        now: app.now / 1000, isAlive: (pid) => alive && pid === 42,
+      });
+      app.ctx.appInstallInProgress = app.ctx.shellContext.switchingInProgress;
+      app.version = "1.2.0";
+      app.win.url = await app.ctx.resolveStartUrl();
+      assert.equal(app.phase(), "updating");
+      await app.watchUntil(3_000);
+      assert.deepEqual(app.loads, [], "the old worker still answers during a switch");
+      assert.equal(app.stops, 0);
+      if (finish === "commit") fs.unlinkSync(switching);
+      if (finish === "controller exit") alive = false;
+      app.version = "1.2.1";
+      await app.watchUntil(4_000);
+      assert.equal(app.loads.length, finish === "deadline" ? 0 : 1, finish);
+      await app.watchUntil(6_000);
+      assert.deepEqual(app.loads, [app.ctx.START_URL], finish);
+      assert.equal(app.stops, 0);
+    }
+    fs.unlinkSync(switching);
+    const changing = versioned();
+    changing.version = "1.2.0";
+    changing.ctx.resolveDirectAuthenticatedStartUrl = async () => {
+      changing.ctx.shellContext.switchingInProgress = () => true;
+      return changing.ctx.START_URL;
+    };
+    assert.equal(await changing.ctx.resolveStartUrl(), changing.ctx.errorPageUrl("updating"),
+      "the switch can begin while the first worker authenticates");
+    assert.equal(changing.stops, 0);
+    for (const kind of ["current", "unknown", "development", "external"]) {
+      const unchanged = versioned();
+      unchanged.version = kind === "current" ? "1.2.1" : kind === "unknown" ? "unknown" : "1.2.0";
+      if (kind === "development") unchanged.ctx.INSTANCE.development = true;
+      if (kind === "external") unchanged.ctx.process.env.OPENPROGRAM_DESKTOP_URL = unchanged.ctx.START_URL;
+      await unchanged.watchUntil(1_000);
+      assert.equal(unchanged.stops, 0, kind);
+      assert.deepEqual(unchanged.loads, [unchanged.ctx.START_URL], kind);
+    }
+    const silent = versioned();
+    silent.version = "1.2.0";
+    assert.equal(await silent.ctx.resolveStartUrl(), silent.ctx.errorPageUrl());
+    assert.equal(silent.stops, 1);
+    silent.version = null;
+    silent.stopping();
+    await settle();
+    await silent.watchUntil(59_000);
+    assert.equal(silent.phase(), "waiting");
+    await silent.watchUntil(61_000);
+    assert.equal(silent.phase(), "silent", "an offline replacement must not hold the version check open");
+    assert.equal(silent.stops, 1, "expiry alone must not stop a live worker");
+    assert.equal(silent.press(), true);
+    assert.equal(silent.stops, 2);
+
+    for (const version of ["1.2.1", "1.2.0"]) {
+      const late = versioned();
+      assert.equal(await late.ctx.resolveStartUrl(), late.ctx.errorPageUrl());
+      late.version = "1.2.0";
+      await late.watchUntil(1_000);
+      assert.equal(late.stops, 1, "check the worker that answered after the wait page opened");
+      assert.deepEqual(late.loads, []);
+      late.stopping();
+      await settle();
+      late.version = version;
+      await late.watchUntil(2_000);
+      assert.equal(late.loads.length, version === "1.2.1" ? 1 : 0);
+      await late.watchUntil(62_000);
+      assert.deepEqual(late.loads, [late.ctx.START_URL], "allow fallback after the existing grace period");
+      assert.equal(late.stops, 1);
+    }
 
     // After a crash the PID in worker.lock can belong to another program. The
     // first start does not wait for it.

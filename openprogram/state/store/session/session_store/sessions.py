@@ -18,6 +18,24 @@ from .index import ROWS_TOPIC, row_of
 from .node_deletion import numbers_of
 from .storage import is_session_id
 
+_RECORDING_ID_CHARS = frozenset("0123456789abcdef")
+
+
+def _has_recordings_on_disk() -> bool:
+    """Whether any recorded-demonstration folder exists on disk."""
+    try:
+        with shared.os.scandir(recordings.folder()) as entries:
+            return any(
+                len(entry.name) == 12
+                and _RECORDING_ID_CHARS.issuperset(entry.name)
+                and entry.is_dir(follow_symlinks=False)
+                for entry in entries
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
 
 class SessionsOperations:
     def create_session(
@@ -477,6 +495,8 @@ class SessionsOperations:
     def _shown_recordings(self, record: Record, session_id: str) -> set[str]:
         """The recorded demonstrations that messages of this conversation show, as far as that can be read."""
         ids: set[str] = set()
+        if not _has_recordings_on_disk():
+            return ids
         try:
             ids.update(key.partition("/")[0] for key in record.visit(lambda db: list(reading.items(db, recordings.SPACE))))
             for hit in self.get_search_index().find(recordings.ANY_SHOWN, conversation=session_id, limit=None).hits:

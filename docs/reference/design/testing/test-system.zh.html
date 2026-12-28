@@ -173,7 +173,7 @@
 <tr><th scope="row">修正之后</th><td>下一次运行先求两棵 tree 的差异，在那次通过、又不被差异触及的测试文件不再运行；是否触及用的是为改动选测的同一套规则，但没有 25 个的上限。代码规范检查、阻塞调用检查和工作量计数在所检查的内容没有变化时也不再运行。契约测试和文档检查每次都运行。只有每个选中的文件都通过，不论是在这次还是由之前的运行证明，才记录通过</td></tr>
 <tr><th scope="row">全部重新运行的条件</th><td><code translate="no">conftest.py</code> 或它加载的模块、<code translate="no">pyproject.toml</code>、lockfile、包清单、选测脚本、Python 或 Node 版本、已安装的包有变化</td></tr>
 <tr><th scope="row">编译结果</th><td>Python 和类型检查的编译结果放在测试工作树旁边，清理工作树时保留，每个 Python 版本一个文件夹</td></tr>
-<tr><th scope="row">工作量计数</th><td>改了 Python 包或 Web 源码时，把<a href="../ui/counted-work.zh.html">主要路径的工作量</a>与预算对照，约一分钟。与测试同时运行时有些计数会变大，所以它单独运行；超出预算时，等其他命令都结束后再计一次，在父提交上也一样。失败时列出路径、新旧两个数字和增长最多的来源</td></tr>
+<tr><th scope="row">工作量计数</th><td>改了启动/热路径模块或性能预算/探测文件时（或传入 <code translate="no">--slow</code>/<code translate="no">--full</code> 时），把<a href="../ui/counted-work.zh.html">主要路径的工作量</a>与预算对照，约一分钟；<code translate="no">--fast</code> 跳过它。与测试同时运行时有些计数会变大，所以它单独运行；超出预算时，等其他命令都结束后再计一次，在父提交上也一样。失败时列出路径、新旧两个数字和增长最多的来源</td></tr>
 <tr id="record"><th scope="row">记录</th><td><code translate="no">&lt;git-common-dir&gt;/openprogram-gate/passed.jsonl</code>，键由改动前后的文件模式、blob 和路径算出。提交其他文件不影响它，所以 <code translate="no">dev</code> 在此期间前进后，合并不必再测一次就能合入，除非新的提交改了测试过这次合并的测试文件。同一个文件再改就需要重新运行，其中不再运行第一次已经证明的部分</td></tr>
 <tr><th scope="row"><code translate="no">pre-commit</code></th><td>在主检出的 <code translate="no">dev</code> 上：没有记录时打印 gate 命令，提交照常通过。<code translate="no">git config openprogram-gate.refuse true</code> 让它拒绝</td></tr>
 <tr><th scope="row">不需要记录</th><td>只改 <code translate="no">docs/</code>、<code translate="no">drafts/</code>、<code translate="no">plans/</code> 或 <code translate="no">website/</code> 的提交；文档有自己的检查</td></tr>
@@ -183,7 +183,7 @@
 <p class="note">检查耗时取决于选中的文件和能复用的历史结果。先在分支收集小改动，再测试合入后的整体结果。桌面端和移动端在这里只运行指名其文件的测试，它们自己的检查要单独运行。终端还要用安装后的客户端连接 Worker 验证。</p>
 
 <h2 id="full-run">全量运行</h2>
-<p>日常改动只跑 <code translate="no">scripts/testing/affected_tests.py</code>，其中标了 <code translate="no">slow</code> 的测试（打真实的包、交叉编译、长时间跑真实进程）不跑，除非它们自己的文件改了；加 <code translate="no">--slow</code> 才一起跑。全量（包括慢测试）就是下面这些任务，在 <code translate="no">CI</code> workflow 里，发布前手动启动。</p>
+<p>日常改动通过 <code translate="no">scripts/testing/affected_tests.py</code> 默认只跑直接依赖（1 跳）、与改动域相关的契约测试和对应的 CLI Vitest 文件；慢测试、无关契约、集成测试和全量 CLI Vitest 需要传入 <code translate="no">--slow</code> 或 <code translate="no">--full</code>。移动端 iOS 集成测试（<code translate="no">tests/integration/mobile/</code>）和数分钟级的子进程/压力测试只在对应模块或协议面改动时，或传入 <code translate="no">--slow</code>/<code translate="no">--full</code> 时才经由传递导入或执行记录选中。全量（包括慢测试）就是下面这些任务，在 <code translate="no">CI</code> workflow 里，发布前手动启动。</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">改动</th><th scope="col">选中</th></tr></thead>
 <tbody>

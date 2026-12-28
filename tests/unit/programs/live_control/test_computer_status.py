@@ -142,6 +142,7 @@ def test_show_app_uses_the_executor_and_reports_only_observed_outcomes(monkeypat
     executor = LiveExecutor(mode="background")
     voice = RealtimeLiveSession(backend=object(), ring=FrameRing(), executor=executor)
     executor.execute = AsyncMock(side_effect=[
+        ExecResult(ok=True, via="ax+pid", observed={"pid": 42, "app": "Chrome", "active": True, "visible": True}),
         ExecResult(ok=False, via="ax+pid", error="application unavailable or refused"),
         ExecResult(ok=True, via="ax+pid", observed={"active": True, "visible": False}),
         ExecResult(ok=True, via="ax+pid", observed={"pid": 42, "app": "Notes", "active": False}),
@@ -157,15 +158,20 @@ def test_show_app_uses_the_executor_and_reports_only_observed_outcomes(monkeypat
         assert not (await voice._handle_tool("show_app", {"app": "Steam"}))["ok"]
         executor.execute.assert_not_awaited()
         monkeypatch.setattr(status.host, "system", lambda: "darwin")
+        shown = await voice._handle_tool("show_app", {"app": "Google Chrome"})
+        assert shown["ok"] and shown["active"] and shown["visible"]
+        assert executor.execute.await_args.args[0].args == {"app": "Google Chrome", "foreground": True}
+        executor.set_mode("drive", drive_consent=True)
         refused = await voice._handle_tool("show_app", {"app": "Steam"})
         assert not refused["ok"] and refused["error"] == "application unavailable or refused"
         hidden = await voice._handle_tool("show_app", {"app": "Notes"})
         assert not hidden["ok"] and "visible foreground" in hidden["error"]
+        executor.set_mode("background")
         opened = await voice._handle_tool("quick_step", {"line": 'open "Notes"'})
         assert opened["ok"] and not opened["active"]
         assert not executor.execute.await_args.args[0].args.get("foreground")
         voice.pause()
         assert not (await voice._handle_tool("show_app", {"app": "Steam"}))["ok"]
-        assert executor.execute.await_count == 3
+        assert executor.execute.await_count == 4
 
     asyncio.run(scenario())

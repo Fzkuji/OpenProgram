@@ -44,7 +44,7 @@
 <table class="stack">
 <thead><tr><th scope="col">系统</th><th scope="col">运行方式</th><th scope="col">深度限制及检查位置</th></tr></thead>
 <tbody>
-<tr><th scope="row">本项目：<code translate="no">agent</code></th><td>进程内线程池，默认 8 个 worker；每个对话同时运行 6 个，其余排队</td><td><code translate="no">agent.max_spawn_depth</code>，默认 1；超限时返回“自己做”。每轮 <code translate="no">agent.max_spawn_fanout</code>，默认关闭。</td></tr>
+<tr><th scope="row">本项目：<code translate="no">agent</code></th><td>进程内线程池，默认 8 个 worker；每个对话同时运行 6 个，其余排队</td><td><code translate="no">agent.max_spawn_depth</code>，默认 3；超限时返回“自己做”。每轮 <code translate="no">agent.max_spawn_fanout</code>，默认关闭。</td></tr>
 <tr><th scope="row">Claude Code：<code translate="no">Agent</code>，原 <code translate="no">Task</code></th><td>会话内子 agent，可用 <code translate="no">isolation: worktree</code>；队友进程内或在 tmux、iTerm2 分屏</td><td>默认深度 3，由 <code translate="no">CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH</code> 配置；默认并发 20，由 <code translate="no">CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS</code> 配置。</td></tr>
 <tr><th scope="row">codex-cli：<code translate="no">spawn_agent</code></th><td>同一线程管理器上的 Tokio 任务</td><td>V1 深度 1。V2 计算子深度但从不检查；默认禁用；只有并发上限。</td></tr>
 <tr><th scope="row">openclaw：<code translate="no">sessions_spawn</code></th><td><code translate="no">subagent</code> 进程内；<code translate="no">acp</code> 外部宿主进程，沙箱中禁用</td><td>深度 1，最多 5，统计会话 key 中的 <code translate="no">:subagent:</code> 段</td></tr>

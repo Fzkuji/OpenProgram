@@ -296,9 +296,9 @@ def test_the_folders_above_an_open_document_can_be_renamed(tmp_path, project):
     (root / "docs" / "guide").mkdir(parents=True)
     document = root / "docs" / "guide" / "a.md"
     document.write_text("one", encoding="utf-8")
-    if not changes.start_watching():
-        pytest.skip("no file events here")
+    file_changes._forget_all()  # Other file tests can leave folders followed on this topic.
     try:
+        changes.start_watching()
         with changes.listen(file_changes.TOPIC) as listener:
             key = file_changes.follow(document)
             time.sleep(0.5)  # The watch opens the folder in a thread of its own.

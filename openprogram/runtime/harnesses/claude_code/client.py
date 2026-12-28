@@ -570,12 +570,12 @@ class ClaudeProcess:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
-        self._close_pipes(process)
         if self.program is not None:
             try:
                 self.program.end()
             except Exception:  # noqa: BLE001 - the next start for the conversation ends it
                 _log.info("Claude Code not ended on its machine", exc_info=True)
+        self._close_pipes(process)
 
     def drop_pending(self) -> None:
         """Forget messages no turn is waiting for (a turn starts on an empty queue)."""

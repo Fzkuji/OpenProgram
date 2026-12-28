@@ -221,17 +221,21 @@ def test_unknown_action_returns_correlated_operation_error() -> None:
 
     asyncio.run(server._websocket_handler(ws))
 
-    # What a connection is told of itself, and a checkout's built page, come at any point.
-    sent = [frame for frame in ws.sent if frame["type"] not in ("frontend_build", "provider_info")]
-    assert sent[-2]["type"] == "operation_error"
+    # The greeting runs beside the answers and can end early on disconnect.
+    assert ws.sent[0]["type"] == "worker_capabilities"
+    greeting = ["frontend_build", "provider_info", "functions_list"]
+    received = [frame["type"] for frame in ws.sent[1:] if frame["type"] in greeting]
+    assert received == greeting[:len(received)]
+    answers = [frame for frame in ws.sent[1:] if frame["type"] not in greeting]
+    assert [frame["type"] for frame in answers] == ["operation_error", "pong"]
     _assert_operation_error_data(
-        sent[-2]["data"],
+        answers[0]["data"],
         action="removed_action",
         request_id="request-2",
         code="unknown_action",
         message="Unknown action",
     )
-    assert sent[-1] == {"type": "pong"}
+    assert answers[1] == {"type": "pong"}
 
 
 @pytest.mark.parametrize("field", ["action", "session_id", "request_id"])

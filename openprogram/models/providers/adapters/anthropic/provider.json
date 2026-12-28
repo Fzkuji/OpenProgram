@@ -53,6 +53,42 @@
      "max": "max"
     }
    },
+   "claude-opus-5": {
+    "effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high",
+     "xhigh": "xhigh",
+     "max": "max"
+    }
+   },
+   "claude-opus-5-5": {
+    "effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high",
+     "xhigh": "xhigh",
+     "max": "max"
+    }
+   },
+   "claude-sonnet-5": {
+    "effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high",
+     "xhigh": "xhigh",
+     "max": "max"
+    }
+   },
+   "claude-sonnet-5-5": {
+    "effort_map": {
+     "low": "low",
+     "medium": "medium",
+     "high": "high",
+     "xhigh": "xhigh",
+     "max": "max"
+    }
+   },
    "claude-sonnet-4-6": {
     "effort_map": {
      "low": "low",

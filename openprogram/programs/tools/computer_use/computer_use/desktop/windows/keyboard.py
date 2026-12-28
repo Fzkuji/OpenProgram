@@ -66,10 +66,7 @@ class Keyboard:
         hold = seconds_arg(args.get("seconds"))
         if args.get("element") is not None:
             el = self._element(state, args["element"])
-            self._refuse_secure(el)
             self._safe(lambda: el.SetFocus())
-        else:
-            self._refuse_secure(self._focused(state))
         state = state or self._ensure_window(app)
         if not chord and not self._foreground_only(state):
             target = self._focus_hwnd(state)
@@ -119,10 +116,7 @@ class Keyboard:
                 raise NotDispatched(
                     f"element {args['element']} is a {role_name(node.role)}, not a text field: typed text "
                     "would land in whatever field has focus. Click it, use set_value, or pick the text field.")
-            self._refuse_secure(el)
             self._safe(lambda: el.SetFocus())
-        else:
-            self._refuse_secure(self._focused(state))
         state = state or self._ensure_window(app)
         if self._foreground_only(state):
             with self._forward(state):

@@ -1,4 +1,4 @@
-"""Contract and unit tests for the single source of truth in ``protected_bundles``."""
+"""Contract and unit tests for ``protected_bundles`` (own prefix + user-only refused_apps)."""
 from __future__ import annotations
 
 import ast
@@ -15,40 +15,64 @@ PROTECTED_BUNDLES_REL = (
 )
 
 
-def test_credential_and_sensitive_bundles_hierarchy():
-    expected_credential = frozenset({
-        "com.apple.securityagent",
-        "com.apple.loginwindow",
-        "com.apple.keychainaccess",
-        "com.apple.passwords",
-    })
-    assert protected_bundles.CREDENTIAL_BUNDLES == expected_credential
-    assert len(protected_bundles.CREDENTIAL_BUNDLES) == 4
-    assert len(protected_bundles.SENSITIVE_BUNDLES) == 14
-    assert protected_bundles.CREDENTIAL_BUNDLES <= protected_bundles.SENSITIVE_BUNDLES
-    assert "com.agilebits.onepassword7" in protected_bundles.SENSITIVE_BUNDLES
-    assert "com.1password.1password" in protected_bundles.SENSITIVE_BUNDLES
+def test_no_builtin_credential_or_password_manager_denylists():
+    for removed in (
+        "CREDENTIAL_BUNDLES",
+        "SENSITIVE_BUNDLES",
+        "WINDOWS_CREDENTIAL_PROGRAMS",
+        "WINDOWS_PASSWORD_PROGRAMS",
+        "holds_secrets",
+    ):
+        assert not hasattr(protected_bundles, removed), f"{removed} should be removed"
+    assert not hasattr(base, "ALWAYS_REFUSED_BUNDLES")
+    assert not hasattr(base, "password_fields_refused")
+    assert not hasattr(base, "refuse_password_field")
 
 
-def test_base_reexports_credential_bundles_without_widening_computer_use_refusals():
-    assert base.ALWAYS_REFUSED_BUNDLES is protected_bundles.CREDENTIAL_BUNDLES
-    assert len(base.ALWAYS_REFUSED_BUNDLES) == 4
-    # Password managers stay in SENSITIVE_BUNDLES only so computer_use's refusal scope is unchanged.
-    assert "com.1password.1password" not in base.ALWAYS_REFUSED_BUNDLES
-    assert "com.agilebits.onepassword7" not in base.ALWAYS_REFUSED_BUNDLES
-
-
-def test_hidden_from_capture_covers_dev_app_sensitive_and_refused():
+def test_hidden_from_capture_and_windows_obey_only_own_prefix_and_user_refused():
+    assert protected_bundles.OWN_PREFIX == "ai.openprogram."
+    # OpenProgram's own bundles remain hidden from display captures.
     assert protected_bundles.hidden_from_capture("ai.openprogram.desktop.dev", "OpenProgram Dev")
     assert protected_bundles.hidden_from_capture("ai.openprogram.desktop", "OpenProgram")
-    assert protected_bundles.hidden_from_capture("com.apple.securityagent", "SecurityAgent")
-    assert protected_bundles.hidden_from_capture("com.agilebits.onepassword7", "1Password 7")
+    assert not protected_bundles.is_refused("ai.openprogram.desktop", "OpenProgram")
+
+    # Password managers and system authentication windows are neither refused nor hidden by default.
+    for bundle, name in (
+        ("com.apple.securityagent", "SecurityAgent"),
+        ("com.apple.loginwindow", "loginwindow"),
+        ("com.apple.keychainaccess", "Keychain Access"),
+        ("com.apple.passwords", "Passwords"),
+        ("com.apple.coreservices.uiagent", "CoreServicesUIAgent"),
+        ("com.1password.1password", "1Password"),
+        ("com.agilebits.onepassword7", "1Password 7"),
+        ("com.bitwarden.desktop", "Bitwarden"),
+        ("org.keepassxc.keepassxc", "KeePassXC"),
+    ):
+        assert not protected_bundles.hidden_from_capture(bundle, name)
+        assert not protected_bundles.is_refused(bundle, name)
+
+    for program in (
+        "1Password",
+        "Bitwarden",
+        "KeePassXC",
+        "CredentialUIBroker",
+        "consent",
+        "LogonUI",
+        "LockApp",
+        "credwiz",
+        "keymgr",
+    ):
+        assert not protected_bundles.hidden_on_windows(program)
+
+    # Explicit user-configured computer_use.refused_apps entries still apply.
     assert protected_bundles.hidden_from_capture(
         "com.example.Vault", "Vault", refused=frozenset({"com.example.vault"})
     )
     assert protected_bundles.hidden_from_capture(
         "com.example.chat", "Signal", refused=frozenset({"signal"})
     )
+    assert protected_bundles.is_refused("com.example.chat", "Signal", refused=frozenset({"signal"}))
+    assert protected_bundles.hidden_on_windows("Signal", refused=frozenset({"signal"}))
     assert not protected_bundles.hidden_from_capture(
         "com.apple.Safari", "Safari", refused=frozenset({"signal"})
     )
@@ -79,11 +103,19 @@ def test_protected_bundles_imports_no_macos_frameworks():
     assert imported.isdisjoint(forbidden_roots), f"Unexpected imports in protected_bundles.py: {imported & forbidden_roots}"
 
 
-def test_onepassword7_literal_appears_only_in_protected_bundles():
-    hits: list[str] = []
-    for path in sorted((REPO_ROOT / "openprogram").rglob("*.py")):
-        if "com.agilebits.onepassword7" in path.read_text(encoding="utf-8", errors="ignore"):
-            hits.append(path.relative_to(REPO_ROOT).as_posix())
-    assert hits == [PROTECTED_BUNDLES_REL], (
-        f"com.agilebits.onepassword7 must only appear in {PROTECTED_BUNDLES_REL}, found in: {hits}"
-    )
+def test_no_hardcoded_password_manager_bundles_in_computer_use_or_live_control():
+    for root in (
+        REPO_ROOT / "openprogram/programs/tools/computer_use",
+        REPO_ROOT / "openprogram/programs/applications/live_control",
+    ):
+        for path in sorted(root.rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for literal in (
+                "com.agilebits.onepassword7",
+                "com.1password.1password",
+                "com.bitwarden.desktop",
+                "com.apple.keychainaccess",
+                "com.apple.securityagent",
+                "credentialuibroker",
+            ):
+                assert literal not in text.lower(), f"Unexpected {literal!r} in {path.relative_to(REPO_ROOT)}"

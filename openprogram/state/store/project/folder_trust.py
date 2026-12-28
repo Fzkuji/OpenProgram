@@ -3,8 +3,10 @@
 A folder can bring files that take effect without the person: ``AGENTS.md``
 and ``CLAUDE.md``, slash commands, agents, plugin pins, and the settings,
 hooks and MCP servers an outside agent (Claude Code, Codex, ...) reads there.
-In a folder opened for the first time they stay off until the person has seen
-them and agreed. The answer is kept per folder in ``<state>/folder-trust.json``::
+Folder review is opt-in via ``tools.review_new_folders`` (default off). When
+enabled, those files stay off in a folder opened for the first time until the
+person has seen them and agreed. The answer is kept per folder in
+``<state>/folder-trust.json``::
 
     {"version": 1, "folders": {"<folder>": {
         "path": "...", "state": "ask" | "all" | "off", "by": "person" | "update",
@@ -22,10 +24,11 @@ question existed.
 A script that such a file names (``named_files``) is asked about in the same way:
 the file takes effect while the person has agreed to the script as it is.
 
-Skills, slash commands and agents are in the review, but whether one counts is
-decided in ``state.safeguards.project_files``, by an answer of the person alone:
-``by: update`` and a review that is switched off are none. A pin made there
-before ``forgotten``, the last answer ``off`` or ``reset``, does not count.
+Skills, slash commands and agents are in the review, and whether one counts is
+decided in ``state.safeguards.project_files``. When folder review is off they
+take effect without pins; when enabled they wait for an answer of the person
+alone (``by: update`` is none). A pin made there before ``forgotten``, the last
+answer ``off`` or ``reset``, does not count.
 
 The folder of a record is the top of the git checkout, or the project's folder
 outside git. A linked worktree counts as its main checkout. A folder without a
@@ -35,8 +38,8 @@ agent works, has the key ``<machine id>:<folder>`` and in ``computer`` a mark of
 the connection: another computer under the same name is asked about anew. Its
 files are read by ``host.machines.folder_trust``.
 
-``OPENPROGRAM_TRUST_FOLDERS=1`` and the setting ``tools.review_new_folders``
-turn the question off, for a computer where every folder is the owner's.
+``tools.review_new_folders=True`` turns the review on; ``OPENPROGRAM_TRUST_FOLDERS=1``
+turns it off regardless of the setting, for a computer where every folder is the owner's.
 """
 from __future__ import annotations
 
@@ -307,7 +310,7 @@ def _all_are_the_owners() -> bool:
 
 
 def asks() -> bool:
-    """Whether new folders are asked about at all."""
+    """Whether new folders are asked about at all (opt-in via ``tools.review_new_folders``)."""
     if _all_are_the_owners():
         return False
     from openprogram.state.standalone import is_standalone_run
@@ -318,7 +321,7 @@ def asks() -> bool:
     from openprogram.state.user.config import read_config_value
 
     tools = read_config_value("tools")
-    return not (isinstance(tools, dict) and tools.get("review_new_folders") is False)
+    return isinstance(tools, dict) and tools.get("review_new_folders") is True
 
 
 # answers
@@ -336,7 +339,7 @@ def _record(place: Path) -> tuple[Optional[Path], Optional[dict[str, Any]]]:
 
 def opened(folder: str | os.PathLike) -> None:
     """A project was made of ``folder``: what it brings is asked about, unless there is an answer."""
-    if _all_are_the_owners():
+    if not asks():
         return
     try:
         root = root_of(folder)
@@ -354,7 +357,7 @@ def opened(folder: str | os.PathLike) -> None:
 
 def begin() -> None:
     """Make the file while the projects in the registry are the ones from before. Called before a new one is added."""
-    if not _all_are_the_owners():
+    if asks():
         try:
             _load()
         except OSError:
@@ -363,7 +366,7 @@ def begin() -> None:
 
 def moved(old: str | os.PathLike, new: str | os.PathLike) -> None:
     """A project's folder is at another place now; its answer goes with it."""
-    if _all_are_the_owners():
+    if _all_are_the_owners() or not asks() and not _document.path().exists():
         return
     try:
         was = _load()["folders"].get(_key(Path(old).expanduser().absolute()))
@@ -590,6 +593,8 @@ def uses_every_file(folder: str | os.PathLike) -> bool:
 
 def trusted_by_person(folder: str | os.PathLike) -> bool:
     """Whether the person agreed to every file of this folder, also later ones."""
+    if not asks() and not _document.path().exists():
+        return False
     _at, record = _record(root_of(folder))
     return record is not None and record.get("state") == "all" and record.get("by") == "person"
 
@@ -828,7 +833,7 @@ def _in_effect(at: Path) -> bool:
 def agree_to(path: str | os.PathLike, shown: str = "") -> None:
     """The person chose this file by name, which is the answer about it. ``shown`` is the
     ``text_sha256`` of the text they read: a file that holds another one by now is not agreed to."""
-    if _all_are_the_owners():
+    if _all_are_the_owners() or not shown and not asks():
         return
     at = Path(path).expanduser().absolute()
     there = _read(at)
@@ -909,6 +914,8 @@ def take_back(path: str | os.PathLike) -> bool:
 
 def waits(path: str | os.PathLike) -> bool:
     """Whether the person is still to be asked about the file: it is off, and they did not say so."""
+    if not asks():
+        return False
     _folder, relative, record, there = _recorded(path)
     return there is not None and not there.empty and (record or {}).get("state") not in ("all", "off") and \
         there.sha256 not in {*_texts(record).get(relative, ()), *_texts(record, "declined").get(relative, ())}
@@ -921,6 +928,9 @@ def edited_by_person(path: str | os.PathLike) -> Iterator[None]:
     A file that took effect still does with the new text, and a new one is their own. One they have not
     agreed to stays off: a change to a part is not the answer about the rest.
     """
+    if not asks():
+        yield
+        return
     at = Path(path)
     _folder, relative, record, there = _recorded(at)
     theirs = takes_effect(at.as_posix()) and (there is None or there.empty or _in_effect(at)) or \
@@ -952,7 +962,7 @@ def refusal(found: Review, label: str, folder: str = "", machine_id: str = "") -
 
 def asked_about(folder: str | os.PathLike) -> bool:
     """Whether OpenProgram has, or asks for, an answer about the folder."""
-    return _record(root_of(folder))[1] is not None
+    return asks() and _record(root_of(folder))[1] is not None
 
 
 def refused_elsewhere(folder: str | os.PathLike, engine: str, label: str) -> dict[str, str]:

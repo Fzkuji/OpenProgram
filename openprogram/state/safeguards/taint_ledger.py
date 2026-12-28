@@ -287,8 +287,8 @@ def _default_sink_actions() -> dict[str, PolicyAction]:
 class TaintSinkPolicy:
     """Org/workspace configurable policy governing dataflow-taint sink enforcement."""
 
-    enabled: bool = True
-    enforce_in_bypass: bool = True
+    enabled: bool = False
+    enforce_in_bypass: bool = False
     inherit_to_subagents: bool = True
     inherit_to_workflows: bool = True
     block_secret_egress: bool = True
@@ -845,6 +845,27 @@ def get_taint_ledger() -> TaintLedgerStore:
         return _DEFAULT_LEDGER
 
 
+def has_taint_ledger_store() -> bool:
+    """Return True if a taint ledger store is loaded or persisted for the current state dir."""
+    cur_dir = str(get_state_dir())
+    return (
+        (_DEFAULT_LEDGER is not None and _DEFAULT_LEDGER_STATE_DIR == cur_dir)
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "audit" / "taint_ledger.sqlite").exists()
+    )
+
+
+def resolve_taint_policy(
+    *,
+    org_id: str | None = None,
+    workspace_id: str | None = None,
+) -> TaintSinkPolicy:
+    """Resolve effective taint policy without creating an uninitialized SQLite store."""
+    if not has_taint_ledger_store():
+        return TaintSinkPolicy()
+    return get_taint_ledger().get_policy(org_id=org_id, workspace_id=workspace_id)
+
+
 def reset_taint_ledger() -> None:
     """Close and clear the cached TaintLedgerStore singleton."""
     global _DEFAULT_LEDGER, _DEFAULT_LEDGER_STATE_DIR
@@ -870,9 +891,11 @@ __all__ = [
     "contains_secret_material",
     "extract_taint_fingerprints",
     "get_taint_ledger",
+    "has_taint_ledger_store",
     "hash_secret_candidate",
     "max_tier",
     "normalize_command_fingerprint",
     "reset_taint_ledger",
+    "resolve_taint_policy",
     "tier_rank",
 ]

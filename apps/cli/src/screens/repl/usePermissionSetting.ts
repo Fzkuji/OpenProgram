@@ -44,7 +44,7 @@ export function usePermissionSetting(
   // prefix tells this terminal's retired requests from another client's.
   const [prefix] = useState(() => `permission-${randomUUID()}-`);
   const readId = useRef<string | undefined>(undefined);
-  const pending = useRef<{ id: string; timer: ReturnType<typeof setTimeout>; wanted: PermissionMode } | null>(null);
+  const pending = useRef<{ id: string; branch: Branch; timer: ReturnType<typeof setTimeout>; wanted: PermissionMode } | null>(null);
 
   const settleWrite = useCallback(() => {
     const write = pending.current;
@@ -75,7 +75,7 @@ export function usePermissionSetting(
       reportRef.current(tr('Permission update was not confirmed. Reconnect and retry.', '权限更改未得到确认。请重新连接后重试。'));
     }, WRITE_TIMEOUT_MS);
     timer.unref?.();
-    pending.current = { id, timer, wanted: next };
+    pending.current = { id, branch, timer, wanted: next };
     if (!client.sendNow({ action: 'set_permission', session_id: session, mode: next, expected_version: version,
       request_id: id, ...(branch ? { branch_id: branch } : { expected_branch_id: null }) })) {
       settleWrite();
@@ -104,11 +104,36 @@ export function usePermissionSetting(
       // The admission binds a new conversation to its branch in a listener
       // that may run after this one.
       if (event.type === 'chat_ack' && event.data.session_id === asked) queueMicrotask(read);
-      if (event.type === 'error' && event.action === 'set_permission' && event.session_id === asked) {
-        if (event.request_id && event.request_id === pending.current?.id) {
-          settleWrite();
+      if (event.type === 'error' || event.type === 'action_error' || event.type === 'operation_error') {
+        const problem = event.type === 'error' ? event : event.data;
+        if (problem?.action !== 'set_permission' || problem.session_id !== asked
+          || typeof problem.request_id !== 'string') return;
+        const branch = selection.current();
+        if (branch === undefined || ('branch_id' in problem && problem.branch_id !== branch)) return;
+        if (problem.request_id === readId.current) {
+          readId.current = undefined;
+          if (event.type !== 'error') {
+            reportRef.current(tr('Could not read the permission settings.', '无法读取权限设置。'));
+          }
+          return;
+        }
+        // The Worker can omit the branch on refusal. Match the branch we
+        // actually wrote, even when this session now has a different one.
+        if (pending.current?.id !== problem.request_id || pending.current.branch !== branch) return;
+        settleWrite();
+        const code = event.type === 'error' ? event.error : event.data?.code;
+        if (code === 'forbidden') {
           reportRef.current(tr('Permission update refused: this client is not authorized to change it.', '权限更改被拒绝：此客户端无权更改。'));
-        } else if (event.request_id === readId.current) readId.current = undefined;
+        } else if (code === 'worker_stopping' || code === 'ui_verification_active' || code === 'unknown_action') {
+          reportRef.current(tr('Permission update refused.', '权限更改被拒绝。'));
+        } else {
+          // A handler may have failed after the change. Ask what applies
+          // now, without sending either the original or a queued choice.
+          reportRef.current(code === 'disk_full'
+            ? tr('Permission update not confirmed. The disk is full. Check /storage.', '权限更改未确认。磁盘已满，请查看 /storage。')
+            : tr('Permission update was not confirmed.', '权限更改未得到确认。'));
+          read();
+        }
         return;
       }
       if (event.type !== 'permission_changed' || event.data.session_id !== asked) return;
@@ -126,6 +151,8 @@ export function usePermissionSetting(
         return;
       }
       if (ownRead) readId.current = undefined;
+      if (ownWrite && (pending.current?.branch !== branch
+        || (value.branch_id !== undefined && value.branch_id !== branch))) return;
       const answered = ownWrite ? settleWrite() : null;
       if (value.error) {
         if (!ownRead && !ownWrite) return;

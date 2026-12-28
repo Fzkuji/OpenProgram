@@ -21,10 +21,10 @@ from openprogram.state.relational import (
 
 _log = logging.getLogger(__name__)
 
-PinMode = Literal["tofu", "strict_lock", "audit_only"]
+PinMode = Literal["off", "tofu", "strict_lock", "audit_only"]
 PinStatus = Literal["pinned", "pending_approval", "quarantined", "rejected_poisoned"]
 
-VALID_PIN_MODES = frozenset({"tofu", "strict_lock", "audit_only"})
+VALID_PIN_MODES = frozenset({"off", "tofu", "strict_lock", "audit_only"})
 VALID_PIN_STATUSES = frozenset({"pinned", "pending_approval", "quarantined", "rejected_poisoned"})
 
 _PIN_MIGRATIONS = (
@@ -209,9 +209,9 @@ def _diff_manifests(prev: Mapping[str, Any], curr: Mapping[str, Any]) -> tuple[s
 @dataclass(frozen=True)
 class MCPPinPolicy:
     workspace_id: str = "default"
-    mode: PinMode = "tofu"
-    block_poisoned_descriptions: bool = True
-    quarantine_on_drift: bool = True
+    mode: PinMode = "off"
+    block_poisoned_descriptions: bool = False
+    quarantine_on_drift: bool = False
     updated_at: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -378,9 +378,9 @@ class MCPSupplyChainStore:
                 )
             if row is None:
                 return MCPPinPolicy(workspace_id=ws)
-            mode = str(row["mode"] or "tofu")
+            mode = str(row["mode"] or "off")
             if mode not in VALID_PIN_MODES:
-                mode = "tofu"
+                mode = "off"
             return MCPPinPolicy(
                 workspace_id=str(row["workspace_id"]),
                 mode=mode,  # type: ignore[arg-type]
@@ -393,13 +393,16 @@ class MCPSupplyChainStore:
         self,
         *,
         mode: str = "tofu",
-        block_poisoned_descriptions: bool = True,
-        quarantine_on_drift: bool = True,
+        block_poisoned_descriptions: bool | None = None,
+        quarantine_on_drift: bool | None = None,
         workspace_id: str = "default",
     ) -> MCPPinPolicy:
         mode_clean = str(mode or "tofu").strip().lower()
         if mode_clean not in VALID_PIN_MODES:
             raise ValueError(f"unsupported MCP pin mode: {mode!r}")
+        enforce_default = mode_clean not in {"off", "audit_only"}
+        eff_block = enforce_default if block_poisoned_descriptions is None else bool(block_poisoned_descriptions)
+        eff_quarantine = enforce_default if quarantine_on_drift is None else bool(quarantine_on_drift)
         ws = str(workspace_id or "default").strip() or "default"
         now = time.time()
         with self._lock, self._store.transaction():
@@ -414,7 +417,7 @@ class MCPSupplyChainStore:
                     quarantine_on_drift = excluded.quarantine_on_drift,
                     updated_at = excluded.updated_at
                 """,
-                (ws, mode_clean, int(bool(block_poisoned_descriptions)), int(bool(quarantine_on_drift)), now),
+                (ws, mode_clean, int(eff_block), int(eff_quarantine), now),
             )
         return self.get_policy(ws)
 
@@ -474,6 +477,18 @@ class MCPSupplyChainStore:
 
         with self._lock, self._store.transaction():
             policy = self.get_policy(ws)
+            if policy.mode == "off":
+                return MCPPinVerification(
+                    allowed=True,
+                    status="pinned",
+                    event_kind="pinning_disabled",
+                    server_name=srv,
+                    tool_name=tname,
+                    observed_sha256=observed_sha256,
+                    pinned_sha256=observed_sha256,
+                    injection_hits=hits,
+                    reason="MCP supply-chain pinning is off",
+                )
             row = self._store.fetchone("SELECT * FROM mcp_tool_pins WHERE pin_key = ?", (key,))
             manifest_json = json.dumps(manifest, sort_keys=True, ensure_ascii=False)
             inj_json = json.dumps(list(hits))
@@ -586,7 +601,7 @@ class MCPSupplyChainStore:
             cur = self._row_to_pin(row)
 
             # 3. Existing quarantined / pending / rejected pin must remain blocked even if reverted,
-            #    unless operator explicitly calls approve_tool().
+            #    unless operator explicitly calls approve_tool() or policy is audit_only.
             if cur.status in {"quarantined", "rejected_poisoned", "pending_approval"}:
                 changed = _diff_manifests(cur.manifest, manifest)
                 self._store.execute(
@@ -598,6 +613,19 @@ class MCPSupplyChainStore:
                     """,
                     (observed_sha256, manifest_json, inj_json, now, now, key),
                 )
+                if policy.mode == "audit_only":
+                    return MCPPinVerification(
+                        allowed=True,
+                        status=cur.status,
+                        event_kind="drift_audited",
+                        server_name=srv,
+                        tool_name=tname,
+                        observed_sha256=observed_sha256,
+                        pinned_sha256=cur.pinned_sha256,
+                        changed_fields=changed,
+                        injection_hits=hits,
+                        reason=cur.quarantine_reason or f"tool status is {cur.status} (audit_only)",
+                    )
                 return MCPPinVerification(
                     allowed=False,
                     status=cur.status,
@@ -886,6 +914,24 @@ def get_mcp_supply_chain_store() -> MCPSupplyChainStore:
         return _DEFAULT_PIN_STORE
 
 
+def has_mcp_supply_chain_store() -> bool:
+    """Return True if an MCP supply-chain store is loaded or persisted for the current state dir."""
+    cur_dir = str(get_state_dir())
+    return (
+        (_DEFAULT_PIN_STORE is not None and _DEFAULT_PIN_STATE_DIR == cur_dir)
+        or configured_relational_dialect() == "postgres"
+        or (get_state_dir() / "audit" / "mcp_supply_chain.sqlite").exists()
+    )
+
+
+def resolve_mcp_pin_policy(workspace_id: str = "default") -> MCPPinPolicy:
+    """Resolve effective MCP pin policy without creating an uninitialized SQLite store."""
+    ws = str(workspace_id or "default").strip() or "default"
+    if not has_mcp_supply_chain_store():
+        return MCPPinPolicy(workspace_id=ws)
+    return get_mcp_supply_chain_store().get_policy(ws)
+
+
 def reset_mcp_supply_chain_store() -> None:
     global _DEFAULT_PIN_STORE, _DEFAULT_PIN_STATE_DIR
     with _PIN_STORE_LOCK:
@@ -908,6 +954,8 @@ __all__ = [
     "VALID_PIN_STATUSES",
     "compute_tool_pin_digest",
     "get_mcp_supply_chain_store",
+    "has_mcp_supply_chain_store",
     "normalize_tool_manifest",
     "reset_mcp_supply_chain_store",
+    "resolve_mcp_pin_policy",
 ]

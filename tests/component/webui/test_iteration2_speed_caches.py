@@ -155,3 +155,42 @@ def test_build_branches_payload_skips_graph_for_single_branch(monkeypatch, tmp_p
     assert payload["active"] == "a1"
     assert payload["trunk_head"] == "a1"
     assert len(payload["branches"]) == 1
+
+
+def test_one_session_loaded_frame_reuses_reads_and_the_next_sees_writes(tmp_path, monkeypatch):
+    from openprogram.interfaces.server import server
+    from openprogram.interfaces.server.websocket_actions.session.load import _session_loaded_data
+    from openprogram.state.store import SessionStore
+    from tests.support.store_costs import Work
+
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path))
+    work = Work(monkeypatch)
+    db = SessionStore(tmp_path / "sessions")
+    monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: db)
+    sid = "frame"
+    cmd = {"fields": ["title", "branches", "todos", "settings"]}
+    frames = []
+
+    def read():
+        data, _, _ = _session_loaded_data(server, cmd, {"id": sid}, sid, {"turns": []}, None, False, None)
+        frames.append(data)
+
+    try:
+        db.create_session(sid, "main", title="Before")
+        db.ensure_branch_config(sid)
+        read()
+        first = work.of(read)[1]
+        writer = SessionStore(tmp_path / "sessions")
+        try:
+            writer.update_session(sid, title="After", thinking_effort="high")
+        finally:
+            writer.close()
+        second = work.of(read)[1]
+        assert frames[1]["title"] == "Before"
+        assert frames[2]["title"] == "After"
+        assert frames[2]["settings"]["thinking_effort"] == "high"
+        assert frames[2]["settings"]["resolved"]["values"]["thinking_effort"] == "high"
+        assert all("branches" in frame for frame in frames)
+        assert max(first, second) <= 70, (first, second)
+    finally:
+        db.close()

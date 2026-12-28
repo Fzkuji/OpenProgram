@@ -420,3 +420,125 @@ def test_entries_beside_the_updates_never_read_as_a_broken_update(tmp_path: Path
     assert store.set_aside_damaged() == ["active.json"]  # the pointer is always rebuilt
     assert (tmp_path / "held" / "running").is_dir()
     assert store.load_active().request.update_id == "su_test"
+
+
+def test_load_active_reuses_finished_record_cache_and_preserves_invariants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from openprogram.operations.self_update import store as store_mod
+
+    store = SelfUpdateStore(tmp_path)
+    store.create(_request("su_done_1"))
+    store.transition("su_done_1", UpdatePhase.ABORTED)
+    store.create(_request("su_done_2"))
+    for phase in (UpdatePhase.BUILDING, UpdatePhase.READY, UpdatePhase.ACTIVATING,
+                  UpdatePhase.VERIFYING, UpdatePhase.SUCCEEDED):
+        store.transition("su_done_2", phase)
+
+    store_mod._finished_records.clear()
+    assert store.load_active() is None
+
+    reads: list[str] = []
+    real_read = SelfUpdateStore._read_json
+    monkeypatch.setattr(
+        SelfUpdateStore,
+        "_read_json",
+        lambda self, path, **kwargs: reads.append(path.name) or real_read(self, path, **kwargs),
+    )
+
+    # Repeated read-write load_active() calls reuse cached terminal records without re-reading JSON.
+    assert store.load_active() is None
+    assert reads == []
+
+    # Read-only load also hits the shared cache when files satisfy private metadata checks.
+    with store._locked(read_only=True):
+        assert store._load_active_unlocked(read_only=True) is None
+    assert reads == []
+
+    # Mutating a terminal file invalidates its cached signature immediately.
+    state_path = tmp_path / "su_done_1" / "state.json"
+    state_path.write_text(state_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert store.load_active() is None
+    assert reads == ["request.json", "state.json"]
+
+    # Non-private files cached by read_only=False must still be rejected by read_only=True.
+    if os.name != "nt":
+        req_path = tmp_path / "su_done_2" / "request.json"
+        os.chmod(req_path, 0o644)
+        reads.clear()
+        assert store.load_active() is None
+        assert reads == ["request.json", "state.json"]
+        with store._locked(read_only=True):
+            with pytest.raises(CorruptUpdateStateError):
+                store._load_unlocked("su_done_2", read_only=True)
+        os.chmod(req_path, 0o600)
+
+    # An unrepaired terminal event log seen by read_only=True must still be repaired by read_only=False.
+    events_path = tmp_path / "su_done_1" / "events.jsonl"
+    original_lines = events_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    events_path.write_text("".join(original_lines[:-1]), encoding="utf-8")
+    os.chmod(events_path, 0o600)
+    with store._locked(read_only=True):
+        assert store._load_unlocked("su_done_1", read_only=True).state.phase is UpdatePhase.ABORTED
+    assert len(events_path.read_text(encoding="utf-8").splitlines()) == len(original_lines) - 1
+    assert store.load("su_done_1").state.phase is UpdatePhase.ABORTED
+    assert len(events_path.read_text(encoding="utf-8").splitlines()) == len(original_lines)
+
+    # Active non-terminal updates are never served from the finished-records cache.
+    store.create(_request("su_live"))
+    reads.clear()
+    active = store.load_active()
+    assert active is not None and active.request.update_id == "su_live"
+    assert "request.json" in reads and "state.json" in reads
+
+
+@pytest.mark.parametrize(
+    "valid_path",
+    (
+        "openprogram/example.py",
+        ".hidden",
+        "a/.hidden",
+        "a/..b",
+        "a/b..",
+        "...",
+        "a/.../b",
+        "openprogram/operations/self_update/**",
+        "a/b c/d.py",
+    ),
+)
+def test_validate_changed_path_accepts_normalized_relative_posix_paths(valid_path: str) -> None:
+    from openprogram.operations.self_update.types import _validate_changed_path
+
+    assert _validate_changed_path(valid_path) == valid_path
+
+
+@pytest.mark.parametrize(
+    "invalid_path",
+    (
+        "",
+        ".",
+        "..",
+        "./a",
+        "a/./b",
+        "a/.",
+        "../a",
+        "a/../b",
+        "a/..",
+        "/",
+        "/abs/path.py",
+        "//abs",
+        "a/",
+        "a//b",
+        "a\\b",
+        "a\x00b",
+        123,
+    ),
+)
+def test_validate_changed_path_rejects_traversal_absolute_nul_and_windows_separators(
+    invalid_path: object,
+) -> None:
+    from openprogram.operations.self_update.types import _validate_changed_path
+
+    with pytest.raises(ValueError):
+        _validate_changed_path(invalid_path)  # type: ignore[arg-type]

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
+from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, check_cancelled
 from ..cross_platform.tree import Node, leave_out, rebind
 from .win32 import (CONTROL_TYPES, EXPAND_COLLAPSE, INVOKE, LEGACY, MAX_DEPTH, MAX_NODES, RANGE_VALUE, SCROLL,
     SELECTION_ITEM, TEXT, TOGGLE, VALUE, WINDOW_PATTERN, WindowState, _THREAD, _TRANSPARENT)
@@ -84,14 +84,11 @@ class Automation:
         label = self._name(el)
         flags: list[str] = []
         value = ""
-        secure = bool(self._safe(lambda: el.CurrentIsPassword, False))
-        if secure:
-            flags.append("secure")
         toggle = self._pattern(el, TOGGLE)
-        if toggle is not None and not secure:
+        if toggle is not None:
             state = self._safe(lambda: int(toggle.CurrentToggleState), 0)
             flags.append({1: "checked", 2: "mixed"}.get(state, "unchecked"))
-        elif not secure:
+        else:
             ranged = self._pattern(el, RANGE_VALUE)
             if ranged is not None:
                 current = self._safe(lambda: float(ranged.CurrentValue))
@@ -111,8 +108,8 @@ class Automation:
         if expand is not None and self._safe(lambda: int(expand.CurrentExpandCollapseState), 0) == 1:
             flags.append("expanded")
         settable = self._pattern(el, VALUE)
-        if not secure and (settable is not None and not self._safe(lambda: settable.CurrentIsReadOnly, True)
-                           or self._pattern(el, RANGE_VALUE) is not None):
+        if (settable is not None and not self._safe(lambda: settable.CurrentIsReadOnly, True)
+                or self._pattern(el, RANGE_VALUE) is not None):
             flags.append("settable")
         placeholder = self._safe(lambda: str(el.CurrentHelpText or ""), "") if role == "edit" and not value else ""
         return Node(role=role, depth=depth, label=label, value=value, placeholder=placeholder or "",
@@ -190,10 +187,6 @@ class Automation:
         if el is not None and state is not None and self._safe(lambda: int(el.CurrentProcessId), 0) != state.pid:
             return None
         return el
-
-    def _refuse_secure(self, el) -> None:
-        if el is not None and self._safe(lambda: el.CurrentIsPassword, False):
-            refuse_password_field("typing into this password field")
 
     def _scrollable(self, el):
         win32._uia()

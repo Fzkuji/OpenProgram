@@ -151,6 +151,40 @@ def claude_supports_adaptive_thinking(model_id: str | None) -> bool:
     return False
 
 
+def claude_disabled_thinking_type(model_id: str | None) -> str | None:
+    """Return the Messages API ``thinking.type`` value that turns thinking off, or None.
+
+    Verified against Anthropic ``GET /v1/models/{id}`` ``capabilities.thinking.types``:
+    - Haiku 4.5 / 5.x (<=5.5), Opus 4.6–4.8 & 5, Sonnet 4.6 & 5 accept ``"disabled"``.
+    - Sonnet 5.5 rejects ``"disabled"`` and accepts ``"between_tools"`` instead.
+    - Opus 5.5/5.6, Sonnet 5.6, and Fable 5.x accept neither (must omit or use
+      ``adaptive`` with ``output_config.effort="low"``).
+    """
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if not m:
+        return None
+    family = m.group(1).lower()
+    major = int(m.group(2))
+    minor = int(m.group(3) or 0)
+    if minor > 99:  # release date suffix (e.g. claude-haiku-4-5-20251001)
+        minor = 0
+    if family == "haiku":
+        if (major == 4 and minor >= 5) or (major == 5 and minor <= 5):
+            return "disabled"
+        return None
+    if family == "sonnet":
+        if (major == 4 and minor >= 6) or (major == 5 and minor == 0):
+            return "disabled"
+        if major == 5 and minor == 5:
+            return "between_tools"
+        return None
+    if family == "opus":
+        if (major == 4 and minor >= 6) or (major == 5 and minor == 0):
+            return "disabled"
+        return None
+    return None
+
+
 def claude_sampling_refused(model_id: str | None) -> bool:
     """Return True for Claude models whose API rejects ``temperature`` with HTTP 400."""
     m = _CLAUDE_VERSION_RE.search(model_id or "")

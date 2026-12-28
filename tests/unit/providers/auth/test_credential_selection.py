@@ -700,3 +700,39 @@ def test_replay_boundary_credential_switch_checks_partial_mutation_before_failur
         _run(attempt)
     assert seen == ["a"]
     assert _row(store, first).status == "cooling"
+
+
+def test_mark_deduplicates_unchanged_status_events(store):
+    from openprogram.models.auth.types import AuthEventType
+
+    cred = _key(store, "a")
+    events = []
+    unsub = store.subscribe(events.append)
+    try:
+        # First needs_login emits both POOL_MEMBER_COOLDOWN and CREDENTIALS_CHANGED.
+        selection.mark(P, cred.id, "needs_login", until_ms=12345, code="expired", message="sign in")
+        assert [e.type for e in events] == [
+            AuthEventType.POOL_MEMBER_COOLDOWN,
+            AuthEventType.CREDENTIALS_CHANGED,
+        ]
+        assert events[0].detail["until_ms"] == 0
+
+        # Repeating the same effective state does not emit duplicate events.
+        events.clear()
+        returned = selection.mark(P, cred.id, "needs_login", until_ms=99999, code="expired", message="sign in")
+        assert returned is not None and returned.id == cred.id
+        assert events == []
+
+        # Changing only the message updates stored text without re-emitting cooldown events.
+        selection.mark(P, cred.id, "needs_login", until_ms=0, code="expired", message="please re-auth")
+        assert _row(store, cred).last_error["message"] == "please re-auth"
+        assert events == []
+
+        # Changing effective status or error code emits again.
+        selection.mark(P, cred.id, "needs_login", until_ms=0, code="revoked", message="revoked")
+        assert [e.type for e in events] == [
+            AuthEventType.POOL_MEMBER_COOLDOWN,
+            AuthEventType.CREDENTIALS_CHANGED,
+        ]
+    finally:
+        unsub()

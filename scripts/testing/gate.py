@@ -1013,7 +1013,8 @@ class Found:
         self.kept = time.monotonic()
 
 
-def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | None = None) -> dict | None:
+def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | None = None,
+                 *, fast: bool = False, full: bool = False) -> dict | None:
     """Run the affected tests of ``commit``; what to record, or None when it breaks something.
 
     What most likely fails runs first. Once that is through and
@@ -1041,9 +1042,10 @@ def judge_change(tree: CandidateTree, parent: str, commit: str, change: dict | N
     stopped = first_through = None
     with ThreadPoolExecutor(1) as lane:
         try:
+            mode_flags = ["--fast"] if fast else ["--full"] if full else []
             tests = lane.submit(commands.run, [
                 _python(tree.main), "-m", "scripts.testing.affected_tests", "--base", parent, "--run",
-                "--earlier", str(earlier), "--progress", str(progress)], tree.path, env=environment, started=group.append)
+                *mode_flags, "--earlier", str(earlier), "--progress", str(progress)], tree.path, env=environment, started=group.append)
             while True:
                 ended = tests.done()  # asked before reading: nothing is written afterwards
                 for line in tail.lines():
@@ -1127,7 +1129,8 @@ def _passed_before(root: Path, parent: str, commit: str) -> bool:
     return True
 
 
-def test_change(root: Path, parent: str, commit: str, branch: str = "") -> bool:
+def test_change(root: Path, parent: str, commit: str, branch: str = "",
+                *, fast: bool = False, full: bool = False) -> bool:
     """Test a change and record its pass; only one gate may do so at a time."""
     common = _common_dir(root)
     entries = entries_between(root, parent, commit)
@@ -1135,7 +1138,8 @@ def test_change(root: Path, parent: str, commit: str, branch: str = "") -> bool:
     print(f"gate: testing {len(entries)} changed file(s) on {parent[:10]}", flush=True)
     with memory_disk.attached():  # what the tests write
         outcome = judge_change(CandidateTree(root), parent, commit,
-                               {"branch": branch, "files": [path for path, _meta in entries]})
+                               {"branch": branch, "files": [path for path, _meta in entries]},
+                               fast=fast, full=full)
     duration = round(time.monotonic() - began, 1)
     if outcome is not None:
         _append(common, "passed.jsonl",
@@ -1152,7 +1156,7 @@ def _command(root: Path, paths: list[str]) -> str:
     return f"{python} -m scripts.testing.gate -- {shlex.join(paths)}"
 
 
-def gate_paths(root: Path, named: list[str]) -> int:
+def gate_paths(root: Path, named: list[str], *, fast: bool = False, full: bool = False) -> int:
     parent, commit, files = commit_of_paths(root, named)
     if not entries_between(root, parent, commit):
         print("gate: these paths do not differ from HEAD")
@@ -1161,7 +1165,7 @@ def gate_paths(root: Path, named: list[str]) -> int:
         with machine_lock() as waited:
             if waited:  # others have committed and edited meanwhile
                 parent, commit, files = commit_of_paths(root, named)
-            if not (waited and _passed_before(root, parent, commit)) and not test_change(root, parent, commit):
+            if not (waited and _passed_before(root, parent, commit)) and not test_change(root, parent, commit, fast=fast, full=full):
                 return FAILED
     # `git commit -- <paths>` refuses a file Git does not know yet.
     known = {*_names(_out(root, "ls-files", "-z")), *_names(_out(root, "ls-tree", "-r", "-z", "--name-only", "HEAD"))}
@@ -1331,7 +1335,7 @@ def _fast_forward(main: Path, commit: str) -> subprocess.CompletedProcess[str]:
     return done
 
 
-def gate_merge(root: Path, branch: str, message: str | None) -> int:
+def gate_merge(root: Path, branch: str, message: str | None, *, fast: bool = False, full: bool = False) -> int:
     main = _checkout_of(root, TRUNK)
     if main is None:
         raise GateError(f"no checkout has {TRUNK} checked out")
@@ -1360,7 +1364,7 @@ def gate_merge(root: Path, branch: str, message: str | None) -> int:
                     holding = True
                     if held.enter_context(machine_lock()):
                         continue  # the runs this one waited for have moved dev
-                if not test_change(root, parent, commit, branch) or _refuse_overwriting(main, parent, commit):
+                if not test_change(root, parent, commit, branch, fast=fast, full=full) or _refuse_overwriting(main, parent, commit):
                     return FAILED
             done = _fast_forward(main, commit)
             print(done.stdout + done.stderr, end="")
@@ -1477,13 +1481,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all-recorded", metavar="REV",
                         help="exit 0 when HEAD descends from REV and every commit since has a recorded run")
     parser.add_argument("--status", action="store_true", help=f"list the slowest test files and what fails on {TRUNK} itself")
+    parser.add_argument("--fast", action="store_true", help="skip counted work checks even on startup/hot-path changes")
+    parser.add_argument("--full", action="store_true", help="include slow, mobile, heavy subprocess tests and counted work checks")
     arguments = parser.parse_args(argv)
+    if arguments.fast and arguments.full:
+        parser.error("--fast cannot be combined with --full")
     modes = (arguments.paths, arguments.merge, arguments.check_staged, arguments.unrecorded,
              arguments.all_recorded, arguments.status)
     if sum(map(bool, modes)) != 1:
         parser.error("give paths, --merge, --check-staged, --unrecorded, --all-recorded or --status")
     if arguments.message and not arguments.merge:
         parser.error("--message belongs to --merge")
+    if (arguments.fast or arguments.full) and not (arguments.paths or arguments.merge):
+        parser.error("--fast and --full belong to paths or --merge")
     try:
         root = Path(_out(Path.cwd(), "rev-parse", "--path-format=absolute", "--show-toplevel"))
         if arguments.check_staged:
@@ -1501,8 +1511,8 @@ def main(argv: list[str] | None = None) -> int:
         for number in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda received, _frame: sys.exit(128 + received))
         if arguments.merge:
-            return gate_merge(root, arguments.merge, arguments.message)
-        return gate_paths(root, arguments.paths)
+            return gate_merge(root, arguments.merge, arguments.message, fast=arguments.fast, full=arguments.full)
+        return gate_paths(root, arguments.paths, fast=arguments.fast, full=arguments.full)
     except KeyboardInterrupt:
         return 128 + signal.SIGINT
     except (GateError, OSError) as error:

@@ -37,8 +37,10 @@ extension TelegramCatalogue {
     /// What Telegram's screens say about the computers in one row.
     struct Mark: Equatable {
         let row: Row
-        /// The computers a project is on, for the line under its row.
-        var name: String?
+        /// VoiceOver names all providers. A shared row has no single source for its preview.
+        var computers: [String] = []
+        var name: String? { computers.isEmpty ? nil : AppLanguage.list(computers) }
+        var source: String? { computers.count == 1 ? computers.first : nil }
         /// By topic: the computer.
         var names: [Int32: String] = [:]
         /// By topic: the line under the title of the open chat; that its
@@ -55,12 +57,28 @@ extension TelegramCatalogue {
 
     /// A computer's name, with a number where two have the same one.
     func name(of world: TelegramWorld) -> String {
-        let name = world.computer.displayName
-        let same = self.worlds.filter { $0.computer.displayName == name }
-        guard same.count > 1, let place = same.firstIndex(where: { $0 === world }), place > 0 else {
-            return name
+        return self.computerNames[world.computer.id] ?? world.computer.displayName
+    }
+
+    /// Reserve every chosen name before numbering duplicates. Use the computer
+    /// ID to keep the same labels when devices reconnect in a different order.
+    static func displayNames(_ computers: [Computer]) -> [String: String] {
+        var names = Dictionary(computers.map { ($0.id, $0.displayName) }, uniquingKeysWith: { first, _ in first })
+        var reserved = Set(names.values)
+        guard reserved.count < names.count else { return names }
+        var next: [String: Int] = [:]
+        for id in names.keys.sorted() {
+            guard let name = names[id] else { continue }
+            var number = next[name] ?? 1
+            if number > 1 {
+                while !reserved.insert("\(name) (\(number))").inserted {
+                    number += 1
+                }
+                names[id] = "\(name) (\(number))"
+            }
+            next[name] = number + 1
         }
-        return "\(name) (\(place + 1))"
+        return names
     }
 
     /// The rows' titles: different projects with one name are told apart by
@@ -166,10 +184,13 @@ extension TelegramCatalogue {
         var marks: [Row: Mark] = [:]
         for project in self.projects {
             marks[.forum(project.channel)] = self.mark(.forum(project.channel), names, absent)
-            marks[.forum(project.channel)]?.name = AppLanguage.list(project.parts.compactMap { names[$0.world.computer.id] })
+            marks[.forum(project.channel)]?.computers = project.parts.compactMap { names[$0.world.computer.id] }
         }
         for agent in self.agents {
             marks[.agent(agent.user)] = self.mark(.agent(agent.user), names, absent)
+            marks[.agent(agent.user)]?.computers = self.worlds.compactMap { world in
+                world.agent(user: agent.user) == nil ? nil : names[world.computer.id]
+            }
         }
         let mixed = Set(self.projects.filter { $0.parts.count > 1 }.map(\.channel))
         let titles = Dictionary(self.projects.map { ($0.channel, $0.name) }, uniquingKeysWith: { first, _ in first })

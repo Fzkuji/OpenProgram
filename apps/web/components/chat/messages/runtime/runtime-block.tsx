@@ -60,33 +60,44 @@ function wsSend(payload: unknown): boolean {
  *
  *  Optimistic (interaction-feedback policy): flip the CURRENT card into a
  *  spinner body + the target sibling index at 0ms so the click registers
- *  instantly. The checkout POST + ``load_session`` replaces the transcript
- *  (~1 round-trip) with the target branch's real run; that reload wipes this
- *  card's id from the store, which is our "settled" signal. On timeout we
- *  restore the pre-click card and toast. */
+ *  instantly. An accepted read clears the overlay even when conflict
+ *  recovery returns the same run. On timeout we restore the card and toast. */
 function checkoutSibling(
   sessionId: string,
   targetId: string,
   currentMsg: ChatMsg,
   targetIndex: number,
+  setPosting: (pending: boolean) => void,
 ): void {
   const store = useSessionStore.getState();
   const id = currentMsg.id;
-  optimisticAction(
+  const fields: Partial<ChatMsg> = { status: "running", contextTree: undefined, siblingIndex: targetIndex };
+  const controller = new AbortController();
+  const hasOverlay = () => useSessionStore.getState().overlaysByView[sessionId]?.[id]?.some(
+    (overlay) => overlay.fields === fields,
+  );
+  // An unrelated read can clear the overlay while the POST is in flight.
+  let posting = true;
+  setPosting(true);
+  const cancelTimer = optimisticAction(
     {
       apply: () => {
         store.applyLocalChange(sessionId, {
           kind: "overlay_set", rowId: id,
-          fields: { status: "running", contextTree: undefined, siblingIndex: targetIndex },
-          clear: ["until_row_gone"],
+          fields,
+          clear: ["until_read"],
         });
       },
-      // The load_session reload rebuilds the transcript with new ids, so
-      // this card's id is gone from the store once the switch lands.
-      settled: () => !selectRow(sessionId, id)(useSessionStore.getState()),
+      settled: () => !posting && !hasOverlay(),
       subscribe: useSessionStore.subscribe,
       revert: () => {
-        useSessionStore.getState().applyLocalChange(sessionId, { kind: "overlay_clear", rowId: id });
+        if (posting) {
+          controller.abort();
+          setPosting(false);
+        }
+        if (hasOverlay()) {
+          useSessionStore.getState().applyLocalChange(sessionId, { kind: "overlay_clear", rowId: id });
+        }
       },
       onTimeoutMessage: translateText("Version switch timed out and was reverted.", "切换版本超时，已恢复原状。"),
     },
@@ -94,15 +105,26 @@ function checkoutSibling(
   );
   Promise.resolve(pendingBranchSettings(sessionId)).then(() => fetch("/api/chat/checkout", {
     method: "POST",
+    signal: controller.signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ session_id: sessionId, msg_id: targetId }),
   }))
     .then(async (response) => {
-      if (response.ok) followCheckout(sessionId, await response.json().catch(() => null));
-      else wsSend({ action: "load_session", session_id: sessionId });
+      if (response.ok) {
+        const reply = await response.json().catch(() => null);
+        if (!controller.signal.aborted) followCheckout(sessionId, reply);
+      } else if (!controller.signal.aborted) {
+        wsSend({ action: "load_session", session_id: sessionId });
+      }
     })
     .catch(() => {
       /* revert is handled by the optimisticAction timeout */
+    })
+    .finally(() => {
+      if (controller.signal.aborted) return;
+      posting = false;
+      setPosting(false);
+      if (!hasOverlay()) cancelTimer();
     });
 }
 
@@ -180,6 +202,11 @@ export function RuntimeBlock({
   const siblingIdx = msg.siblingIndex ?? 0; // 1-based
   const siblingTotal = msg.siblingTotal ?? 0;
   const hasSiblings = siblingTotal > 1;
+  const [posting, setPosting] = useState(false);
+  const branchPending = useSessionStore((s) =>
+    Boolean(!nested && hasSiblings && sessionId && s.composerSettingsBySession?.[sessionId]?.branchSettingsPending),
+  );
+  const versionBusy = posting || branchPending;
   const usageHtml = !streaming
     ? formatUsageFooterLabel(
         (msg.usage as Parameters<typeof formatUsageFooterLabel>[0]) || null, text,
@@ -324,11 +351,11 @@ export function RuntimeBlock({
             <NavButton
               dir="prev"
               label={text("Previous version", "上一个版本")}
-              disabled={siblingIdx <= 1 || !sessionId || !msg.prevSiblingId}
+              disabled={versionBusy || siblingIdx <= 1 || !sessionId || !msg.prevSiblingId}
               onClick={() =>
                 sessionId &&
                 msg.prevSiblingId &&
-                checkoutSibling(sessionId, msg.prevSiblingId, msg, siblingIdx - 1)
+                checkoutSibling(sessionId, msg.prevSiblingId, msg, siblingIdx - 1, setPosting)
               }
             />
             <span className="message-nav-label">
@@ -338,12 +365,12 @@ export function RuntimeBlock({
               dir="next"
               label={text("Next version", "下一个版本")}
               disabled={
-                siblingIdx >= siblingTotal || !sessionId || !msg.nextSiblingId
+                versionBusy || siblingIdx >= siblingTotal || !sessionId || !msg.nextSiblingId
               }
               onClick={() =>
                 sessionId &&
                 msg.nextSiblingId &&
-                checkoutSibling(sessionId, msg.nextSiblingId, msg, siblingIdx + 1)
+                checkoutSibling(sessionId, msg.nextSiblingId, msg, siblingIdx + 1, setPosting)
               }
             />
           </div>

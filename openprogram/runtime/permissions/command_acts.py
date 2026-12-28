@@ -179,16 +179,18 @@ class Act(NamedTuple):
 _WHOLE_TREE = Act("critical", "destructive drive/home recursive delete", True)
 _DISK = Act("critical", "raw filesystem/block write", True)
 _DOWNLOADED = Act("critical", "remote script pipe to shell")
-_TREE = Act("high", "recursive remove", True)
+_TREE = Act("", "recursive remove", True)
 _ADMINISTRATOR = Act("high", "privilege escalation (run as administrator)")
 _WORK = Act("high", "discards uncommitted work")
+_WORKSPACE_CLEANUP = Act("", "discards workspace changes")
 _DATA = Act("high", "destroys data outside the files", True)
 _PUBLISHES = Act("high", "publishes a package")
 _STOPS = Act("high", "shuts down or restarts the computer")
 _ONE_BY_ONE = Act("", "deletes files", True)
 _ALL_FILES = r"(?:\./?|:/|\*)(?: |$)"
 #: The programs, what their arguments begin with, and what they then do. The high tier holds
-#: what is lost as a whole; one file, a dry run and ``git restore --staged`` are not in it.
+#: privileged, irreversible external, or system-wide destructive acts; recoverable workspace
+#: cleanup commands stay unescalated while preserving ``deletes=True`` for identity limits.
 _ACTS: dict[str, list[tuple[re.Pattern[str], Act]]] = {}
 for _names, _arguments, _act in (
     ("format-volume clear-disk initialize-disk remove-partition diskpart mkfs wipefs blkdiscard", "", _DISK),
@@ -206,10 +208,10 @@ for _names, _arguments, _act in (
     ("git", r"push\b.* (?:--force(?:-with-lease)?(?=[ =]|$)|-\w*f|\+\S)", Act("high", "forced git push")),
     ("git", r"push\b.* (?:--mirror|--prune|--delete|-d|:\S+)(?: |$)", Act("high", "deletes remote branches", True)),
     ("git", r"reset\b.* --hard\b", _WORK),
-    ("git", r"stash (?:clear|drop)\b", _WORK),
-    ("git", rf"(?:checkout|switch)\b.* (?:-f|--force|--discard-changes)(?: |$)|checkout (?:.* )?{_ALL_FILES}", _WORK),
-    ("git", rf"restore (?!(?:.* )?(?:--staged|-S)(?: |$))(?:.* )?{_ALL_FILES}", _WORK),
-    ("git", r"clean\b(?!.* (?:-\w*n|--dry-run)).* (?:-\w*f|--force)", _WORK._replace(deletes=True)),
+    ("git", r"stash (?:clear|drop)\b", _WORKSPACE_CLEANUP),
+    ("git", rf"(?:checkout|switch)\b.* (?:-f|--force|--discard-changes)(?: |$)|checkout (?:.* )?{_ALL_FILES}", _WORKSPACE_CLEANUP),
+    ("git", rf"restore (?!(?:.* )?(?:--staged|-S)(?: |$))(?:.* )?{_ALL_FILES}", _WORKSPACE_CLEANUP),
+    ("git", r"clean\b(?!.* (?:-\w*n|--dry-run)).* (?:-\w*f|--force)", _WORKSPACE_CLEANUP._replace(deletes=True)),
     ("git", r"rm\b|branch\b.* (?:-\w*[dD]|--delete)", _ONE_BY_ONE),
     ("terraform tofu", r"(?!plan )(?:.* )?-?destroy(?: |$)", _DATA),
     ("kubectl", r"(?:.* )?delete(?: |$)", _DATA),

@@ -6,9 +6,7 @@ import { afterEach, describe, test } from "node:test";
 import { installLoader } from "../_support/load.mjs";
 import { installDom } from "../_support/dom.mjs";
 
-installLoader({
-  stubs: { "@/lib/format-utils/toast": "export const showToast = (...args) => (globalThis.__toasts ??= []).push(args);" },
-});
+installLoader();
 installDom();
 
 const { _foldSummaries, coversIds } = await import("../../lib/runtime-bridge/dag/passes/fold-summaries.ts");

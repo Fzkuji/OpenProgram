@@ -166,3 +166,43 @@ def test_the_command_lists_and_deletes(state, capsys) -> None:
     assert _cli(recordings_action="delete", id=TWO, yes=True) == 1
     assert _cli(recordings_action="delete", id=ONE, yes=True) == 0 and not folder.exists()
     assert _cli(recordings_action="delete", id=ONE, yes=True) == 1
+
+
+def test_deleting_a_session_skips_search_when_no_recordings_exist_on_disk(state, monkeypatch) -> None:
+    (state / "recordings").mkdir(parents=True)
+    (state / "recordings" / "calls.jsonl").write_text("{}", encoding="utf-8")
+    db = default_db()
+    db.create_session("plain", "main", title="Plain chat")
+    db.append_message("plain", {"id": "m", "role": "user", "content": "hello world"})
+    db.get_search_index().update(open_record("plain", root=db.conversations_path))
+
+    monkeypatch.setattr(db.get_search_index(), "find", lambda *_, **__: pytest.fail("search index should not be queried"))
+    db.delete_session("plain")
+    assert db.get_session("plain") is None
+
+
+def test_deleting_a_session_with_recordings_on_disk_never_scans_vocab(state, monkeypatch) -> None:
+    folder = _recorded(state, ONE)
+    db = default_db()
+    db.create_session("unrelated", "main", title="Unrelated")
+    db.append_message("unrelated", {"id": "u", "role": "user", "content": "recorded demonstration id without tag"})
+    db.get_search_index().update(open_record("unrelated", root=db.conversations_path))
+
+    _say(db, "legacy", ONE)
+    legacy = open_record("legacy", root=db.conversations_path)
+    legacy.write(lambda w: w.sql("DELETE FROM item WHERE space=?", (recordings.SPACE,)))
+    db.get_search_index().update(legacy)
+
+    search = db.get_search_index()
+    asked: list[str] = []
+    ask = search._ask
+    monkeypatch.setattr(search, "_ask", lambda statement, *rest: (asked.append(statement), ask(statement, *rest))[1])
+
+    db.delete_session("unrelated")
+    assert folder.exists()
+    assert not [s for s in asked if "_words" in s], asked
+
+    asked.clear()
+    db.delete_session("legacy")
+    assert not folder.exists()
+    assert not [s for s in asked if "_words" in s], asked

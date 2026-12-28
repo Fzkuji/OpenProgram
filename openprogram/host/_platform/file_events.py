@@ -61,6 +61,8 @@ SHRINK_SECONDS = 60.0
 #: So many notices of our own files in a row, this often; one is late after ``LATE_SECONDS``.
 PROBES = 4
 PROBE_SECONDS, LATE_PROBE_SECONDS, LATE_SECONDS = 60.0, 10.0, 1.5
+#: Grace period for the initial cold-start probe round while a new process scans huge trees.
+COLD_START_LATE_SECONDS = 10.0
 #: A notice this late is not waited for any more.
 LOST_SECONDS = 30.0
 RENEW_SECONDS = 600.0
@@ -293,10 +295,16 @@ class Hub:
     """Between what is watched and the operating system. :meth:`step` is one pass of its thread."""
 
     def __init__(self, source: Source, announce: Callable[..., None],
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 *,
+                 label: str = "",
+                 initial_late_seconds: float | None = None) -> None:
         self.source = source
         self._announce = announce
         self._clock = clock
+        self._label = label
+        self._initial_late_seconds = LATE_SECONDS if initial_late_seconds is None else initial_late_seconds
+        self._cold_start = self._initial_late_seconds > LATE_SECONDS
         #: The entries, replaced as a whole under the module's lock.
         self.entries: tuple[Watched, ...] = ()
         self._sorted: tuple[Watched, ...] | None = None
@@ -360,7 +368,8 @@ class Hub:
         if self._first_change is not None:
             due = min(due, self._last_change + SETTLE_SECONDS, self._first_change + SETTLE_LIMIT_SECONDS)
         if self._asked is not None:
-            due = min(due, self._asked[1] + (LOST_SECONDS if self.late else LATE_SECONDS))
+            limit = LOST_SECONDS if self.late else self._current_late_seconds()
+            due = min(due, self._asked[1] + limit)
         return None if due == float("inf") else max(0.0, due - self._clock())
 
     def step(self, timeout: float | None = 0.0) -> None:
@@ -493,25 +502,31 @@ class Hub:
         except OSError:  # a full disk, say: nothing shows then that notices arrive
             _log.debug("own file for the delay of file events not written", exc_info=True)
 
+    def _current_late_seconds(self) -> float:
+        return self._initial_late_seconds if self._cold_start else LATE_SECONDS
+
     def _judge(self, probes: list[int], now: float) -> None:
         asked = self._asked
         if asked is not None:
             number, at = asked
+            late_limit = self._current_late_seconds()
             if number in probes:
                 self._asked = None
                 self._look_at_new(now)
-                if now - at >= LATE_SECONDS:
+                if now - at >= late_limit:
                     self._punctual = 0
                 elif self._left > 1:
                     self._ask(now, self._left - 1)
                     return
                 else:
+                    self._cold_start = False
                     self._punctual += 1
                     if self.late and self._punctual >= PUNCTUAL:
                         self._trust(now)
                 if not self.late:
                     self._check(now)
-            elif now - at >= LATE_SECONDS:
+            elif now - at >= late_limit:
+                self._cold_start = False
                 self._punctual = 0
                 self.source.drop_old()
                 if not self.late:
@@ -541,15 +556,20 @@ class Hub:
             if entry.check_at <= now and not entry.refused:
                 self._look_at(entry, None, now, check=True)
 
+    def _origin(self) -> str:
+        role = f"{self._label}, pid={os.getpid()}" if self._label else f"pid={os.getpid()}"
+        return f" ({role})"
+
     def _distrust(self, now: float) -> None:
         self.late = True
-        _log.info("file events arrive more than %.1f s late; watched files are looked at", LATE_SECONDS)
+        _log.info("file events arrive more than %.1f s late%s; watched files are looked at",
+                  LATE_SECONDS, self._origin())
         for entry in self._sorted or ():
             entry.look_at = now
 
     def _trust(self, now: float) -> None:
         self.late = False
-        _log.info("file events arrive on time again")
+        _log.info("file events arrive on time again%s", self._origin())
         for entry in self._sorted or ():
             self._look_at(entry, None, now)
 
@@ -606,7 +626,8 @@ def announce_files(announce: Callable[..., None], failed: Callable[[], None]) ->
     _announce, _failed = announce, failed
 
 
-def start(source: Source | None = None) -> Hub:
+def start(source: Source | None = None, *, label: str = "",
+          initial_late_seconds: float | None = COLD_START_LATE_SECONDS) -> Hub:
     """Begin telling of everything :func:`watch` registered, before and after."""
     global _hub, _thread
     with _lock:
@@ -619,7 +640,8 @@ def start(source: Source | None = None) -> Hub:
             # Loaded here: a process that only signals does without it.
             from .file_event_sources import for_this_platform
             source = for_this_platform()
-        hub = Hub(source, lambda topic, *keys: _announce(topic, *keys))
+        hub = Hub(source, lambda topic, *keys: _announce(topic, *keys),
+                  label=label, initial_late_seconds=initial_late_seconds)
         _hub = hub
         if _watched:
             hub.set(_watched, more=True)

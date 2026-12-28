@@ -210,8 +210,9 @@ class Phone:
 class World:
     """The computers, where they are, and what is on its way between them."""
 
-    def __init__(self, root, monkeypatch) -> None:
+    def __init__(self, root, monkeypatch, http_client: TestClient, active_app: list) -> None:
         self.root, self.patch, self.now = root, monkeypatch, None
+        self._http_client, self._active_app = http_client, active_app
         self.everybody: list = []
         self.queue: deque = deque()
         self.connections: list = []
@@ -272,9 +273,15 @@ class World:
             computer = self._where(behind)
             if computer is None:
                 raise httpx.ConnectError("off")
-            with self.at(computer), TestClient(computer.app, base_url=behind) as client:
-                got = client.request(method, f"/api/{path}", **{
-                    name: value for name, value in sent.items() if name in ("json", "params", "headers")})
+            with self.at(computer):
+                previous = self._active_app[0]
+                self._active_app[0] = computer.app
+                try:
+                    self._http_client.cookies.clear()
+                    got = self._http_client.request(method, f"{behind}/api/{path}", **{
+                        name: value for name, value in sent.items() if name in ("json", "params", "headers")})
+                finally:
+                    self._active_app[0] = previous
             self.asked.append((method, address, path, got.status_code, sent))
             return httpx.Response(got.status_code, content=got.content)
         return request
@@ -394,14 +401,57 @@ class World:
         self.settle()
 
 
+@pytest.fixture(scope="module")
+def _asgi_client():
+    active_app: list = [None]
+
+    async def dispatch(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        app = active_app[0]
+        assert app is not None, "no active ASGI app mounted"
+        await app(scope, receive, send)
+
+    with TestClient(dispatch) as client:
+        yield client, active_app
+
+
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, _asgi_client):
     monkeypatch.delenv("OPENPROGRAM_PROFILE", raising=False)
     proof._recent.clear()
-    yield World(tmp_path, monkeypatch)
-    proof._recent.clear()
-    authority._owner_cache.clear()
-    here.hardware_id.cache_clear()
+    # Reuse immutable Ed25519PrivateKey objects / derived public keys across repeated protocol calls.
+    private_keys: dict[bytes, Ed25519PrivateKey] = {}
+    public_keys: dict[bytes, str] = {}
+    raw_from_bytes = Ed25519PrivateKey.from_private_bytes
+
+    def cached_from_bytes(data: bytes) -> Ed25519PrivateKey:
+        key = private_keys.get(data)
+        if key is None:
+            key = private_keys[data] = raw_from_bytes(data)
+        return key
+
+    def cached_public_of(data: bytes) -> str:
+        pub = public_keys.get(data)
+        if pub is None:
+            pub = public_keys[data] = own.b64(cached_from_bytes(data).public_key().public_bytes_raw())
+        return pub
+
+    monkeypatch.setattr(Ed25519PrivateKey, "from_private_bytes", cached_from_bytes)
+    monkeypatch.setattr(own, "_public_of", cached_public_of)
+    http_client, active_app = _asgi_client
+    try:
+        yield World(tmp_path, monkeypatch, http_client, active_app)
+    finally:
+        proof._recent.clear()
+        authority._owner_cache.clear()
+        here.hardware_id.cache_clear()
 
 
 def _all_open_each_other(*computers: Computer) -> bool:

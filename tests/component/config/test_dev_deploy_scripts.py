@@ -252,7 +252,7 @@ def _build_deploy(root: Path) -> None:
                  echo "$runtime/releases/new/prefix/bin/python3.12";;
           apply) if test -e "$HOME/apply-waits"; then
                    echo "$$" > "$runtime/../.refresh.lock/pid"; touch "$HOME/applying"
-                   while test -e "$HOME/apply-waits"; do sleep 0.1; done
+                   while test -e "$HOME/apply-waits"; do sleep 0.02; done
                  fi
                  printf '%s\n' "$@" > "$HOME/apply"; cat "${@: -1}" > "$HOME/phases" 2>/dev/null || true
                  cat "$HOME/apply-exit" 2>/dev/null && exit 1; exit 0;;
@@ -476,7 +476,7 @@ def test_only_what_the_wheel_merely_carries_leaves_the_code_the_same(deploy) -> 
 
 def _looks_at_the_lock_quickly(deploy: Machine) -> None:
     """The script's pause between two looks at the lock is short here, and each one leaves a line."""
-    deploy.stub("sleep", 'echo "$1" >> "$HOME/pauses"; exec /bin/sleep 0.05')
+    deploy.stub("sleep", 'echo "$1" >> "$HOME/pauses"; exec /bin/sleep 0.005')
 
 
 def test_a_lock_whose_owner_ended_is_taken_and_one_that_is_handed_over_is_kept(deploy) -> None:
@@ -524,14 +524,12 @@ def test_a_script_that_is_ended_during_the_switch_leaves_the_lock_to_it(deploy) 
                               start_new_session=True, env={"HOME": str(deploy.home), "TMPDIR": str(deploy.root / "tmp"),
                                                            "LOG": str(deploy.log), "PATH": f"{deploy.bin}{os.pathsep}{os.environ['PATH']}"})
     try:
-        deadline = time.monotonic() + 60
-        while not (deploy.home / "applying").exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        assert wait_until(lambda: (deploy.home / "applying").exists(), timeout=60)
         script.terminate()
-        time.sleep(1)
+        wait_until(lambda: script.poll() is not None, timeout=0.25)
         assert lock.exists(), "a second deploy would switch at the same time"
     finally:
-        waits.unlink()
+        waits.unlink(missing_ok=True)
         script.wait(30)
 
 

@@ -34,6 +34,7 @@ def test_a_skill_made_in_the_ui_lands_in_this_instance(tmp_path, monkeypatch):
 @pytest.fixture
 def site(tmp_path, monkeypatch):
     """The routes, asked by the owner or an API key, and one project with a skill."""
+    import json
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     import openprogram.state.paths as paths
@@ -42,10 +43,18 @@ def site(tmp_path, monkeypatch):
     from openprogram.interfaces.server.routes.catalog import skills as skills_route
     from openprogram.runtime.permissions.authority import owner_authority
     from openprogram.state.safeguards import extension_supply_chain as pins
-    from openprogram.state.store.project import project_store
+    from openprogram.state.store.project import folder_trust, project_store
+    from openprogram.state.user import config as user_config
 
     for module in (paths, pins):
         monkeypatch.setattr(module, "get_state_dir", lambda: tmp_path / "state")
+    monkeypatch.delenv(folder_trust.ENVIRONMENT, raising=False)
+    monkeypatch.setattr(folder_trust._document, "_read", None)
+    (tmp_path / "state").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "state" / "config.json").write_text(
+        json.dumps({"tools": {"review_new_folders": True}}), encoding="utf-8",
+    )
+    monkeypatch.setattr(user_config, "_config_cache", None)
     monkeypatch.setattr(loader, "_PLUGIN_SKILL_DIRS", {})
     monkeypatch.setattr(loader, "BUILTIN_DIR", tmp_path / "builtin")
     folder = (tmp_path / "work").resolve()

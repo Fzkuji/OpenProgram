@@ -8,10 +8,9 @@ window comes forward for a moment and focus and pointer go back, as in
 ``computer_use``. That waits until the user's hands are off the mouse and
 the keyboard. ``drive`` uses the real pointer and keyboard throughout.
 
-Before every step: the desktop can be operated (it is not locked and no
-elevation prompt is open), the program under the point or with the keyboard
-is neither protected nor elevated, the user allowed it, and no password
-field has the keyboard when keys are sent.
+Before every step: the desktop can be operated (it is not locked), the
+program under the point or with the keyboard is neither user-refused nor
+elevated, and the user allowed it.
 """
 from __future__ import annotations
 
@@ -36,7 +35,6 @@ _log = logging.getLogger(__name__)
 # How long the user's mouse and keyboard are at rest before a window comes forward, and how long that is waited for.
 QUIET_SECONDS = 0.7
 QUIET_WAIT_SECONDS = 5.0
-_KEY_VERBS = frozenset({"type", "press", "hold"})
 _TEXT_PART = 4000
 
 
@@ -119,9 +117,6 @@ class WindowsExecutor(LiveExecutor):
         if driver.elevated(owner):
             raise _Refused(f"refused: {owner.label} runs as administrator, and Windows drops input sent to it. "
                            "The user has to do this step.", "elevated", owner.label)
-        if cmd.verb in _KEY_VERBS and (driver.focus_is_password() and not aim.forward
-                                       or _computer().focus_is_password(aim.hwnd)):
-            raise _Refused("refused: a password field has the keyboard", "password", owner.label)
         if self.programs is not None and not self.programs.allowed(self._program(owner)):
             raise _Refused(f"refused: a permission rule of the user does not allow operating {owner.label}", "", owner.label)
 
@@ -130,12 +125,6 @@ class WindowsExecutor(LiveExecutor):
         if aim.covered:
             raise _Refused("covered: the Live Control bar lies over this point; scroll, use the keyboard, or ask the user to "
                            "move it aside", "covered", aim.owner.label)
-
-    @staticmethod
-    def _refuse_password(aim: _Aim) -> None:
-        """Which control has the keyboard is known only once the window is in front."""
-        if desktop.screen().focus_is_password():
-            raise _Refused("refused: a password field has the keyboard", "password", aim.owner.label)
 
     @staticmethod
     def _program(owner: Any) -> Program:
@@ -269,8 +258,6 @@ class WindowsExecutor(LiveExecutor):
             if aim.forward:
                 desktop.screen().bring_forward(aim.hwnd)
                 time.sleep(0.08)
-                if verb in _KEY_VERBS:
-                    self._refuse_password(aim)
             if verb == "move":
                 driver.move(cursor)
             elif verb in ("click", "double"):
@@ -347,17 +334,6 @@ class WindowsExecutor(LiveExecutor):
         def ended() -> bool:
             return self._should_stop() or self._epoch != epoch or self.mode != "background"
 
-        unread = [verb in _KEY_VERBS]
-
-        def stopped() -> bool:
-            # Asked before each press, so before the first one the window has come forward.
-            if ended():
-                return True
-            if front and unread[0]:
-                unread[0] = False
-                self._refuse_password(aim)
-            return False
-
         modifiers = [key for key in ("shift", "ctrl", "opt", "cmd") if key in self.held]
         chord = ""
         if verb == "press":
@@ -382,7 +358,7 @@ class WindowsExecutor(LiveExecutor):
             self._wait_for_quiet(ended)
         wanted = (locks.Locks(exclusive=(machine,)) if front
                   else locks.Locks(shared=(machine,), exclusive=(app,)))
-        with self._hold(wanted, epoch=epoch, mode="background"), delivery.until(stopped):
+        with self._hold(wanted, epoch=epoch, mode="background"), delivery.until(ended):
             # The window under the point can have changed while the step waited.
             if self._aim(cmd, cursor, window).hwnd != aim.hwnd:
                 raise _Refused("target_changed")

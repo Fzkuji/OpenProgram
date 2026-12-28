@@ -118,7 +118,7 @@ def test_a_switch_in_the_middle_of_a_reply_joins_the_read_and_the_text(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reply = SlowReply()
     monkeypatch.setattr(ScriptedModel, "stream_simple", lambda model, *args, **_kwargs: reply.stream(model, *args))
-    with live_chat(tmp_path) as chat:
+    with live_chat(tmp_path) as chat, monkeypatch.context() as inner:
         window, everything = Window(), Window()
         try:
             to_recording = chat.broadcast
@@ -129,8 +129,8 @@ def test_a_switch_in_the_middle_of_a_reply_joins_the_read_and_the_text(
                 for one in (window, everything):
                     one.ws.enqueue_text_threadsafe(payload)
 
-            monkeypatch.setattr(chat, "broadcast", broadcast)
-            monkeypatch.setattr(chat.server, "_broadcast", broadcast)
+            inner.setattr(chat, "broadcast", broadcast)
+            inner.setattr(chat.server, "_broadcast", broadcast)
             session = chat.session_id
             window.ws._history_protocol = everything.ws._history_protocol = 3
 

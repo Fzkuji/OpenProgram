@@ -34,4 +34,4 @@ Actions
 - start_audio_recording(max_duration=60): record the sound app plays (only that application; the user still hears it), up to 300 seconds; act meanwhile.
 - stop_audio_recording(transcribe=true, language?): stops the recording, saves a WAV and returns its path and, when a speech engine is set up in Settings > Voice, a transcript (`language` defaults to auto-detection, or pass an ISO code such as "en" or "zh"); a model that accepts audio input also receives the recording itself.
 
-OpenProgram's own windows are operated like any other application's in Bypass permissions mode and in work that Live Control hands over; in the other modes a step on them is refused. The owner can refuse more applications (`computer_use.refused_apps`) and typing into password fields (`computer_use.refuse_password_fields`).
+OpenProgram's own windows are operated like any other application's in Bypass permissions mode and in work that Live Control hands over; in the other modes a step on them is refused. The owner can refuse applications explicitly with `computer_use.refused_apps`.

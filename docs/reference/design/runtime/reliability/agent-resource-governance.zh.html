@@ -63,7 +63,7 @@
 <table class="stack">
 <thead><tr><th scope="col">限制</th><th scope="col">计什么</th><th scope="col">达到上限</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>执行上下文中的代数，默认 1。只有创建分支的 <code translate="no">agent(...)</code> 加一。</td><td>拒绝新分支（<code translate="no">quota.spawn_depth</code>）。已有分支仍可接收工作。</td></tr>
+<tr><th scope="row"><code translate="no">agent.max_spawn_depth</code></th><td>执行上下文中的代数，默认 3。只有创建分支的 <code translate="no">agent(...)</code> 加一。</td><td>拒绝新分支（<code translate="no">quota.spawn_depth</code>）。已有分支仍可接收工作。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_messages</code></th><td>按路径：spawn 和 <code translate="no">send_message</code> 把目标设为发送方加一。自动回送沿用已完成 Job 的计数。同一轮的并行调用不共享计数。</td><td>拒绝新投递并隐藏 <code translate="no">agent</code>。不取消任何工作。</td></tr>
 <tr><th scope="row"><code translate="no">agent.max_spawn_fanout</code></th><td>按调用方 <code translate="no">(session_id, turn_id)</code> 统计新分支（<code translate="no">creates_agent=true</code>）。</td><td>拒绝本轮更多分支（<code translate="no">quota.spawn_fanout</code>）。子执行完成不返还。</td></tr>
 <tr><th scope="row"><code translate="no">max_jobs_per_session</code></th><td>目标会话（<code translate="no">parent_session_id</code>）成功 admission 的累计数，含新分支和已有分支。调用方来源另行记录。</td><td><code translate="no">quota.jobs_exhausted</code>，不可重试。</td></tr>

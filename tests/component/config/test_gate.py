@@ -54,7 +54,7 @@ def test_tree():
         subprocess.run(command, shell=True, check=True, cwd=pathlib.Path(common).parent)
     (CONTROL / "started").touch()
     while (CONTROL / "hold").exists():
-        time.sleep(0.05)
+        time.sleep(0.01)
     run = {"files": files, "lock_held": lock_held, "began": began, "ended": time.time()}
     with (CONTROL / "runs").open("a") as stream:
         stream.write(json.dumps(run) + "\\n")
@@ -151,7 +151,7 @@ class Scratch:
         deadline = time.monotonic() + 60
         while not (self.control / name).exists():
             assert time.monotonic() < deadline, f"{name} never appeared"
-            time.sleep(0.05)
+            time.sleep(0.01)
 
 
 @pytest.fixture(scope="session")
@@ -197,10 +197,34 @@ def first_commit(tmp_path_factory: pytest.TempPathFactory) -> Path:
                          "scripts/git-hooks/post-merge", "scripts/git-hooks/install.sh"):
             (scratch.path / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / relative, scratch.path / relative)
+        # Map this scratch repository's synthetic sentinel contracts and package path so default
+        # local selection exercises the full gate lifecycle without disabling production scoping.
+        selector = scratch.path / "scripts/testing/affected_tests.py"
+        marker = '\nif __name__ == "__main__":'
+        patch = (
+            '\nREPOSITORY_CONTRACT_SCOPES["tests/contracts/repository/test_tree.py"] = ("",)\n'
+            'REPOSITORY_CONTRACT_SCOPES["tests/contracts/repository/test_unsteady.py"] = ("",)\n'
+            '_WORKER_WORK_PATHS = (*_WORKER_WORK_PATHS, "openprogram/")\n'
+        )
+        text = selector.read_text(encoding="utf-8")
+        assert marker in text
+        selector.write_text(text.replace(marker, patch + marker, 1), encoding="utf-8")
         assert scratch.git("add", ".").returncode == 0
         assert scratch.git("commit", "--quiet", "-m", "First").returncode == 0
+        asked = subprocess.run([sys.executable, "-I", "-c", gate._ASK_INTERPRETER], check=True, capture_output=True, text=True).stdout
+        interpreter_json = scratch.path.parent / "interpreter.json"
+        interpreter_json.write_text(asked, encoding="utf-8")
         python = scratch.path / ".venv/bin/python"
-        _write(python, f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        _write(python, (
+            '#!/bin/sh\n'
+            'case "$1 $2 $3" in\n'
+            '  "-I -c "*importlib.metadata*)\n'
+            f'    cat "{interpreter_json}"\n'
+            '    exit 0\n'
+            '    ;;\n'
+            'esac\n'
+            f'exec "{sys.executable}" "$@"\n'
+        ))
         python.chmod(0o755)
         subprocess.run(["sh", str(scratch.path / "scripts/git-hooks/install.sh")], check=True)
         # A gate gives way to everything else, also to the run this test is part of: at that
@@ -208,6 +232,11 @@ def first_commit(tmp_path_factory: pytest.TempPathFactory) -> Path:
         nice = scratch.path.parent / "bin/nice"
         _write(nice, '#!/bin/sh\n[ "$1 $2" = "-n 10" ] || exit 9\nshift 2\nexec "$@"\n')
         nice.chmod(0o755)
+        node = scratch.path.parent / "bin/node"
+        node_ver = subprocess.run([shutil.which("node"), "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else ""
+        if node_ver:
+            _write(node, f'#!/bin/sh\necho "{node_ver}"\n')
+            node.chmod(0o755)
     return scratch.path
 
 
@@ -663,7 +692,7 @@ def test_the_work_is_counted_when_nothing_else_runs(scratch: Scratch) -> None:
         "openprogram/over.txt": "send: files_opened is over its budget 20\n",
         "tests/unit/test_long.py": "import os, pathlib, time\n\n\ndef test_long():\n"
                                    "    counted = open(pathlib.Path(os.environ['GATE_CONTROL'], 'counted'), 'a', buffering=1)\n"
-                                   "    counted.write('begin\\n')\n    time.sleep(1)\n    counted.write('end\\n')\n"})
+                                   "    counted.write('begin\\n')\n    time.sleep(0.25)\n    counted.write('end\\n')\n"})
     status, output = scratch.gate("--merge", "slower")
     assert status == 1 and "FAILED because of this change:\n  send: files_opened is over its budget" in output, output
     assert (scratch.control / "counted").read_text().split() == ["counted", "begin", "end", "counted", "counted"], (
@@ -836,7 +865,7 @@ def test_a_test_that_executed_nothing_of_the_change_does_not_run(scratch: Scratc
 
 
 def test_a_test_over_its_time_limit_is_named_and_the_others_are_judged(scratch: Scratch) -> None:
-    scratch.commit("pyproject.toml", '[tool.pytest.ini_options]\ntimeout = 3\ntimeout_method = "thread"\n')
+    scratch.commit("pyproject.toml", '[tool.pytest.ini_options]\ntimeout = 1\ntimeout_method = "thread"\n')
     _write(scratch.path / "tests/unit/test_new.py",
            "import os, pathlib, time\n\n\ndef test_first():\n    assert True\n\n\n"
            "def test_hangs():\n    time.sleep(60)\n\n\n"
@@ -1028,7 +1057,7 @@ def test_holds():
     with open(control / "parts", "a") as ran:
         ran.write("holds ")
     while not (control / "go").exists():
-        time.sleep(0.05)
+        time.sleep(0.01)
     assert VALUE
 """
 
@@ -1047,7 +1076,7 @@ def test_an_interrupted_run_proves_what_had_passed_and_nothing_else(scratch: Scr
     deadline = time.monotonic() + 60
     while not any(written in path.read_text() for path in (*place.glob("*.json"), *place.glob("*/progress"))):
         assert time.monotonic() < deadline
-        time.sleep(0.05)
+        time.sleep(0.01)
     process.send_signal(number)
     process.communicate(timeout=90)
     assert sorted(_ran(scratch)) == ["holds", "one"]

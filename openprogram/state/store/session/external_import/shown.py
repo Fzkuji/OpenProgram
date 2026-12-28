@@ -30,7 +30,7 @@ from typing import Any, Optional
 
 from openprogram.state.authority import unwrap_owner_input
 
-from .model import ExternalSession, ToolBlock, Turn
+from .model import CODEX, ExternalSession, ToolBlock, Turn
 from .sanitize import ENVELOPE_TITLE, remove_secret_values
 from .timeparse import fallback_title
 from .tool_names import named_call
@@ -254,6 +254,10 @@ def since(session: ExternalSession, position: dict[str, Any], *, waiting: bool =
     last = session.turns[at]
     if before(session, at).hex() != position["before"] or last.fingerprint() != position["turn"]:
         return None
+    # Older positions lack the ID. Compare with the actual stored messages
+    # once before treating the last turn as a continuation.
+    if session.agent == CODEX and last.message_id and last.message_id != position.get("message_id"):
+        return None
     skip = int(position["blocks"])
     late = shown(session.agent, last).beside(skip, position["waiting"], position["digest"])
     turn = _new(session, last, skip, late) if late is not None else _new(session, last)
@@ -286,6 +290,8 @@ def _news(session: ExternalSession, first: int, turns: list[NewTurn], *, whole: 
         last = shown(session.agent, session.turns[-1])
         position |= {"before": before(session, len(session.turns) - 1).hex(), "turn": session.turns[-1].fingerprint(),
                      "blocks": len(last.blocks), "waiting": sorted(last.waiting), "digest": last.digest()}
+        if session.agent == CODEX:
+            position["message_id"] = session.turns[-1].message_id
     return News(session.agent, session.source_id, str(session.path), session.cwd, _title(session), session.model,
                 session.model_provider, session.rolled_back, first, turns, position, whole, session.more, waiting)
 

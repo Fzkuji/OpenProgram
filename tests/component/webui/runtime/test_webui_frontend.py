@@ -353,35 +353,68 @@ def test_head_on_unknown_api_path_is_404(client):
     assert r.status_code == 404
 
 
-def test_watch_frontend_reports_a_replaced_export_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("events", [False, True], ids=["poll", "events"])
+def test_watch_frontend_reports_a_replaced_export_once(tmp_path, monkeypatch, events):
     import asyncio
     import shutil
-    from openprogram.interfaces.server import frontend
+    from openprogram.host._platform import changes, file_events
 
     out = tmp_path / "_frontend"
     out.mkdir()
     (out / "chat.html").write_text("old")
     monkeypatch.setattr(frontend, "out_dir", lambda: out)
-    changes = []
+    reported = []
 
     async def scenario():
-        stop = asyncio.Event()
-        task = asyncio.create_task(frontend.watch_frontend(stop, changes.append, interval=0.02))
-        await asyncio.sleep(0.08)
-        assert changes == []
-        # A hot swap replaces the whole export directory.
-        staged = tmp_path / "staged"
-        staged.mkdir()
-        (staged / "chat.html").write_text("new export")
-        shutil.rmtree(out)
-        await asyncio.sleep(0.08)  # Mid-swap gap: nothing to report yet.
-        staged.rename(out)
-        await asyncio.sleep(0.1)
-        stop.set()
-        await task
+        loop = asyncio.get_running_loop()
+        stop, notified = asyncio.Event(), asyncio.Event()
+        checked, missing = asyncio.Event(), asyncio.Event()
+        present = frontend._present_export
 
-    asyncio.run(scenario())
-    assert changes == [frontend.export_id()] and changes[0]
+        def observe():
+            version = present()
+            loop.call_soon_threadsafe((checked if version else missing).set)
+            return version
+
+        def report(version):
+            reported.append(version)
+            notified.set()
+
+        monkeypatch.setattr(frontend, "_present_export", observe)
+        task = asyncio.create_task(frontend.watch_frontend(stop, report, interval=0.02))
+        try:
+            async with asyncio.timeout(20):
+                await checked.wait()
+                assert reported == []
+                staged = tmp_path / "staged"
+                staged.mkdir()
+                (staged / "chat.html").write_text("new export")
+                shutil.rmtree(out)
+                if not events:
+                    # Polling sees the gap. File events may combine both changes.
+                    await missing.wait()
+                assert reported == []
+                staged.rename(out)
+                await notified.wait()
+                # Only after the real change was reported, check the same export again.
+                checked.clear()
+                if events:
+                    changes.signal(frontend._EXPORT_TOPIC)
+                await checked.wait()
+        finally:
+            stop.set()
+            await task
+
+    assert not changes.file_events_available()
+    try:
+        if events:
+            file_events.start()
+        assert changes.file_events_available() is events
+        asyncio.run(scenario())
+    finally:
+        if events:
+            file_events.stop()
+    assert reported == [frontend.export_id()] and reported[0]
 
 
 def test_watch_frontend_looks_when_a_file_says_so_and_not_on_a_timer(tmp_path, monkeypatch):

@@ -100,6 +100,7 @@
 <tr><th scope="row">分享与导出</th><td><code translate="no">/share</code>、<code translate="no">/export</code> 和对话设置的最后两行：系统提示框询问<a href="../ui/share-by-link.zh.html">链接</a>包含什么、谁可以打开、有效期和密码，地址或导出的文件交给系统分享菜单</td></tr>
 <tr><th scope="row">文件或差异</th><td>文件夹和文件用 Telegram 的同一种行，互相对齐：文件夹通向下一级，文件在右侧写出大小。文本、Markdown、PDF 和 Office 文件在 Telegram 的浏览器里打开，其他文件用系统的查看器打开，和 Telegram 打开文档的方式一样（<code translate="no">ComputerFiles</code>）。文件保留原来的名字：任何类型的文本都以 <code translate="no">text/plain</code> 交给浏览器（<code translate="no">BrowserUI.patch</code>）。改动的差异也在这个浏览器里，显示为一个代码块。</td></tr>
 <tr><th scope="row">在对话设置里做的选择</th><td>立即显示，电脑的回答里写着这个值才保留（<code translate="no">TelegramWorld.choose</code>）。电脑拒绝，或者没有及时回答时，恢复原来的值，提示框说明原因。电脑没有连接时什么都不改，提示框也会说明。App 不认识的权限模式显示它自己的名字，还没有读到的显示“未知”</td></tr>
+<tr><th scope="row">当前分支的权限</th><td>权限模式属于这台电脑上当前显示的分支。读取、更改和一次版本冲突重试都指向这个分支。再次冲突时显示电脑最后确认的模式，不再重试。其他分支的回复不能确认此次选择。切换分支或断线后，未完成的选择不会带到新分支或新连接。无法确认目标时，手机重新读取并说明原因。</td></tr>
 <tr><th scope="row">对话设置里的列表</th><td>立即打开，先显示 Telegram 的加载标志，电脑回答多少就显示多少：各个服务商的模型读到一个显示一个。思考强度列出“默认”和这个对话的模型支持的级别</td></tr>
 <tr><th scope="row">语言</th><td>设置 → 语言 列出英文和简体中文；语言下载由 App 用自带的文案回答。系统是中文的手机一开始就是中文。App 自己的界面、回答和提示的文字跟随同一个选择（<code translate="no">AppLanguage</code>），并<a href="../ui/reader-language.zh.html">告诉电脑</a>，电脑的句子也用这种语言</td></tr>
 <tr><th scope="row">链接打开方式</th><td>设置 → 隐私与安全：链接在 App 内还是在浏览器里打开，以及按另一种方式打开的网站。由手机保存（<code translate="no">TelegramBrowserSettings</code>）</td></tr>
@@ -124,7 +125,9 @@
 <tr><th scope="row">没等到电脑回应的文件</th><td>手机知道的文件信息在发出时就按对话和大小记下，电脑说出文件存在哪里之后再挪到那个路径下：App 可能在电脑回应之前就被关掉</td></tr>
 <tr><th scope="row">只有文件的消息没有文字</th><td>用户没写字时电脑代写的那句（<code translate="no">(see attachment)</code>）不显示</td></tr>
 <tr><th scope="row">发出的消息要么被收下，要么被拒绝</th><td>电脑回答收到之前，消息一直是发送中；电脑拒绝<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#send-errors">这次传输</a>时算没发出，提示框会说明原因。文件合计超过 64 MB 的消息，以及指定了发送时间的消息，在发出之前就被拒绝。错误没有指明传输，或指明的是另一次传输时，所有对话里等待中的消息都不受影响</td></tr>
-<tr><th scope="row">连接断开时消息只有一个结果</th><td>重新连上后，如果 Worker 的能力列表里有 <a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#repeated-send"><code translate="no">repeat_send</code></a>，就用同一个 <code translate="no">client_request_id</code> 再发一次；回答 <code translate="no">request_admitted</code> 表示电脑已经收到。Worker 没有这项能力、会话在另一台机器上、已经发了三次，或这台电脑从手机上移除时，算没发出。</td></tr>
+<tr><th scope="row">连接中断</th><td>本机会话所在的 Worker 支持<a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#repeated-send">安全重传</a>（<code translate="no">repeat_send</code>）时，手机用相同的 <code translate="no">client_request_id</code> 重试。即使分支已切换，<code translate="no">request_admitted</code> 仍表示电脑已收到消息。若电脑不支持重传、会话经转发、连续三次断线或电脑已移除，手机可能无法确认送达。重新发送前请先核对会话。</td></tr>
+<tr><th scope="row">消息发到哪个分支</th><td>对于支持安全重传的已有本机会话，手机在用户发送时记录已读取的分支。首发和重试都带相同的 <code translate="no">expected_branch_id</code>，排队或重启应用后也保留该值。分支已切换或删除时，请重新加载会话并选择发送目标。新会话和尚未读到分支的会话省略该字段。</td></tr>
+<tr><th scope="row">新会话首条消息</th><td>新会话首条消息未确认时，手机按请求 ID 保留首发项目、智能体和本轮设置。即使电脑已列出该会话，重发也保留原字段，省略首发未带的字段，确认后清除此记录。</td></tr>
 <tr><th scope="row">再次发出的消息能认出是同一条</th><td>没发出的消息在同一分支上不改内容重发时沿用原来的 id，除非回答是 <code translate="no">send_not_saved</code> 或 <code translate="no">request_conflict</code>。App 在收到回答前被结束，Telegram 重新启动后再发的消息也沿用原来的 id，它由消息的 <code translate="no">random_id</code> 得出。新对话的第一条消息进入<a href="#computers">它开始的那个对话</a></td></tr>
 <tr><th scope="row">一轮进行中写的消息在它结束后发送</th><td>把消息留到这一轮结束。重新连上后先询问这个会话的运行状态；重启后的 Worker <a href="../ui/turn-lifecycle/send-queue-reliability.zh.html#restart-undecided">还没决定</a>被中断的轮次是否继续时，消息继续等待</td></tr>
 <tr><th scope="row">话题的标题是创建者输入的那个</th><td>在电脑存下之前一直保持输入的标题，期间读到的列表不会把旧标题放回来。电脑上的自动标题在给对话起名之前，检查的是存储里的对话，不是这一轮开始时的副本</td></tr>
@@ -164,6 +167,7 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">种类</th><th scope="col">它的消息</th></tr></thead>
 <tbody>
+<tr><th scope="row">按钮对应的请求</th><td>消息确定电脑、会话和待处理请求。按钮对应原执行、版本和等待代次。旧按钮只有请求 ID，仍需核对原消息且请求没有改变。请求丢失、过期或已替换时，选择不会转到另一台电脑。切换显示的分支不会把请求改到另一个执行。</td></tr>
 <tr><th scope="row">审批</th><td>标题是电脑给出的问题（<code translate="no">prompt</code>、<code translate="no">prompt_zh</code>）。1.17.0 及更早的电脑没有两种语言的问题，这时标题用回复里步骤的说法，如“修改 auth.py”“运行命令”，命令要离开沙箱时也写在标题里。下面是电脑给出的理由，并逐行写出请求的内容，每行有名称：路径、目录、修改前和修改后、完整的命令（<code translate="no">TelegramApproval</code>）。App 没有名称的字段用它自己的名字。内容不当作 Markdown 解析，电脑重复发来的只显示一次。一开始显示前 16,000 个字符，余下的写出字数，用“显示更多”看完</td></tr>
 <tr><th scope="row">提问</th><td>选项是按钮；可以多选时是勾选项和“提交”。只有一个等待中的问题接受文字时，发送的消息就是它的答案</td></tr>
 <tr><th scope="row">几个问题、表单</th><td>在同一条消息里依次提问，可以回到上一题，可省略的字段可以不填。答案一起发出，类型和各字段一致</td></tr>
@@ -176,13 +180,13 @@
 <table class="stack fixed">
 <thead><tr><th scope="col">情况</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">是哪台电脑</th><td>看它永久的 <code translate="no">host.id</code>。重新配对时，原有条目得到新的地址和凭证。两个条目后来发现是同一台电脑时，合并为较早的那个</td></tr>
+<tr><th scope="row">是哪台电脑</th><td>按已验证的设备密钥识别电脑。主机 ID（<code translate="no">host.id</code>）唯一时，旧版电脑也可沿用原本地编号重新配对。新主机使用尚未占用的本地编号。已验证的不同设备密钥共用主机 ID 时，各自保留直连，暂停仅凭该主机 ID 识别目标的中转。此时新配对单独列出，直到核实密钥一致才合并，保留较早的条目。</td></tr>
 <tr><th scope="row">是哪部手机</th><td>随机生成一次的 id，存在这部手机的钥匙串里，不进入备份。电脑声明了 <code translate="no">my_devices</code> 时，手机在每条直接连接上说明这个 id，<a href="../ui/remote-web-access.zh.html#paired-devices">电脑的设备列表</a>因此把它显示为一台设备。经另一台电脑连接时不说明：那时手机是以那台电脑的身份登录的</td></tr>
-<tr><th scope="row">相连的电脑</th><td>已配对的电脑所连接的电脑也列为手机的一台，经由已配对电脑的 <a href="../integrations/remote-openprogram.zh.html#passage"><code translate="no">/via/&lt;machine&gt;</code></a> 访问，使用后者的凭证。它自己也配对后，同一条目有两条路径。在手机上移除后，不会因为相连电脑的列表而重新出现，直到那台电脑有一次不再列出它</td></tr>
+<tr><th scope="row">相连的电脑</th><td>手机使用已配对电脑的凭证，通过它的 <a href="../integrations/remote-openprogram.zh.html#passage"><code translate="no">/via/&lt;machine&gt;</code></a> 路径访问另一台电脑。直接配对会给同一条目增加一条路径。手机移除条目后，该电脑至少要在中转电脑的列表中消失一次才能重新出现。如果中转名称指向另一个永久主机 ID，路径只归新电脑，原电脑的对话和待发消息不会转过去。已知目标主机时，手机先核对连接对端声明的身份再发送</td></tr>
 <tr><th scope="row">一台电脑有几条路径</th><td>同时询问所有路径。本地网络优先于其他直接地址，直接地址优先于经由另一台电脑。路径改变时列表不变</td></tr>
 <tr><th scope="row">一台电脑不应答</th><td>5、10、20、40 秒后重试，此后每分钟一次；网络变化、回到 App 或打开它的对话时立即重试。它的行保持手机保存的内容，其他电脑的行不重新生成</td></tr>
 <tr><th scope="row">给未连接的电脑发消息</th><td>消息带着 Telegram 的时钟标记等待，电脑在 App 打开期间应答后发出。开始等待的时间会保存，所以 24 小时后标为未发出，App 重启过也一样。在此之前可以删除</td></tr>
-<tr><th scope="row">手机的访问被吊销</th><td>只有电脑自己<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>这部手机已不再配对才算。它的对话离开手机，提示框说明一次；如果它是最后一台，由配对界面说明。其他拒绝可能来自该地址上的另一台设备：条目保留，按不应答的电脑重试，状态里写明它的地址不接受这台手机</td></tr>
+<tr><th scope="row">手机的访问被吊销</th><td>只有电脑自己<a href="../ui/remote-web-access.zh.html#device-challenge">证明</a>这部手机已不再配对，手机才移除直连凭证，并保留其他电脑仍授权的中转路径。没有任何路径后，它的对话才离开手机。提示框说明一次，如果它是最后一台，由配对界面说明。其他拒绝可能来自该地址上的另一台设备，手机保留条目，说明拒绝原因，并按不应答的情况重试</td></tr>
 </tbody>
 </table>
 
@@ -226,9 +230,9 @@
 <tr><th scope="row">置顶的项目和智能体</th><td>置顶的项目在“全部”和拥有它的每台电脑的标签里都排在最前；智能体有自己的置顶。顺序属于这部手机。对话的置顶存在电脑上，电脑不保存它们之间的顺序。Telegram 对文件夹数量、每个文件夹的对话数量和置顶数量设了上限，超过就提示购买 Premium，<code translate="no">help.getAppConfig</code> 把这些上限调高</td></tr>
 <tr><th scope="row">只存在这部手机上的内容</th><td>置顶行的顺序，以及一行或一个对话如何提醒新消息：静音、无声音、不显示正文。<code translate="no">TelegramArrangement</code> 把它存在 <code translate="no">telegram-arrangement.json</code> 里，因为一行可能代表几台电脑</td></tr>
 <tr><th scope="row">搜索</th><td>在列表上方、在项目或智能体里搜索时，向每台电脑询问它自己的对话（<code translate="no">search_messages</code>，<code translate="no">TelegramSearch</code>）：搜索全部消息和标题，不论手机是否读过。一个对话是一条结果。打开结果会把对话读回到找到的那条消息。没有连接的电脑，只搜索手机为它保存的内容。继续输入时，新的搜索取代之前的</td></tr>
-<tr><th scope="row">项目的一行</th><td>其他内容下方的一行，字号是列表里最小的标注的字号：项目所在的电脑</td></tr>
-<tr><th scope="row">点开项目或智能体</th><td>直接进入 Telegram 给带话题的 AI 机器人用的那种对话，中间没有对话列表页。各对话的标签栏默认在左侧，可以移到顶部或底部。第一个标签是 New：上方是最近的消息，下面是“继续上一个话题”按钮和新话题卡片；在这里发出第一条消息就开始一个对话并切换过去。在智能体那一行里点对话的名称会直接打开这个对话。项目里没有自己的电脑标签</td></tr>
-<tr><th scope="row">话题标签栏里的对话</th><td>不写电脑：对话里的标签栏是 Telegram 原样，打开的对话在标题下写出电脑</td></tr>
+<tr><th scope="row">项目和智能体列表</th><td>配对多台电脑时，如果来源只有一台电脑且标题未标明，Telegram 的消息预览会显示电脑名。多台电脑共有的项目和智能体，以及草稿，保留原预览。VoiceOver 读出标题和来源。字号和行高由 Telegram 决定</td></tr>
+<tr><th scope="row">点开项目或智能体</th><td>直接进入 Telegram 给带话题的 AI 机器人用的那种对话，中间没有对话列表页。Telegram 默认把话题标签放在顶部，并记住用户选择的位置。旧版会自动保存左侧位置，因此升级时旧设置只保留底部选择，原来选过左侧的用户需重新选择一次。第一个标签是 New：上方是最近的消息，下面是“继续上一个话题”按钮和新话题卡片；在这里发出第一条消息就开始一个对话并切换过去。在智能体那一行里点对话的名称会直接打开这个对话。项目里没有自己的电脑标签</td></tr>
+<tr><th scope="row">话题标签栏里的对话</th><td>同一项目或智能体下，不同电脑上的对话重名时，Telegram 的话题标签在标题前显示电脑名。电脑重名时，按设备 ID 顺序分配编号，避开所有已用名称。标签优先显示名称中不同的部分，缩写仍有歧义时按电脑名称排序显示组内编号。电脑传来对话后，标签随之更新。编辑时仍显示原始标题。打开对话后，标题下方显示电脑名。</td></tr>
 <tr><th scope="row">打开的对话</th><td>标题下的一行：“项目 · 电脑”。电脑未连接时，这一行改为说明未连接，并给出上次在线的时间</td></tr>
 <tr><th scope="row">新对话</th><td>输入框上方显示“运行在”和电脑名，占位文字是 Telegram 自己的。点按后可选择项目所在的电脑。默认是用户最近在这部手机上、在这个项目里写过消息的电脑，否则是已连接电脑中对话最新的一台。选择不会自行改变</td></tr>
 <tr><th scope="row">不同但同名的项目</th><td>名字后面加电脑名：“notes · Omen”</td></tr>
@@ -260,7 +264,7 @@
 <tr><th scope="row">语音转文字</th><td>服务端不提供语音模型时，去掉关于模型、所支持语言和语音消息在哪里转写的说明。“录音时转写”保留：由手机自带的识别器完成</td><td><code translate="no">SpeechToTextSettingsScreen.patch</code></td></tr>
 <tr><th scope="row">设备</th><td>闲置多久后结束会话、每个会话的私密对话和通话、按地址猜的位置；新增每台电脑的状态、访问路径、它的 OpenProgram 设置，以及退出演示模式</td><td><code translate="no">SettingsUI.patch</code> 与 <code translate="no">OpenProgramDeviceHooks</code></td></tr>
 <tr><th scope="row">项目的菜单和资料</th><td>添加成员、视频聊天、编辑、群组设置，以及“更多”里的助推、清除消息和退出：项目的成员、权限和名字都是电脑上的，项目也不从手机上退出。对话的资料里没有链接和二维码：对话在网上没有地址</td><td>论坛自己的权限：账号是管理话题的管理员，不是所有者；论坛说明不添加成员、对话里不置顶、资料不在这里修改。Telegram 给任何管理员都显示编辑、群组设置和更多：<code translate="no">PeerInfoData.patch</code> 和 <code translate="no">PeerInfoScreen.patch</code></td></tr>
-<tr><th scope="row">项目列表</th><td>已归档折叠行：项目（<code translate="no">.root</code>）与智能体（<code translate="no">.archive</code>）统一复用 Telegram 的 <code translate="no">ChatListController</code> / <code translate="no">ChatListV2Screen</code> 与最新版 Topic Tabs 设计（<code translate="no">displayForumAsTabs</code>，<code translate="no">flags2</code> 第 19 位），没有归档的滑动和工具栏操作。项目头像是圆的，Telegram 的论坛头像是圆角方形（<code translate="no">AvatarNode.patch</code>）。<code translate="no">TelegramUI.patch</code> 挂载统一智能体标签页及在 <code translate="no">ChatHistoryEntriesForView</code> 对 <code translate="no">ChatHistoryEntry.stableId</code> 去重</td><td><code translate="no">TelegramObjects.swift</code>、<code translate="no">TelegramAnswers.swift</code>、<code translate="no">TelegramMessages.swift</code>、<code translate="no">TelegramLive.swift</code>、<code translate="no">ChatListV2Screen.patch</code>、<code translate="no">ChatListUI.patch</code>、<code translate="no">TelegramMedia.swift</code> 和 <code translate="no">TelegramUI.patch</code></td></tr>
+<tr><th scope="row">项目列表</th><td>已归档折叠行：项目（<code translate="no">.root</code>）与智能体（<code translate="no">.archive</code>）统一复用 Telegram 的 <code translate="no">ChatListController</code> / <code translate="no">ChatListV2Screen</code> 与最新版 Topic Tabs 设计（<code translate="no">displayForumAsTabs</code>，<code translate="no">flags2</code> 第 19 位），没有归档的滑动和工具栏操作。首页项目列表里的照片和默认文字头像都使用 Telegram 的正圆裁切，筛选列表和多台电脑的项目也一样。资料页和智能体头像保留原生形状。<code translate="no">TelegramUI.patch</code> 挂载统一智能体标签页及在 <code translate="no">ChatHistoryEntriesForView</code> 对 <code translate="no">ChatHistoryEntry.stableId</code> 去重</td><td><code translate="no">TelegramObjects.swift</code>、<code translate="no">TelegramAnswers.swift</code>、<code translate="no">TelegramMessages.swift</code>、<code translate="no">TelegramLive.swift</code>、<code translate="no">ChatListV2Screen.patch</code>、<code translate="no">ChatListUI.patch</code>、<code translate="no">TelegramMedia.swift</code> 和 <code translate="no">TelegramUI.patch</code></td></tr>
 <tr><th scope="row">智能体的头像</th><td>没有去掉。智能体的头像和 Telegram 里没有照片的人一样：名字的字母，底色与名字的颜色一致。用户在电脑上给过它图片（上传的图片或选定的角色）时，那就是它的头像照片：由 App 画出（<code translate="no">OpenProgramAgentAvatar.swift</code>），由 App 内的服务端当作文件发出（<code translate="no">TelegramAgentPhotos</code>）</td><td><code translate="no">TelegramObjects.swift</code> 和 <code translate="no">TelegramMedia.swift</code></td></tr>
 <tr><th scope="row">附件菜单</th><td>位置、联系人、投票、清单和文章：消息带的是电脑为对话存下的东西，也就是文字、照片、视频、文件和语音</td><td><code translate="no">TelegramUI.patch</code></td></tr>
 <tr><th scope="row">消息菜单、选中的消息和图片查看器</th><td>转发、复制链接和举报，以及电脑收下消息之后的删除：电脑保留对话的每一条消息，消息没有地址，也没有人受理举报。分享和删除保留，删除只对还在等待或没有发出的消息有效</td><td><code translate="no">TelegramUI.patch</code>、<code translate="no">ChatMessageSelectionInputPanelNode.patch</code> 和 <code translate="no">GalleryUI.patch</code></td></tr>

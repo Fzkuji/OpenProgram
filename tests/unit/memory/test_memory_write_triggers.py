@@ -133,7 +133,8 @@ def test_the_writer_asks_for_off_where_a_model_can_and_its_lowest_level_elsewher
     def level(provider, model_id, api, reasoning=True):
         return _least_reasoning(Model(provider=provider, id=model_id, api=api, reasoning=reasoning))
 
-    assert level("openai", "gpt-6.2-sol", "openai-responses") == "off"
+    assert level("openai", "gpt-6-sol", "openai-responses") == "off"
+    assert level("openai", "gpt-6.2-sol", "openai-responses") == "minimal"
     assert level("anthropic", "claude-opus-4-8", "anthropic-messages") == "off"
     assert level("xai-subscription", "grok-4.7-build-fast", "openai-completions") == "minimal"
     assert level("minimax-cn-coding-plan", "MiniMax-M4", "anthropic-messages") == "minimal"

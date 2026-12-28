@@ -1,12 +1,12 @@
+Project rows in the root list use Telegram's round avatar for photos and initials.
 The Contacts tab is the chat list of the agents, and a row of an agent shows
 what it is for. The agents are the account's contacts, so the list of projects
 does not add them below a short list, and nothing opens New Message, which is
 a list of contacts: a conversation is begun in its project or with its agent.
 A project and an agent open as a chat with the row of tabs of their chats, as
-Telegram opens them (an agent on New too, not on its newest chat), and the menu there does not offer a list instead. With several computers a small line
-under a row names those the project is on, or the one of the conversation
-(OpenProgramComputers, beside AvatarNode), and VoiceOver reads it with the
-title. The chat folders are the computers, as the app's server says: they are
+Telegram opens them (an agent on New too, not on its newest chat), and the menu there does not offer a list instead. With several computers the native preview names a single source
+(OpenProgramComputers, beside AvatarNode). VoiceOver reads the full origin
+with the title. The chat folders are the computers, as the app's server says: they are
 chosen, and nobody edits, shares, removes or reorders them, or puts a project
 into one. A tab counts a project when one of its unread conversations is on
 that computer.
@@ -595,15 +595,6 @@ Nothing else differs from Telegram's files.
              options.append(ItemListRevealOption(key: RevealOptionKey.unarchive.rawValue, title: strings.ChatList_UnarchiveAction, icon: unarchiveIcon, color: theme.list.itemDisclosureActions.inactive.fillColor, iconColor: theme.list.itemDisclosureActions.inactive.foregroundColor, textColor: theme.chatList.dateTextColor))
          }
      }
-@@ -1618,6 +1610,8 @@
-     var dustNode: InvisibleInkDustNode?
-     let inputActivitiesNode: ChatListInputActivitiesNode
-     public let dateNode: TextNode
-+    /// The computers the row's project or conversation is on (OpenProgramComputers), below everything else.
-+    private let computerNode: TextNode
-     /// `ChatListItem.tintsText`: the title's, message's and date's tints and emoji twins.
-     private let titleTint = TextNodeTint()
-     private let textTint = TextNodeTint()
 @@ -1752,6 +1746,9 @@
                      }
                      if let accessibilityCredibilityText = self.accessibilityCredibilityText {
@@ -614,33 +605,25 @@ Nothing else differs from Telegram's files.
                      }
                      if let combinedReadState = peerData.combinedReadState, combinedReadState.count > 0 {
                          result += "\n\(item.presentationData.strings.VoiceOver_Chat_UnreadMessages(combinedReadState.count))"
-@@ -1979,6 +1976,10 @@
-         self.dateNode.isUserInteractionEnabled = false
-         self.dateNode.displaysAsynchronously = true
-         
-+        self.computerNode = TextNode()
-+        self.computerNode.isUserInteractionEnabled = false
-+        self.computerNode.displaysAsynchronously = true
-+        
-         self.statusNode = ChatListStatusNode()
-         self.badgeNode = ChatListBadgeNode()
-         self.mentionBadgeNode = ChatListBadgeNode()
-@@ -2027,6 +2028,7 @@
-         self.mainContentContainerNode.addSubnode(self.authorNode)
-         self.mainContentContainerNode.addSubnode(self.textNode.textNode)
-         self.mainContentContainerNode.addSubnode(self.dateNode)
-+        self.mainContentContainerNode.addSubnode(self.computerNode)
-         self.mainContentContainerNode.addSubnode(self.statusNode)
-         self.mainContentContainerNode.addSubnode(self.pinnedIconNode)
-         self.mainContentContainerNode.addSubnode(self.badgeNode)
-@@ -2574,6 +2576,7 @@
-     
-     func asyncLayout() -> (_ item: ChatListItem, _ params: ListViewItemLayoutParams, _ first: Bool, _ last: Bool, _ firstWithHeader: Bool, _ nextIsPinned: Bool, _ nextHasActiveRevealControls: Bool) -> (ListViewItemNodeLayout, (Bool, Bool) -> Void) {
-         let dateLayout = TextNode.asyncLayout(self.dateNode)
-+        let makeComputerLayout = TextNode.asyncLayout(self.computerNode)
-         let textLayout = TextNodeWithEntities.asyncLayout(self.textNode)
-         let makeTrailingTextBadgeLayout = TextNode.asyncLayout(self.trailingTextBadgeNode)
-         let titleLayout = TextNode.asyncLayout(self.titleNode)
+@@ -2309,16 +2304,18 @@
+             let avatarClipStyle: AvatarNodeClipStyle
+             if peerIsMonoforum {
+                 avatarClipStyle = .bubble
++            } else if case .chatList(.root) = item.chatListLocation, case let .channel(channel) = peer, channel.isForum {
++                avatarClipStyle = .round
+             } else if isForumAvatar {
+                 avatarClipStyle = .roundedRect
+             } else {
+                 avatarClipStyle = .round
+             }
+
+             if item.useCommunityViewLayout {
+                 self.avatarNode.setPeer(context: item.context, theme: item.baseTheme ?? item.presentationData.theme, peer: avatarPeer, overrideImage: overrideImage, emptyColor: item.presentationData.theme.list.mediaPlaceholderColor, clipStyle: avatarClipStyle, synchronousLoad: synchronousLoads, displayDimensions: CGSize(width: avatarDiameter, height: avatarDiameter), cutoutRect: nil)
+             } else if avatarPeer.smallProfileImage != nil && overrideImage == nil {
+                 self.avatarNode.setPeerV2(context: item.context, theme: item.presentationData.theme, peer: avatarPeer, overrideImage: overrideImage, emptyColor: item.presentationData.theme.list.mediaPlaceholderColor, clipStyle: avatarClipStyle, synchronousLoad: synchronousLoads, displayDimensions: CGSize(width: avatarDiameter, height: avatarDiameter))
+             } else {
+                 self.avatarNode.setPeer(context: item.context, theme: item.baseTheme ?? item.presentationData.theme, peer: avatarPeer, overrideImage: overrideImage, emptyColor: item.presentationData.theme.list.mediaPlaceholderColor, clipStyle: avatarClipStyle, synchronousLoad: synchronousLoads, displayDimensions: CGSize(width: 60.0, height: 60.0))
+             }
 @@ -2841,14 +2844,8 @@
                  
                  if case let .chatList(index) = item.index, index.pinningIndex != nil, promoInfo == nil, !isPeerGroup {
@@ -691,6 +674,21 @@ Nothing else differs from Telegram's files.
                          }
                      }
                  case let .group(peers):
+@@ -4219,3 +4219,14 @@
+             let textLineSpacing: CGFloat = min(0.2, item.presentationData.fontSize.itemListBaseFontSize * 0.2 / 17.0)
++            if !hasDraft, case let .peer(data) = item.content {
++                let topic = data.threadInfo?.id ?? (isSearching ? data.messages.first?.threadId : nil)
++                if let source = OpenProgramComputers.source(data.peer.peerId, topic: topic, title: titleAttributedString?.string) {
++                    let prefix = source + ((textAttributedString?.length ?? 0) > 0 ? " · " : "")
++                    let preview = NSMutableAttributedString(attributedString: NSAttributedString(string: prefix, font: textFont, textColor: theme.messageTextColor))
++                    if let textAttributedString {
++                        preview.append(textAttributedString)
++                    }
++                    textAttributedString = preview
++                }
++            }
+             let tintedText = TextNodeTint.white(textAttributedString, enabled: item.tintsText)
+             let textArguments = TextNodeLayoutArguments(
 @@ -4361,7 +4364,7 @@
                                      if let threadInfo, threadInfo.id == 1 {
                                          peerRevealOptions = forumGeneralRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isMuted: (currentMutedIconImage != nil), isClosed: isClosed, isEditing: item.editing, canOpenClose: canOpenClose, canHide: channel.flags.contains(.isCreator) || channel.hasPermission(.manageTopics), hiddenByDefault: threadInfo.isHidden)
@@ -709,43 +707,6 @@ Nothing else differs from Telegram's files.
                                  }
                                  if case let .chat(itemPeer) = contentPeer {
                                      peerLeftRevealOptions = leftRevealOptions(strings: item.presentationData.strings, theme: item.presentationData.theme, isUnread: unreadCount.unread, isEditing: item.editing, isPinned: isPinned, isSavedMessages: itemPeer.peerId == item.context.account.peerId, location: item.chatListLocation, peer: itemPeer.peers[itemPeer.peerId]!, filterData: item.filterData)
-@@ -4472,6 +4475,17 @@
-                 itemHeight += authorSpacing
-             }
-                         
-+            var computerName: String?
-+            if case let .peer(peerData) = item.content {
-+                // A row found by its message stands for that message's conversation.
-+                let topic = peerData.threadInfo?.id ?? (item.interaction.searchTextHighightState != nil ? peerData.messages.first?.threadId : nil)
-+                computerName = OpenProgramComputers.name(peerData.peer.peerId, topic: topic)
-+            }
-+            // The size of this list's smallest labels: a folder's tag, the badge of a title.
-+            let computerFont = Font.regular(floor(item.presentationData.fontSize.itemListBaseFontSize * 11.0 / 17.0))
-+            let (computerLayout, computerApply) = makeComputerLayout(TextNodeLayoutArguments(attributedString: computerName.map { NSAttributedString(string: $0, font: computerFont, textColor: theme.dateTextColor) }, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: rawContentWidth - badgeSize, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
-+            itemHeight += computerLayout.size.height
-+            
-             // A side-list row centers its title and preview between the paddings.
-             let sideListContentOffset: CGFloat = (item.isSideListCompactPeerRow || (item.interaction.isSideListMode && item.interaction.isInlineMode)) ? 4.0 : 0.0
-             let rawContentRect = CGRect(origin: CGPoint(x: 2.0, y: layoutOffset + floor(item.presentationData.fontSize.itemListBaseFontSize * 8.0 / 17.0) + sideListContentOffset), size: CGSize(width: rawContentWidth, height: itemHeight - 12.0 - 9.0))
-@@ -5230,6 +5244,9 @@
-                     strongSelf.authorNode.frame = authorNodeFrame
-                     let textNodeFrame = CGRect(origin: CGPoint(x: contentRect.origin.x - 1.0, y: contentRect.minY + titleLayout.size.height - 2.0 + (authorLayout.height.isZero ? 0.0 : (authorLayout.height - 3.0))), size: textLayout.size)
-                     
-+                    let _ = computerApply()
-+                    strongSelf.computerNode.frame = CGRect(origin: CGPoint(x: contentRect.origin.x, y: max(textNodeFrame.maxY, authorNodeFrame.maxY) - 1.0), size: computerLayout.size)
-+                    
-                     if let topForumTopicRect, !isSearching {
-                         let compoundHighlightingNode: LinkHighlightingNode
-                         if let current = strongSelf.compoundHighlightingNode {
-@@ -5683,6 +5700,8 @@
-                                 transition.animatePositionAdditive(node: dustNode, offset: CGPoint(x: -contentDelta.x, y: -contentDelta.y))
-                             }
-                         }
-+                        
-+                        transition.animatePositionAdditive(node: strongSelf.computerNode, offset: CGPoint(x: -contentDelta.x, y: -contentDelta.y))
-                         
-                         let authorPosition = strongSelf.authorNode.position
-                         transition.animatePosition(node: strongSelf.authorNode, from: CGPoint(x: authorPosition.x - contentDelta.x, y: authorPosition.y - contentDelta.y))
 --- a/Sources/ChatListControllerNode.swift
 +++ b/Sources/ChatListControllerNode.swift
 @@ -254,19 +254,18 @@

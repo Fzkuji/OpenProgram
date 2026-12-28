@@ -23,6 +23,10 @@ from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
 
+_lock = threading.Lock()
+_thread: threading.Thread | None = None
+_stop_event: threading.Event | None = None
+
 
 def get_backend():
     from . import get_backend as _resolve
@@ -46,9 +50,13 @@ def start_nightly_reorganizer(
 ) -> threading.Thread | None:
     """Spawn the sleep scheduler thread. Returns the thread or None if disabled.
 
+    Guarded as a single instance per process: repeated calls while the thread
+    is alive return the existing thread instead of spawning duplicates.
+
     ``model`` overrides the reorganizing pass. Left unset, the writer uses
     the default chat agent's provider, model, and existing credential.
     """
+    global _thread, _stop_event
     from . import is_enabled
 
     if not is_enabled():
@@ -58,23 +66,45 @@ def start_nightly_reorganizer(
         logger.info("memory sleep scheduler disabled by OPENPROGRAM_NO_SLEEP")
         return None
 
-    def _loop() -> None:
-        if initial_delay is not None:
-            time.sleep(initial_delay)
-        else:
-            wait = _seconds_until_next_3am() if daily_at == 3 else _seconds_until(daily_at)
-            time.sleep(wait)
-        while True:
-            try:
-                report = reorganize_spaces(model=model)
-                logger.info("memory nightly reorganize done: %s", report)
-            except Exception as e:  # noqa: BLE001
-                logger.warning("memory nightly reorganize failed: %s", e)
-            time.sleep(_seconds_until(daily_at))
+    with _lock:
+        if _thread is not None and _thread.is_alive():
+            return _thread
+        stop = threading.Event()
+        _stop_event = stop
 
-    t = threading.Thread(target=_loop, name="memory-sleep", daemon=True)
-    t.start()
-    return t
+        def _loop() -> None:
+            delay = (
+                initial_delay
+                if initial_delay is not None
+                else (_seconds_until_next_3am() if daily_at == 3 else _seconds_until(daily_at))
+            )
+            if stop.wait(max(0.0, delay)):
+                return
+            while not stop.is_set():
+                try:
+                    report = reorganize_spaces(model=model)
+                    logger.info("memory nightly reorganize done: %s", report)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("memory nightly reorganize failed: %s", e)
+                if stop.wait(max(0.0, _seconds_until(daily_at))):
+                    return
+
+        t = threading.Thread(target=_loop, name="memory-sleep", daemon=True)
+        _thread = t
+        t.start()
+        return t
+
+
+def stop_nightly_reorganizer(timeout: float = 2.0) -> None:
+    """Signal the nightly reorganizer thread to stop and wait briefly for it."""
+    global _thread, _stop_event
+    with _lock:
+        stop, t = _stop_event, _thread
+        _stop_event = _thread = None
+    if stop is not None:
+        stop.set()
+    if t is not None and t is not threading.current_thread():
+        t.join(timeout=timeout)
 
 
 def _seconds_until(hour: int) -> float:

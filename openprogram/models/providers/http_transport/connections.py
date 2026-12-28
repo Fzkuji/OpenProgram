@@ -293,6 +293,9 @@ class Connections:
     def __init__(self, loop: ProviderLoop) -> None:
         self.loop = loop
         self._places: dict[tuple[str, frozenset[str]], _Place] = {}
+        # Retired places no longer accept requests, but their running set
+        # still counts both the requests in flight and those waiting for a slot.
+        self._retiring: set[_Place] = set()
         self._slots: dict[str, asyncio.Semaphore] = {}
         self._sweep: asyncio.TimerHandle | None = None
         loop.part(AccountWatch).add(self)
@@ -351,6 +354,8 @@ class Connections:
     def _retire(self, key: tuple[str, frozenset[str]]) -> None:
         place = self._places.pop(key)
         place.retired = True
+        if place.running:
+            self._retiring.add(place)
         self._close(place.unused())
 
     async def _carry(self, exchange: _Exchange, route: ConnectionRoute, request: httpcore.Request,
@@ -372,6 +377,8 @@ class Connections:
         finally:
             if exchange.place is not None:
                 exchange.place.running.discard(task)
+                if not exchange.place.running:
+                    self._retiring.discard(exchange.place)
             self._tidy()
             if not self.loop.exiting:
                 inbox.end(error)
@@ -426,14 +433,17 @@ class Connections:
             self._sweep.cancel()
             self._sweep = None
         due: list[float] = []
-        by_host: dict[str, list[_Stream]] = {}
+        by_host: dict[str, list[_Stream]] = {place.route.origin: [] for place in self._retiring}
         for key, place in tuple(self._places.items()):
             unused = place.unused()
             self._close(stream for stream in unused if stream.unusable())
             kept = [stream for stream in unused if not stream.closed]
-            by_host.setdefault(key[0], []).extend(kept)
             if not place.running and all(stream.closed for stream in place.streams):
                 del self._places[key]
+            else:
+                by_host.setdefault(key[0], []).extend(kept)
+        for origin in self._slots.keys() - by_host.keys():
+            del self._slots[origin]
         for kept in by_host.values():
             kept.sort(key=lambda stream: stream.unused_since or 0.0, reverse=True)
             self._close(kept[IDLE_PER_HOST:])
@@ -453,6 +463,8 @@ class Connections:
             self._sweep.cancel()
         streams = [stream for place in self._places.values() for stream in place.streams]
         self._places.clear()
+        self._retiring.clear()
+        self._slots.clear()
         await asyncio.gather(*(_closing(stream) for stream in streams))
 
 

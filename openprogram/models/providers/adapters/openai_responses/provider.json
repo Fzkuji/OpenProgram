@@ -57,6 +57,21 @@
    },
    "gpt-5-pro": {
     "off": null
+   },
+   "gpt-6-astra": {
+    "off": null
+   },
+   "gpt-6.1-sol": {
+    "off": null
+   },
+   "gpt-6.2-astra": {
+    "off": null
+   },
+   "gpt-6.2-sol": {
+    "off": null
+   },
+   "gpt-6.3-astra": {
+    "off": null
    }
   }
  },

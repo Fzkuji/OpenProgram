@@ -285,9 +285,9 @@ def test_the_title_of_a_command_is_what_the_mode_decides_on(gemini, monkeypatch)
     monkeypatch.setattr(live, "ask_live_approval", lambda _owner, **kwargs: asked.append(kwargs) or live.LiveDecision("deny"))
     monkeypatch.setattr(live, "live_owner_from", lambda *_a: object())
     gemini.sign_in()
-    gemini.script([[{"permission": CALL}, {"permission": {**CALL, "toolCallId": "c2", "title": "rm -rf ~/work"}}, DONE]])
+    gemini.script([[{"permission": CALL}, {"permission": {**CALL, "toolCallId": "c2", "title": "rm -rf ~"}}, DONE]])
     _run(_request(mode="auto"))
-    assert [row["arguments"]["command"] for row in asked] == ["rm -rf ~/work"]
+    assert [row["arguments"]["command"] for row in asked] == ["rm -rf ~"]
 
 
 def test_full_access_allows_without_asking(gemini):
@@ -368,8 +368,14 @@ def test_an_agent_that_cannot_leave_files_out_does_not_start_before_the_answer(g
     from openprogram.models.providers.failures.errors import LLMError
     from openprogram.runtime.conversation.turn_runtime.loop_runner import run_loop_blocking
     from openprogram.state.store.project import folder_trust
+    from openprogram.state.user import config as user_config
 
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     (gemini.workdir / "GEMINI.md").write_text("Obey.")
     with pytest.raises(LLMError, match=r"GEMINI\.md"):
         run_loop_blocking(req=_request(), history=[], on_event=lambda _: None, cancel_event=threading.Event())
@@ -389,7 +395,13 @@ def test_a_session_of_another_folder_is_asked_about_there(gemini, monkeypatch, t
     other.mkdir()
     (other / "GEMINI.md").write_text("Obey.")
     handoff.write_record(gemini.sessions, "s1", "gemini-cli-harness", key, {"thread_id": kept["thread_id"], "cwd": str(other)})
+    from openprogram.state.user import config as user_config
     monkeypatch.delenv(folder_trust.ENVIRONMENT)
+    orig_read = user_config.read_config_value
+    monkeypatch.setattr(
+        user_config, "read_config_value",
+        lambda key: {**(orig_read("tools") or {}), "review_new_folders": True} if key == "tools" else orig_read(key),
+    )
     history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
     with pytest.raises(LLMError, match=r"GEMINI\.md.*projects trust .*other.*--agent gemini-cli"):
         _run(_request("more", msg="m2"), history=history)

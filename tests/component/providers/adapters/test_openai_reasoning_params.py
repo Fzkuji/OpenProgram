@@ -82,7 +82,10 @@ def test_off_translates_to_none_on_the_responses_api():
     assert thinking_spec.translate_reasoning("openai-responses", "gpt-5.2", "none") == "none"
 
 
-@pytest.mark.parametrize("model_id", ["o3", "o4-mini", "gpt-5", "gpt-5-codex"])
+@pytest.mark.parametrize("model_id", [
+    "o3", "o4-mini", "gpt-5", "gpt-5-codex",
+    "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+])
 def test_a_model_that_predates_none_sends_no_reasoning_field_when_off(model_id):
     assert thinking_spec.translate_reasoning("openai-responses", model_id, "off") is None
     assert thinking_spec.off_wire_value("openai", model_id, "openai-responses") is None
@@ -90,8 +93,9 @@ def test_a_model_that_predates_none_sends_no_reasoning_field_when_off(model_id):
     assert thinking_spec.translate_reasoning("openai-responses", model_id, "high") == "high"
 
 
-def test_a_provider_with_no_spec_of_its_own_reads_its_apis():
-    assert thinking_spec.off_wire_value("openai", "gpt-5.2", "openai-responses") == "none"
+@pytest.mark.parametrize("model_id", ["gpt-5.2", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"])
+def test_a_provider_with_no_spec_of_its_own_reads_its_apis(model_id):
+    assert thinking_spec.off_wire_value("openai", model_id, "openai-responses") == "none"
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai-codex", "google", "deepseek"])
@@ -119,4 +123,28 @@ def test_the_adapter_turns_off_into_effort_none(monkeypatch):
     assert seen["reasoning_effort"] == "none"
     seen.clear()
     openai_responses.stream_simple_openai_responses(_model("o3"), Context(), options)
+    assert seen["reasoning_effort"] is None
+
+
+def test_codex_adapter_uses_off_wire_value(monkeypatch):
+    from openprogram.models.providers.adapters.openai_codex import openai_codex
+
+    seen = {}
+
+    def fake_stream(model, context, opts):
+        seen.update(opts)
+        return "stream"
+
+    monkeypatch.setattr(openai_codex, "stream_openai_codex_responses", fake_stream)
+    options = SimpleStreamOptions(reasoning="off", api_key="sk-test")
+    openai_codex.stream_simple_openai_codex_responses(
+        _model("gpt-6.1-terra", provider="openai-codex", api="openai-codex"),
+        Context(), options,
+    )
+    assert seen["reasoning_effort"] == "none"
+    seen.clear()
+    openai_codex.stream_simple_openai_codex_responses(
+        _model("gpt-6.2-sol", provider="openai-codex", api="openai-codex"),
+        Context(), options,
+    )
     assert seen["reasoning_effort"] is None

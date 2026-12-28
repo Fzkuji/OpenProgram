@@ -50,7 +50,23 @@ final class TelegramKept {
         var pinned: Bool?
     }
 
+    /// Telegram replays an unanswered message after relaunch. Its number
+    /// belongs to one chat. A nil branch means the first frame omitted it.
+    struct SendTarget: Codable, Equatable {
+        let branch: String?
+        let request: String?  // Nil until it goes out.
+        var opening: Opening?
+
+        /// The first frame of a new chat precedes its listing by the Worker.
+        struct Opening: Codable, Equatable {
+            let project: String
+            let agent: String
+            let choices: [TelegramChoice]
+        }
+    }
+
     private struct Own: Codable, Equatable {
+        var sendTargets: [String: [String: SendTarget]]?
         /// By chat and kind: one that is changed again is only sent as it is last.
         var changes: [String: [String: Change]]?
         /// By chat: the second of the last thing the person has seen in it.
@@ -257,6 +273,31 @@ final class TelegramKept {
         }
     }
 
+    func sendTarget(_ message: Int64, in chat: String) -> SendTarget? {
+        return message == 0 ? nil : self.own.sendTargets?[chat]?[String(message)]
+    }
+
+    func opening(in chat: String, for message: Int64) -> SendTarget.Opening? {
+        guard let begun = self.own.begun[chat], message != 0, begun.message == message else { return nil }
+        return .init(project: begun.project, agent: begun.agent, choices: begun.choices ?? [])
+    }
+
+    func remember(_ target: SendTarget?, for message: Int64, in chat: String) {
+        guard message != 0, self.sendTarget(message, in: chat) != target else { return }
+        self.change {
+            if $0.sendTargets == nil { $0.sendTargets = [:] }
+            $0.sendTargets?[chat, default: [:]][String(message)] = target
+            if $0.sendTargets?[chat]?.isEmpty == true { $0.sendTargets?[chat] = nil }
+        }
+    }
+
+    /// A manual retry may have given the same request a second Telegram number.
+    func answered(_ request: String, in chat: String) {
+        guard let targets = self.own.sendTargets?[chat] else { return }
+        let pending = targets.filter { $0.value.request != request }
+        self.change { $0.sendTargets?[chat] = pending.isEmpty ? nil : pending }
+    }
+
     var connected: Int32? {
         return self.own.connected
     }
@@ -307,6 +348,7 @@ final class TelegramKept {
     func forget(_ chat: String) {
         self.change {
             $0.changes?[chat] = nil
+            $0.sendTargets?[chat] = nil
             $0.begun[chat] = nil
             $0.reads[chat] = nil
             $0.seen?[chat] = nil

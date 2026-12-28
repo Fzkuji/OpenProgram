@@ -10,7 +10,7 @@ from typing import Any
 import logging
 
 from ..cross_platform import ocr
-from ..cross_platform.base import ALWAYS_REFUSED_BUNDLES, ComputerUseError, PermissionMissing, NotDispatched
+from ..cross_platform.base import ComputerUseError, PermissionMissing, NotDispatched
 from ..cross_platform.tree import Node, Snapshot
 
 
@@ -105,8 +105,7 @@ _INVALID_ELEMENT = -25202
 # kAXErrorCannotComplete. After the whole timeout it means the app got the
 # request and has not answered yet; at once, that the request could not be made.
 _NOT_ANSWERED = -25204
-_SECURE = "AXSecureTextField"
-_TEXT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
+_TEXT_ROLES = frozenset({"AXTextField", "AXSecureTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
 _SETTABLE_ROLES = _TEXT_ROLES | {"AXSlider", "AXIncrementor", "AXStepper", "AXDateField", "AXColorWell"}
 _TOGGLE_ROLES = frozenset({"AXCheckBox", "AXRadioButton", "AXSwitch", "AXToggle"})
 # Typing at one of these would land in whatever field holds keyboard focus.

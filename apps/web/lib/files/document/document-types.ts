@@ -33,6 +33,8 @@ export interface DocumentControllerOptions { projectId?: string; path: string; s
  * controller owner and is awaited by the native editor. */
 export interface RichDocumentEditor {
   save?(targetExt?: string, options?: { commitPendingInput?: boolean }): Promise<unknown>;
+  /** Finish active input and report changes since the last export, including native undo. */
+  commitPendingChanges?(): Promise<boolean>;
   flushPendingSaves(): Promise<void>;
   setReadonly(readonly: boolean): void;
   setInputEnabled?(enabled: boolean): void;

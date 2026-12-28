@@ -385,7 +385,7 @@ Changed devices, as they are now:
                     "token": {"secret": true}}}
   ]
 }</code></pre>
-<p class="note">This computer is not in the list. A secret is stored in <code translate="no">auth/machines/&lt;id&gt;.json</code> under the state directory, out of sandboxed commands' reach; the configuration keeps a marker. A connection may set <code translate="no">via</code> to a machine with a shell: its address is then reached through that shell. <code translate="no">computer_use.refused_apps</code>, <code translate="no">refuse_password_fields</code> and <code translate="no">chrome_extension_token</code> stay where they are.</p>
+<p class="note">This computer is not in the list. A secret is stored in <code translate="no">auth/machines/&lt;id&gt;.json</code> under the state directory, out of sandboxed commands' reach; the configuration keeps a marker. A connection may set <code translate="no">via</code> to a machine with a shell: its address is then reached through that shell. <code translate="no">computer_use.refused_apps</code> and <code translate="no">chrome_extension_token</code> stay where they are.</p>
 
 <h2 id="state-locks-approval">State, locks and approval</h2>
 <table class="stack fixed">
@@ -433,7 +433,7 @@ Changed devices, as they are now:
 <thead><tr><th scope="col">Step on <code translate="no">screen</code></th><th scope="col">Refused when</th></tr></thead>
 <tbody>
 <tr><th scope="row">Pointer</th><td>a point lies on a refused application or on a window of OpenProgram; a drag is judged at both ends, a scroll without x,y where the pointer is</td></tr>
-<tr><th scope="row">Key or text</th><td>the front application is refused or is OpenProgram, the focused field is a password field while <code translate="no">computer_use.refuse_password_fields</code> is on, or secure keyboard entry is on</td></tr>
+<tr><th scope="row">Key or text</th><td>the front application is refused or is OpenProgram</td></tr>
 <tr><th scope="row">Screenshot</th><td>never; refused applications and OpenProgram's windows are left out of it</td></tr>
 <tr><th scope="row">In Bypass mode</th><td>OpenProgram's windows are shown and may be operated; refused applications stay out</td></tr>
 </tbody>

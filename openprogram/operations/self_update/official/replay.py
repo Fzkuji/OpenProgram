@@ -25,7 +25,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-import functools
 from pathlib import Path
 import shutil
 
@@ -190,7 +189,10 @@ def _ready_official(
     layout: Layout, release: Release, lifecycle: Lifecycle, *, update_id: str, parent: str | None, update: Plan,
 ) -> str:
     """The official version of ``update``: one already here, or built from its commit and frontend."""
+    boundary = update.code.meta.get("migration_boundary")
     for manifest in store.list_versions(layout):
+        if manifest.get("migration_boundary") != boundary:
+            continue
         official = manifest.get("official") or {}
         if official.get("commit") == update.channel.commit and _intact(layout, manifest):
             return str(manifest["id"])
@@ -199,7 +201,7 @@ def _ready_official(
         assemble.assemble_frontend(layout, update, frontend)
         built = lifecycle.build(layout, BuildRequest(
             update_id, release.commit, parent=parent, built_by=f"official {release.name}",
-            frontend_dir=frontend, official=assemble.official_fields(update),
+            frontend_dir=frontend, official=assemble.official_fields(update), migration_boundary=boundary,
         ))
     finally:
         remove_tree(frontend)
@@ -251,27 +253,28 @@ def replay_update(
             result.outcome, result.message = update.state, f"{update.detail}. Nothing was changed."
             result.message_zh = f"{update.detail_zh}。没有任何更改。"
             return result
-        builder.check_space(layout, new_base=update.runtime is not None and not layout.base(update.base).is_dir())
-        assemble.assemble_base(layout, update)
-        commit = assemble.import_source(layout, update)
-        if _is_up_to_date(layout, commit):
-            result.outcome = UP_TO_DATE
-            result.message, result.message_zh = assemble.contained(update.channel.name)
-            return result
-        ready = functools.partial(_ready_official, update=update)
-        return _apply(layout, Release(update.channel.name, commit), lifecycle, result,
-                      update_id=update_id, parent=parent, ready=ready)
+        # A newly assembled base has no reference until the official version is sealed.
+        with store.build_lock(layout):
+            builder.check_space(layout, new_base=update.runtime is not None and not layout.base(update.base).is_dir())
+            assemble.assemble_base(layout, update)
+            commit = assemble.import_source(layout, update)
+            if _is_up_to_date(layout, commit):
+                result.outcome = UP_TO_DATE
+                result.message, result.message_zh = assemble.contained(update.channel.name)
+                return result
+            release = Release(update.channel.name, commit)
+            commits = own_commits(layout, commit)
+            version = _ready_official(layout, release, lifecycle, update_id=update_id, parent=parent, update=update)
+        return _apply(layout, release, lifecycle, result, update_id=update_id, commits=commits, release_version=version)
     except (ReleaseError, BuildError, store.SealError, OSError) as exc:
         return _finish(result, ABORTED, str(exc), chinese_of(exc))
 
 
 def _apply(
     layout: Layout, release: Release, lifecycle: Lifecycle, result: ReplayResult, *,
-    update_id: str, parent: str | None, ready: Callable[..., str],
+    update_id: str, commits: list[OwnCommit], release_version: str,
 ) -> ReplayResult:
-    """Make the official version ready with ``ready``, then carry the owner's commits onto it."""
-    commits = own_commits(layout, release.commit)
-    release_version = ready(layout, release, lifecycle, update_id=update_id, parent=parent)
+    """Carry the owner's commits onto the sealed official version, then try it."""
     if not commits:
         return _try_unmodified(release_version, lifecycle, result)
 

@@ -119,10 +119,14 @@ def test_a_message_of_a_member_key_leaves_the_owners_settings(store, chat, keys,
     assert _stored(store) == ("ask", True, [own])
 
 
-def test_a_first_message_of_a_member_key_starts_from_the_defaults(store, chat, keys):  # noqa: F811
+def test_a_first_message_of_a_member_key_starts_from_the_defaults(store, chat, keys, monkeypatch):  # noqa: F811
     from openprogram.runtime.conversation.session_settings.session_config import project_defaults
     from openprogram.runtime.permissions.modes import resolve_mode
 
+    monkeypatch.setattr(
+        "openprogram.state.user.config.read_config",
+        lambda: {"tools": {"default_permission_mode": "auto"}},
+    )
     _token, member = keys("member")
 
     result = chat(member, **_wider())

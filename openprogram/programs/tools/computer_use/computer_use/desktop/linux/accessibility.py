@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, refuse_password_field, check_cancelled
+from ..cross_platform.base import BadArgument, NotDispatched, StaleElement, check_cancelled
 from ..cross_platform.tree import Node, leave_out, rebind
-from .x11 import (App, MAX_DEPTH, MAX_NODES, WindowState, _CLASS_NAME, _PRIMARY, _SECURE, _TOGGLE_ROLES,
+from .x11 import (App, MAX_DEPTH, MAX_NODES, WindowState, _CLASS_NAME, _PRIMARY, _TOGGLE_ROLES,
     _TRANSPARENT, _atspi)
 
 
@@ -90,10 +90,7 @@ class Accessibility:
         label = self._label(acc, role)
         flags: list[str] = []
         value = ""
-        secure = role == _SECURE
-        if secure:
-            flags.append("secure")
-        elif role in _TOGGLE_ROLES:
+        if role in _TOGGLE_ROLES:
             flags.append("checked" if self._has(acc, "CHECKED") or self._has(acc, "PRESSED") else "unchecked")
         else:
             number_value = self._value(acc)
@@ -111,8 +108,8 @@ class Accessibility:
             flags.append("selected")
         if self._has(acc, "EXPANDED"):
             flags.append("expanded")
-        if not secure and ("EditableText" in self._ifaces(acc) and self._has(acc, "EDITABLE")
-                           or "Value" in self._ifaces(acc) and role not in ("progress bar", "level bar")):
+        if ("EditableText" in self._ifaces(acc) and self._has(acc, "EDITABLE")
+                or "Value" in self._ifaces(acc) and role not in ("progress bar", "level bar")):
             flags.append("settable")
         placeholder = ""
         attrs = self._safe(lambda: acc.get_attributes(), {}) or {}
@@ -225,7 +222,3 @@ class Accessibility:
             if self._has(current, "SHOWING") or self._has(current, "VISIBLE") or current is acc:
                 stack.extend(self._children(current))
         return None
-
-    def _refuse_secure(self, acc) -> None:
-        if acc is not None and self._role(acc) == _SECURE:
-            refuse_password_field("typing into this password field")

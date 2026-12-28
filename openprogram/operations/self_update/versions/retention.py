@@ -254,12 +254,19 @@ def _under_root(layout: Layout, paths: list[str]) -> list[str]:
 def clear_downloads(layout: Layout, state_dir: Path) -> tuple[int, int]:
     """Delete all of ``toolchain`` and what an earlier pass left in ``trash``; the bytes freed and how many
     entries stay. While an update holds the slot all of them stay: its build may be using them."""
+    if not layout.root.is_dir():
+        return 0, 0
+    with store.build_lock(layout, wait=False) as acquired:
+        return _clear_downloads(layout, state_dir, acquired)
+
+
+def _clear_downloads(layout: Layout, state_dir: Path, acquired: bool) -> tuple[int, int]:
     from openprogram.host._platform.disk_space import bytes_below
 
     entries = [path for folder in (layout.toolchain, layout.trash) if folder.is_dir() for path in folder.iterdir()]
     if not entries:
         return 0, 0
-    if _read_updates(Path(state_dir)).slot_held:
+    if not acquired or _read_updates(Path(state_dir)).slot_held:
         return 0, len(entries)
     freed = left = 0
     for path in entries:
@@ -293,6 +300,16 @@ def run(layout: Layout, state_dir: Path, *, now: float | None = None) -> Plan:
     process holds, or a file that stayed read-only or locked. The next pass
     tries those again.
     """
+    if not layout.root.is_dir():
+        return Plan(held=True)
+    with store.build_lock(layout, wait=False) as acquired:
+        if not acquired:
+            return Plan(held=True)
+        return _run_locked(layout, state_dir, now)
+
+
+def _run_locked(layout: Layout, state_dir: Path, now: float | None) -> Plan:
+    # An earlier plan can name a base or archive a new build has since reused.
     decided = plan(layout, state_dir, now=now)
     if decided.held:
         return decided

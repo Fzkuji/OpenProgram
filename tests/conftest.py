@@ -130,17 +130,20 @@ def _scripts_of_ended_tests_are_used_again(request, tmp_path_factory):
     yield from _executables.of_one_test(request, tmp_path_factory)
 
 
+_other_computers_paths = None
+
+
 @pytest.fixture(autouse=True)
 def _other_computers_stay_in_their_test():
     """The computers and conversations a test adds to the shared home are in no later test's lists.
 
     Before every fixture that uses ``monkeypatch``, so that it ends after the
     attributes are back: one can put a store of the ended test back."""
-    import sys
+    global _other_computers_paths
+    if _other_computers_paths is None:
+        from openprogram.state import paths as _other_computers_paths
 
-    from openprogram.state.paths import get_state_dir
-
-    database = get_state_dir() / "agents" / "mesh_federation.db"
+    database = _other_computers_paths.get_state_dir() / "agents" / "mesh_federation.db"
     before = database.exists()
     yield
     mesh = sys.modules.get("openprogram.state.mesh_state")
@@ -153,28 +156,37 @@ def _other_computers_stay_in_their_test():
 @pytest.fixture(autouse=True)
 def _no_language_of_an_earlier_command():
     """A command run in this process chooses the process's language; the next test begins without one."""
-    import sys
-
     yield
     language = sys.modules.get("openprogram.host._platform.language")
     if language is not None:
         language.use_for_process("")
 
 
+_notification_deps = None
+
+
 @pytest.fixture(autouse=True)
 def _no_system_notifications(monkeypatch):
     """No test pops a real notification or leaves a report's waiting thread;
     yields the real functions for the tests of them."""
-    from types import SimpleNamespace
+    global _notification_deps
+    if _notification_deps is None:
+        from types import SimpleNamespace
 
-    from openprogram.runtime.conversation.always_on import runtime
-    from openprogram.runtime.scheduler import reminders
+        from openprogram.runtime.conversation.always_on import runtime
+        from openprogram.runtime.scheduler import reminders
 
+        _notification_deps = (runtime, reminders, SimpleNamespace)
+
+    runtime, reminders, SimpleNamespace = _notification_deps
     real = SimpleNamespace(system_notify=reminders.system_notify,
                            report_fallback=runtime._system_notification_fallback)
     monkeypatch.setattr(reminders, "system_notify", lambda *_args: True)
     monkeypatch.setattr(runtime, "_system_notification_fallback", lambda *_args: None)
     yield real
+
+
+_self_update_backend = None
 
 
 @pytest.fixture(autouse=True)
@@ -187,53 +199,75 @@ def _no_installed_app_of_this_machine(monkeypatch):
     test would be refused for the machine rather than for what it tests.
     Tests get an App path that does not exist; the tests of that check set
     their own."""
-    from openprogram.operations.self_update.control import backend
+    global _self_update_backend
+    if _self_update_backend is None:
+        from openprogram.operations.self_update.control import backend as _self_update_backend
 
-    monkeypatch.setattr(backend, "_installed_app", lambda: Path(_TEST_HOME) / "Applications" / "OpenProgram.app")
+    monkeypatch.setattr(_self_update_backend, "_installed_app", lambda: Path(_TEST_HOME) / "Applications" / "OpenProgram.app")
     yield
+
+
+_front_module = None
 
 
 @pytest.fixture(autouse=True)
 def _tests_leave_the_front_application_alone(monkeypatch):
     """No test reads or changes which application is in front of the person running it."""
-    from openprogram.host._platform import front
+    global _front_module
+    if _front_module is None:
+        from openprogram.host._platform import front as _front_module
 
-    monkeypatch.setattr(front, "desktop", lambda: None)
+    monkeypatch.setattr(_front_module, "desktop", lambda: None)
     yield
+
+
+_system_access_guide = None
 
 
 @pytest.fixture(autouse=True)
 def _no_system_settings_guide(monkeypatch):
     """No test opens System Settings or the permission drag guide; a test sees
     what would have started, and gets the real starter for the tests of it."""
-    from openprogram.host.system_access import guide
+    global _system_access_guide
+    if _system_access_guide is None:
+        from openprogram.host.system_access import guide as _system_access_guide
 
-    real = guide._begin
-    monkeypatch.setattr(guide, "_begin", lambda capabilities: list(capabilities))
+    real = _system_access_guide._begin
+    monkeypatch.setattr(_system_access_guide, "_begin", lambda capabilities: list(capabilities))
     yield real
+
+
+_system_access_mod = None
 
 
 @pytest.fixture(autouse=True)
 def _no_host_tcc_screen_recording_leak(monkeypatch):
     """No test inherits the host terminal's macOS Screen Recording TCC token
     or leaks process-global permission restart flags into later tests."""
-    from openprogram.host import system_access
+    global _system_access_mod
+    if _system_access_mod is None:
+        from openprogram.host import system_access as _system_access_mod
 
-    real = system_access._in_process_screen_recording_granted
-    monkeypatch.setattr(system_access, "_in_process_screen_recording_granted", lambda: None)
-    monkeypatch.setattr(system_access, "_PROCESS_PERMISSION_RESTART_NEEDED", False)
-    monkeypatch.setattr(system_access, "_WORKER_RESTART_SCHEDULED", False)
+    real = _system_access_mod._in_process_screen_recording_granted
+    monkeypatch.setattr(_system_access_mod, "_in_process_screen_recording_granted", lambda: None)
+    monkeypatch.setattr(_system_access_mod, "_PROCESS_PERMISSION_RESTART_NEEDED", False)
+    monkeypatch.setattr(_system_access_mod, "_WORKER_RESTART_SCHEDULED", False)
     yield real
+
+
+_background_browser = None
 
 
 @pytest.fixture(autouse=True)
 def _no_browser_of_its_own(monkeypatch):
     """A test's turn has the browser only when the test gives it an App window, on a
     machine with a browser installed as on one without; yields the real check."""
-    from openprogram.host.resources import background_browser
+    global _background_browser
+    if _background_browser is None:
+        from openprogram.host.resources import background_browser as _background_browser
 
-    real = background_browser.available
-    monkeypatch.setattr(background_browser, "available", lambda: False)
+    real = _background_browser.available
+    monkeypatch.setattr(_background_browser, "available", lambda: False)
     yield real
 
 
@@ -250,15 +284,26 @@ def _provider_key_variables() -> frozenset[str]:
 @pytest.fixture(autouse=True)
 def _no_provider_keys_from_the_shell(monkeypatch):
     """Keep the first-run import from copying developer keys into test profiles."""
-    import os as _os
-    if _os.environ.get("OPENPROGRAM_TEST_LIVE") == "1":
+    if os.environ.get("OPENPROGRAM_TEST_LIVE") == "1":
         yield
         return
     names = _provider_key_variables()
-    for name in list(_os.environ):
+    for name in list(os.environ):
         if name in names or name.endswith("_API_KEY"):
             monkeypatch.delenv(name, raising=False)
     yield
+
+
+_config_kept_deps = None
+_CONFIG_FILE_CACHE: dict[Path, tuple[tuple[int, int, int, int] | None, bytes | None]] = {}
+
+
+def _file_stat_sig(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 @contextmanager
@@ -267,25 +312,51 @@ def _configuration_kept():
     project unless it points the state elsewhere. What a test leaves there
     (the model used last, the default permission) would decide what a later
     test's new conversation starts with."""
-    from openprogram.host._platform.filesystem import retry_sharing_violation
-    from openprogram.state.paths import get_state_dir
-    from openprogram.state.store.project import project_store
-    from openprogram.state.user import config
+    global _config_kept_deps
+    if _config_kept_deps is None:
+        from openprogram.host._platform.filesystem import retry_sharing_violation
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.store.project import project_store
+        from openprogram.state.user import config
 
-    def content(path):
-        return retry_sharing_violation(path.read_bytes) if path.exists() else None
+        _config_kept_deps = (retry_sharing_violation, get_state_dir, project_store, config)
+
+    retry_sharing_violation, get_state_dir, project_store, config = _config_kept_deps
+    cache = _CONFIG_FILE_CACHE
+
+    def snapshot(path: Path) -> tuple[tuple[int, int, int, int] | None, bytes | None]:
+        sig = _file_stat_sig(path)
+        if sig is None:
+            cache[path] = (None, None)
+            return None, None
+        cached = cache.get(path)
+        if cached is not None and cached[0] == sig:
+            return sig, cached[1]
+        data = retry_sharing_violation(path.read_bytes)
+        cache[path] = (sig, data)
+        return sig, data
 
     project = get_state_dir() / "projects" / project_store.DEFAULT_PROJECT_ID / "settings.json"
-    before = {path: content(path) for path in (config.get_config_path(), project)}
+    before = {path: snapshot(path) for path in (config.get_config_path(), project)}
     yield
-    left = [path for path in before if content(path) != before[path]]
-    for path in left:
+    left = []
+    for path, (before_sig, before_bytes) in before.items():
+        after_sig = _file_stat_sig(path)
+        if after_sig == before_sig:
+            continue
+        after_bytes = None if after_sig is None else retry_sharing_violation(path.read_bytes)
+        if after_bytes != before_bytes:
+            left.append((path, before_bytes))
+        else:
+            cache[path] = (after_sig, after_bytes)
+    for path, before_bytes in left:
         # Windows refuses both while another thread, or a scanner, has the file open for a moment.
-        if before[path] is None:
+        if before_bytes is None:
             retry_sharing_violation(lambda path=path: path.unlink(missing_ok=True))
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            retry_sharing_violation(lambda path=path: path.write_bytes(before[path]))
+            retry_sharing_violation(lambda path=path, data=before_bytes: path.write_bytes(data))
+        cache[path] = (_file_stat_sig(path), before_bytes)
     if left:
         config.clear_config_cache()
         project_store.clear_project_settings_cache()
@@ -325,18 +396,23 @@ def _port_and_profile_variables_end_as_they_began():
 
 @pytest.fixture(autouse=True)
 def _no_conversation_file_stays_open():
-    from tests.support.unit_runtime import close_conversation_files
-
     yield
-    close_conversation_files()
+    unit_runtime = sys.modules.get("tests.support.unit_runtime")
+    if unit_runtime is not None:
+        unit_runtime.close_conversation_files()
+
+
+_worker_lock = None
 
 
 @pytest.fixture(autouse=True)
 def _this_process_is_the_worker(monkeypatch):
     """Tests stand where the worker stands."""
-    from openprogram.host.worker import lock
+    global _worker_lock
+    if _worker_lock is None:
+        from openprogram.host.worker import lock as _worker_lock
 
-    monkeypatch.setattr(lock, "this_process_is_the_worker", lambda: True)
+    monkeypatch.setattr(_worker_lock, "this_process_is_the_worker", lambda: True)
 
 # ---------------------------------------------------------------------------
 # Network isolation: the suite must not depend on the host's proxy setup.
@@ -499,10 +575,13 @@ if os.environ.get("OPENPROGRAM_TEST_REAL_HOME") != "1":
         return True
 
     _TEST_HOME_PREFIX = "openprogram-test-home-"
-    for _stale in Path(tempfile.gettempdir()).glob(f"{_TEST_HOME_PREFIX}*-*"):
-        _owner = _stale.name[len(_TEST_HOME_PREFIX):].split("-", 1)[0]
-        if _owner.isdigit() and int(_owner) != os.getpid() and not _process_alive(int(_owner)):
-            shutil.rmtree(_stale, ignore_errors=True)
+    if "PYTEST_XDIST_WORKER" not in os.environ:
+        with os.scandir(tempfile.gettempdir()) as _entries:
+            for _entry in _entries:
+                if _entry.name.startswith(_TEST_HOME_PREFIX):
+                    _owner = _entry.name[len(_TEST_HOME_PREFIX):].split("-", 1)[0]
+                    if _owner.isdigit() and int(_owner) != os.getpid() and not _process_alive(int(_owner)):
+                        shutil.rmtree(_entry.path, ignore_errors=True)
     if sys.platform != "win32" and "PYTEST_XDIST_WORKER" not in os.environ:
         _disk_space.remove_folders_of_ended_runs(
             Path(os.environ.get("PYTEST_DEBUG_TEMPROOT") or tempfile.gettempdir()))
@@ -693,10 +772,16 @@ def pytest_runtest_call(item):
         Path.symlink_to = original
 
 
+_programs_runtime = None
+
+
 @pytest.fixture(autouse=True)
 def _restore_shipped_tools():
-    from openprogram.programs._host import runtime as _R
+    global _programs_runtime
+    if _programs_runtime is None:
+        from openprogram.programs._host import runtime as _programs_runtime
 
+    _R = _programs_runtime
     # A look at all tools in one step each; one by one only when something differs.
     snap = _SHIPPED_REGISTRY
     shipped = snap["registry"]
@@ -704,22 +789,25 @@ def _restore_shipped_tools():
     # toolset membership / exposure. Leave everything else (ad-hoc tools a
     # test added, unrelated state) untouched so we don't fight intentional
     # per-test setups.
-    for name in shipped.keys() - _R._registry.keys():
-        _R._registry[name] = shipped[name]
+    if not shipped.keys() <= _R._registry.keys():
+        for name in shipped.keys() - _R._registry.keys():
+            _R._registry[name] = shipped[name]
     if not snap["toolset_membership"].items() <= _R._toolset_membership.items():
         for name, sets in snap["toolset_membership"].items():
             _R._toolset_membership.setdefault(name, set()).update(sets)
     # Exposure: a shipped tool must not be left flagged internal-only by a
     # leak. Clear the opt-out for shipped tools that shipped as exposed.
-    _R._unexposed.difference_update(shipped.keys() - snap["unexposed"])
+    if _R._unexposed:
+        _R._unexposed.difference_update(shipped.keys() - snap["unexposed"])
     # Channel blacklist: a leaked unsafe_in entry would hide a shipped tool
     # from a whole transport. Reset shipped tools' channel sets to what they
     # shipped with.
     shipped_channels, channels = snap["unsafe_in_channel"], _R._unsafe_in_channel
     if not shipped_channels.items() <= channels.items():
         channels.update((name, set(sets)) for name, sets in shipped_channels.items())
-    for name in (channels.keys() - shipped_channels.keys()) & shipped.keys():
-        del channels[name]
+    if channels and len(channels) > len(shipped_channels):
+        for name in (channels.keys() - shipped_channels.keys()) & shipped.keys():
+            del channels[name]
     yield
     # REPL commands can shadow the callable handlers used by the Web and SDK
     # in the same worker. Let the next host load its own command registry.
@@ -740,10 +828,15 @@ def _keep_builtin_provider_flag_honest():
     teardown, so it sees the real registry.
     """
     yield
-    from openprogram.models.providers.catalog import api_registry, initialization, register
-
+    initialization = sys.modules.get("openprogram.models.providers.catalog.initialization")
+    if initialization is None or initialization._state != "READY":
+        return
+    api_registry = sys.modules.get("openprogram.models.providers.catalog.api_registry")
+    register = sys.modules.get("openprogram.models.providers.catalog.register")
+    if api_registry is None or register is None:
+        return
     builtin = {"anthropic-messages", "openai-responses", "openai-completions", "openai-codex"}
-    if initialization._state == "READY" and not builtin <= api_registry._registry.keys():
+    if not builtin <= api_registry._registry.keys():
         # Provider runtime initialization runs once per process, so nothing
         # else would register them again: do it here.
         register._registered = False
@@ -762,10 +855,10 @@ def _reset_process_sandbox_policy():
     then run their commands under a real bwrap/Seatbelt sandbox they never
     asked for — which is how CI failed on Linux while macOS stayed green.
     """
-    from openprogram.host import sandbox
-
     yield
-    sandbox._process_policy_override = sandbox._NO_PROCESS_POLICY
+    sandbox = sys.modules.get("openprogram.host.sandbox")
+    if sandbox is not None:
+        sandbox._process_policy_override = sandbox._NO_PROCESS_POLICY
 
 
 @pytest.fixture(autouse=True)
@@ -777,9 +870,9 @@ def _reset_browser_operation_forwarding():
     see their reports vanish into the dead sink.
     """
     yield
-    from openprogram.programs.applications.browser import pages
-
-    pages.forward_operations_to_parent(None)
+    pages = sys.modules.get("openprogram.programs.applications.browser.pages")
+    if pages is not None:
+        pages.forward_operations_to_parent(None)
 
 
 @pytest.fixture(autouse=True)
@@ -795,21 +888,22 @@ def _forget_learned_provider_limits():
     or fit its requests.
     """
     yield
-    from openprogram.models.auth.selection import forget_bindings
-    from openprogram.models.providers.failures import body_limit, prefill
-    from openprogram.models.providers.shared import bedrock_auth
-    from openprogram.runtime.context.compaction import fork as compaction_fork
-    from openprogram.runtime.context.compaction.hold import default_hold
-
-    body_limit.forget()
-    prefill.forget()
-    bedrock_auth.forget_mantle_routes()
-    default_hold.clear()
-    compaction_fork.forget()
-    forget_bindings()
+    modules = sys.modules
+    if body_limit := modules.get("openprogram.models.providers.failures.body_limit"):
+        body_limit.forget()
+    if prefill := modules.get("openprogram.models.providers.failures.prefill"):
+        prefill.forget()
+    if bedrock_auth := modules.get("openprogram.models.providers.shared.bedrock_auth"):
+        bedrock_auth.forget_mantle_routes()
+    if hold := modules.get("openprogram.runtime.context.compaction.hold"):
+        hold.default_hold.clear()
+    if compaction_fork := modules.get("openprogram.runtime.context.compaction.fork"):
+        compaction_fork.forget()
+    if selection := modules.get("openprogram.models.auth.selection"):
+        selection.forget_bindings()
     # Agent loops without a session share "_default" within a process.
     # Keep read reuse inside a test, never across independent conversations.
-    if tool_cache := sys.modules.get("openprogram.runtime.agent.loop.tool_cache"):
+    if tool_cache := modules.get("openprogram.runtime.agent.loop.tool_cache"):
         tool_cache.reset_session_tool_cache()
     _forget_request_placeholders()
 
@@ -831,18 +925,29 @@ def _forget_request_placeholders() -> None:
                 cache.clear()
 
 
+_quota_deps = None
+
+
 @pytest.fixture(autouse=True)
 def _quota_reads_stay_in_their_test(monkeypatch):
     """No test reads a provider's quota endpoint on a background thread, and
     the quota one test observed is not held for the next."""
-    from openprogram.models.usage import quota, quota_fetchers
+    global _quota_deps
+    if _quota_deps is None:
+        from openprogram.models.usage import quota, quota_fetchers
 
+        _quota_deps = (quota, quota_fetchers)
+
+    quota, quota_fetchers = _quota_deps
     monkeypatch.setattr(quota_fetchers, "_spawn", lambda work: None)
     yield
     quota.default_store.reset()
     quota.default_store.set_listener(None)
     quota.forget_accounts()
     quota_fetchers.reset_policy()
+
+
+_mac_frameworks = None
 
 
 @pytest.fixture(autouse=True)
@@ -853,9 +958,14 @@ def _screen_reads_as_unlocked(monkeypatch):
     locked. A run started before a break, or over SSH on a locked Mac,
     would otherwise fail every test that steps through the real backend.
     """
-    from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as mac_frameworks
+    global _mac_frameworks
+    if _mac_frameworks is None:
+        from openprogram.programs.tools.computer_use.computer_use.desktop.macos import frameworks as _mac_frameworks
 
-    monkeypatch.setattr(mac_frameworks, "_screen_locked", lambda: False)
+    monkeypatch.setattr(_mac_frameworks, "_screen_locked", lambda: False)
+
+
+_spawn_fanout_used = None
 
 
 @pytest.fixture(autouse=True)
@@ -867,11 +977,15 @@ def _reset_spawn_fanout():
     this, the ninth such test in a session would be refused by a counter
     the previous eight filled.
     """
-    from openprogram.programs.tools.agents.agent.agent.agent import _fanout_used
+    global _spawn_fanout_used
+    if _spawn_fanout_used is None:
+        from openprogram.programs.tools.agents.agent.agent.agent import _fanout_used as _spawn_fanout_used
 
-    _fanout_used.clear()
+    if _spawn_fanout_used:
+        _spawn_fanout_used.clear()
     yield
-    _fanout_used.clear()
+    if _spawn_fanout_used:
+        _spawn_fanout_used.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -882,8 +996,6 @@ def _worker_drain_latch_stays_in_its_test():
     without clearing them would make every later test in the same process
     refuse new turns (``worker_draining``) or HTTP requests (``server_draining``).
     """
-    import sys
-
     def reset() -> None:
         # Only a module a test already loaded can hold a set latch; importing
         # one here would pull the Server into every unit test.
@@ -902,8 +1014,6 @@ def _worker_drain_latch_stays_in_its_test():
 @pytest.fixture(autouse=True)
 def _connected_clients_stay_in_their_test():
     """A fake client a test adds to the server's list is not counted, or sent to, by the next one."""
-    import sys
-
     yield
     server = sys.modules.get("openprogram.interfaces.server.server")
     if server is not None:
@@ -915,11 +1025,12 @@ def _connected_clients_stay_in_their_test():
 def _subprocess_entry_stays_in_its_test():
     """Tests call a function subprocess's entry point in this process."""
     yield
-    from openprogram.runtime.agent import questions
-    from openprogram.runtime.execution import worker_calls
-
-    worker_calls.use_worker_calls(None)
-    questions.send_live_questions_to_parent(None)
+    worker_calls = sys.modules.get("openprogram.runtime.execution.worker_calls")
+    if worker_calls is not None:
+        worker_calls.use_worker_calls(None)
+    questions = sys.modules.get("openprogram.runtime.agent.questions")
+    if questions is not None:
+        questions.send_live_questions_to_parent(None)
 
 
 @pytest.fixture(autouse=True)
@@ -934,8 +1045,9 @@ def _drop_tmp_rooted_session_store():
     whatever the next test's state dir is.
     """
     yield
-    from openprogram.state.store.session import session_store
-
+    session_store = sys.modules.get("openprogram.state.store.session.session_store")
+    if session_store is None:
+        return
     cached = session_store.shared._default_store
     if cached is None:
         return
@@ -959,14 +1071,15 @@ def _forget_worktree_binding():
     purpose, for the rest of that turn. A test calling such a tool directly
     has no turn to end it, so it would reach whatever test runs next here."""
     yield
-    from openprogram.state.worktree.context import clear_worktree
-
-    clear_worktree()
+    worktree_ctx = sys.modules.get("openprogram.state.worktree.context")
+    if worktree_ctx is not None:
+        worktree_ctx.clear_worktree()
 
 
 # The home every test in this worker shares unless it points its state
 # elsewhere (resolved after the redirect above).
 _SHARED_HOME = Path.home().resolve()
+_execution_paths = None
 
 
 @pytest.fixture(autouse=True)
@@ -990,8 +1103,11 @@ def _own_execution_store(tmp_path_factory, monkeypatch):
     of that moment, so in the next test it would read the previous test's
     session "p1" into the next test's tables. The test ends after it.
     """
-    from openprogram.state import paths
+    global _execution_paths
+    if _execution_paths is None:
+        from openprogram.state import paths as _execution_paths
 
+    paths = _execution_paths
     folders: list[Path] = []
     one_at_a_time = _allocate_lock()
 
@@ -1020,6 +1136,9 @@ def _agent_threads_end(wait: float = 10.0) -> None:
             thread.join(max(0.0, end - time.monotonic()))
 
 
+_runs_deps = None
+
+
 @pytest.fixture(autouse=True)
 def _runs_beside_their_messages(monkeypatch):
     """Rows of runs are written into the conversations of the test's own session store.
@@ -1028,12 +1147,16 @@ def _runs_beside_their_messages(monkeypatch):
     its run in one transaction. A test that makes a store of each kind at two
     paths gets the same.
     """
-    from openprogram.runtime.context import session_database
-    from openprogram.runtime.execution.store import run_tables
-    from openprogram.runtime.execution.store.run_records import RunRecords
-    from openprogram.state.store.session.session_store import SessionStore
+    global _runs_deps
+    if _runs_deps is None:
+        from openprogram.runtime.context import session_database
+        from openprogram.runtime.execution.store import run_tables
+        from openprogram.runtime.execution.store.run_records import RunRecords
+        from openprogram.state.store.session.session_store import SessionStore
 
-    own = RunRecords.sessions.fget
+        _runs_deps = (session_database, run_tables, RunRecords, SessionStore, RunRecords.sessions.fget)
+
+    session_database, run_tables, RunRecords, SessionStore, own = _runs_deps
 
     def sessions(records):
         store = session_database.default_db()

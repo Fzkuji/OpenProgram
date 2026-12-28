@@ -63,11 +63,8 @@ class Clipboard:
             raise BadArgument("format must be text, md or html")
         if args.get("element") is not None:
             element = self._element(state, args["element"])
-            self._refuse_secure(self._node_at(state, args["element"]))
             self._focus_key_window(pid, state)
             self._focus(element)
-        self._refuse_secure(None, self._focused_element(pid))
-        self._refuse_secure_input()
         if not self._keys_reach(pid, state):
             plain = text if kind != "html" else _strip_tags(text)
             if not self._insert(pid, plain):
@@ -102,12 +99,10 @@ class Clipboard:
         appkit, _, _, _ = frameworks._frameworks()
         if args.get("element") is not None:
             element = self._element(state, args["element"])
-            self._refuse_secure(self._node_at(state, args["element"]))
             self._focus_key_window(pid, state)
             self._focus(element)
         else:
             self._focus_key_window(pid, state)
-        self._refuse_secure(None, self._focused_element(pid))
         board = appkit.NSPasteboard.generalPasteboard()
         saved = _save_pasteboard(board)
         before = board.changeCount()

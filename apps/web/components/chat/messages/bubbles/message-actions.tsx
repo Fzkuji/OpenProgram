@@ -314,6 +314,11 @@ export function MessageActions({
   const isPrivate = useSessionStore((s) => Boolean(sessionId && s.conversations?.[sessionId]?.private));
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The POST can finish before the branch read, and recovery may keep this row.
+  const branchPending = useSessionStore((s) =>
+    Boolean(sessionId && s.composerSettingsBySession?.[sessionId]?.branchSettingsPending),
+  );
+  const versionBusy = busy || branchPending;
   // The server refuses a retry while a turn runs. One boolean, so the frames
   // of the run do not redraw every action row.
   // One pin request at a time; the store already shows the new state, so
@@ -390,7 +395,7 @@ export function MessageActions({
   }
 
   function checkout(targetId: string | undefined, dir: -1 | 1) {
-    if (!sessionId || !targetId || busy) return;
+    if (!sessionId || !targetId || versionBusy) return;
     setBusy(true);
     // 0ms feedback (interaction-feedback policy): advance the < N/M >
     // label to the target version immediately so the click registers,
@@ -412,8 +417,8 @@ export function MessageActions({
         console.error("[message-actions] checkout failed:", err);
         useSessionStore.getState().applyLocalChange(sessionId, { kind: "overlay_clear", rowId: msg.id });
         showToast(tr("Version switch failed.", "版本切换失败。"), { tone: "error" });
-        setBusy(false);
-      });
+      })
+      .finally(() => setBusy(false));
   }
 
   // The other models of a comparison are versions of its message too: they
@@ -497,7 +502,7 @@ export function MessageActions({
           <NavButton
             dir="prev"
             label={tr("Previous version", "上一个版本")}
-            disabled={busy || idx <= 1}
+            disabled={versionBusy || idx <= 1}
             onClick={() => checkout(msg.prevSiblingId, -1)}
           />
           <span className="message-nav-label">
@@ -506,7 +511,7 @@ export function MessageActions({
           <NavButton
             dir="next"
             label={tr("Next version", "下一个版本")}
-            disabled={busy || idx >= total}
+            disabled={versionBusy || idx >= total}
             onClick={() => checkout(msg.nextSiblingId, 1)}
           />
         </div>

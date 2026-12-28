@@ -124,6 +124,7 @@ def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
     # a turn on another engine). It is gone once every one of them is: judged thread by
     # thread, one archived and one still shown would archive and restore it on every pass.
     shown: dict[str, bool] = {}
+    undecided_codex: set[str] = set()
     # Whether a thread of the conversation came in from the app. One whose every thread
     # an engine started here (a turn of OpenProgram's own conversation run on Hermes) is
     # OpenProgram's: that thread going from the app's list archives nothing here.
@@ -137,12 +138,16 @@ def follow(store, verdicts: dict[str, Optional[Verdict]]) -> set[str]:
             continue
         gone = verdict(source_id, entry)
         if gone is None:
+            if agent == CODEX:
+                undecided_codex.add(session_id)
             continue
         shown[session_id] = shown.get(session_id, False) or not gone
         if not entry.get("engine"):
             from_app.add(session_id)
     for session_id, still_shown in shown.items():
         gone = not still_shown
+        if gone and session_id in undecided_codex:
+            continue
         row = store.get_session_meta(session_id)
         if not row or has_pending_outbound(row):
             continue

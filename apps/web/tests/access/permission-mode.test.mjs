@@ -93,11 +93,11 @@ test("confirmed selector sends bypass immediately and waits for write confirmati
   });
 });
 
-test("the menu lists the four modes with Auto first and marked default", async () => {
+test("the menu lists the four modes with Bypass first and marked default", async () => {
   await mounted(async ({ hook }) => {
-    assert.deepEqual(hook().options.map(o => o.value), ["auto", "bypass", "ask", "plan"]);
-    assert.deepEqual(hook().options.map(o => o.label), ["Auto", "Bypass permissions", "Manual", "Plan"]);
-    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["auto"]);
+    assert.deepEqual(hook().options.map(o => o.value), ["bypass", "auto", "ask", "plan"]);
+    assert.deepEqual(hook().options.map(o => o.label), ["Bypass permissions", "Auto", "Manual", "Plan"]);
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["bypass"]);
   });
 });
 
@@ -105,21 +105,21 @@ test("the default badge follows the Worker for a new conversation", async () => 
   const { writeSessionUiSnapshot } = await import("../../lib/session-store/session-ui-snapshot.ts");
   writeSessionUiSnapshot("session-one", { permission_mode: "ask" });
   await mounted(async ({ h, hook, root, Probe }) => {
-    assert.equal(hook().mode, "bypass");
-    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["bypass"]);
+    assert.equal(hook().mode, "auto");
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["auto"]);
     assert.match(hook().options.find(o => o.value === "bypass").description, /rules.*sandbox/i);
     h.sid = "different-session";
     await act(async () => root.render(createElement(Probe)));
-    assert.equal(hook().mode, "auto");
-    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["auto"]);
-  }, { error: "session_not_found", default_mode: "bypass" });
+    assert.equal(hook().mode, "bypass");
+    assert.deepEqual(hook().options.filter(o => o.isDefault).map(o => o.value), ["bypass"]);
+  }, { error: "session_not_found", default_mode: "auto" });
 });
 
 test("Accept edits appears as the last row only while it is the current mode", async () => {
   await mounted(async ({ hook, root, Probe }) => {
     // The harness store does not notify subscribers, so render the confirmed mode explicitly.
     await act(async () => root.render(createElement(Probe)));
-    assert.deepEqual(hook().options.map(o => o.value), ["auto", "bypass", "ask", "plan", "acceptEdits"]);
+    assert.deepEqual(hook().options.map(o => o.value), ["bypass", "auto", "ask", "plan", "acceptEdits"]);
   }, { mode: "acceptEdits", version: 4 });
 });
 
@@ -143,7 +143,7 @@ test("unconfirmed sessions read before writing and ignore stale completion after
     h.settings = {};
     await act(async () => root.render(createElement(Probe)));
     await act(async () => requests[1].resolve({ mode: "plan", version: 3 }));
-    assert.equal(hook().mode, "auto");
+    assert.equal(hook().mode, "bypass");
     assert.deepEqual(h.settings, {});
   }, null);
 });
@@ -342,7 +342,7 @@ test("until the branch switched to is read, the menu sends nothing and drops the
     assert.deepEqual(h.settings, { active_branch_id: "b", branchSettingsPending: true, permission_mode: "" });
     await render();
     assert.equal(hook().pending, true);
-    assert.equal(hook().mode, "auto", "the mode of the branch left is not shown for this one");
+    assert.equal(hook().mode, "bypass", "the mode of the branch left is not shown for this one");
     await act(async () => { change("bypass"); hook().set("bypass"); });
     assert.equal(requests.length, 0);
     seedSessionPermissionLoaded("session-one", "b");

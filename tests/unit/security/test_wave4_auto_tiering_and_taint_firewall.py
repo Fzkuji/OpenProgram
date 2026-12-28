@@ -71,7 +71,13 @@ def test_agents_md_neutralizes_delimiter_breakout(tmp_path):
     assert "&lt;system-prompt-update&gt;" in rendered
 
 
-def test_taint_firewall_records_external_and_suspicious_outputs(monkeypatch):
+def test_taint_firewall_records_external_and_suspicious_outputs(monkeypatch, tmp_path):
+    from openprogram.state import paths
+    from openprogram.state.safeguards.taint_ledger import TaintSinkPolicy, get_taint_ledger, reset_taint_ledger
+
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "state")
+    reset_taint_ledger()
+    get_taint_ledger().set_policy(TaintSinkPolicy(enabled=True, enforce_in_bypass=True), scope_type="global")
     sid = "sess-taint-4d"
     clear_session_taint(sid)
     try:
@@ -109,6 +115,7 @@ def test_taint_firewall_records_external_and_suspicious_outputs(monkeypatch):
         assert inspect_tool_output("read", None, "clean") is None
     finally:
         clear_session_taint(sid)
+        reset_taint_ledger()
 
 
 def test_risk_tiering_and_auto_mode_escalation(monkeypatch):
@@ -193,11 +200,17 @@ def test_wave4e_standalone_annotations_quoted_rm_and_zero_width_tag():
 
 
 def test_bypass_is_not_asked_by_the_firewall_but_is_still_denied_by_it(monkeypatch):
-    """What the taint firewall only asks about runs in Bypass; what it denies is denied."""
+    """When taint policy is enabled, what the firewall only asks about runs in Bypass; what it denies is denied."""
     from openprogram.runtime.security import dataflow_firewall
     from openprogram.runtime.security.dataflow_firewall import DataflowDecision
+    from openprogram.state.safeguards import taint_ledger
 
     monkeypatch.setattr("openprogram.runtime.permissions.rule.load_merged_rules", lambda _sid: None)
+    monkeypatch.setattr(
+        taint_ledger,
+        "resolve_taint_policy",
+        lambda **_kw: taint_ledger.TaintSinkPolicy(enabled=True, enforce_in_bypass=True),
+    )
     answer = {"action": "ask"}
     monkeypatch.setattr(
         dataflow_firewall, "evaluate_dataflow_firewall",

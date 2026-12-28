@@ -11,7 +11,7 @@ registerHooks({
   resolve(specifier, context, next) {
     const mocks = {
       "@/lib/format-utils/toast":
-        "export const showToast = (message, opts) => globalThis.__testToasts.push({ message, opts });",
+        "export const showToast = (message, opts) => globalThis.__testToasts.push({ message, opts }); export const dismissToast = () => {};",
       "@/lib/i18n":
         "export const translateText = (en) => en; export const getLocale = () => 'en';",
       "@/lib/runtime-bridge/session/session-store":

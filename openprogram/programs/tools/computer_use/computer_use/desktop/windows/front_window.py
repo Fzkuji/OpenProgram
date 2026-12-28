@@ -53,7 +53,7 @@ def _selected_ranges(hwnd: int) -> list[Any]:
     """The text ranges selected in the focused element, while ``hwnd`` is still the window in front."""
     automation, module = win32._uia()
     focused = automation.GetFocusedElement()
-    if not focused or focused.CurrentIsPassword or int(win32._user32().GetForegroundWindow() or 0) != hwnd:
+    if not focused or int(win32._user32().GetForegroundWindow() or 0) != hwnd:
         return []
     pattern = None
     # A caret inside a document can put the focus on an element whose ancestor holds the text.

@@ -1,10 +1,65 @@
-The menu of a pinned tab has no Reorder: a computer keeps that a conversation
-is pinned, and no order of the pinned ones. Nothing else differs from
-Telegram's file.
+Keep Telegram’s native tabs. Only their displayed titles distinguish chats
+of the same name on different computers. A computer keeps whether a chat
+is pinned, but not the order of pinned chats, so omit Reorder.
 
 --- a/Sources/ChatSideTopicsPanel.swift
 +++ b/Sources/ChatSideTopicsPanel.swift
-@@ -2169,12 +2169,8 @@
+@@ -127 +127,3 @@
+-        init(item: EngineChatList.Item) {
++        let displayTitle: String?
++
++        init(item: EngineChatList.Item, displayTitle: String?) {
+@@ -128,0 +131,26 @@
++            self.displayTitle = displayTitle
++        }
++
++        // Only disambiguate titles shared across computers in this project or agent.
++        // Leave the original thread intact for icons, editing and navigation.
++        static func tabs(_ items: [EngineChatList.Item], sources: [Int64: String]) -> [Item] {
++            func source(_ item: EngineChatList.Item) -> (String, String)? {
++                guard case let .forum(id) = item.id, let name = sources[id], !name.isEmpty,
++                      let title = item.threadData?.info.title else { return nil }
++                return (title.trimmingCharacters(in: .whitespacesAndNewlines), name)
++            }
++
++            var owners: [String: Set<String>] = [:]
++            for item in items {
++                guard let (title, name) = source(item) else { continue }
++                owners[title, default: []].insert(name)
++            }
++            let labels = owners.compactMapValues { $0.count > 1 ? OpenProgramComputers.topicNames($0) : nil }
++
++            return items.reversed().map { item in
++                guard let (title, name) = source(item), let label = labels[title]?[name] else {
++                    return Item(item: item, displayTitle: nil)
++                }
++                let display = OpenProgramComputers.topicTitle(title, computer: name, label: label)
++                return Item(item: item, displayTitle: display)
++            }
+@@ -135 +163 @@
+-            if lhs.item != rhs.item {
++            if lhs.item != rhs.item || lhs.displayTitle != rhs.displayTitle {
+@@ -439 +467 @@
+-                        titleText = threadData.info.title
++                        titleText = component.item.displayTitle ?? threadData.info.title
+@@ -872 +900 @@
+-                        titleText = threadData.info.title
++                        titleText = component.item.displayTitle ?? threadData.info.title
+@@ -1727,3 +1755,4 @@
+-                self.itemsDisposable = (threadListSignal
+-                |> deliverOnMainQueue).startStrict(next: { [weak self] peerId, chatList in
+-                    guard let self, let _ = self.component else {
++                self.itemsDisposable = (combineLatest(threadListSignal, OpenProgramComputers.topicSources(component.peerId))
++                |> deliverOnMainQueue).startStrict(next: { [weak self] pair, sources in
++                    let (peerId, chatList) = pair
++                    guard let self, self.component?.peerId == peerId else {
+@@ -1737,4 +1766 @@
+-                    self.rawItems.removeAll()
+-                    for item in chatList.items.reversed() {
+-                        self.rawItems.append(Item(item: item))
+-                    }
++                    self.rawItems = Item.tabs(chatList.items, sources: sources)
+@@ -2169,12 +2195,8 @@
                                      }
                                  })
                              },

@@ -23,7 +23,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
     /// Who the Worker says it is, on the same frame.
     var introduced: ((Wire.ServerIdentity) -> Void)?
     /// The computer itself says that it does not accept the phone any more.
-    var refused: (() -> Void)?
+    var refused: ((String) -> Void)?
     /// The computer that gave the credential proved itself, for the first time.
     var proved: ((ComputerRoute) -> Void)?
     /// The computer was tried and there is no connection to it.
@@ -120,6 +120,15 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         super.init()
     }
 
+    /// An open direct socket can outlive an address change. A passage
+    /// also needs its path: one credential opens several computers there.
+    private func stillListed(_ route: ComputerRoute) -> Bool {
+        if route.through != nil {
+            return self.routes.contains(route)
+        }
+        return self.routes.contains { $0.through == nil && $0.token == route.token }
+    }
+
     /// The ways to the computer from now on; none: the phone has no
     /// credential for it. `last` is the address it answered on last.
     func follow(_ routes: [ComputerRoute], last: String?) {
@@ -129,7 +138,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         guard !isSame else {
             return
         }
-        if let target = self.target, !routes.contains(where: { $0.token == target.token }) {
+        if let target = self.target, !self.stillListed(target) {
             self.target = nil
             self.leave()
         }
@@ -219,8 +228,13 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         switch found {
         case let .answered(route):
             self.answered(route)
-        case .revoked:
-            self.refused?()
+        case let .revoked(passage):
+            if let direct = self.routes.first(where: { $0.through == nil }) {
+                self.refused?(direct.token)
+            }
+            if let passage {
+                self.answered(passage)
+            }
         case .unproven:
             self.isUnproven = true
         case .none:
@@ -237,11 +251,21 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
             self.proved?(route)
         }
         self.connect(to: route)
+        if route.expectedHost != nil && self.isOpen {
+            // connect may have kept a better, already verified socket.
+            self.answering = self.target
+        }
         self.settle()
+    }
+
+    /// Hold session HTTP calls too while a passage identifies its destination.
+    private var awaitingHost: Bool {
+        return self.answering?.expectedHost != nil && self.socket != nil && !self.isOpen
     }
 
     /// Lets the HTTP calls go that waited for the search.
     private func settle() {
+        guard !self.awaitingHost else { return }
         let calls = self.calls
         self.calls = []
         for call in calls {
@@ -251,6 +275,10 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
 
     /// Gives an HTTP call the address the computer answers on; nil: it answers on none.
     private func reach(_ call: @escaping (ComputerRoute?) -> Void) {
+        if self.awaitingHost {
+            self.calls.append(call)
+            return
+        }
         if self.answering != nil || self.routes.isEmpty {
             call(self.answering)
             return
@@ -297,7 +325,7 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         // Keep an already-open socket to the same computer unless the other
         // way is a better one: the local network, or not through another computer.
         if let current = self.target, self.isOpen,
-           self.routes.contains(where: { $0.token == current.token }),
+           self.stillListed(current),
            target.rank >= current.rank {
             // Another address answers now, as after leaving the local network.
             self.test()
@@ -413,6 +441,17 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         guard let frame = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let type = frame["type"] as? String else {
             return
         }
+        // The path may have been reassigned since the phone last read
+        // the list. No view, pending message or capability reaches a new host.
+        if let expected = self.target?.expectedHost, !self.isOpen {
+            guard type == "worker_capabilities",
+                  let server = frame["server"] as? [String: Any],
+                  Wire.ServerIdentity(json: server).host?.id == expected else {
+                self.dropped(generation: self.generation)
+                return
+            }
+            self.ready()
+        }
         if type == "pong" {
             self.awaitsPong = false
             self.arrivedBytes = self.sentBeforePing
@@ -489,8 +528,10 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         }
         let worked = self.isOpen && self.hasAnnounced
         // Another device may have the address by now.
+        let waiting = self.awaitingHost
         self.answering = nil
         self.leave()
+        if waiting { self.settle() }
         if worked {
             // The socket ended, not necessarily the computer's answers.
             self.retry(after: Self.retry.first)
@@ -546,8 +587,6 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         guard webSocketTask === self.socket else {
             return
         }
-        self.isOpen = true
-        self.isWanted = false
         self.hasAnnounced = false
         self.last = self.target?.base
         self.sentBytes = 0
@@ -568,7 +607,16 @@ final class ComputerConnection: NSObject, URLSessionWebSocketDelegate {
         // to send it also ends `receive`, which reconnects.
         self.awaitsPong = true
         webSocketTask.send(.string("ping")) { _ in }
+        if self.target?.expectedHost == nil {
+            self.ready()
+        }
+    }
+
+    private func ready() {
+        self.isOpen = true
+        self.isWanted = false
         self.connected?(true)
+        self.settle()
         let pending = self.pending
         self.pending = []
         for frame in pending {

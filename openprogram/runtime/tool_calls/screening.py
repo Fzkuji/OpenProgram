@@ -95,17 +95,16 @@ def _record_taint(tool_call: Any, result: AgentToolResult, session_id: str | Non
 
     Records provenance in session taint state and, when injection patterns are
     detected, attaches a warning without altering raw tool output bytes.
+    Skipped completely (zero scanning, zero SQLite writes) when the effective
+    ``TaintSinkPolicy`` is disabled (default).
     """
     try:
-        from openprogram.runtime.security.taint import inspect_tool_output, record_taint
-
-        rec = inspect_tool_output(
-            tool_call.name,
-            tool_call.arguments if isinstance(tool_call.arguments, dict) else None,
-            text_of(result),
-            _data_of(result),
+        from openprogram.state.safeguards.taint_ledger import (
+            has_taint_ledger_store,
+            resolve_taint_policy,
         )
-        if rec is None:
+
+        if not has_taint_ledger_store():
             return result
         workspace_id = None
         org_id = None
@@ -118,6 +117,22 @@ def _record_taint(tool_call: Any, result: AgentToolResult, session_id: str | Non
         except Exception:
             workspace_id = None
             org_id = None
+        if not resolve_taint_policy(
+            org_id=org_id if isinstance(org_id, str) else None,
+            workspace_id=workspace_id,
+        ).enabled:
+            return result
+
+        from openprogram.runtime.security.taint import inspect_tool_output, record_taint
+
+        rec = inspect_tool_output(
+            tool_call.name,
+            tool_call.arguments if isinstance(tool_call.arguments, dict) else None,
+            text_of(result),
+            _data_of(result),
+        )
+        if rec is None:
+            return result
         record_taint(session_id or _session_of_this_code(), rec, workspace_id=workspace_id, org_id=org_id)
         details = dict(result.details) if isinstance(result.details, dict) else {}
         taint_entry: dict[str, Any] = {
@@ -206,9 +221,28 @@ def _scrub_structured(
     return value
 
 
+def _dlp_unconfigured() -> bool:
+    """Return True when no DLP engine, env override, or persisted policy store is configured."""
+    import os
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.relational import configured_relational_dialect
+    from openprogram.state.safeguards import dlp as dlp_mod
+
+    env_mode = os.environ.get(dlp_mod._DLP_MODE_ENV, "").strip().lower()
+    if env_mode and env_mode != "off":
+        return False
+    if dlp_mod._DEFAULT_DLP_ENGINE is not None:
+        return False
+    if configured_relational_dialect() == "postgres":
+        return False
+    return not (get_state_dir() / "audit" / "dlp_policies.sqlite").exists()
+
+
 def _apply_dlp(tool_call: Any, result: AgentToolResult) -> AgentToolResult:
     """Apply configured inline DLP redaction/blocking and track DLP anomaly bursts."""
     try:
+        if _dlp_unconfigured():
+            return result
         from openprogram.models.usage.context import current_usage_context
         from openprogram.state.safeguards.dlp import get_anomaly_detector, get_dlp_engine
 

@@ -8,6 +8,8 @@ is covered by ``test_legacy_standalone_fallback``.
 
 import pytest
 
+from openprogram.models.providers.catalog.enabled_models import _build_model_from_row, default_fast
+from openprogram.models.providers.catalog.models import supports_xhigh
 from openprogram.models.providers.settings import cache_spec
 from openprogram.models.providers.settings.thinking_spec import (
     apply_thinking_fields,
@@ -18,6 +20,7 @@ from openprogram.models.providers.settings.thinking_spec import (
     get_thinking_spec,
     invalidate_cache,
     normalize_reasoning_level,
+    off_wire_value,
     thinks_on_its_own,
     translate_reasoning,
 )
@@ -188,3 +191,102 @@ def test_saved_levels_go_for_a_provider_that_thinks_on_its_own():
     assert models["minimax"].thinking_levels == []
     assert models["minimax"].default_thinking_level is None
     assert models["claude"].thinking_levels == ["low", "high"]
+
+
+@pytest.mark.parametrize("model_id", ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"])
+def test_openai_uses_openai_responses_thinking_spec(model_id):
+    expected = ["minimal", "low", "medium", "high", "xhigh", "max"]
+    assert derive_thinking_levels("openai", model_id, True) == expected
+    assert derive_thinking_fields("openai", model_id, True) == (expected, "xhigh", None)
+    assert translate_reasoning("openai", model_id, "xhigh") == "xhigh"
+    assert translate_reasoning("openai", model_id, "max") == "xhigh"
+
+
+def test_openai_off_wire_values_match_responses_contract():
+    assert translate_reasoning("openai", "gpt-6.1-terra", "off") == "none"
+    assert translate_reasoning("openai", "gpt-6.2-sol", "off") is None
+    assert translate_reasoning("openai", "gpt-6.3-astra", "off") is None
+
+
+def test_fallback_provider_reads_api_thinking_spec():
+    expected = ["minimal", "low", "medium", "high", "xhigh", "max"]
+    assert translate_reasoning("unknown-provider", "gpt-6.1-terra", "xhigh", api="openai-responses") == "xhigh"
+    assert derive_thinking_levels("unknown-provider", "gpt-6.1-terra", True, api="openai-responses") == expected
+    assert derive_thinking_fields("unknown-provider", "gpt-6.1-terra", True, api="openai-responses") == (
+        expected, "xhigh", None,
+    )
+    assert get_default_effort("unknown-provider", api="openai-responses") == "xhigh"
+    assert get_model_variant("unknown-provider", "claude-opus-4-5-20251101", api="anthropic") == "budget"
+
+
+def test_xai_shares_xai_subscription_thinking_spec():
+    assert derive_thinking_levels("xai", "grok-4.6", True) == ["low", "medium", "high", "xhigh"]
+    assert derive_thinking_fields("xai", "grok-4.6", True) == (
+        ["low", "medium", "high", "xhigh"], "high", None,
+    )
+    assert translate_reasoning("xai", "grok-4.6", "xhigh") == "xhigh"
+    assert derive_thinking_levels("xai", "grok-4.5", True) == ["low", "medium", "high"]
+    assert translate_reasoning("xai", "grok-4.5", "xhigh") == "high"
+
+
+@pytest.mark.parametrize("pid", ["google", "gemini-subscription", "google-gemini-cli"])
+def test_gemini_3_providers_share_levels_and_valid_pro_default(pid):
+    assert derive_thinking_fields(pid, "gemini-3.1-pro-preview", True) == (["low", "high"], "high", None)
+    assert get_default_effort(pid, "gemini-3.1-pro-preview") == "high"
+    assert derive_thinking_fields(pid, "gemini-3-flash-preview", True) == (
+        ["minimal", "low", "medium", "high"], "medium", None,
+    )
+    assert translate_reasoning(pid, "gemini-3.1-pro-preview", "high") == "high"
+    assert translate_reasoning(pid, "gemini-3.1-pro-preview", "off") is None
+
+
+def test_deepseek_explicit_empty_effort_map_does_not_fall_through():
+    assert derive_thinking_fields("deepseek", "deepseek-reasoner", True) == ([], None, None)
+    assert derive_thinking_fields("deepseek", "deepseek-chat", True) == ([], None, None)
+    assert derive_thinking_fields("deepseek", "deepseek-v4-pro", True) == (
+        ["minimal", "low", "medium", "high", "max"], "medium", None,
+    )
+    assert translate_reasoning("deepseek", "deepseek-v4-pro", "xhigh") == "max"
+    assert derive_thinking_fields("github-copilot", "copilot", True) == ([], None, None)
+
+
+@pytest.mark.parametrize("model_id", ["claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5"])
+def test_anthropic_5_models_omit_minimal_from_picker(model_id):
+    assert derive_thinking_levels("anthropic", model_id, True) == ["low", "medium", "high", "xhigh", "max"]
+    assert translate_reasoning("anthropic", model_id, "minimal") == "low"
+
+
+def test_default_fast_covers_gpt6_opus5_and_speed_modes():
+    assert default_fast("gpt-6.1-terra") is True
+    assert default_fast("gpt-6.2-sol") is True
+    assert default_fast("gpt-6.3-astra") is True
+    assert default_fast("claude-opus-5") is True
+    assert default_fast("claude-opus-5-5") is True
+    assert default_fast("claude-sonnet-5-5") is False
+    assert default_fast("custom-fast", speed_modes=[{"id": "fast"}]) is True
+    assert default_fast("gpt-6.1-terra", speed_modes=[{"id": "flex"}]) is False
+    model = _build_model_from_row(
+        {"id": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "fast": None},
+        "openai",
+        {"default": {"api": "openai-responses", "base_url": "https://api.openai.com/v1"}},
+    )
+    assert model.fast is True
+
+
+def test_supports_xhigh_covers_newer_gpt_and_opus_models():
+    def _m(provider, model_id, api):
+        return Model(id=model_id, name=model_id, provider=provider, api=api, base_url="https://example.invalid")
+
+    for mid in ("gpt-5.6", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.3-astra"):
+        assert supports_xhigh(_m("openai", mid, "openai-responses")) is True
+    for mid in ("claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"):
+        assert supports_xhigh(_m("anthropic", mid, "anthropic-messages")) is True
+    assert supports_xhigh(_m("anthropic", "claude-haiku-4-5-20251001", "anthropic-messages")) is False
+
+
+def test_openai_codex_off_wire_values():
+    for mid in ("gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"):
+        assert off_wire_value("openai-codex", mid, "openai-codex") == "none"
+        assert derive_thinking_levels("openai-codex", mid, True) == ["low", "medium", "high", "xhigh", "max"]
+    for mid in ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"):
+        assert off_wire_value("openai-codex", mid, "openai-codex") is None

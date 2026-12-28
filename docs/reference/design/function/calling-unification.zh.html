@@ -42,7 +42,7 @@
 <tr><th scope="row"><code translate="no">name</code>、<code translate="no">description</code>、<code translate="no">parameters</code>、<code translate="no">label</code></th><td>LLM 看到的内容。<code translate="no">@function</code> 从签名和 docstring 推导；Agent 方法复用 <code translate="no">_build_agent_tool_spec</code></td></tr>
 <tr><th scope="row"><code translate="no">max_result_weight</code>、<code translate="no">stream_capacity_chars</code></th><td>比模型更小的结果上限，记为 <code translate="no">details["cap"]</code>，由 agent 循环截一次，完整文字存到对话的 <code translate="no">files/&lt;sha256&gt;.txt</code>（<a href="../context/overview.zh.html#cross-turn-tool-context">工具输出</a>）；流式 <code translate="no">on_update</code> 的有界尾部</td></tr>
 <tr><th scope="row"><code translate="no">timeout</code>、<code translate="no">timeout_min</code>、<code translate="no">timeout_max</code></th><td>静态或由 LLM 控制的超时</td></tr>
-<tr><th scope="row"><code translate="no">cache</code>、<code translate="no">cache_ttl</code></th><td>按名称和参数记忆</td></tr>
+<tr><th scope="row"><code translate="no">cache</code>、<code translate="no">cache_ttl</code></th><td>每次定义函数或为 Agent 实例绑定方法时独立缓存成功结果。缓存键使用查询时的工具名、参数、会话和工作目录。同名工具替换后重新缓存。进程内缓存标识不写入检查点。</td></tr>
 <tr><th scope="row"><code translate="no">describe</code></th><td>当前的描述和参数，每次解析工具列表时应用（<code translate="no">current_tool</code>），工具只说出可用的东西</td></tr>
 <tr><th scope="row"><code translate="no">requires_approval</code></th><td>dispatcher 调用前询问</td></tr>
 <tr><th scope="row"><code translate="no">register_globally=False</code></th><td>构建工具和 sidecar，跳过全局注册（测试隔离）</td></tr>

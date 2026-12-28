@@ -137,3 +137,54 @@ test('a disabled ONLYOFFICE application is reported, not thrown as a startup fai
   assert.equal(disabled.reason, 'office_editor_disabled');
   await assert.rejects(officeHostAvailability('abc', answer({available:false, reason:'invalid_session_id'})), /invalid_session_id/);
 });
+
+test("a sheet checkpoints exports before serialization and advances only after successful staging", async () => {
+  let point = "start", during, reject = false, readonly = false;
+  const selection = { plugin: "sheet", configUrl: "/internal/sheet/config.json" };
+  const requests = [];
+  const f = fixture();
+  globalThis.officeFixture.mount = (_, options) => {
+    const instance = {
+      getState: () => ({ status: "ready", readonly, dirty: false }),
+      invokePlugin: async (name, request) => {
+        assert.equal(name, selection.plugin);
+        assert.equal(request.editor, "cell");
+        assert.equal(request.checkpoint, true);
+        requests.push(request.editable);
+        return { point };
+      },
+      async save() {
+        if (reject) throw new Error("staging failed");
+        if (during) point = during;
+        return new File(["sheet"], "book.ods");
+      },
+      destroy: async () => {},
+    };
+    options.onPluginReady(selection.plugin);
+    return { activate: async () => instance, destroy: instance.destroy };
+  };
+  const open = options => createBoundOfficeEditor({ ...f.options, fileName: "book.ods", selection, ...options });
+  try {
+    const editor = await open({});
+    assert.equal(await editor.commitPendingChanges(), false);
+    point = "first";
+    during = "second";
+    await editor.save(undefined, { commitPendingInput: false });
+    assert.equal(await editor.commitPendingChanges(), true, "newer input was not serialized");
+    reject = true;
+    await assert.rejects(editor.save(), /staging failed/);
+    assert.equal(await editor.commitPendingChanges(), true);
+    reject = false;
+    await editor.save();
+    assert.equal(await editor.commitPendingChanges(), false);
+    point = "start";
+    assert.equal(await editor.commitPendingChanges(), true, "undo after a save still needs an export");
+    assert.deepEqual(requests, [true, false, true, false, true, false, true, true]);
+    readonly = true;
+    assert.equal(await editor.commitPendingChanges(), false);
+    assert.equal(requests.length, 8);
+    for (const kind of [{ readonly: true }, { exportOnly: true }, { fileName: "a.docx" }]) {
+      assert.equal((await open(kind)).commitPendingChanges, undefined);
+    }
+  } finally { delete globalThis.officeFixture; }
+});

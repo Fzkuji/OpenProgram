@@ -52,6 +52,7 @@
 <p>Folded in a sidebar narrower than 340px, the first line has the time alone beside the title; the mark says the state.</p>
 <p>Tab opens and closes the left sidebar (<code translate="no">app.toggleSidebar</code>; another key can be set in Settings). It stays Tab in a field other than the message input, in a menu or dialog, where the input has a suggestion to take, and when going through the controls with the keyboard, which Shift+Tab starts.</p>
 <p>A running chat's details renew every 2 seconds. <code translate="no">get_session_glance</code> answers them (<code translate="no">sidebar/sessions/session-detail.tsx</code>).</p>
+<p>Conversation details use the shared clock. Idle chats show time since the last activity and running chats show elapsed time. A tick redraws details only when the displayed text changes. Invalid times need no subscription. Switching chats or showing a hidden window refreshes the time immediately.</p>
 
 <h2 id="what-stays-moves">What stays, moves</h2>
 <p>On any change of form, whatever is there before and after travels to its new place. Only what is new fades in, and only what is gone fades out. That holds for list and squares, columns, grouping, filters, pinning, folding, dropping, and opening and closing.</p>

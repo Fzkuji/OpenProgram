@@ -79,13 +79,13 @@
 <thead><tr><th scope="col">步骤</th><th scope="col">做什么</th></tr></thead>
 <tbody>
 <tr><th scope="row">登记</th><td>相隔不超过 0.3 秒的登记合成一次对系统的请求，最多攒 2 秒。已经跟着的文件夹里面的文件夹不再请求。没人要的文件夹一分钟后交还。要换一组文件夹的，先登记新的，再对旧的调用 <code translate="no">close</code>，中间没有没人盯的时刻。两处做了同一个登记，两处都 <code translate="no">close</code> 后才结束</td></tr>
-<tr><th scope="row">向系统请求</th><td>macOS：一条 FSEvents 流，覆盖最少的一组文件夹。Linux 和 Windows：只看条目的文件夹共用一个 <code translate="no">watchfiles</code> 监视器，每棵目录树各一个；被盯的文件夹换成了另一个同名的，就重新开监视器，因为监视属于文件夹本身而不是它的名字。代码在 <code translate="no">file_event_sources.py</code></td></tr>
+<tr><th scope="row">向系统请求</th><td>macOS：一条 FSEvents 流，覆盖最少的一组文件夹；范围过宽或持续写入目录（主目录、临时目录、状态目录及状态 <code translate="no">logs</code> 目录）的非递归监视会被拒绝，以免日志与数据库写入唤醒线程。Linux 和 Windows：只看条目的文件夹共用一个 <code translate="no">watchfiles</code> 监视器，每棵树各一个；替换的文件夹重新开监视器。代码：<code translate="no">file_event_sources.py</code></td></tr>
 <tr><th scope="row">分拣</th><td>一条流会报告它的文件夹下面的一切；层级、<code translate="no">names</code>、<code translate="no">skip</code> 和 <code translate="no">contents</code> 在这里比对，每条通知 1 到 2 微秒</td></tr>
 <tr><th scope="row">看一次</th><td>新的监视器开始后，每个新登记看一次：变更时间晚于登记时刻的文件就是改过的。系统丢了通知时也这样看（macOS 的 <code translate="no">MustScanSubDirs</code>，其他系统上一次来的数量达到系统缓冲区大小），只看它指出的文件夹</td></tr>
 <tr><th scope="row">量延迟</th><td>线程每分钟一次、以及每个新监视器之后，把自己放在临时文件夹里的文件改四次，每次等上一次的通知到了再改。每条通知应该在 1.5 秒内到；改四次，是因为忙的系统会丢掉一些、送到另一些</td></tr>
 <tr><th scope="row">自己看</th><td>其中一条晚了，就每 2 秒把被盯的文件看一遍，直到这样相隔 10 秒的四轮都准时。一棵树看一次越费时间，歇得越久，一个进程的全部查看加起来占一个处理器不到 2%。超过 2 万个文件的树不逐个看：它的主题每分钟报一次“什么都可能变了”</td></tr>
 <tr><th scope="row">更换没有声音的监视器</th><td>改了自己的文件之后 30 秒里什么通知都没有，线程就为同一组文件夹重新向系统请求，每 10 分钟最多一次。系统拒绝了全部请求时，每分钟再问一次</td></tr>
-<tr><th scope="row">什么也不报告的地方自己看</th><td>系统什么也不报告的文件夹（网络卷、inotify 监视数用完）一直这样看</td></tr>
+<tr><th scope="row">什么也不报告的地方自己看</th><td>系统什么也不报告的文件夹（网络卷、inotify 监视数用完，或 macOS 上因范围过宽/持续写入而拒绝的非递归目录）一直这样看</td></tr>
 <tr><th scope="row">Windows 上用户自己的文件夹自己看</th><td>以 <code translate="no">movable</code> 登记的文件夹在那里不向系统请求，一直这样看：打开着的文档、显示着的文件夹、共享的工作区，以及状态文件夹之外的程序、技能和所用的网页导出。这样的树最多逐个看 20 万个文件；没有自己的 <code translate="no">skip</code> 时，不看 <code translate="no">.git</code>、<code translate="no">.venv</code>、<code translate="no">__pycache__</code> 和 <code translate="no">node_modules</code></td></tr>
 <tr><th scope="row">找丢了的通知</th><td>别的通知都准时，也可能单独丢一条。所以线程自己的通知每分钟到达时，它还会找一遍改动晚于自己的键最后一次报告的文件。看一次要花 60 毫秒以上处理器时间的，就看得更少，因此每棵树占一个处理器不到 0.1%</td></tr>
 </tbody>
@@ -105,7 +105,7 @@
 <tbody>
 <tr><th scope="row">Worker 启动时全部登记用的流</th><td>1 条；测试允许 3 条，因为慢的机器上，状态文件夹以外的文件夹会晚于第一次请求。若每次改动都重建，完整 Worker 的 28 个文件夹要 247 条</td></tr>
 <tr><th scope="row">许多线程同时做 160 个登记</th><td>每停顿 0.3 秒向系统请求一次，登记的线程都不等它</td></tr>
-<tr><th scope="row">打开一个对话、启动一条命令、同一文件夹的第二个文档</th><td>0 条新流：它们的文件夹在状态文件夹里，或已经跟着</td></tr>
+<tr><th scope="row">启动一条命令、同一文件夹的第二个文档</th><td>0 条新流：它们的文件夹已在已跟踪的根目录下。打开对话时只监视该对话自己的文件夹，而不监视整个状态目录</td></tr>
 <tr><th scope="row">什么也没变</th><td>线程每分钟醒一次，把自己的文件改四次（macOS）</td></tr>
 </tbody>
 </table>

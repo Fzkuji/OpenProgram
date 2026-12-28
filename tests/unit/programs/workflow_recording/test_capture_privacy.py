@@ -134,7 +134,7 @@ def _make_capture(monkeypatch, tmp_path, *, apps_provider, refused_apps=None, ru
     return cap, rec, filter_calls, capture_calls, config_calls
 
 
-def test_protected_bundles_uses_only_stdlib_and_matches_rules():
+def test_protected_bundles_uses_only_stdlib_and_recording_drop_list_matches_rules():
     path = Path(protected_bundles.__file__)
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     imported: set[str] = set()
@@ -156,15 +156,15 @@ def test_protected_bundles_uses_only_stdlib_and_matches_rules():
         "com.1password.1password",
         "com.bitwarden.desktop",
         "org.keepassxc.keepassxc",
-    } <= protected_bundles.SENSITIVE_BUNDLES
+    } <= mac_rec.DROPPED_BUNDLES
 
-    assert protected_bundles.hidden_from_capture("ai.openprogram.desktop.dev", "OpenProgram Dev")
-    assert protected_bundles.hidden_from_capture(" COM.1PASSWORD.1PASSWORD ", "1Password")
-    assert protected_bundles.hidden_from_capture("com.apple.keychainaccess", "Keychain Access")
-    assert protected_bundles.hidden_from_capture("com.example.Vault", "Vault", refused=frozenset({"com.example.vault"}))
-    assert protected_bundles.hidden_from_capture("com.example.chat", "Signal", refused=frozenset({"signal"}))
-    assert not protected_bundles.hidden_from_capture("com.apple.Safari", "Safari", refused=frozenset({"signal"}))
-    assert not protected_bundles.hidden_from_capture("", "", refused=frozenset({""}))
+    assert mac_rec._hidden_from_recording("ai.openprogram.desktop.dev", "OpenProgram Dev")
+    assert mac_rec._hidden_from_recording(" COM.1PASSWORD.1PASSWORD ", "1Password")
+    assert mac_rec._hidden_from_recording("com.apple.keychainaccess", "Keychain Access")
+    assert mac_rec._hidden_from_recording("com.example.Vault", "Vault", refused=frozenset({"com.example.vault"}))
+    assert mac_rec._hidden_from_recording("com.example.chat", "Signal", refused=frozenset({"signal"}))
+    assert not mac_rec._hidden_from_recording("com.apple.Safari", "Safari", refused=frozenset({"signal"}))
+    assert not mac_rec._hidden_from_recording("", "", refused=frozenset({""}))
 
 
 def test_screenshot_excludes_sensitive_own_and_refused_applications(monkeypatch, tmp_path):

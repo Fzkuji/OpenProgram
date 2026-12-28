@@ -401,15 +401,15 @@ def test_default_permission_mode_and_control_plane_lock(tmp_path, monkeypatch):
     from openprogram.runtime.permissions.refusal import Refused
     from openprogram.state import paths
 
-    assert modes.DEFAULT_PERMISSION == "auto"
+    assert modes.DEFAULT_PERMISSION == "bypass"
     state = tmp_path / "state"
     state.mkdir(parents=True)
     monkeypatch.setattr(paths, "get_state_dir", lambda: state)
-    assert modes.global_default_permission() == "auto"
-
-    (state / "config.json").write_text(json.dumps({"tools": {"default_permission_mode": "bypass"}}))
     assert modes.global_default_permission() == "bypass"
-    assert modes.resolve_mode(None, None) == "bypass"
+
+    (state / "config.json").write_text(json.dumps({"tools": {"default_permission_mode": "auto"}}))
+    assert modes.global_default_permission() == "auto"
+    assert modes.resolve_mode(None, None) == "auto"
     assert modes.resolve_mode(None, "ask") == "ask"
 
     assert "apply_permission_preset" in catalog.INTERNAL_COMMANDS

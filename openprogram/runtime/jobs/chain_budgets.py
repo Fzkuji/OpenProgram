@@ -3,15 +3,14 @@
 A chain is everything that grows out of one user turn: spawns
 (``agent``) and messages to existing agents (``send_message``).
 
-  * **generation budget** (``agent.max_spawn_depth``, 1 by default) — how
+  * **generation budget** (``agent.max_spawn_depth``, 3 by default) — how
     many generations of NEW agents the chain has created. Only ``agent``
-    creating an agent adds to it. 1 = the main agent spawns helpers, a
-    helper does the work itself (Codex ``DEFAULT_AGENT_MAX_DEPTH=1``,
-    Hermes, OpenCode and Kimi Code all stop at one level).
-  * **hop budget** (``agent.max_hops``, 4) — how many times the chain has
+    creating an agent adds to it. 3 allows multi-step helper delegation
+    without artificial recursion stops; 1 stops at one level; 0 = no limit.
+  * **hop budget** (``agent.max_hops``, 8) — how many times the chain has
     passed a message on with ``send_message``; replies coming back do not
     count. Taken over from the always-on handoff's ``MAX_HOPS``.
-  * **send rate** (``agent.max_sends_per_hour``, 20) — messages one
+  * **send rate** (``agent.max_sends_per_hour``, 60) — messages one
     conversation may send to other agents per hour, also from handoff.
   * **message budget** (``agent.max_messages``, off by default; the older
     form, still honoured when set) — how many messages the chain has
@@ -161,11 +160,10 @@ def delegation_budget_left() -> bool:
 
 # --- generations -------------------------------------------------------
 
-# 1, as Codex (DEFAULT_AGENT_MAX_DEPTH=1), Hermes, OpenCode and Kimi Code:
-# the main agent delegates, a helper does the work. Claude Code's 3 suits
-# a person watching synchronous nesting; unattended background helpers
-# that can recurse are the expensive shape on the board.
-MAX_SPAWN_DEPTH = 1
+# 3 by default so personal multi-step workflows can delegate across nested
+# helpers without hitting a depth-1 ceiling, while still bounding runaway
+# recursion. Set agent.max_spawn_depth=1 to restrict helpers from spawning.
+MAX_SPAWN_DEPTH = 3
 
 
 def max_spawn_depth() -> int:
@@ -237,10 +235,10 @@ def set_forked_turn(value: bool):
 
 # --- hops and send rate ------------------------------------------------
 
-# From the always-on handoff, which ran these limits before send_message
-# took its job: four hops, twenty sends per sender per hour.
-MAX_HOPS = 4
-MAX_SENDS_PER_HOUR = 20
+# Raised gently for personal multi-agent workflows (orchestrators keep
+# higher caps below) while still preventing runaway loops.
+MAX_HOPS = 8
+MAX_SENDS_PER_HOUR = 60
 SEND_WINDOW_S = 3600.0
 ORCHESTRATOR_AGENTS = frozenset({"session-manager", "planner", "chief-of-staff", "butler"})
 ORCHESTRATOR_MAX_HOPS = 24

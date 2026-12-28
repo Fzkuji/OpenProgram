@@ -142,14 +142,23 @@ def test_reading_a_database_wakes_no_one_and_writing_it_does(tmp_path, watching)
 def test_registrations_from_many_threads_ask_the_system_a_few_times(tmp_path, watching):
     # 160 folders made 12,880 streams when each registration started every watcher again.
     took = []
+    handles = []
+    root = os.path.realpath(tmp_path)
+    topics = {f"topic-{index}" for index in range(8)}
+
+    def registrations(entries):
+        # Other services can register with the same hub while these threads run.
+        return [entry for entry in entries if entry.topic in topics
+                or entry.path == root or entry.path.startswith(root + os.sep)]
 
     def register(index):
         for step in range(20):
             folder = tmp_path / f"t{index}-{step}"
             folder.mkdir()
             began = time.thread_time()
-            changes.watch(folder, f"topic-{index}", recursive=bool(step % 2))
+            handle = changes.watch(folder, f"topic-{index}", recursive=bool(step % 2))
             took.append(time.thread_time() - began)
+            handles.append(handle)
 
     began = time.monotonic()
     workers = [threading.Thread(target=register, args=(index,)) for index in range(8)]
@@ -158,10 +167,73 @@ def test_registrations_from_many_threads_ask_the_system_a_few_times(tmp_path, wa
     for worker in workers:
         worker.join()
     registering = time.monotonic() - began
-    assert wait_until(lambda: all(entry.placed for entry in file_events._watched))
-    assert len(file_events._watched) == 160
-    allowed = 2 + registering / file_events.SETTLE_SECONDS
-    if sys.platform != "darwin":
-        allowed = 80 + 2 * allowed  # one watcher per tree, and one for all folders per request
-    assert watching.source.made <= allowed
-    assert sorted(took)[len(took) // 2] < 0.002, "a registration is a few looks at its folder"
+    try:
+        assert len(handles) == 160
+        assert wait_until(lambda: all(entry.placed for entry in handles))
+        expected = {
+            (os.path.join(root, f"t{index}-{step}"), f"topic-{index}", bool(step % 2))
+            for index in range(8) for step in range(20)
+        }
+        assert {(entry.path, entry.topic, entry.recursive) for entry in handles} == expected
+        assert all(entry.holders == 1 for entry in handles)
+        for entries in (file_events._watched, watching.entries):
+            registered = registrations(entries)
+            assert len(registered) == 160
+            assert set(registered) == set(handles)
+        allowed = 2 + registering / file_events.SETTLE_SECONDS
+        if sys.platform != "darwin":
+            allowed = 80 + 2 * allowed  # one watcher per tree, and one for all folders per request
+        assert watching.source.made <= allowed
+        assert sorted(took)[len(took) // 2] < 0.002, "a registration is a few looks at its folder"
+    finally:
+        for handle in handles:
+            handle.close()
+    assert not registrations(file_events._watched)
+    assert not registrations(watching.entries)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS FSEvents feedback loop")
+def test_state_dir_background_writes_do_not_wake_fsevents_while_top_level_and_subtrees_notify(
+    tmp_path, monkeypatch,
+):
+    state = tmp_path / "state"
+    logs = state / "logs"
+    conv = state / "conversations" / "s1"
+    agents = state / "agents"
+    for directory in (logs, conv, agents):
+        directory.mkdir(parents=True)
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state))
+    monkeypatch.setattr(file_events, "_watched", [])
+    monkeypatch.setattr(file_events, "PROBE_SECONDS", PROBE_SECONDS)
+
+    # First verify at the FSEvents source layer that busy state-dir writes produce zero FSEvents paths.
+    source = FSEvents()
+    source.begin()
+    try:
+        placed = source.place({os.path.realpath(state), os.path.realpath(logs)}, {os.path.realpath(agents)}, False)
+        assert placed.refused == {os.path.realpath(state), os.path.realpath(logs)}
+        for idx in range(5):
+            (state / "worker.log").write_text(f"line {idx}\n", encoding="utf-8")
+            (logs / "performance.jsonl").write_text(f"{{\"i\": {idx}}}\n", encoding="utf-8")
+            (conv / "record.sqlite-wal").write_bytes(b"wal" * (idx + 1))
+        batch = source.wait(0.6)
+        noisy = [p for p in batch.paths if any(name in p for name in ("worker.log", "performance.jsonl", "record.sqlite-wal"))]
+        assert noisy == []
+    finally:
+        source.close()
+        source.forget_probes()
+
+    # Now verify end-to-end through the Hub that top-level config.json and subtree agents still deliver notices.
+    hub = file_events.start()
+    try:
+        changes.watch(state, "state_config", names={"config.json"})
+        changes.watch(agents, "state_agents", recursive=True)
+        with changes.listen("state_config") as cfg, changes.listen("state_agents") as ag:
+            assert wait_until(lambda: all(entry.placed for entry in file_events._watched))
+            (state / "config.json").write_text('{"ok": true}\n', encoding="utf-8")
+            (agents / "agent.json").write_text('{"name": "a"}\n', encoding="utf-8")
+            assert cfg.wait(TOLD_SECONDS) == {"state_config"}
+            assert ag.wait(TOLD_SECONDS) == {"state_agents"}
+    finally:
+        file_events.stop()
+        assert hub.ended.wait(10)
