@@ -116,3 +116,204 @@
 .folder[data-live] .folderRow { cursor: pointer; }
 .folder[data-live] .folderRow:hover { background: var(--bg-hover); }
 .folderNote { padding: 8px; color: var(--text-muted); font-size: var(--fs-xs); }
+
+/* Live cards: web preview, conversation, and terminal share a compact bar. */
+.liveCard {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+}
+.liveCardBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.liveCardGlyph {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.liveCardTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text-bright);
+  font-size: var(--fs-xs);
+}
+.liveCardMeta {
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.liveCardIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ui-button-h-xs);
+  height: var(--ui-button-h-xs);
+  flex-shrink: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.liveCardIconBtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--foreground);
+}
+.liveCardIconBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.liveCardIconBtn[aria-pressed="true"] {
+  background: var(--bg-selected);
+  color: var(--text-bright);
+}
+
+/* Live Web Preview card */
+.webFrameWrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-primary);
+}
+.webFrame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-primary);
+}
+.webHintBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border-light);
+  background: var(--bg-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.webHintLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent-orange);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.webHintLink:hover {
+  background: var(--bg-hover);
+}
+
+/* Live Session card */
+.sessionCardPane {
+  --chat-column-gutter: 14px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+.sessionCardPane::before {
+  height: 16px;
+}
+.sessionStatusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-green);
+  flex-shrink: 0;
+}
+.sessionEmpty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+/* Live Terminal card */
+.terminalCard {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--terminal-bg);
+  color: var(--terminal-fg);
+}
+.terminalStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.terminalStatus > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.terminalStatus_running > i { background: var(--accent-green); }
+.terminalStatus_starting > i { background: var(--accent-yellow); }
+.terminalStatus_error { color: var(--accent-red); }
+.terminalStatus_error > i { background: var(--accent-red); }
+.terminalHost :global(.xterm) {
+  height: 100%;
+}
+.terminalHost :global(.xterm-viewport) {
+  scrollbar-color: var(--border-light) transparent;
+}
+.terminalPlaceholder {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}

@@ -1,5 +1,5 @@
 <title>Workbench</title>
-<meta name="description" content="JSON Canvas 1.0 project boards: file model, host integration, project CRUD, live disk reload, chat pinning, and the Agent workbench tool.">
+<meta name="description" content="JSON Canvas 1.0 project boards: file model, V2 canvas editing tools, live web/conversation/terminal cards, project CRUD, live disk reload, chat pinning, and the Agent workbench tool.">
 <meta name="covers" content="openprogram/host/resources/workbench_files.py">
 <meta name="covers" content="openprogram/programs/tools/interaction/workbench.py">
 <meta name="covers" content="apps/web/components/workbench/">
@@ -36,11 +36,39 @@
 </table>
 <p class="note">Routes live in <code translate="no">openprogram/interfaces/server/routes/projects.py</code>. UI: <code translate="no">apps/web/components/workbench/project-workbenches.tsx</code> and <code translate="no">apps/web/lib/workbench/workbench-actions.ts</code>.</p>
 
+<h2 id="canvas-editing">Canvas editing capabilities</h2>
+<p>The host-free board (<code translate="no">apps/web/components/workbench/workbench.tsx</code>) supports full spatial editing while keeping every operation pure and undoable in <code translate="no">apps/web/lib/workbench/json-canvas.ts</code>:</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Capability</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Pan, select, and marquee</th><td>Left-rail Pan / Select mode toggle. Dragging on empty canvas in Select mode (or Shift+drag in Pan mode) draws a marquee rectangle and selects intersecting cards (additive with Shift/Cmd). Holding Space temporarily pans while in Select mode.</td></tr>
+<tr><th scope="row">Grid snap and smart guides</th><td>Toggleable 24&nbsp;px grid snap in the rail (hold Alt while dragging to bypass temporarily). World-space smart alignment guides highlight shared edges and centers (left/center/right, top/center/bottom) against sibling cards during drag.</td></tr>
+<tr><th scope="row">Align and distribute</th><td>With 2+ cards selected, the floating selection bar offers alignment actions (left, horizontal center, right, top, vertical center, bottom). With 3+ cards selected, it adds horizontal and vertical distribution.</td></tr>
+<tr><th scope="row">Edge editing</th><td>Selecting an edge opens a floating edge action bar near its midpoint with inline label editing (also via double-click), six preset colors plus none, arrowhead styles (forward, bidirectional, none), reverse direction, and delete.</td></tr>
+<tr><th scope="row">Undo, redo, duplicate, copy/paste</th><td>Undo and Redo rail buttons reflect history depth. <code translate="no">Cmd/Ctrl+D</code> (or the selection bar button) duplicates selected cards and internal edges offset by <code translate="no">(+32, +32)</code>. Internal <code translate="no">Cmd/Ctrl+C</code> and <code translate="no">Cmd/Ctrl+V</code> copy and paste nodes while preserving external URL/text paste.</td></tr>
+<tr><th scope="row">In-board search</th><td><code translate="no">Cmd/Ctrl+F</code> or the rail search button opens a floating search bar filtering nodes by title, text, file path, URL, or group label; selecting a match centers and selects that card.</td></tr>
+<tr><th scope="row">Minimap</th><td>A toggleable bottom-right interactive minimap renders simplified card rectangles and the current viewport frame; clicking or dragging inside it pans the board.</td></tr>
+<tr><th scope="row">SVG and PNG export</th><td>A right-rail export popover serializes groups, edges with arrows/labels, and cards as a standalone SVG (<code translate="no">exportCanvasSvg</code>) or rasterizes it to PNG via an offscreen canvas.</td></tr>
+</tbody>
+</table>
+
 <h2 id="rendering-and-live-reload">Host rendering and live reload</h2>
-<p>The board component (<code translate="no">apps/web/components/workbench/workbench.tsx</code>) stays host-free: it renders a <code translate="no">CanvasDoc</code> and emits updates through <code translate="no">onChange</code>.</p>
-<p>The OpenProgram adapter (<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>) supplies Markdown rendering, aspect-locked image cards, sandboxed HTML iframes, folder browsers, <code translate="no">FileViewer</code> cards, project file search, drag-and-drop uploads, and persisted pan/zoom state.</p>
+<p>The board component (<code translate="no">apps/web/components/workbench/workbench.tsx</code>) stays host-free: it renders a <code translate="no">CanvasDoc</code>, emits updates through <code translate="no">onChange</code>, and delegates interactive mode gating and custom kind labels via optional <code translate="no">supportsLive</code> and <code translate="no">nodeKindLabel</code> hooks.</p>
+<p>The OpenProgram adapter (<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>) supplies Markdown rendering, aspect-locked image cards, sandboxed HTML iframes, folder browsers, <code translate="no">FileViewer</code> cards, live web/conversation/terminal cards, project file search, drag-and-drop uploads, and persisted pan/zoom state.</p>
 <p>Open workbench tabs follow disk changes through <code translate="no">DocumentWindow</code> and the Worker's <code translate="no">files</code> change feed (<code translate="no">openprogram/host/file_changes.py</code>).</p>
 <p>When a <code translate="no">.canvas</code> file changes on disk and the tab has no unsaved local draft, it refreshes automatically. If local edits exist, the external-change notice remains so the user chooses how to reconcile.</p>
+
+<h2 id="live-cards">Live cards</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Card type</th><th scope="col">Storage and behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Live web preview (<code translate="no">link</code>)</th><td>Stays 100% JSON Canvas 1.0 compatible using <code translate="no">type: "link"</code> plus an optional persisted <code translate="no">livePreview?: boolean</code> field. A compact card header toggles between summary and a sandboxed iframe (<code translate="no">sandbox="allow-scripts allow-same-origin allow-forms allow-popups"</code>, <code translate="no">referrerPolicy="no-referrer"</code>) restricted strictly to <code translate="no">http:</code> and <code translate="no">https:</code> URLs, with Reload, Open in browser tab, and a one-click fallback hint when sites block embedding. Implementation: <code translate="no">apps/web/components/workbench/live-web-card.tsx</code>.</td></tr>
+<tr><th scope="row">Live conversation (<code translate="no">session</code>)</th><td>Custom node <code translate="no">{ type: "session", sessionId, title?, x, y, width, height }</code> (default <code translate="no">460 &times; 560</code>). Reuses <code translate="no">TranscriptRows</code>, <code translate="no">useHistoryWindow</code>, <code translate="no">useRowWindow</code>, and scoped <code translate="no">Composer</code> inside <code translate="no">SessionScopeProvider</code> with per-card scroll keys so multiple cards never interfere with each other or the center tab store. Deleted or missing conversations show an empty state with a picker to attach another conversation. Implementation: <code translate="no">apps/web/components/workbench/live-session-card.tsx</code>.</td></tr>
+<tr><th scope="row">Live terminal (<code translate="no">terminal</code>)</th><td>Custom node <code translate="no">{ type: "terminal", cwd?, label?, terminalId?, x, y, width, height }</code> (default <code translate="no">560 &times; 360</code>). Reuses xterm.js (<code translate="no">loadXterm</code>, <code translate="no">terminalTheme</code>), <code translate="no">TerminalContextMenu</code>, and <code translate="no">replayTerminalHistory</code>. Spawns lazily on first live activation with a card-scoped PTY id (or attaches to an existing Agent <code translate="no">TerminalResourceView</code> when <code translate="no">terminalId</code> matches), exposes cwd, status, Restart, Stop, and Open in tab controls, and stops locally spawned shells on unmount. Implementation: <code translate="no">apps/web/components/workbench/live-terminal-card.tsx</code>.</td></tr>
+<tr><th scope="row">Tool rail pickers</th><td>The left tool rail provides a Conversation picker (lists project conversations, searches all conversations, and creates a new project-bound conversation via <code translate="no">POST /api/sessions/cross/new</code>) and a Terminal button that places a shell card immediately. Implementation: <code translate="no">apps/web/components/workbench/live-card-pickers.tsx</code>.</td></tr>
+</tbody>
+</table>
+<p class="note">Shared pure helpers and validation: <code translate="no">apps/web/lib/workbench/live-cards.ts</code>.</p>
 
 <h2 id="chat-pinning">Pinning from chat</h2>
 <table class="stack fixed">
@@ -61,7 +89,7 @@
 <tr><th scope="row"><code translate="no">list_workbenches</code></th><td>Scans <code translate="no">root</code> (default working directory) using <code translate="no">find_workbenches</code>.</td></tr>
 <tr><th scope="row"><code translate="no">create</code></th><td>Creates a <code translate="no">.canvas</code> file (appends the extension if omitted), refusing to overwrite unless <code translate="no">overwrite=true</code>. Optional initial <code translate="no">nodes</code> and <code translate="no">edges</code> are placed automatically.</td></tr>
 <tr><th scope="row"><code translate="no">read</code></th><td>Returns either a compact <code translate="no">summary</code> (counts, bounds, node previews, edges) or the <code translate="no">full</code> JSON Canvas document.</td></tr>
-<tr><th scope="row"><code translate="no">add_nodes</code></th><td>Adds <code translate="no">text</code>, <code translate="no">file</code>, <code translate="no">folder</code> (normalized to trailing-<code translate="no">/</code> <code translate="no">file</code>), <code translate="no">link</code>, or <code translate="no">group</code> nodes with type-matched default sizes and non-overlapping placement when coordinates are omitted.</td></tr>
+<tr><th scope="row"><code translate="no">add_nodes</code></th><td>Adds <code translate="no">text</code>, <code translate="no">file</code>, <code translate="no">folder</code> (normalized to trailing-<code translate="no">/</code> <code translate="no">file</code>), <code translate="no">link</code>, <code translate="no">group</code>, <code translate="no">session</code> (requires <code translate="no">sessionId</code>, optional <code translate="no">title</code>, default <code translate="no">460 &times; 560</code>), or <code translate="no">terminal</code> (optional <code translate="no">cwd</code>, <code translate="no">label</code>, <code translate="no">terminalId</code>, default <code translate="no">560 &times; 360</code>) nodes with type-matched default sizes and non-overlapping placement when coordinates are omitted.</td></tr>
 <tr><th scope="row"><code translate="no">update_nodes</code></th><td>Patches existing nodes by <code translate="no">id</code>, keeping <code translate="no">id</code> and unknown fields intact while enforcing positive dimensions.</td></tr>
 <tr><th scope="row"><code translate="no">remove_nodes</code></th><td>Removes nodes by <code translate="no">ids</code> and cascade-removes any edges referencing them.</td></tr>
 <tr><th scope="row"><code translate="no">add_edges</code></th><td>Connects existing nodes with optional sides, arrowheads, colour, and label; skips self-loops, unknown endpoints, and duplicates.</td></tr>

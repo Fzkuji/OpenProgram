@@ -172,3 +172,43 @@ def test_project_workbench_crud_and_pin_routes(tmp_path, monkeypatch):
     finally:
         outside.unlink(missing_ok=True)
 
+
+def test_session_and_terminal_cards_sizing_summary_and_thumbnails(tmp_path):
+    from openprogram.host.resources.workbench_files import (
+        add_canvas_nodes,
+        canvas_summary,
+        default_node_size,
+        empty_canvas,
+        summary,
+        write_canvas_atomic,
+    )
+
+    assert default_node_size({"type": "session", "sessionId": "s1"}) == (460, 560)
+    assert default_node_size({"type": "terminal"}) == (560, 360)
+
+    with pytest.raises(ValueError, match="sessionId"):
+        add_canvas_nodes(empty_canvas(), [{"type": "session"}])
+
+    doc, added = add_canvas_nodes(empty_canvas(), [
+        {"type": "session", "sessionId": "local_1", "title": "Chat A", "custom": True},
+        {"type": "terminal", "cwd": "/tmp/proj", "label": "Shell", "terminalId": "t1"},
+    ])
+    assert len(added) == 2
+    assert doc["nodes"][0]["custom"] is True
+
+    overview = canvas_summary(doc)
+    assert overview["node_count"] == 2
+    assert overview["kinds"] == {"session": 1, "terminal": 1}
+    assert overview["nodes"][0]["sessionId"] == "local_1"
+    assert overview["nodes"][0]["title"] == "Chat A"
+    assert overview["nodes"][1]["cwd"] == "/tmp/proj"
+    assert overview["nodes"][1]["label"] == "Shell"
+    assert overview["nodes"][1]["terminalId"] == "t1"
+
+    target = tmp_path / "Live.canvas"
+    write_canvas_atomic(str(target), doc, notify=False)
+    thumb = summary(str(target))
+    assert thumb["cards"] == 2
+    assert thumb["kinds"] == {"session": 1, "terminal": 1}
+    assert [entry["type"] for entry in thumb["layout"]] == ["session", "terminal"]
+

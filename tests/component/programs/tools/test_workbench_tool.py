@@ -160,3 +160,35 @@ def test_sandbox_violation_refuses_read_and_write(tmp_path, monkeypatch):
         workbench.execute(action="list_workbenches", root=str(tmp_path))
     with pytest.raises(refusal.Refused):
         workbench.execute(action="create", path=str(tmp_path / "Denied.canvas"))
+
+
+def test_session_and_terminal_nodes_add_read_and_validate(tmp_path, monkeypatch):
+    _allow_all_sandbox(monkeypatch)
+    wb_path = str(tmp_path / "Live.canvas")
+    _call("create", path=wb_path)
+
+    # Missing sessionId is rejected with a tool error
+    bad = workbench._execute_result(action="add_nodes", path=wb_path, nodes=[
+        {"type": "session", "title": "Broken"},
+    ])
+    assert bad.is_error is True
+    assert "sessionId" in (bad.text or "")
+
+    added = _call("add_nodes", path=wb_path, nodes=[
+        {"type": "session", "sessionId": "local_abc123", "title": "Design review"},
+        {"type": "terminal", "cwd": "/repo", "label": "Dev shell", "terminalId": "term_1"},
+    ])
+    assert len(added["added_ids"]) == 2
+
+    summary = _call("read", path=wb_path, detail="summary")
+    assert summary["node_count"] == 2
+    assert summary["kinds"] == {"session": 1, "terminal": 1}
+    sess = next(n for n in summary["nodes"] if n["type"] == "session")
+    term = next(n for n in summary["nodes"] if n["type"] == "terminal")
+    assert sess["sessionId"] == "local_abc123"
+    assert sess["title"] == "Design review"
+    assert (sess["width"], sess["height"]) == (460.0, 560.0)
+    assert term["cwd"] == "/repo"
+    assert term["label"] == "Dev shell"
+    assert term["terminalId"] == "term_1"
+    assert (term["width"], term["height"]) == (560.0, 360.0)

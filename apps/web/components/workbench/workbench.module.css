@@ -20,6 +20,9 @@
 }
 .root[data-busy] { cursor: grabbing; }
 .root[data-busy] iframe { pointer-events: none; }
+.root[data-tool="select"]:not([data-busy]) { cursor: crosshair; }
+.root[data-space-pan]:not([data-busy]) { cursor: grab; }
+.root[data-space-pan]:not([data-busy]) iframe { pointer-events: none; }
 
 .grid {
   position: absolute;
@@ -64,6 +67,12 @@
   stroke: var(--wb-accent);
   stroke-width: 2;
   stroke-dasharray: 6 4;
+}
+.guideLine {
+  stroke: var(--wb-accent);
+  stroke-dasharray: 4 3;
+  opacity: 0.85;
+  pointer-events: none;
 }
 .edgeLabel {
   fill: var(--text-secondary);
@@ -268,11 +277,24 @@
   .root:not(:hover):not(:focus-within) [data-quiet] { opacity: 1; pointer-events: auto; }
 }
 .root :global(.dag-tool-rail), .root :global(.dag-select-bar) { z-index: 5; }
+.root :global(.dag-tool-btn:disabled) { opacity: 0.35; cursor: default; pointer-events: none; }
 .root :global(.dag-select-bar) {
   max-width: calc(100% - 16px);
   overflow-x: auto;
   scrollbar-width: none;
 }
+.minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 5;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--bg-input);
+  box-shadow: var(--shadow-raised);
+  transition: box-shadow var(--motion-medium) var(--ease-standard);
+}
+.minimap:hover { box-shadow: var(--shadow-raised-hover); }
 .swatch {
   display: inline-flex;
   align-items: center;

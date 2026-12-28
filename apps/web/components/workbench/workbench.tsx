@@ -17,16 +17,34 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
-  addEdge, addNodes, boundsOf, bringToFront, dragSet, drawableNodes, facingSide, intersects, isFileNode,
-  isFolderPath, isGroupNode, isLinkNode, isTextNode, moveNodes, nodeTitle, PRESET_COLORS, rectOf, removeEdges, removeNodes,
-  resizedRect, sidePoint, updateNode,
-  type CanvasDoc, type CanvasEdge, type CanvasNode, type CanvasSide, type Corner, type NewNode, type Point, type Rect,
+  addEdge, addNodes, alignNodes, boundsOf, bringToFront, computeSnapGuides, distributeNodes,
+  dragSet, drawableNodes, duplicateNodes, edgeControlPoints, edgeMidpoint, extractSubgraph,
+  facingSide, GRID_SIZE, insertClipboard, intersects, isFileNode, isFolderPath, isGroupNode,
+  isLinkNode, isTextNode, moveNodes, nodesInRect, nodeTitle, normalizeRect, parseClipboard,
+  PRESET_COLORS, rectOf, removeEdges, removeNodes, resizedRect, reverseEdge, sidePoint,
+  snapValue, updateEdge, updateNode,
+  type AlignMode, type AlignmentGuide, type CanvasDoc, type CanvasEdge, type CanvasNode,
+  type CanvasSide, type Corner, type DistributeAxis, type NewNode, type Point, type Rect,
 } from "@/lib/workbench/json-canvas";
-import { BoxSelect, BringToFront, Check, Link2, ZoomIn, ZoomOut, MousePointerClick, PenLine, Scan, SquareArrowOutUpRight, StickyNote, Trash2, X } from "lucide-react";
+import { downloadCanvasPng, downloadCanvasSvg } from "@/lib/workbench/workbench-export";
+import {
+  AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical,
+  AlignHorizontalDistributeCenter, AlignStartHorizontal, AlignStartVertical,
+  AlignVerticalDistributeCenter, BoxSelect, BringToFront, Check, CopyPlus, Download,
+  FileCode2, Grid3x3, Hand, Image as ImageIcon, Link2, Map as MapIcon, MousePointer2,
+  MousePointerClick, PenLine, Redo2, Scan, Search, SquareArrowOutUpRight, StickyNote,
+  Trash2, Undo2, X, ZoomIn, ZoomOut,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { itemCls } from "@/components/ui/menu/menu-styles";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { WorkbenchEdgeBar } from "./workbench-edge-bar";
+import { WorkbenchMinimap } from "./workbench-minimap";
+import { WorkbenchSearch } from "./workbench-search";
 import styles from "./workbench.module.css";
+
+const CANVAS_CLIP_MIME = "application/x-openprogram-canvas";
 
 /** Clamp the floating selection action bar within the canvas horizontal bounds
  *  so nodes selected near the right edge never get clipped by `.root { overflow: hidden }`. */
@@ -64,6 +82,11 @@ export interface WorkbenchProps {
   /** Resizing keeps this card's shape unless Shift is held (pictures);
    *  any other card keeps its shape only while Shift is held. */
   keepsRatio?: (node: CanvasNode) => boolean;
+  /** Whether a card can enter live interactive mode (double-click / "Use here").
+   *  Defaults to file nodes so existing hosts remain backward compatible. */
+  supportsLive?: (node: CanvasNode) => boolean;
+  /** Optional custom kind badge label shown in a card's header (e.g. "SESSION", "TERMINAL"). */
+  nodeKindLabel?: (node: CanvasNode) => string | undefined;
   /** Something dropped that the board did not take: files from the desktop, rows from a file tree. */
   onDropData?: (data: DataTransfer, at: Point, api: WorkbenchApi) => void;
   /** The view to start from (a remembered one); fits the board when omitted. */
@@ -78,9 +101,11 @@ export interface WorkbenchProps {
 /** Screen = world × zoom + (x, y). */
 export interface WorkbenchView { x: number; y: number; zoom: number }
 type View = WorkbenchView;
+type ToolMode = "pan" | "select";
 type Gesture =
   | { kind: "pan"; pointer: number; sx: number; sy: number; view: View; moved: boolean }
-  | { kind: "move"; pointer: number; sx: number; sy: number; ids: string[]; base: CanvasDoc; moved: boolean; clicked: string; additive: boolean; latest?: CanvasDoc }
+  | { kind: "marquee"; pointer: number; sx: number; sy: number; startWorld: Point; baseSelection: Set<string>; additive: boolean; moved: boolean }
+  | { kind: "move"; pointer: number; sx: number; sy: number; ids: string[]; base: CanvasDoc; baseSelectionBounds: Rect | null; siblings: Rect[]; moved: boolean; clicked: string; additive: boolean; latest?: CanvasDoc }
   | { kind: "resize"; pointer: number; sx: number; sy: number; id: string; corner: Corner; rect: Rect; base: CanvasDoc; keepsRatio: boolean; latest?: CanvasDoc }
   | { kind: "edge"; pointer: number; from: string; side: CanvasSide };
 
@@ -98,29 +123,36 @@ export function colorValue(color: unknown): string | undefined {
 }
 
 function edgePath(a: Point, sa: CanvasSide, b: Point, sb: CanvasSide): string {
-  const reach = Math.max(40, Math.hypot(b.x - a.x, b.y - a.y) * 0.4);
-  const out = (p: Point, side: CanvasSide) => ({
-    x: p.x + (side === "right" ? reach : side === "left" ? -reach : 0),
-    y: p.y + (side === "bottom" ? reach : side === "top" ? -reach : 0),
-  });
-  const c1 = out(a, sa);
-  const c2 = out(b, sb);
+  const { c1, c2 } = edgeControlPoints(a, sa, b, sb);
   return `M ${a.x} ${a.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${b.x} ${b.y}`;
 }
 
-export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode, tools, keepsRatio, onDropData, initialView, onViewChange, text = english, icons }: WorkbenchProps) {
+export function Workbench({
+  doc, onChange, renderContent, renderText, onOpenNode, tools, keepsRatio,
+  supportsLive, nodeKindLabel, onDropData, initialView, onViewChange, text = english, icons,
+}: WorkbenchProps) {
   const editable = Boolean(onChange);
+  const canLive = supportsLive ?? isFileNode;
   const rootRef = useRef<HTMLDivElement>(null);
+  const panAnimRef = useRef<number | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState<View | null>(() => initialView && [initialView.x, initialView.y, initialView.zoom].every(Number.isFinite)
     ? { ...initialView, zoom: clampZoom(initialView.zoom) } : null);
   const [picked, setSelected] = useState<Set<string>>(() => new Set());
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const [edgeLabelAutoEditToken, setEdgeLabelAutoEditToken] = useState(0);
   const [draft, setDraft] = useState<CanvasDoc | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   /** The card whose content takes the pointer (double-click to enter, Esc to leave). */
   const [liveId, setLiveId] = useState<string | null>(null);
   const [edgeDraft, setEdgeDraft] = useState<{ from: Point; to: Point } | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<Rect | null>(null);
+  const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const [toolMode, setToolMode] = useState<ToolMode>("pan");
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [snapToGrid, setSnapToGrid] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [minimapOpen, setMinimapOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const gesture = useRef<Gesture | null>(null);
   const [history, setHistory] = useState<{ past: CanvasDoc[]; future: CanvasDoc[] }>({ past: [], future: [] });
@@ -128,8 +160,12 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
   const shown = draft ?? doc;
   const nodes = useMemo(() => drawableNodes(shown), [shown]);
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  // A node another editor removed is no longer selected.
+  // A node or edge another editor removed is no longer selected.
   const selected = useMemo(() => new Set([...picked].filter((id) => byId.has(id))), [picked, byId]);
+  const activeEdge = useMemo(
+    () => (selectedEdge ? shown.edges.find((e) => e.id === selectedEdge) ?? null : null),
+    [selectedEdge, shown.edges],
+  );
   // Until the view is first moved, it fits what is on the board.
   const v = view ?? fitView(nodes, size) ?? { x: size.width / 2, y: size.height / 2, zoom: 1 };
 
@@ -144,6 +180,52 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
   useEffect(() => { if (view) onViewChange?.(view); }, [view, onViewChange]);
   const shownView = useRef(v);
   useEffect(() => { shownView.current = v; });
+
+  useEffect(() => {
+    const releaseSpace = (event: KeyboardEvent) => {
+      if (event.code === "Space") setSpacePanning(false);
+    };
+    const clearSpace = () => setSpacePanning(false);
+    window.addEventListener("keyup", releaseSpace);
+    window.addEventListener("blur", clearSpace);
+    return () => {
+      window.removeEventListener("keyup", releaseSpace);
+      window.removeEventListener("blur", clearSpace);
+      if (panAnimRef.current !== null) cancelAnimationFrame(panAnimRef.current);
+    };
+  }, []);
+
+  const stopPanAnimation = () => {
+    if (panAnimRef.current !== null) {
+      cancelAnimationFrame(panAnimRef.current);
+      panAnimRef.current = null;
+    }
+  };
+
+  const animateViewTo = (target: View) => {
+    stopPanAnimation();
+    const reduceMotion = typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduceMotion) {
+      setView(target);
+      return;
+    }
+    const start = shownView.current;
+    const startTime = performance.now();
+    const duration = 220;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      setView({
+        x: start.x + (target.x - start.x) * ease,
+        y: start.y + (target.y - start.y) * ease,
+        zoom: start.zoom + (target.zoom - start.zoom) * ease,
+      });
+      if (t < 1) panAnimRef.current = requestAnimationFrame(tick);
+      else panAnimRef.current = null;
+    };
+    panAnimRef.current = requestAnimationFrame(tick);
+  };
 
   const toWorld = (clientX: number, clientY: number): Point => {
     const box = rootRef.current?.getBoundingClientRect();
@@ -177,6 +259,30 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     setHistory(({ past, future }) => ({ past: [...past, doc], future: future.slice(0, -1) }));
     onChange(next);
   }
+  function duplicateSelection() {
+    if (!editable || !selected.size) return;
+    const result = duplicateNodes(doc, selected, { x: 32, y: 32 });
+    if (!result.ids.length) return;
+    commit(result.doc);
+    setSelected(new Set(result.ids));
+    setSelectedEdge(null);
+  }
+  function jumpToNode(node: CanvasNode) {
+    setSelected(new Set([node.id]));
+    setSelectedEdge(null);
+    const zoom = clampZoom(Math.max(v.zoom, 0.6));
+    const cx = node.x + node.width / 2;
+    const cy = node.y + node.height / 2;
+    animateViewTo({ zoom, x: size.width / 2 - cx * zoom, y: size.height / 2 - cy * zoom });
+  }
+  function panToWorldPoint(worldPoint: Point) {
+    stopPanAnimation();
+    setView({
+      ...v,
+      x: size.width / 2 - worldPoint.x * v.zoom,
+      y: size.height / 2 - worldPoint.y * v.zoom,
+    });
+  }
 
   const api: WorkbenchApi = {
     add(added, at) {
@@ -200,6 +306,10 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
       if (!zooming && target?.closest("[data-part=body]")) return;
       if (target?.closest("[data-chrome]")) return;
       event.preventDefault();
+      if (panAnimRef.current !== null) {
+        cancelAnimationFrame(panAnimRef.current);
+        panAnimRef.current = null;
+      }
       const box = root.getBoundingClientRect();
       setView((current) => {
         const base = current ?? shownView.current;
@@ -215,15 +325,22 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
   }, []);
 
   function zoomBy(factor: number) {
-    setView({ ...v, zoom: clampZoom(v.zoom * factor), x: size.width / 2 - (size.width / 2 - v.x) * (clampZoom(v.zoom * factor) / v.zoom), y: size.height / 2 - (size.height / 2 - v.y) * (clampZoom(v.zoom * factor) / v.zoom) });
+    stopPanAnimation();
+    const nextZoom = clampZoom(v.zoom * factor);
+    setView({
+      zoom: nextZoom,
+      x: size.width / 2 - (size.width / 2 - v.x) * (nextZoom / v.zoom),
+      y: size.height / 2 - (size.height / 2 - v.y) * (nextZoom / v.zoom),
+    });
   }
   function fit() {
     const target = selected.size ? nodes.filter((n) => selected.has(n.id)) : nodes;
     const next = fitView(target, size);
-    if (next) setView(next);
+    if (next) animateViewTo(next);
   }
 
   function begin(event: ReactPointerEvent<HTMLDivElement>, next: Gesture) {
+    stopPanAnimation();
     if (!view) setView(v);
     gesture.current = next;
     setBusy(true);
@@ -241,7 +358,22 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     // Pressing anywhere but the live card leaves it.
     if (liveId && partEl?.closest<HTMLElement>("[data-node-id]")?.dataset.nodeId !== liveId) setLiveId(null);
     if (!part || event.button === 1) {
-      begin(event, { kind: "pan", pointer: event.pointerId, sx: event.clientX, sy: event.clientY, view: v, moved: false });
+      const startMarquee = event.button === 0 && !spacePanning && (event.shiftKey || toolMode === "select");
+      if (startMarquee) {
+        const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+        begin(event, {
+          kind: "marquee",
+          pointer: event.pointerId,
+          sx: event.clientX,
+          sy: event.clientY,
+          startWorld: toWorld(event.clientX, event.clientY),
+          baseSelection: new Set(selected),
+          additive,
+          moved: false,
+        });
+      } else {
+        begin(event, { kind: "pan", pointer: event.pointerId, sx: event.clientX, sy: event.clientY, view: v, moved: false });
+      }
       return;
     }
     if (part === "edge") {
@@ -255,8 +387,17 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     setSelectedEdge(null);
     event.preventDefault();
     if (part === "handle" && editable) {
-      begin(event, { kind: "resize", pointer: event.pointerId, sx: event.clientX, sy: event.clientY, id: node.id,
-        corner: partEl!.dataset.corner as Corner, rect: rectOf(node), base: doc, keepsRatio: Boolean(keepsRatio?.(node)) });
+      begin(event, {
+        kind: "resize",
+        pointer: event.pointerId,
+        sx: event.clientX,
+        sy: event.clientY,
+        id: node.id,
+        corner: partEl!.dataset.corner as Corner,
+        rect: rectOf(node),
+        base: doc,
+        keepsRatio: Boolean(keepsRatio?.(node)),
+      });
       return;
     }
     if (part === "connector" && editable) {
@@ -271,8 +412,24 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     } else if (!selected.has(node.id)) selection = new Set([node.id]);
     setSelected(selection);
     if (!editable || !selection.has(node.id)) return;
-    begin(event, { kind: "move", pointer: event.pointerId, sx: event.clientX, sy: event.clientY,
-      ids: dragSet(doc, selection), base: doc, moved: false, clicked: node.id, additive });
+    const moveIds = dragSet(doc, selection);
+    const movingSet = new Set(moveIds);
+    const baseNodes = drawableNodes(doc);
+    const baseSelectionBounds = boundsOf(baseNodes.filter((n) => movingSet.has(n.id)));
+    const siblings = baseNodes.filter((n) => !movingSet.has(n.id) && !isGroupNode(n)).map(rectOf);
+    begin(event, {
+      kind: "move",
+      pointer: event.pointerId,
+      sx: event.clientX,
+      sy: event.clientY,
+      ids: moveIds,
+      base: doc,
+      baseSelectionBounds,
+      siblings,
+      moved: false,
+      clicked: node.id,
+      additive,
+    });
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -288,13 +445,62 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     if (g.kind === "pan") {
       if (Math.abs(dx) + Math.abs(dy) > 3) g.moved = true;
       setView({ ...g.view, x: g.view.x + dx, y: g.view.y + dy });
+    } else if (g.kind === "marquee") {
+      if (!g.moved && Math.abs(dx) + Math.abs(dy) <= 3) return;
+      g.moved = true;
+      const box = rootRef.current?.getBoundingClientRect();
+      const left = box?.left ?? 0;
+      const top = box?.top ?? 0;
+      setMarqueeBox(normalizeRect({ x: g.sx - left, y: g.sy - top }, { x: event.clientX - left, y: event.clientY - top }));
+      const worldRect = normalizeRect(g.startWorld, toWorld(event.clientX, event.clientY));
+      const hitIds = nodesInRect(doc, worldRect);
+      setSelected(g.additive ? new Set([...g.baseSelection, ...hitIds]) : new Set(hitIds));
+      setSelectedEdge(null);
     } else if (g.kind === "move") {
       if (!g.moved && Math.abs(dx) + Math.abs(dy) <= 3) return;
       g.moved = true;
-      g.latest = moveNodes(g.base, g.ids, dx / v.zoom, dy / v.zoom);
+      let moveDx = dx / v.zoom;
+      let moveDy = dy / v.zoom;
+      if (!event.altKey && g.baseSelectionBounds) {
+        const candidate: Rect = {
+          x: g.baseSelectionBounds.x + moveDx,
+          y: g.baseSelectionBounds.y + moveDy,
+          width: g.baseSelectionBounds.width,
+          height: g.baseSelectionBounds.height,
+        };
+        const snapped = computeSnapGuides(candidate, g.siblings, Math.max(4, 6 / v.zoom));
+        let snappedX = false;
+        let snappedY = false;
+        if (snapped.guides.some((guide) => guide.axis === "x")) {
+          moveDx += snapped.dx;
+          snappedX = true;
+        }
+        if (snapped.guides.some((guide) => guide.axis === "y")) {
+          moveDy += snapped.dy;
+          snappedY = true;
+        }
+        if (snapToGrid) {
+          if (!snappedX) moveDx = snapValue(g.baseSelectionBounds.x + moveDx, GRID_SIZE) - g.baseSelectionBounds.x;
+          if (!snappedY) moveDy = snapValue(g.baseSelectionBounds.y + moveDy, GRID_SIZE) - g.baseSelectionBounds.y;
+        }
+        setGuides(snapped.guides);
+      } else {
+        setGuides([]);
+      }
+      g.latest = moveNodes(g.base, g.ids, moveDx, moveDy);
       setDraft(g.latest);
     } else if (g.kind === "resize") {
-      g.latest = updateNode(g.base, g.id, resizedRect(g.rect, g.corner, dx / v.zoom, dy / v.zoom, g.keepsRatio !== event.shiftKey));
+      let nextDx = dx / v.zoom;
+      let nextDy = dy / v.zoom;
+      if (snapToGrid && !event.altKey) {
+        const east = g.corner === "ne" || g.corner === "se";
+        const south = g.corner === "sw" || g.corner === "se";
+        const targetX = east ? g.rect.x + g.rect.width + nextDx : g.rect.x + nextDx;
+        const targetY = south ? g.rect.y + g.rect.height + nextDy : g.rect.y + nextDy;
+        nextDx = snapValue(targetX, GRID_SIZE) - (east ? g.rect.x + g.rect.width : g.rect.x);
+        nextDy = snapValue(targetY, GRID_SIZE) - (south ? g.rect.y + g.rect.height : g.rect.y);
+      }
+      g.latest = updateNode(g.base, g.id, resizedRect(g.rect, g.corner, nextDx, nextDy, g.keepsRatio !== event.shiftKey));
       setDraft(g.latest);
     }
   }
@@ -304,7 +510,11 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     if (!g || g.pointer !== event.pointerId) return;
     gesture.current = null;
     setBusy(false);
+    setGuides([]);
+    setMarqueeBox(null);
     if (g.kind === "pan") {
+      if (!g.moved) { setSelected(new Set()); setSelectedEdge(null); setEditing(null); }
+    } else if (g.kind === "marquee") {
       if (!g.moved) { setSelected(new Set()); setSelectedEdge(null); setEditing(null); }
     } else if (g.kind === "move") {
       if (g.moved && g.latest) commit(g.latest);
@@ -333,7 +543,16 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     if (target.closest("[data-chrome]")) return;
     const partEl = target.closest<HTMLElement>("[data-part]");
     const part = partEl?.dataset.part;
-    if (part === "body" || part === "handle" || part === "connector" || part === "edge") return;
+    if (part === "body" || part === "handle" || part === "connector") return;
+    if (part === "edge") {
+      const edgeId = partEl?.dataset.edgeId ?? null;
+      if (edgeId) {
+        setSelected(new Set());
+        setSelectedEdge(edgeId);
+        if (editable) setEdgeLabelAutoEditToken((t) => t + 1);
+      }
+      return;
+    }
     if (!part) {
       if (!editable) return;
       const at = toWorld(event.clientX, event.clientY);
@@ -348,7 +567,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     if (!node) return;
     if (isTextNode(node) && editable) setEditing(node.id);
     else if (isGroupNode(node) && editable) setEditing(node.id);
-    else if (isFileNode(node)) { setSelected(new Set([node.id])); setLiveId(node.id); }
+    else if (canLive(node)) { setSelected(new Set([node.id])); setLiveId(node.id); }
     else if (!isGroupNode(node)) onOpenNode?.(node);
   }
 
@@ -357,18 +576,33 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     if (event.key === "Escape" && liveId) { setLiveId(null); rootRef.current?.focus({ preventScroll: true }); return; }
     if (target.closest("input, textarea, [contenteditable=true], [data-part=body]")) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.key.toLowerCase() === "z") {
+    const lower = event.key.toLowerCase();
+    if (event.code === "Space" && !mod && !event.altKey) {
+      event.preventDefault();
+      if (!event.repeat) setSpacePanning(true);
+      return;
+    }
+    if (mod && lower === "f") {
+      event.preventDefault();
+      setSearchOpen((prev) => !prev);
+    } else if (mod && lower === "z") {
       event.preventDefault();
       if (event.shiftKey) redo(); else undo();
-    } else if (mod && event.key.toLowerCase() === "y") {
+    } else if (mod && lower === "y") {
       event.preventDefault(); redo();
-    } else if (mod && event.key.toLowerCase() === "a") {
+    } else if (mod && lower === "d" && editable) {
+      if (selected.size) {
+        event.preventDefault();
+        duplicateSelection();
+      }
+    } else if (mod && lower === "a") {
       event.preventDefault(); setSelected(new Set(nodes.map((n) => n.id)));
     } else if ((event.key === "Delete" || event.key === "Backspace") && editable) {
       if (selected.size) { event.preventDefault(); commit(removeNodes(doc, selected)); setSelected(new Set()); }
-      else if (selectedEdge) { event.preventDefault(); commit(removeEdges(doc, [selectedEdge])); setSelectedEdge(null); }
+      else if (activeEdge) { event.preventDefault(); commit(removeEdges(doc, [activeEdge.id])); setSelectedEdge(null); }
     } else if (event.key === "Escape") {
-      setSelected(new Set()); setSelectedEdge(null);
+      if (searchOpen) setSearchOpen(false);
+      else { setSelected(new Set()); setSelectedEdge(null); }
     } else if (event.key === "Enter" && selected.size === 1) {
       const node = byId.get([...selected][0]);
       if (node && isTextNode(node) && editable) { event.preventDefault(); setEditing(node.id); }
@@ -376,8 +610,30 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
     }
   }
 
+  function onCopy(event: React.ClipboardEvent<HTMLDivElement>) {
+    if (!selected.size || (event.target as HTMLElement).closest("input, textarea, [contenteditable=true], [data-part=body]")) return;
+    const clip = extractSubgraph(doc, selected);
+    if (!clip.nodes.length) return;
+    event.preventDefault();
+    event.clipboardData.setData(CANVAS_CLIP_MIME, JSON.stringify(clip));
+    event.clipboardData.setData("text/plain", "");
+  }
+
   function onPaste(event: React.ClipboardEvent<HTMLDivElement>) {
     if (!editable || (event.target as HTMLElement).closest("input, textarea, [contenteditable=true], [data-part=body]")) return;
+    const rawClip = event.clipboardData.getData(CANVAS_CLIP_MIME);
+    const clip = rawClip ? parseClipboard(rawClip) : null;
+    if (clip) {
+      event.preventDefault();
+      const viewport: Rect = { x: -v.x / v.zoom, y: -v.y / v.zoom, width: size.width / v.zoom, height: size.height / v.zoom };
+      const clipBounds = boundsOf(clip.nodes);
+      const insideView = clipBounds ? intersects(clipBounds, viewport) : true;
+      const result = insertClipboard(doc, clip, insideView ? { offset: { x: 32, y: 32 } } : { at: viewCenter() });
+      commit(result.doc);
+      setSelected(new Set(result.ids));
+      setSelectedEdge(null);
+      return;
+    }
     const pasted = event.clipboardData.getData("text/plain").trim();
     if (!pasted) return;
     event.preventDefault();
@@ -415,6 +671,15 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
   const header = headerHeight(v.zoom);
   const selection = boundsOf(selectedNodes);
   const handle = 10 / v.zoom;
+  const activeEdgeMidpoint = useMemo(() => {
+    if (!activeEdge) return null;
+    const from = byId.get(activeEdge.fromNode);
+    const to = byId.get(activeEdge.toNode);
+    if (!from || !to) return null;
+    const fromSide = activeEdge.fromSide ?? facingSide(from, { x: to.x + to.width / 2, y: to.y + to.height / 2 });
+    const toSide = activeEdge.toSide ?? facingSide(to, { x: from.x + from.width / 2, y: from.y + from.height / 2 });
+    return edgeMidpoint(sidePoint(from, fromSide), fromSide, sidePoint(to, toSide), toSide);
+  }, [activeEdge, byId]);
 
   return (
     <div
@@ -423,6 +688,8 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
       style={{ ["--wb-unzoom" as string]: 1 / Math.max(v.zoom, 0.35) }}
       tabIndex={0}
       data-busy={busy || undefined}
+      data-tool={toolMode}
+      data-space-pan={spacePanning || undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={end}
@@ -431,6 +698,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
       // Focusing something inside must never scroll the board itself.
       onScroll={(event) => { event.currentTarget.scrollTop = 0; event.currentTarget.scrollLeft = 0; }}
       onKeyDown={onKeyDown}
+      onCopy={onCopy}
       onPaste={onPaste}
       onDragOver={(event) => {
         if (!editable) return;
@@ -443,7 +711,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
       onDrop={onDrop}
     >
       <div className={styles.grid} style={{
-        backgroundSize: `${24 * v.zoom}px ${24 * v.zoom}px`,
+        backgroundSize: `${GRID_SIZE * v.zoom}px ${GRID_SIZE * v.zoom}px`,
         backgroundPosition: `${v.x}px ${v.y}px`,
       }} />
       <div className={styles.world} style={{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.zoom})` }}>
@@ -453,8 +721,19 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
               <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" />
             </marker>
           </defs>
-          {shown.edges.map((edge) => <Edge key={edge.id} edge={edge} byId={byId} selected={edge.id === selectedEdge} />)}
+          {shown.edges.map((edge) => <Edge key={edge.id} edge={edge} byId={byId} selected={edge.id === activeEdge?.id} />)}
           {edgeDraft && <path className={styles.edgeDraft} d={`M ${edgeDraft.from.x} ${edgeDraft.from.y} L ${edgeDraft.to.x} ${edgeDraft.to.y}`} markerEnd="url(#wb-arrow)" />}
+          {guides.map((guide, index) => (
+            <line
+              key={`${guide.axis}-${index}`}
+              className={styles.guideLine}
+              x1={guide.axis === "x" ? guide.value : guide.from}
+              y1={guide.axis === "x" ? guide.from : guide.value}
+              x2={guide.axis === "x" ? guide.value : guide.to}
+              y2={guide.axis === "x" ? guide.to : guide.value}
+              strokeWidth={1 / v.zoom}
+            />
+          ))}
         </svg>
         {nodes.map((node) => {
           const isSelected = selected.has(node.id);
@@ -512,10 +791,12 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
               </div>
             );
           }
+          const kindBadge = nodeKindLabel?.(node)
+            ?? (isFileNode(node) ? (isFolderPath(node.file) ? text("FOLDER", "文件夹") : /\.[^./]+$/.test(node.file) ? node.file.split(".").pop()!.toUpperCase() : "") : isLinkNode(node) ? "LINK" : node.type.toUpperCase());
           return (
             <div key={node.id} data-node-id={node.id} className={styles.card} data-selected={isSelected || undefined} data-live={live === node.id || undefined} data-colored={color ? true : undefined} style={style}>
               <div className={styles.cardHeader} data-part="header" style={{ height: header, marginBottom: header * 0.15 }}>
-                <span className={styles.cardKind}>{isFileNode(node) ? (isFolderPath(node.file) ? text("FOLDER", "文件夹") : /\.[^./]+$/.test(node.file) ? node.file.split(".").pop()!.toUpperCase() : "") : isLinkNode(node) ? "LINK" : node.type.toUpperCase()}</span>
+                <span className={styles.cardKind}>{kindBadge}</span>
                 <span className={styles.cardTitle} data-tip={isFileNode(node) ? node.file : isLinkNode(node) ? node.url : undefined}>{nodeTitle(node)}</span>
               </div>
               <div className={styles.cardBody} data-part={live === node.id ? "body" : undefined}>
@@ -528,6 +809,12 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
         })}
       </div>
 
+      {marqueeBox && marqueeBox.width > 0 && marqueeBox.height > 0 && (
+        <svg className="dag-select-band" aria-hidden="true">
+          <rect x={marqueeBox.x} y={marqueeBox.y} width={marqueeBox.width} height={marqueeBox.height} rx={2} />
+        </svg>
+      )}
+
       {nodes.length === 0 && (
         <div className={styles.emptyHint}>
           {editable
@@ -536,11 +823,31 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
         </div>
       )}
 
-      {/* The board's controls are the graph view's own (app/styles/dag/panels/tools.css):
-          the add rail at the left, the zoom rail at the right, the selection's action bar. */}
-      {editable && (
-        <div className="dag-tool-rail" style={{ left: 16, top: 16 }} role="toolbar" aria-orientation="vertical"
-          aria-label={text("Add to the board", "放到工作台")} data-chrome data-quiet={nodes.length ? true : undefined}>
+      {searchOpen && (
+        <WorkbenchSearch
+          doc={shown}
+          text={text}
+          nodeKindLabel={nodeKindLabel}
+          onJump={(node) => jumpToNode(node)}
+          onClose={() => { setSearchOpen(false); rootRef.current?.focus({ preventScroll: true }); }}
+        />
+      )}
+
+      {/* Left tool rail: interaction mode, creation tools, grid snap, search, undo/redo. */}
+      <div className="dag-tool-rail" style={{ left: 16, top: 16 }} role="toolbar" aria-orientation="vertical"
+        aria-label={text("Board tools", "工作台工具")} data-chrome data-quiet={nodes.length || searchOpen ? true : undefined}>
+        <button type="button" className="dag-tool-btn" aria-label={text("Pan mode", "平移模式")} aria-pressed={toolMode === "pan"}
+          data-tip={text("Pan board\nShift-drag to box-select", "拖动画布\nShift 拖拽可框选")} data-tip-side="right"
+          onClick={() => setToolMode("pan")}>
+          <Hand size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <button type="button" className="dag-tool-btn" aria-label={text("Select mode", "框选模式")} aria-pressed={toolMode === "select"}
+          data-tip={text("Box select\nHold Space to pan", "框选多选\n按住空格可平移")} data-tip-side="right"
+          onClick={() => setToolMode("select")}>
+          <MousePointer2 size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <span className="dag-tool-sep" aria-hidden="true" />
+        {editable && <>
           <button type="button" className="dag-tool-btn" aria-label={text("Note", "便签")}
             data-tip={text("Note\nOr double-click the board", "便签\n也可以双击空白处")} data-tip-side="right"
             onClick={() => api.add([{ type: "text", text: "", width: 260, height: 140 }])}>
@@ -560,8 +867,30 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
             }}>
             <BoxSelect size={16} strokeWidth={2} aria-hidden="true" />
           </button>
-        </div>
-      )}
+          <button type="button" className="dag-tool-btn" aria-label={text("Snap to grid", "对齐网格")} aria-pressed={snapToGrid}
+            data-tip={text("Snap to 24px grid\nHold Alt while dragging to bypass", "对齐 24px 网格\n拖动时按住 Alt 可临时忽略")} data-tip-side="right"
+            onClick={() => setSnapToGrid((prev) => !prev)}>
+            <Grid3x3 size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+          <span className="dag-tool-sep" aria-hidden="true" />
+        </>}
+        <button type="button" className="dag-tool-btn" aria-label={text("Find on board", "搜索画布")} aria-pressed={searchOpen}
+          data-tip={text("Find card", "搜索卡片")} data-tip-side="right"
+          onClick={() => setSearchOpen((prev) => !prev)}>
+          <Search size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+        {editable && <>
+          <span className="dag-tool-sep" aria-hidden="true" />
+          <button type="button" className="dag-tool-btn" aria-label={text("Undo", "撤销")} disabled={!history.past.length}
+            data-tip={text("Undo", "撤销")} data-tip-side="right" onClick={undo}>
+            <Undo2 size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+          <button type="button" className="dag-tool-btn" aria-label={text("Redo", "重做")} disabled={!history.future.length}
+            data-tip={text("Redo", "重做")} data-tip-side="right" onClick={redo}>
+            <Redo2 size={16} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </>}
+      </div>
 
       {selection && !busy && editing === null && (
         <SelectionActionBar
@@ -577,7 +906,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
               <SquareArrowOutUpRight size={14} strokeWidth={2} aria-hidden="true" /><span>{text("Open", "打开")}</span>
             </button>
           )}
-          {single && isFileNode(single) && (
+          {single && canLive(single) && (
             <button type="button" className="dag-select-act" aria-pressed={Boolean(live)}
               data-tip={live ? text("Back to moving the card", "回到移动卡片") : text("Scroll, select and click inside the card", "在卡片里滚动、选择和点击")}
               onClick={() => setLiveId(live ? null : single.id)}>
@@ -588,6 +917,20 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
           {single && isTextNode(single) && editable && (
             <button type="button" className="dag-select-act" onClick={() => setEditing(single.id)}>
               <PenLine size={14} strokeWidth={2} aria-hidden="true" /><span>{text("Edit", "编辑")}</span>
+            </button>
+          )}
+          {editable && selected.size >= 2 && (
+            <AlignPopover
+              count={selected.size}
+              text={text}
+              onAlign={(mode) => commit(alignNodes(doc, selected, mode))}
+              onDistribute={(axis) => commit(distributeNodes(doc, selected, axis))}
+            />
+          )}
+          {editable && (
+            <button type="button" className="dag-select-act dag-select-icon" aria-label={text("Duplicate", "创建副本")}
+              data-tip={text("Duplicate selection", "创建副本")} onClick={duplicateSelection}>
+              <CopyPlus size={14} strokeWidth={2} aria-hidden="true" />
             </button>
           )}
           {editable && (
@@ -639,6 +982,23 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
         </SelectionActionBar>
       )}
 
+      {activeEdge && activeEdgeMidpoint && !busy && editing === null && (
+        <WorkbenchEdgeBar
+          edge={activeEdge}
+          screenX={v.x + activeEdgeMidpoint.x * v.zoom}
+          screenY={v.y + activeEdgeMidpoint.y * v.zoom}
+          containerWidth={size.width}
+          containerHeight={size.height}
+          editable={editable}
+          autoEditLabelToken={edgeLabelAutoEditToken}
+          text={text}
+          onUpdate={(patch) => commit(updateEdge(doc, activeEdge.id, patch))}
+          onReverse={() => commit(reverseEdge(doc, activeEdge.id))}
+          onDelete={() => { commit(removeEdges(doc, [activeEdge.id])); setSelectedEdge(null); }}
+          onClose={() => setSelectedEdge(null)}
+        />
+      )}
+
       <div className="dag-tool-rail" style={{ right: 16, top: 16 }} role="toolbar" aria-orientation="vertical"
         aria-label={text("Zoom", "缩放")} data-chrome data-quiet>
         <button type="button" className="dag-tool-btn" aria-label={text("Zoom in", "放大")} data-tip={text("Zoom in", "放大")} data-tip-side="left"
@@ -646,7 +1006,7 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
           {icons?.zoomIn ?? <ZoomIn size={16} strokeWidth={2} aria-hidden="true" />}
         </button>
         <button type="button" className="dag-tool-btn dag-zoom-readout" data-tip={text("Back to 100%", "回到 100%")} data-tip-side="left"
-          onClick={() => setView({ ...v, zoom: 1, x: size.width / 2 - (size.width / 2 - v.x) / v.zoom, y: size.height / 2 - (size.height / 2 - v.y) / v.zoom })}>
+          onClick={() => animateViewTo({ zoom: 1, x: size.width / 2 - (size.width / 2 - v.x) / v.zoom, y: size.height / 2 - (size.height / 2 - v.y) / v.zoom })}>
           {Math.round(v.zoom * 100)}%
         </button>
         <button type="button" className="dag-tool-btn" aria-label={text("Zoom out", "缩小")} data-tip={text("Zoom out", "缩小")} data-tip-side="left"
@@ -658,7 +1018,24 @@ export function Workbench({ doc, onChange, renderContent, renderText, onOpenNode
           data-tip={selected.size ? text("Fit the selection", "缩放到所选") : text("Fit everything", "看全部")} data-tip-side="left" onClick={fit}>
           <Scan size={16} strokeWidth={2} aria-hidden="true" />
         </button>
+        <button type="button" className="dag-tool-btn" aria-label={text("Minimap", "小地图")} aria-pressed={minimapOpen}
+          data-tip={minimapOpen ? text("Hide minimap", "隐藏小地图") : text("Show minimap", "显示小地图")} data-tip-side="left"
+          onClick={() => setMinimapOpen((prev) => !prev)}>
+          <MapIcon size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <ExportButton doc={shown} text={text} nodeKindLabel={nodeKindLabel} />
       </div>
+
+      {minimapOpen && (
+        <WorkbenchMinimap
+          nodes={nodes}
+          selected={selected}
+          view={v}
+          size={size}
+          ariaLabel={text("Board minimap", "工作台小地图")}
+          onPanToWorld={panToWorldPoint}
+        />
+      )}
     </div>
   );
 }
@@ -712,6 +1089,7 @@ function Edge({ edge, byId, selected }: { edge: CanvasEdge; byId: Map<string, Ca
   const a = sidePoint(from, fromSide);
   const b = sidePoint(to, toSide);
   const d = edgePath(a, fromSide, b, toSide);
+  const mid = edgeMidpoint(a, fromSide, b, toSide);
   const color = colorValue(edge.color);
   return (
     <g style={color ? { ["--wb-edge-color" as string]: color } : undefined}>
@@ -720,7 +1098,7 @@ function Edge({ edge, byId, selected }: { edge: CanvasEdge; byId: Map<string, Ca
         markerEnd={edge.toEnd === "none" ? undefined : "url(#wb-arrow)"}
         markerStart={edge.fromEnd === "arrow" ? "url(#wb-arrow)" : undefined} />
       {typeof edge.label === "string" && edge.label && (
-        <text className={styles.edgeLabel} x={(a.x + b.x) / 2} y={(a.y + b.y) / 2}>{edge.label}</text>
+        <text className={styles.edgeLabel} x={mid.x} y={mid.y}>{edge.label}</text>
       )}
     </g>
   );
@@ -775,6 +1153,163 @@ function SelectionActionBar({
   );
 }
 
+function AlignPopover({
+  count,
+  text,
+  onAlign,
+  onDistribute,
+}: {
+  count: number;
+  text: WorkbenchText;
+  onAlign: (mode: AlignMode) => void;
+  onDistribute: (axis: DistributeAxis) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const alignActions: { mode: AlignMode; label: string; icon: ReactNode }[] = [
+    { mode: "left", label: text("Align left", "左对齐"), icon: <AlignStartVertical size={14} strokeWidth={2} aria-hidden="true" /> },
+    { mode: "centerH", label: text("Align center horizontally", "水平居中"), icon: <AlignCenterVertical size={14} strokeWidth={2} aria-hidden="true" /> },
+    { mode: "right", label: text("Align right", "右对齐"), icon: <AlignEndVertical size={14} strokeWidth={2} aria-hidden="true" /> },
+    { mode: "top", label: text("Align top", "顶对齐"), icon: <AlignStartHorizontal size={14} strokeWidth={2} aria-hidden="true" /> },
+    { mode: "centerV", label: text("Align middle vertically", "垂直居中"), icon: <AlignCenterHorizontal size={14} strokeWidth={2} aria-hidden="true" /> },
+    { mode: "bottom", label: text("Align bottom", "底对齐"), icon: <AlignEndHorizontal size={14} strokeWidth={2} aria-hidden="true" /> },
+  ];
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="dag-select-act dag-select-icon"
+          aria-label={text("Align and distribute", "对齐与分布")}
+          aria-expanded={open}
+          data-tip={open ? undefined : text("Align & distribute", "对齐与分布")}
+        >
+          <AlignStartVertical size={14} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" sideOffset={8} className="flex w-auto flex-col gap-1 rounded-xl p-1" data-chrome>
+        <div className="flex items-center gap-0.5" role="group" aria-label={text("Align", "对齐")}>
+          {alignActions.map((action) => (
+            <Button
+              key={action.mode}
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={action.label}
+              title={action.label}
+              onClick={() => { onAlign(action.mode); setOpen(false); }}
+            >
+              {action.icon}
+            </Button>
+          ))}
+        </div>
+        {count >= 3 && (
+          <div className="flex items-center gap-0.5 border-t border-border-light pt-1" role="group" aria-label={text("Distribute", "等距分布")}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="flex-1 justify-start"
+              onClick={() => { onDistribute("horizontal"); setOpen(false); }}
+            >
+              <AlignHorizontalDistributeCenter size={14} strokeWidth={2} aria-hidden="true" />
+              <span>{text("Space H", "水平等距")}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="flex-1 justify-start"
+              onClick={() => { onDistribute("vertical"); setOpen(false); }}
+            >
+              <AlignVerticalDistributeCenter size={14} strokeWidth={2} aria-hidden="true" />
+              <span>{text("Space V", "垂直等距")}</span>
+            </Button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function ExportButton({
+  doc,
+  text,
+  nodeKindLabel,
+}: {
+  doc: CanvasDoc;
+  text: WorkbenchText;
+  nodeKindLabel?: (node: CanvasNode) => string | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const exportPng = async (theme: "dark" | "light") => {
+    setBusy(true);
+    try {
+      await downloadCanvasPng(doc, theme, `workbench-${theme}.png`, nodeKindLabel);
+      setOpen(false);
+    } catch (failure) {
+      console.warn("workbench png export failed", failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="dag-tool-btn"
+          aria-label={text("Export", "导出")}
+          aria-expanded={open}
+          data-tip={open ? undefined : text("Export SVG or PNG", "导出 SVG 或 PNG")}
+          data-tip-side="left"
+        >
+          <Download size={16} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="left" align="end" sideOffset={12} className="flex w-44 flex-col gap-0.5 rounded-xl p-1" data-chrome>
+        <button
+          type="button"
+          className={itemCls(false)}
+          onClick={() => { downloadCanvasSvg(doc, "dark", "workbench-dark.svg", nodeKindLabel); setOpen(false); }}
+        >
+          <FileCode2 size={14} strokeWidth={2} aria-hidden="true" />
+          <span>{text("SVG (Dark)", "SVG（深色）")}</span>
+        </button>
+        <button
+          type="button"
+          className={itemCls(false)}
+          onClick={() => { downloadCanvasSvg(doc, "light", "workbench-light.svg", nodeKindLabel); setOpen(false); }}
+        >
+          <FileCode2 size={14} strokeWidth={2} aria-hidden="true" />
+          <span>{text("SVG (Light)", "SVG（浅色）")}</span>
+        </button>
+        <button
+          type="button"
+          className={itemCls(false)}
+          disabled={busy}
+          onClick={() => void exportPng("dark")}
+        >
+          <ImageIcon size={14} strokeWidth={2} aria-hidden="true" />
+          <span>{text("PNG (Dark)", "PNG（深色）")}</span>
+        </button>
+        <button
+          type="button"
+          className={itemCls(false)}
+          disabled={busy}
+          onClick={() => void exportPng("light")}
+        >
+          <ImageIcon size={14} strokeWidth={2} aria-hidden="true" />
+          <span>{text("PNG (Light)", "PNG（浅色）")}</span>
+        </button>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /** A link card's address, typed in place (Electron has no window.prompt). */
 function LinkButton({ text, onAdd }: { text: WorkbenchText; onAdd: (url: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -803,6 +1338,7 @@ function LinkButton({ text, onAdd }: { text: WorkbenchText; onAdd: (url: string)
         align="start"
         sideOffset={12}
         className="flex w-[min(360px,calc(100vw-24px))] flex-row items-center gap-1.5 rounded-xl p-1"
+        data-chrome
       >
         <Input
           autoFocus

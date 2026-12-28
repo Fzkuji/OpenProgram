@@ -31,6 +31,8 @@
 .r_text { fill: color-mix(in srgb, var(--tone, var(--accent-yellow)) 28%, var(--bg-tertiary)); stroke: color-mix(in srgb, var(--tone, var(--accent-yellow)) 50%, transparent); stroke-width: .75; }
 .r_file { fill: var(--bg-tertiary); stroke: color-mix(in srgb, var(--tone, var(--text-muted)) 60%, transparent); stroke-width: .75; }
 .r_link { fill: color-mix(in srgb, var(--tone, var(--accent-cyan)) 22%, var(--bg-tertiary)); stroke: color-mix(in srgb, var(--tone, var(--accent-cyan)) 55%, transparent); stroke-width: .75; }
+.r_session { fill: color-mix(in srgb, var(--tone, var(--accent-purple)) 22%, var(--bg-tertiary)); stroke: color-mix(in srgb, var(--tone, var(--accent-purple)) 58%, transparent); stroke-width: .75; }
+.r_terminal { fill: color-mix(in srgb, var(--tone, var(--accent-green)) 18%, var(--terminal-bg, var(--bg-tertiary))); stroke: color-mix(in srgb, var(--tone, var(--accent-green)) 58%, transparent); stroke-width: .75; }
 .thumb [data-tone="red"] { --tone: var(--accent-red); }
 .thumb [data-tone="orange"] { --tone: var(--accent-orange); }
 .thumb [data-tone="yellow"] { --tone: var(--accent-yellow); }

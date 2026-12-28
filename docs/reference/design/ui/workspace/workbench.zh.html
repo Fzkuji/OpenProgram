@@ -1,5 +1,5 @@
 <title>工作台</title>
-<meta name="description" content="JSON Canvas 1.0 项目台面：文件模型、宿主集成、项目级增删改查、磁盘变更实时重载、对话固定到工作台以及 Agent 的 workbench 工具。">
+<meta name="description" content="JSON Canvas 1.0 项目台面：文件模型、V2 画布编辑能力、实时网页/对话/终端卡片、项目级增删改查、磁盘变更实时重载、对话固定到工作台以及 Agent 的 workbench 工具。">
 <meta name="covers" content="openprogram/host/resources/workbench_files.py">
 <meta name="covers" content="openprogram/programs/tools/interaction/workbench.py">
 <meta name="covers" content="apps/web/components/workbench/">
@@ -36,10 +36,38 @@
 </table>
 <p class="note">路由位置：<code translate="no">openprogram/interfaces/server/routes/projects.py</code>。界面：<code translate="no">apps/web/components/workbench/project-workbenches.tsx</code> 与 <code translate="no">apps/web/lib/workbench/workbench-actions.ts</code>。</p>
 
+<h2 id="canvas-editing">画布编辑能力</h2>
+<p>宿主无关的画布组件（<code translate="no">apps/web/components/workbench/workbench.tsx</code>）提供完整的空间编辑能力，所有数据变换均以纯函数方式实现在 <code translate="no">apps/web/lib/workbench/json-canvas.ts</code> 中并支持撤销与重做：</p>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">能力</th><th scope="col">说明</th></tr></thead>
+<tbody>
+<tr><th scope="row">平移、选择与框选</th><td>左侧工具栏提供平移 / 选择模式切换。在选择模式下拖动空白画布（或在平移模式下按住 Shift 拖动）可拉出框选矩形并选中相交卡片（按住 Shift/Cmd 追加选择）；选择模式下按住空格键可临时平移。</td></tr>
+<tr><th scope="row">网格吸附与智能对齐参考线</th><td>工具栏提供可切换的 24&nbsp;px 网格吸附（拖动时按住 Alt 可临时跳过）。拖动卡片时在世界坐标系中绘制与兄弟卡片左/中/右、上/中/下对齐的参考线。</td></tr>
+<tr><th scope="row">对齐与等距分布</th><td>选中 2 张及以上卡片时，浮动操作栏提供对齐按钮（左对齐、水平居中、右对齐、顶对齐、垂直居中、底对齐）；选中 3 张及以上时额外提供水平和垂直等距分布。</td></tr>
+<tr><th scope="row">连线编辑</th><td>选中连线后在其中心附近显示浮动操作栏，支持内联编辑标签（也可双击连线）、切换六种预设颜色或无色、箭头样式（单向、双向、无箭头）、反转方向与删除。</td></tr>
+<tr><th scope="row">撤销、重做、复制与粘贴</th><td>工具栏的撤销/重做按钮反映历史栈状态。<code translate="no">Cmd/Ctrl+D</code>（或操作栏按钮）将选中卡片及其内部连线按 <code translate="no">(+32, +32)</code> 偏移复制；内部 <code translate="no">Cmd/Ctrl+C</code> 与 <code translate="no">Cmd/Ctrl+V</code> 支持卡片复制粘贴，同时保留外部链接和文本的粘贴行为。</td></tr>
+<tr><th scope="row">画布内搜索</th><td><code translate="no">Cmd/Ctrl+F</code> 或工具栏搜索按钮打开浮动搜索框，按标题、正文、文件路径、URL 或分组标签过滤节点，点击结果即可平滑居中并选中对应卡片。</td></tr>
+<tr><th scope="row">缩略地图</th><td>右下角提供可切换的交互式缩略地图，绘制简化卡片矩形与当前视口框，支持点击或拖动直接平移画布。</td></tr>
+<tr><th scope="row">导出 SVG 与 PNG</th><td>右侧工具栏的导出菜单可将分组、带箭头和标签的连线及卡片序列化为独立 SVG（<code translate="no">exportCanvasSvg</code>），或通过离屏画布光栅化为 PNG 下载。</td></tr>
+</tbody>
+</table>
+
 <h2 id="rendering-and-live-reload">宿主渲染与实时重载</h2>
-<p>画布组件（<code translate="no">apps/web/components/workbench/workbench.tsx</code>）保持宿主无关：只接收 <code translate="no">CanvasDoc</code> 并通过 <code translate="no">onChange</code> 回调变更。</p>
-<p>OpenProgram 适配层（<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>）提供 Markdown 渲染、保持比例的图片卡片、沙箱 HTML iframe、文件夹浏览器、<code translate="no">FileViewer</code> 卡片、项目文件搜索、拖放上传以及按文件持久化的平移与缩放状态。</p>
+<p>画布组件（<code translate="no">apps/web/components/workbench/workbench.tsx</code>）保持宿主无关：只接收 <code translate="no">CanvasDoc</code> 并通过 <code translate="no">onChange</code> 回调变更，通过可选的 <code translate="no">supportsLive</code> 与 <code translate="no">nodeKindLabel</code> 钩子开放交互模式与自定义类型标签。</p>
+<p>OpenProgram 适配层（<code translate="no">apps/web/components/workbench/workbench-preview.tsx</code>）提供 Markdown 渲染、保持比例的图片卡片、沙箱 HTML iframe、文件夹浏览器、<code translate="no">FileViewer</code> 卡片、实时网页/对话/终端卡片、项目文件搜索、拖放上传以及按文件持久化的平移与缩放状态。</p>
 <p>已打开的工作台标签页通过 <code translate="no">DocumentWindow</code> 与 Worker 的 <code translate="no">files</code> 变更推送（<code translate="no">openprogram/host/file_changes.py</code>）监听磁盘变化。当 Agent 或外部编辑器在磁盘上更新 <code translate="no">.canvas</code> 文件且该标签页没有未保存的本地草稿时，页面会自动重载内容；若存在本地未保存编辑，则保留外部变更提示栏，由用户决定如何处理。</p>
+
+<h2 id="live-cards">实时卡片</h2>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">卡片类型</th><th scope="col">存储与行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">实时网页预览（<code translate="no">link</code>）</th><td>保持与 JSON Canvas 1.0 完全兼容，继续使用 <code translate="no">type: "link"</code> 与可选持久化字段 <code translate="no">livePreview?: boolean</code>。卡片顶部栏可在链接摘要与沙箱 iframe（<code translate="no">sandbox="allow-scripts allow-same-origin allow-forms allow-popups"</code>、<code translate="no">referrerPolicy="no-referrer"</code>）之间切换；严格仅允许 <code translate="no">http:</code> 与 <code translate="no">https:</code> 链接，并提供刷新、在浏览器标签页打开以及目标站点禁止嵌入时的一键跳转提示。实现：<code translate="no">apps/web/components/workbench/live-web-card.tsx</code>。</td></tr>
+<tr><th scope="row">实时对话卡片（<code translate="no">session</code>）</th><td>自定义节点 <code translate="no">{ type: "session", sessionId, title?, x, y, width, height }</code>（默认尺寸 <code translate="no">460 &times; 560</code>）。直接复用 <code translate="no">TranscriptRows</code>、<code translate="no">useHistoryWindow</code>、<code translate="no">useRowWindow</code> 与包裹在 <code translate="no">SessionScopeProvider</code> 中的 <code translate="no">Composer</code>，使用按卡片隔离的滚动键，确保多张卡片互不干扰且不修改中央标签页状态。对话不存在或已被删除时显示空状态并支持重新选择对话。实现：<code translate="no">apps/web/components/workbench/live-session-card.tsx</code>。</td></tr>
+<tr><th scope="row">实时终端卡片（<code translate="no">terminal</code>）</th><td>自定义节点 <code translate="no">{ type: "terminal", cwd?, label?, terminalId?, x, y, width, height }</code>（默认尺寸 <code translate="no">560 &times; 360</code>）。复用 xterm.js（<code translate="no">loadXterm</code>、<code translate="no">terminalTheme</code>）、<code translate="no">TerminalContextMenu</code> 与 <code translate="no">replayTerminalHistory</code>。仅在卡片首次进入交互模式时懒启动独立 PTY（若 <code translate="no">terminalId</code> 匹配已有 Agent 终端资源则直接复用 <code translate="no">TerminalResourceView</code>），提供工作目录、状态、重启、停止与在标签页打开操作，并在卸载时停止卡片自己启动的 shell。实现：<code translate="no">apps/web/components/workbench/live-terminal-card.tsx</code>。</td></tr>
+<tr><th scope="row">工具栏添加入口</th><td>左侧工具栏提供“对话卡片”选择器（列出当前项目对话、支持搜索其他对话，并通过 <code translate="no">POST /api/sessions/cross/new</code> 新建绑定当前项目的对话）以及“终端卡片”按钮。实现：<code translate="no">apps/web/components/workbench/live-card-pickers.tsx</code>。</td></tr>
+</tbody>
+</table>
+<p class="note">共享纯函数与校验逻辑：<code translate="no">apps/web/lib/workbench/live-cards.ts</code>。</p>
 
 <h2 id="chat-pinning">从对话放到工作台</h2>
 <table class="stack fixed">
@@ -60,7 +88,7 @@
 <tr><th scope="row"><code translate="no">list_workbenches</code></th><td>使用 <code translate="no">find_workbenches</code> 扫描 <code translate="no">root</code>（默认为当前工作目录）。</td></tr>
 <tr><th scope="row"><code translate="no">create</code></th><td>创建 <code translate="no">.canvas</code> 文件（缺少扩展名时自动补全）；除非显式传入 <code translate="no">overwrite=true</code>，否则拒绝覆盖已有文件。支持附带初始 <code translate="no">nodes</code> 和 <code translate="no">edges</code>。</td></tr>
 <tr><th scope="row"><code translate="no">read</code></th><td>返回精简 <code translate="no">summary</code>（数量、边界、节点预览、连线）或完整 <code translate="no">full</code> JSON Canvas 文档。</td></tr>
-<tr><th scope="row"><code translate="no">add_nodes</code></th><td>新增 <code translate="no">text</code>、<code translate="no">file</code>、<code translate="no">folder</code>（规范化为末尾带 <code translate="no">/</code> 的 <code translate="no">file</code> 节点，<code translate="no">file</code> 路径以斜杠结尾）、<code translate="no">link</code> 或 <code translate="no">group</code> 节点；省略尺寸时按类型填充默认值，省略坐标时自动无重叠排布。</td></tr>
+<tr><th scope="row"><code translate="no">add_nodes</code></th><td>新增 <code translate="no">text</code>、<code translate="no">file</code>、<code translate="no">folder</code>（规范化为末尾带 <code translate="no">/</code> 的 <code translate="no">file</code> 节点，<code translate="no">file</code> 路径以斜杠结尾）、<code translate="no">link</code>、<code translate="no">group</code>、<code translate="no">session</code>（必填 <code translate="no">sessionId</code>，可选 <code translate="no">title</code>，默认尺寸 <code translate="no">460 &times; 560</code>）或 <code translate="no">terminal</code>（可选 <code translate="no">cwd</code>、<code translate="no">label</code>、<code translate="no">terminalId</code>，默认尺寸 <code translate="no">560 &times; 360</code>）节点；省略尺寸时按类型填充默认值，省略坐标时自动无重叠排布。</td></tr>
 <tr><th scope="row"><code translate="no">update_nodes</code></th><td>按 <code translate="no">id</code> 局部更新节点，保留 <code translate="no">id</code> 与未知字段，并校验尺寸为正数。</td></tr>
 <tr><th scope="row"><code translate="no">remove_nodes</code></th><td>按 <code translate="no">ids</code> 删除节点，并级联删除关联连线。</td></tr>
 <tr><th scope="row"><code translate="no">add_edges</code></th><td>连接已有节点，支持端点方向、箭头样式、颜色和标签；自动跳过自环、未知端点和重复连线。</td></tr>

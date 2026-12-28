@@ -36,8 +36,9 @@ DESCRIPTION = (
     "Create, inspect, and edit JSON Canvas 1.0 `.canvas` workbench files in the "
     "workspace. Supports listing workbenches, creating boards, reading summaries "
     "or full JSON, adding/updating/removing nodes (text, file, folder, link, "
-    "group) with default sizes and non-overlapping placement, adding/removing "
-    "edges, and auto-laying out cards. Writes are atomic and preserve unknown fields."
+    "group, session, terminal) with default sizes and non-overlapping placement, "
+    "adding/removing edges, and auto-laying out cards. Writes are atomic and "
+    "preserve unknown fields."
 )
 
 _ACTIONS = (
@@ -97,7 +98,9 @@ SPEC: dict[str, Any] = {
                 "type": "array",
                 "items": {"type": "object"},
                 "description": (
-                    "For `create`/`add_nodes`: node objects (type: text/file/folder/link/group; "
+                    "For `create`/`add_nodes`: node objects (type: text/file/folder/link/group/session/terminal; "
+                    "`session` requires `sessionId` and accepts optional `title`; "
+                    "`terminal` accepts optional `cwd`, `label`, and `terminalId`; "
                     "width/height/x/y/id are auto-filled if omitted). "
                     "For `update_nodes`: patch objects each containing `id` and fields to update."
                 ),

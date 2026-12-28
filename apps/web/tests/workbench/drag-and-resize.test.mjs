@@ -69,7 +69,8 @@ test("a card shows its chrome only when selected, its controls only in use", () 
   for (const control of ['dag-tool-rail', 'dag-tool-btn', 'dag-zoom-readout', 'dag-select-bar', 'dag-select-act', 'dag-select-danger']) assert.ok(boardSource.includes(control), control);
   assert.doesNotMatch(boardSource, /styles\.bar\b/);
   const board = read("components/workbench/workbench.tsx");
-  assert.match(board, /resizedRect\(g\.rect, g\.corner, dx \/ v\.zoom, dy \/ v\.zoom, g\.keepsRatio !== event\.shiftKey\)/);
+  assert.match(board, /resizedRect\(g\.rect, g\.corner, (?:dx \/ v\.zoom|nextDx), (?:dy \/ v\.zoom|nextDy), g\.keepsRatio !== event\.shiftKey\)/);
+  assert.match(board, /snapToGrid && !event\.altKey/);
   assert.match(board, /event\.dataTransfer\.dropEffect = allowed === "move" \? "move"/);
   const tree = read("components/files/explorer/pierre-file-tree.tsx");
   assert.match(tree, /writeProjectPaths\(event\.dataTransfer, \{ projectId, items \}\)/);

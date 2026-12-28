@@ -22,6 +22,12 @@ import { readLocal, writeLocal } from "@/lib/storage/local-storage";
 import { Workbench, type WorkbenchApi, type WorkbenchView } from "./workbench";
 import { FilePlus2, Folder } from "lucide-react";
 import { FolderCard } from "./folder-card";
+import { LiveWebCard } from "./live-web-card";
+import { LiveSessionCard } from "./live-session-card";
+import { LiveTerminalCard } from "./live-terminal-card";
+import { SessionCardPicker, TerminalCardButton } from "./live-card-pickers";
+import { isLiveCapableNode, isSafeHttpUrl, isSessionNode, isTerminalNode, liveCardKindLabel } from "@/lib/workbench/live-cards";
+import { useTerminalResources } from "@/lib/desktop/terminal-resources";
 import { canRevealFiles, revealAbsolutePath } from "@/lib/files/reveal-file";
 import { projectAbsPath } from "@/components/files/tree/file-tree-query";
 import { SolarIcon } from "@/components/solar-icons";
@@ -83,6 +89,15 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
     viewTimer.current = setTimeout(() => writeLocal(viewKey, JSON.stringify(view)), 400);
   }, [viewKey]);
 
+  const patchNode = useCallback((id: string, patch: Record<string, unknown>) => {
+    if (!editable || !parsed.doc) return;
+    const nextDoc: CanvasDoc = {
+      ...parsed.doc,
+      nodes: parsed.doc.nodes.map((node) => (node.id === id ? { ...node, ...patch } : node)),
+    };
+    onChange!(serializeCanvas(nextDoc));
+  }, [editable, parsed.doc, onChange]);
+
   if (!parsed.doc) {
     return (
       <div className={styles.broken}>
@@ -99,7 +114,13 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
       // A folder has no tab of its own: it is shown in Finder when the worker is this machine.
       if (canRevealFiles()) void projectAbsPath(projectId).then((root) => { if (root) void revealAbsolutePath(`${root.replace(/\/+$/, "")}/${node.file.replace(/\/+$/, "")}`); });
     } else if (isFileNode(node) && !readOnly) tabs.openFileTab(projectId, node.file, { beside: true });
-    else if (isLinkNode(node) && /^https?:\/\//i.test(node.url)) tabs.openWebTab(node.url);
+    else if (isLinkNode(node) && isSafeHttpUrl(node.url)) tabs.openWebTab(node.url);
+    else if (isSessionNode(node) && node.sessionId) tabs.openSessionTab(node.sessionId, node.title || "", { newTab: true });
+    else if (isTerminalNode(node)) {
+      const resource = node.terminalId ? useTerminalResources.getState().rows[node.terminalId] : undefined;
+      if (resource) tabs.openTerminalResourceTab(resource.terminal_id, node.label || resource.shell?.label || resource.terminal_id, resource.session_ids[0]);
+      else tabs.openBuiltinTab("terminal");
+    }
   };
 
   return (
@@ -111,23 +132,85 @@ export function WorkbenchPreview({ source, projectId, path, readOnly, onChange }
       onViewChange={rememberView}
       onOpenNode={open}
       renderText={(markdown) => <Markdown source={markdown} escapeRawHtml />}
-      renderContent={(node, { live }) => <CardContent node={node} projectId={projectId} self={path} readOnly={readOnly} live={live} />}
-      tools={editable ? (api) => <FilePicker projectId={projectId} api={api} /> : undefined}
+      renderContent={(node, { live }) => (
+        <CardContent
+          node={node}
+          projectId={projectId}
+          self={path}
+          readOnly={readOnly}
+          editable={editable}
+          live={live}
+          onUpdateNode={patchNode}
+          onOpenNode={open}
+        />
+      )}
+      tools={editable ? (api) => (
+        <>
+          <FilePicker projectId={projectId} api={api} />
+          <SessionCardPicker projectId={projectId} api={api} />
+          <TerminalCardButton api={api} />
+        </>
+      ) : undefined}
       onDropData={editable ? (data, at, api) => void placeDropped(data, at, api, projectId, folder) : undefined}
       keepsRatio={(node) => isFileNode(node) && isPicture(node.file)}
+      supportsLive={isLiveCapableNode}
+      nodeKindLabel={(node) => liveCardKindLabel(node, text) ?? undefined}
       icons={{ zoomIn: <SolarIcon name="magnifer-zoom-in" size={16} />, zoomOut: <SolarIcon name="magnifer-zoom-out" size={16} /> }}
     />
   );
 }
 
-function CardContent({ node, projectId, self, readOnly, live }: { node: CanvasNode; projectId: string; self: string; readOnly?: boolean; live: boolean }) {
+function CardContent({
+  node,
+  projectId,
+  self,
+  readOnly,
+  editable,
+  live,
+  onUpdateNode,
+  onOpenNode,
+}: {
+  node: CanvasNode;
+  projectId: string;
+  self: string;
+  readOnly?: boolean;
+  editable?: boolean;
+  live: boolean;
+  onUpdateNode?: (id: string, patch: Record<string, unknown>) => void;
+  onOpenNode?: (node: CanvasNode) => void;
+}) {
   const { text } = useTranslation();
   if (isLinkNode(node)) {
     return (
-      <div className={styles.link}>
-        <span className={styles.linkUrl}>{node.url}</span>
-        <span className={styles.muted}>{text("Double-click to open in a browser tab", "双击在浏览器标签页打开")}</span>
-      </div>
+      <LiveWebCard
+        node={node}
+        live={live}
+        editable={editable}
+        onUpdate={onUpdateNode ? (patch) => onUpdateNode(node.id, patch) : undefined}
+        onOpenTab={onOpenNode ? () => onOpenNode(node) : undefined}
+      />
+    );
+  }
+  if (isSessionNode(node)) {
+    return (
+      <LiveSessionCard
+        node={node}
+        projectId={projectId}
+        live={live}
+        editable={editable}
+        onUpdate={onUpdateNode ? (patch) => onUpdateNode(node.id, patch) : undefined}
+        onOpenTab={(sessionId, title) => useCenterTabs.getState().openSessionTab(sessionId, title, { newTab: true })}
+      />
+    );
+  }
+  if (isTerminalNode(node)) {
+    return (
+      <LiveTerminalCard
+        node={node}
+        projectId={projectId}
+        live={live}
+        onOpenTab={onOpenNode ? () => onOpenNode(node) : undefined}
+      />
     );
   }
   if (!isFileNode(node)) return <div className={styles.muted}>{text(`A "${node.type}" node`, `“${node.type}”类型的节点`)}</div>;

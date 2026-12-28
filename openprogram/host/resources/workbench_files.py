@@ -225,6 +225,10 @@ def default_node_size(node: dict[str, Any]) -> tuple[int, int]:
         return (560, 420)
     if kind == "link":
         return (360, 180)
+    if kind == "session":
+        return (460, 560)
+    if kind == "terminal":
+        return (560, 360)
     if kind == "file":
         file_ref = str(node.get("file") or "")
         if file_ref.endswith("/"):
@@ -328,6 +332,20 @@ def _normalize_new_node(raw: dict[str, Any]) -> dict[str, Any]:
     elif kind == "group":
         if "label" in node and node["label"] is not None:
             node["label"] = str(node["label"])
+    elif kind == "session":
+        session_id = str(node.get("sessionId") or "").strip()
+        if not session_id:
+            raise ValueError("session node requires 'sessionId'")
+        node["sessionId"] = session_id
+        if "title" in node and node["title"] is not None:
+            node["title"] = str(node["title"])
+    elif kind == "terminal":
+        if "cwd" in node and node["cwd"] is not None:
+            node["cwd"] = str(node["cwd"])
+        if "label" in node and node["label"] is not None:
+            node["label"] = str(node["label"])
+        if "terminalId" in node and node["terminalId"] is not None:
+            node["terminalId"] = str(node["terminalId"])
     return node
 
 
@@ -632,6 +650,17 @@ def canvas_summary(doc: dict[str, Any]) -> dict[str, Any]:
             entry["url"] = node.get("url")
         elif kind == "group":
             entry["label"] = node.get("label")
+        elif kind == "session":
+            entry["sessionId"] = node.get("sessionId")
+            if node.get("title") is not None:
+                entry["title"] = node.get("title")
+        elif kind == "terminal":
+            if node.get("cwd") is not None:
+                entry["cwd"] = node.get("cwd")
+            if node.get("label") is not None:
+                entry["label"] = node.get("label")
+            if node.get("terminalId") is not None:
+                entry["terminalId"] = node.get("terminalId")
         node_list.append(entry)
     bounds = (
         {"x": min_x, "y": min_y, "width": max_x - min_x, "height": max_y - min_y}
