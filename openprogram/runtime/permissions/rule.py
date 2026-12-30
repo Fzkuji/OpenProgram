@@ -19,10 +19,10 @@ import re
 import shlex
 import unicodedata
 import urllib.parse
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Optional
+from typing import Any, Optional
 
 from openprogram.host._platform.filesystem import drive_path
 from openprogram.runtime.permissions import command_acts, command_text, tool_profiles
@@ -486,6 +486,20 @@ def command_only_reads(args: dict, shell: str | None = None) -> bool:
     """Whether every command of a call's text only reads."""
     commands = _commands(args, shell)
     return bool(commands) and all(map(_reads(args, commands), commands))
+
+
+def bash_reads_only(args: Mapping[str, Any] | None, shell: str | None = None) -> bool:
+    """Whether a ``bash`` call is pure read-only, non-interactive, and safe to run concurrently."""
+    if not isinstance(args, Mapping):
+        return False
+    command = args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if args.get("tty"):
+        return False
+    if str(args.get("sandbox_permissions") or "").strip():
+        return False
+    return command_only_reads(dict(args), shell)
 
 
 def files_named(args: dict, shell: str | None = None) -> Iterator[tuple[str, str]]:

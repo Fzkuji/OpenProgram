@@ -63,6 +63,47 @@ def _own_branch_tip(session: dict, req: "TurnRequest") -> str | None:
     return ref.get("head_id") or None
 
 
+_WARMUP_PROJECT_MARKERS = (
+    ".git", ".hg", ".svn", "pyproject.toml", "setup.py", "setup.cfg",
+    "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+    "build.gradle.kts", "CMakeLists.txt", "Makefile", "composer.json",
+    "Gemfile", "Package.swift", "build.zig", "meson.build", "mix.exs",
+    "pubspec.yaml", "deno.json", "tsconfig.json",
+)
+
+
+def _may_schedule_auto_warm(root: Any) -> bool:
+    """Zero-import fast check before loading ``code_index_warmup``."""
+    import os
+
+    base = os.fspath(root)
+    return any(os.path.exists(os.path.join(base, marker)) for marker in _WARMUP_PROJECT_MARKERS)
+
+
+def _reader_may_prefetch(req: "TurnRequest", root: Any):
+    """Return ``(reader, call)`` if this turn is allowed to read code in ``root``."""
+    from openprogram.models.providers.types import ToolCall
+    from openprogram.runtime.conversation.model_tools import (
+        apply_turn_tool_filters,
+        load_agent_profile,
+        resolve_tools,
+    )
+    from openprogram.runtime.tool_calls import limits
+
+    profile = req.profile_snapshot if req.profile_snapshot is not None else load_agent_profile(req.agent_id)
+    tools = resolve_tools(profile, req.tools_override, source=req.source)
+    tools = apply_turn_tool_filters(tools, req, source=req.source)
+    reader = next((tool for tool in tools or () if tool.name == "read"), None)
+    call = ToolCall(id="code-prefetch", name="read")
+    if reader is None or not limits.leaves_read_uncounted(reader, call):
+        return None, call
+    probe = {"file_path": str(root)}
+    if (not limits.reads_only(reader, probe) or limits.wants_approval(reader, probe)
+            or limits.refused_unasked(reader, req, call.id, probe) is not None):
+        return None, call
+    return reader, call
+
+
 def _prefetch_code_context(
     query: str,
     *,
@@ -72,18 +113,21 @@ def _prefetch_code_context(
 ) -> str:
     """Where the names a message writes as code are defined, from an index the project already has.
 
+    When the project has no index on disk yet, eligible code projects are
+    scheduled for non-blocking background warming so subsequent turns receive
+    code context without stalling Turn 1.
+
     ``OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0`` turns it off.
     """
     import hashlib
     import os
+    import sys
     from pathlib import Path
     from openprogram.host import sandbox
-    from openprogram.runtime.conversation.model_tools import load_agent_profile, resolve_tools
     from openprogram.runtime.conversation.session_settings.workdir import project_workdir_for
     from openprogram.runtime.conversation.turn_runtime.turn_context import (
         sandbox_override_for_turn, worktree_for_turn,
     )
-    from openprogram.models.providers.types import ToolCall
     from openprogram.runtime.tool_calls import limits
     from openprogram.state.store.project.project_store import DEFAULT_PROJECT_ID, project_for_session
     from openprogram.state.worktree.context import current_worktree_path
@@ -99,8 +143,7 @@ def _prefetch_code_context(
     if normalize_authority(req).get("authority_tier") != "owner":
         return ""
     clean_q = str(query or "").strip()
-    if not names_as_code(clean_q)[0]:
-        return ""
+    has_code_names = bool(names_as_code(clean_q)[0])
     # work_dir binds a session to a project at creation. Re-resolve the
     # binding for this branch, never a path supplied by a turn or stale
     # session metadata. An unbound chat must not search the home directory.
@@ -128,7 +171,20 @@ def _prefetch_code_context(
     if configured_relational_dialect() != "postgres":
         db_file = get_state_dir() / "repo_index" / f"{repo_hash}.sqlite"
         if not db_file.exists():
+            if _may_schedule_auto_warm(root):
+                override = sandbox_override_for_turn(req, db)
+                policy = sandbox.resolve_policy(session_enabled=override) or sandbox.SandboxPolicy()
+                if (not sandbox.read_is_denied(str(root), policy)
+                        and _reader_may_prefetch(req, root)[0] is not None):
+                    from openprogram.state.code_index_warmup import schedule_repo_index_warmup
+
+                    schedule_repo_index_warmup(root)
             return ""
+        warmup_mod = sys.modules.get("openprogram.state.code_index_warmup")
+        if warmup_mod is not None and warmup_mod.is_repo_index_warming(root):
+            return ""
+    if not has_code_names:
+        return ""
 
     idx = get_pooled_repo_index(root, refresh=False)
     hits = idx.definitions_named_in(clean_q, limit=4)
@@ -137,8 +193,16 @@ def _prefetch_code_context(
 
     # Preloading code must not give a tool-restricted task access it
     # would lack if it requested the file itself.
+    from openprogram.models.providers.types import ToolCall
+    from openprogram.runtime.conversation.model_tools import (
+        apply_turn_tool_filters,
+        load_agent_profile,
+        resolve_tools,
+    )
+
     profile = req.profile_snapshot if req.profile_snapshot is not None else load_agent_profile(req.agent_id)
     tools = resolve_tools(profile, req.tools_override, source=req.source)
+    tools = apply_turn_tool_filters(tools, req, source=req.source)
     reader = next((tool for tool in tools or () if tool.name == "read"), None)
     call = ToolCall(id="code-prefetch", name="read")
     if reader is None or not limits.leaves_read_uncounted(reader, call):

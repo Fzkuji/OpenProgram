@@ -55,6 +55,8 @@ def build_base_options(
         web_search=options.web_search if options else None,
         response_format=options.response_format if options else None,
         stop=options.stop if options else None,
+        context_edits=options.context_edits if options else None,
+        responses_compact=options.responses_compact if options else None,
         supports_idempotency_key=(options.supports_idempotency_key if options else False),
         idempotency_key=(options.idempotency_key if options else None),
     )
@@ -223,6 +225,33 @@ def claude_supports_threshold_compaction(model_id: str | None) -> bool:
     if major == 4:
         return family in ("opus", "sonnet") and minor >= 6
     return major == 5 and (family != "haiku" or minor >= 5)
+
+
+def claude_supports_context_editing(model_id: str | None) -> bool:
+    """Return True for Claude models that accept server-side context editing
+    (``clear_tool_uses_20250919`` and ``clear_thinking_20251015`` via the
+    ``context-management-2025-06-27`` beta).
+
+    Covers Claude 4+ (Opus/Sonnet 4.0+, Haiku 4.5+, Fable/Mythos 4+/5+,
+    Claude 5.x, and Mythos Preview). Claude 3.x and unlisted ids return False.
+    """
+    if "claude-mythos-preview" in (model_id or "").lower():
+        return True
+    m = _CLAUDE_VERSION_RE.search(model_id or "")
+    if not m:
+        return False
+    family, major, minor = m.group(1).lower(), int(m.group(2)), int(m.group(3) or 0)
+    if major >= 100:  # release date after a 3.x family name (e.g. ``claude-3-7-sonnet-20250219``)
+        return False
+    if minor > 99:  # a release date (``claude-opus-4-20250514``)
+        minor = 0
+    if major >= 5:
+        return True
+    if major == 4:
+        if family == "haiku":
+            return minor >= 5
+        return family in ("opus", "sonnet", "fable", "mythos")
+    return False
 
 
 async def apply_on_payload(callback: Any, payload: Any, model: Any) -> Any:

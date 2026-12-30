@@ -255,7 +255,8 @@ def unregister(name: str, *, reason: str = "") -> None:
 
 
 # Programs whose loading was put off until a lookup needs them (a script's
-# run defers the owner's; ``registry.ensure_owner_programs``).
+# run defers the owner's; ``registry.ensure_owner_programs``, and the
+# ``openprogram.programs`` package defers built-in tool/program loading).
 _pending_loader: Optional[Callable[[], None]] = None
 
 
@@ -265,7 +266,7 @@ def before_lookup(loader: Optional[Callable[[], None]]) -> None:
     _pending_loader = loader
 
 
-def before_lookup_pending(loader: Callable[[], None]) -> bool:
+def before_lookup_pending(loader: Optional[Callable[[], None]]) -> bool:
     return _pending_loader is loader
 
 
@@ -314,6 +315,7 @@ def unsafe_in_for(tool_name: str) -> set[str]:
     populates so the answer reflects whatever plugins are loaded right
     now.
     """
+    _load_pending()
     return _unsafe_in_channel.get(tool_name, set())
 
 
@@ -366,6 +368,7 @@ def snapshot_registry() -> dict:
     imported (cached in sys.modules) their ``@function`` decorators won't
     re-fire — leaving every *later*-running test to see an empty registry.
     Snapshot before, restore after, and the isolation stays local."""
+    _load_pending()
     with _registry_lock:
         return {
             "registry": dict(_registry),

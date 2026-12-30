@@ -186,21 +186,20 @@ button.user-attach-photo-single:hover {
   min-width: 184px;
   max-width: 260px;
   padding: 6px 10px 6px 6px;
-  border: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+  border: 0;
   border-radius: var(--radius-xl);
   background: var(--user-msg-bg);
   box-shadow: var(--composer-shadow);
   text-align: left;
   color: inherit;
   font: inherit;
-  transition: box-shadow var(--motion-medium) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
+  transition: box-shadow var(--motion-medium) var(--ease-standard);
 }
 button.user-attach-file-card {
   cursor: pointer;
 }
 button.user-attach-file-card:hover {
   box-shadow: var(--composer-shadow-focus);
-  border-color: color-mix(in srgb, var(--border) 75%, transparent);
 }
 .user-attach-file-icon {
   display: flex;
@@ -228,7 +227,7 @@ button.user-attach-file-card:hover {
   text-overflow: ellipsis;
 }
 .user-attach-file-meta {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: var(--fs-xs);
   line-height: 1.25;
   white-space: nowrap;

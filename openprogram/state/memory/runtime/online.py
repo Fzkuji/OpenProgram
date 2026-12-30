@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -53,6 +53,7 @@ class OnlineMemoryRuntime:
         *,
         token_counter: Callable[[str], int],
         token_threshold: int = 8_000,
+        turn_threshold: int = 0,
         local_batch_threshold: int = 20,
         local_token_threshold: int = 300_000,
         memory_config: MemoryConfig | None = None,
@@ -61,6 +62,7 @@ class OnlineMemoryRuntime:
         self.store = RuntimeStateStore(self.memory_dir)
         self.token_counter = token_counter
         self.token_threshold = token_threshold
+        self.turn_threshold = max(0, int(turn_threshold))
         self.local_batch_threshold = local_batch_threshold
         self.local_token_threshold = local_token_threshold
         self.memory_config = memory_config or MemoryConfig()
@@ -109,6 +111,9 @@ class OnlineMemoryRuntime:
             last_timestamp,
             now,
             token_threshold=self.token_threshold,
+            idle_after=timedelta(minutes=self.memory_config.writer_idle_minutes),
+            unprocessed_turns=len(batch),
+            turn_threshold=self.turn_threshold,
         ):
             return False
 

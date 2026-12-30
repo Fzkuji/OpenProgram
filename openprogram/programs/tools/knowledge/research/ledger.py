@@ -182,14 +182,17 @@ def _passages(text: str) -> list["Read"]:
 
 def tool_kind(tool: str, arguments: Any = None) -> str:
     """``search``, ``page``, ``file`` or ``""`` for a tool that neither searches nor reads."""
+    from openprogram.runtime.security.taint import is_mcp_tool, mcp_raw_tool_name
+
     name = str(tool or "").strip()
-    short = name.rpartition("__")[2] if name.startswith("mcp__") else name
+    mcp = is_mcp_tool(name)
+    short = mcp_raw_tool_name(name) if mcp else name
     lowered = short.lower()
     if lowered in SEARCH_TOOLS:
         return "search"
     if lowered in PAGE_TOOLS:
         return "page"
-    if name.startswith("mcp__"):
+    if mcp:
         held = _arguments(arguments)
         if _MCP_READER.search(short) and re.match(r"(?i)https?://", _first(held, "url", "uri", "link", "urls")):
             return "page"

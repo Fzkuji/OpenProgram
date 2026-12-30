@@ -43,12 +43,17 @@ class CallProblem:
 def call_problem(name: str, args: dict) -> Optional[CallProblem]:
     """Why this call cannot run as written, or ``None``."""
     from openprogram.programs._authoring import guides
-    unread = guides.missing_required(name, args if isinstance(args, dict) else {})
+    from openprogram.runtime.permissions import tool_profiles
+    args_dict = args if isinstance(args, dict) else {}
+    unread = guides.missing_required(name, args_dict)
     if unread:
         return CallProblem("GUIDE_REQUIRED", guides.refusal(name, unread))
-    invalid = problem(name, args)
+    invalid = problem(name, args_dict)
     if invalid:
         return CallProblem("INVALID_ARGUMENTS", f"{name}: {invalid}")
+    unwrapped = tool_profiles.unwrap_proxy(name, args_dict)
+    if unwrapped is not None:
+        return call_problem(unwrapped[1], unwrapped[2])
     return None
 
 

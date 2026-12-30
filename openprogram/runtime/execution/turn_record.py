@@ -316,6 +316,16 @@ class TurnRecord:
                 {"command_id": command_id, "message_id": message_id, "message": dict(message)})
             state.parts += 1
 
+    def record_note(self, text: str, *, turn: Mapping[str, Any]) -> None:
+        """An unshown runtime note given to the model between responses of this turn."""
+        if not text:
+            return
+        self._write(lambda w, reply: record_turns.runtime_note(w, reply, text),
+                    reply_id=str(turn["assistant_message_id"]))
+        state = self.state
+        (state.last.notes_after if state.last else state.notes_before).append(text)
+        state.parts += 1
+
     def place(self) -> dict[str, Any]:
         last = self.state.last
         calls = [last.steps[str(call["id"])] for call in last.tool_calls] if last is not None else []
@@ -348,6 +358,7 @@ class Decision:
     tool_calls: list[dict[str, Any]]
     steps: dict[str, ToolStep] = field(default_factory=dict)
     steers_after: list[dict[str, Any]] = field(default_factory=list)
+    notes_after: list[str] = field(default_factory=list)
     execution_id: str = ""
     #: How many parts the reply had before it.
     begins: int = 0
@@ -371,6 +382,7 @@ class TurnState:
     snapshot: dict[str, Any] = field(default_factory=dict)
     decisions: list[Decision] = field(default_factory=list)
     steers_before: list[dict[str, Any]] = field(default_factory=list)
+    notes_before: list[str] = field(default_factory=list)
     repeat_failures: dict[str, int] = field(default_factory=dict)
     failure_results: dict[str, dict[str, str]] = field(default_factory=dict)
     loaded_deferred_tools: list[str] = field(default_factory=list)
@@ -415,6 +427,7 @@ class TurnState:
     def display_blocks(self) -> list[dict[str, Any]]:
         """Every text, thinking and tool card this turn has produced."""
         blocks: list[dict[str, Any]] = []
+        pending_notes = list(self.notes_before)
         for decision in self.decisions:
             first = len(blocks)
             for item in _items(decision.message):
@@ -429,6 +442,15 @@ class TurnState:
                 # The next turn renders each response the way it was sent
                 # (``context/session_dag/render.py``), so the cached prefix holds.
                 blocks[first]["round_start"] = True
+                if decision.message.get("stop_reason") == "aborted":
+                    for card in blocks[first:]:
+                        if card.get("type") in ("text", "tool"):
+                            card["aborted"] = True
+                if pending_notes:
+                    blocks[first]["runtime_notes"] = list(pending_notes)
+                    pending_notes.clear()
+            if decision.notes_after:
+                pending_notes.extend(decision.notes_after)
         return blocks
 
 
@@ -457,19 +479,22 @@ def place_to_ask_again(state: TurnState, place: Mapping[str, Any]) -> dict[str, 
     assert failed is not None and failed.failed
     before = state.decisions[-2] if len(state.decisions) > 1 else None
     calls = [before.steps[str(call["id"])] for call in before.tool_calls] if before is not None else []
-    # A message of the user after it stays where it is, and what comes next gets a number behind that one.
-    parts = int(place["parts"]) if failed.steers_after else failed.begins
+    # A message or runtime note after it stays where it is, and what comes next gets a number behind that one.
+    parts = int(place["parts"]) if (failed.steers_after or failed.notes_after) else failed.begins
     return {**_place(str(place["execution_id"]), state.turn, parts, calls), "again": True}
 
 
 def _drop_failed(state: TurnState) -> None:
-    """The model was asked again, with any steering that came in between."""
+    """The model was asked again, with any steering or runtime notes that came in between."""
     failed = state.decisions.pop()
     (state.last.steers_after if state.last else state.steers_before).extend(failed.steers_after)
+    (state.last.notes_after if state.last else state.notes_before).extend(failed.notes_after)
 
 
 def _fold(state: TurnState, found: record_turns.TurnRecords) -> None:
-    state.snapshot, state.steers_before = found.snapshot, list(found.steers_before)
+    state.snapshot, state.steers_before, state.notes_before = (
+        found.snapshot, list(found.steers_before), list(found.notes_before),
+    )
     for ended in found.rounds:
         if state.last is not None and state.last.failed:
             _drop_failed(state)
@@ -477,8 +502,8 @@ def _fold(state: TurnState, found: record_turns.TurnRecords) -> None:
         steps = {call.tool_call_id: ToolStep(call.tool_call_id, call.name, call.n, call.started, call.result, call.is_error, call.outcome)
                  for call in ended.calls}
         state.decisions.append(Decision(
-            str(about.get("action_id") or ""), ended.message, _decision_calls(ended.message), steps, list(ended.steers),
-            str(about.get("execution") or ""), ended.first))
+            str(about.get("action_id") or ""), ended.message, _decision_calls(ended.message), steps,
+            list(ended.steers), list(ended.notes), str(about.get("execution") or ""), ended.first))
         state.loaded_deferred_tools = list(about.get("loaded") or ())
         for call in ended.calls:
             if call.result is None:

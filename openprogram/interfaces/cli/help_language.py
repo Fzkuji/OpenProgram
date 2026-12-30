@@ -52,6 +52,11 @@ _ERRORS = (
     (r"(--\S+) starts a new conversation: not with --resume or --continue",
      "{0} 会开始新对话，不能与 --resume 或 --continue 同时使用"),
     (r"--private is for the terminal chat and --print", "--private 只用于终端对话和 --print"),
+    (r"--max-turns must be a positive integer", "--max-turns 必须是正整数"),
+    (r"--max-budget-usd must be a positive number", "--max-budget-usd 必须是正数"),
+    (r"--fallback-model requires at least one PROVIDER/MODEL_ID", "--fallback-model 至少需要一个 PROVIDER/MODEL_ID"),
+    (r"(--\S+) requires at least one tool name", "{0} 至少需要一个工具名称"),
+    (r"--append-system-prompt must not be empty", "--append-system-prompt 不能为空"),
 )
 
 

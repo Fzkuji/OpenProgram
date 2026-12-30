@@ -362,10 +362,11 @@ def set_blocks(w: Write, n: int, id: str, start: int, blocks: list[dict[str, Any
     search finds them from now on.
     """
     first = _idx_of(w, n, start)
-    if any("round_start" in block for block in blocks) and w.sql(
-            "SELECT 1 FROM part WHERE node=? AND type='round' LIMIT 1", (n,)).fetchone():
-        # Its responses are told apart by their ``round`` parts.
-        blocks = [{key: value for key, value in block.items() if key != "round_start"} for block in blocks]
+    if (any("round_start" in block or "runtime_notes" in block for block in blocks)
+            and w.sql("SELECT 1 FROM part WHERE node=? AND type='round' LIMIT 1", (n,)).fetchone()):
+        # Its responses and mid-turn runtime notes are told apart by their ``round``/``note`` parts.
+        blocks = [{key: value for key, value in block.items() if key not in ("round_start", "runtime_notes")}
+                  for block in blocks]
     _set_parts(w, n, id, _parts(w, n, after=first - 1, with_bodies=True), blocks, growing=growing, frame=frame)
     if blocks:
         _close_before(w, n, first)
@@ -473,14 +474,14 @@ def _part_of(w: Write, n: int, id: str, block: dict[str, Any], old: StoredPart |
         message = w.find(block["message_id"]) if block.get("message_id") else None
         if message is None:
             return NewPart("x.steering", text, None, attrs)
-        said = text_of(_parts(w, message))
+        said = "".join(part.text or "" for part in _parts(w, message) if part.type == "text")
         attrs.pop("message_id")
         if text is not None and text != said:
             attrs["text"] = text
         return NewPart("steer", None, message, attrs)
     if kind == "tool":
         kind = "x.tool"     # the provider ran it and gave it no id
-    elif kind in ("call", "steer", "round", "view", "file") or not kind:
+    elif kind in ("call", "steer", "round", "view", "file", "note") or not kind:
         kind = f"x.{kind or 'none'}"
     return NewPart(kind, text if text is None or isinstance(text, str) else dumps(text), None, attrs)
 

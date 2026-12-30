@@ -7,6 +7,7 @@
 <thead><tr><th scope="col">主题</th><th scope="col">设计</th><th scope="col">跟随</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="#anthropic">Anthropic 上的加载</a></th><td><code translate="no">tool_reference</code> 结果加 <code translate="no">defer_loading</code> 数组项</td><td>Claude Code</td></tr>
+<tr><th scope="row"><a href="#proxy">非原生代理模式</a></th><td>不修改 <code translate="no">tools[]</code> 的内联 schema 发现，通过 <code translate="no">tool_search(call, arguments)</code> 原地调用</td><td>Oh My Pi</td></tr>
 <tr><th scope="row"><a href="#catalog">目录</a></th><td>放在用户消息旁边，先全量一次，之后只发增减</td><td>Claude Code、Codex</td></tr>
 <tr><th scope="row"><a href="#codex">什么都没加载的搜索</a></th><td>用模型收得到的文字说明原因；已经在数组里的工具回答“已经可以调用”</td><td>Claude Code、Codex</td></tr>
 <tr><th scope="row"><a href="#activation">guide 和应用</a></th><td>默认 <code translate="no">autoload=False</code> 点出工具名供 <code translate="no">tool_search</code> 加载；<code translate="no">autoload=True</code> 在送达时加载</td><td>Codex</td></tr>
@@ -45,6 +46,17 @@
 </table>
 <p><code translate="no">defer_loading</code> 项只在被某个结果点名后才参与校验，追加它是允许的；追加普通工具或改写已有工具会被拒绝。Claude Code 在生产上用的就是这种写法，所以 <code translate="no">tool_search</code> 结果走引用形式，而可选的 <code translate="no">autoload=True</code> guide 加载走普通数组追加路径并预告缓存断点。</p>
 </details>
+
+<h2 id="proxy">非原生代理模式</h2>
+<p>没有声明原生 <code translate="no">tool_search</code> 形式的 provider（如 DeepSeek、Gemini、OpenAI 兼容端点、Anthropic Haiku 和 Bedrock）默认启用纯代理发现（<code translate="no">tool_search_spec.py</code> 中的 <code translate="no">uses_deferred_tool_proxy</code>；设置 <code translate="no">OPENPROGRAM_DEFERRED_TOOL_PROXY=off</code> 可恢复数组追加模式）。</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">步骤</th><th scope="col">行为</th></tr></thead>
+<tbody>
+<tr><th scope="row">发现（<code translate="no">select</code>）</th><td>在结果文本中返回内联 JSON schema，并提示通过 <code translate="no">tool_search(call="&lt;name&gt;", arguments={...})</code> 调用，不写入 <code translate="no">details["loads"]</code>，使 unit 0 <code translate="no">tools[]</code> 保持字节一致，避免 <code translate="no">tools:&lt;name&gt;</code> 前缀缓存失效。</td></tr>
+<tr><th scope="row">调用（<code translate="no">call</code> + <code translate="no">arguments</code>）</th><td>仅在当前轮次允许且非隐藏的工具集合内解析目标（拒绝递归调用自身），通过 <code translate="no">ToolProfile.named_call(..., outer_allows=False)</code> 和 <code translate="no">GuardedToolCall.named</code> 派发。</td></tr>
+<tr><th scope="row">安全执行</th><td>目标参数 schema 校验、<code translate="no">tool.before</code> / <code translate="no">tool.finished</code> hook、<code translate="no">permission_decision</code>（plan 模式、ask 审批、deny 规则、不提权的 allow 规则、Auto 风险分级、能力表、ABAC、taint 防火墙）、子代理 <code translate="no">read_only</code> / <code translate="no">allowed_tools</code> 信封、技能允许列表、<code translate="no">is_mutating_tool</code> 缓存失效、<code translate="no">screen</code> 归因以及结果裁剪与落盘均与直接派发一致。</td></tr>
+</tbody>
+</table>
 
 <h2 id="catalog">目录</h2>
 <p>可加载工具的列表是 <code translate="no">turn_context</code> 的 <code translate="no">deferred_catalog</code> 节，放在用户消息旁边。对话的系统提示里没有目录，所以对话中途连上 server 不会改动任何前缀字节。</p>

@@ -52,7 +52,7 @@ _BY_NAME = re.compile(
 def only_reads(command: Command) -> bool:
     """Whether a command writes nothing, starts nothing and reaches no other computer."""
     words = command.argv[1:]
-    if command.start or command.writes or any(map(_NETWORK_PATH.search, words)):
+    if command.start or command.writes or command.background or any(map(_NETWORK_PATH.search, words)):
         return False
     if any(not exact and re.search(r"(?<!\$)\{", word) for word, exact in zip(words, command.literal[1:])):
         return False  # Braces make other words of this one.

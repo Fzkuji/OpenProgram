@@ -31,7 +31,17 @@ from . import desktop_extensions, hooks, models, plugin_packages, project_folder
 from .found import (
     CLAUDE_DESKTOP, COMMAND, INSTRUCTIONS, MCP, MEMORY, PROJECTS, SETTING, SKILL, Found, without_secrets,
 )
-from .rules import codex_rules, translated
+from .rules import (
+    antigravity_permission_mode,
+    antigravity_rules,
+    claude_permission_mode,
+    codex_permission_mode,
+    codex_permission_summary,
+    codex_rules,
+    cursor_rules,
+    hermes_permission_mode,
+    translated,
+)
 from .servers import converted
 
 _log = logging.getLogger(__name__)
@@ -332,6 +342,7 @@ def claude_code(unreadable: Unreadable) -> Iterator[Found]:
     root = home()
     main, document = claude_document(unreadable)
     settings = _document(CLAUDE_CODE, root / "settings.json", unreadable)
+    local_settings = _document(CLAUDE_CODE, root / "settings.local.json", unreadable)
     yield from _servers(CLAUDE_CODE, document.get("mcpServers"), main)
     projects = document.get("projects")
     for folder, project in (projects.items() if isinstance(projects, dict) else ()):
@@ -349,8 +360,9 @@ def claude_code(unreadable: Unreadable) -> Iterator[Found]:
     yield from plugin_packages.claude_code(CLAUDE_CODE, root, settings, unreadable.leave_out)
     if settings.get("disableAllHooks") is not True:
         yield from hooks.read(CLAUDE_CODE, settings.get("hooks"), root / "settings.json", unreadable.leave_out)
-    yield from _claude_settings(root, settings, document)
-    yield from models.read(CLAUDE_CODE, settings.get("model"), root / "settings.json")
+    yield from _claude_settings(root, settings, document, local_settings=local_settings, unreadable=unreadable)
+    yield from models.read(CLAUDE_CODE, local_settings.get("model") or settings.get("model"),
+                           root / ("settings.local.json" if local_settings.get("model") else "settings.json"))
 
 
 def _claude_memory(project: Path, folder: str) -> Iterator[Found]:
@@ -365,7 +377,38 @@ def _claude_memory(project: Path, folder: str) -> Iterator[Found]:
     yield from _memory(CLAUDE_CODE, project.name, folder or project.name, project / "memory", records, folder=folder)
 
 
-def _claude_settings(root: Path, settings: dict[str, Any], document: dict[str, Any]) -> Iterator[Found]:
+def _permission_mode(
+    app: str,
+    key: str,
+    mode: Optional[str],
+    source: Path,
+    *,
+    folder: str = "",
+    source_summary: str = "",
+) -> Iterator[Found]:
+    if not mode:
+        return
+    payload: dict[str, Any] = {
+        "key": "permission_mode" if folder else "tools.default_permission_mode",
+        "value": mode,
+    }
+    if source_summary:
+        payload["source_summary"] = source_summary
+    yield Found(
+        app, SETTING, f"{key}@{folder}" if folder else key, mode, str(source),
+        detail="permission_mode", payload=payload, folder=folder, suggested=False,
+    )
+
+
+def _claude_settings(
+    root: Path,
+    settings: dict[str, Any],
+    document: dict[str, Any],
+    *,
+    local_settings: Optional[dict[str, Any]] = None,
+    unreadable: Optional[Unreadable] = None,
+) -> Iterator[Found]:
+    local = local_settings if isinstance(local_settings, dict) else {}
     styles = root / "output-styles"
     for path in _markdown_below(styles):
         text = _text(path)
@@ -373,41 +416,75 @@ def _claude_settings(root: Path, settings: dict[str, Any], document: dict[str, A
             clean, held = without_secrets(text)
             yield Found(CLAUDE_CODE, SETTING, f"output-styles/{path.name}", path.stem, str(path),
                         detail="output_style", payload={"style": (text, clean)}, secrets=held)
-    active = settings.get("outputStyle")
+    active = local.get("outputStyle") or settings.get("outputStyle")
     if isinstance(active, str) and active and active.lower() != "default":
-        yield Found(CLAUDE_CODE, SETTING, "outputStyle", active, str(root / "settings.json"),
+        source = root / ("settings.local.json" if local.get("outputStyle") else "settings.json")
+        yield Found(CLAUDE_CODE, SETTING, "outputStyle", active, str(source),
                     detail="active_output_style", payload={"key": "agent.output_style", "value": active})
-    if "vim" in (settings.get("editorMode"), document.get("editorMode")):
-        yield Found(CLAUDE_CODE, SETTING, "editorMode", "Vim", str(root / "settings.json"), detail="vim_mode",
+    if "vim" in (local.get("editorMode"), settings.get("editorMode"), document.get("editorMode")):
+        source = root / ("settings.local.json" if local.get("editorMode") == "vim" else "settings.json")
+        yield Found(CLAUDE_CODE, SETTING, "editorMode", "Vim", str(source), detail="vim_mode",
                     payload={"key": "editor.vim_mode", "value": True})
     permissions = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+    local_permissions = local.get("permissions") if isinstance(local.get("permissions"), dict) else {}
     for behavior in ("deny", "ask", "allow"):
-        rules = permissions.get(behavior)
-        if isinstance(rules, list) and rules:
-            kept, left = translated(rules, behavior, root)
-            yield from _permission_rules(CLAUDE_CODE, behavior, kept, left, root / "settings.json")
-    mode = _CLAUDE_MODES.get(str(permissions.get("defaultMode") or ""))
-    if mode:
-        yield Found(CLAUDE_CODE, SETTING, "defaultMode", mode, str(root / "settings.json"), detail="permission_mode",
-                    payload={"key": "tools.default_permission_mode", "value": mode}, suggested=False)
+        combined: list[Any] = []
+        rule_source = root / "settings.json"
+        for src_path, perms in ((root / "settings.json", permissions), (root / "settings.local.json", local_permissions)):
+            rules = perms.get(behavior)
+            if isinstance(rules, list) and rules:
+                if not combined:
+                    rule_source = src_path
+                combined.extend(rules)
+        if combined:
+            kept, left = translated(combined, behavior, root)
+            yield from _permission_rules(CLAUDE_CODE, behavior, kept, left, rule_source, unreadable=unreadable)
+    raw_mode = local_permissions.get("defaultMode") or permissions.get("defaultMode")
+    mode_source = root / ("settings.local.json" if local_permissions.get("defaultMode") else "settings.json")
+    mode = claude_permission_mode(raw_mode, allow_accept_edits=False)
+    yield from _permission_mode(
+        CLAUDE_CODE, "defaultMode", mode, mode_source,
+        source_summary=f"defaultMode = {raw_mode}" if isinstance(raw_mode, str) and raw_mode else "",
+    )
 
 
-#: Claude Code's modes that every conversation can start in here.
-_CLAUDE_MODES = {"default": "ask", "plan": "plan", "auto": "auto", "bypassPermissions": "bypass"}
-
-
-def _permission_rules(app: str, behavior: str, rules: list[str], left: int, source: Path) -> Iterator[Found]:
+def _permission_rules(
+    app: str,
+    behavior: str,
+    rules: list[str],
+    left: int,
+    source: Path,
+    *,
+    folder: str = "",
+    prefix: str = "",
+    suggested: Optional[bool] = None,
+    unreadable: Optional[Unreadable] = None,
+) -> Iterator[Found]:
     clean = [rule for rule in rules if not without_secrets(rule)[1]]
     left += len(rules) - len(clean)
     if clean:
-        yield Found(app, SETTING, f"permissions.{behavior}", behavior, str(source),
-                    detail=f"permission_{behavior}", payload={"rules": clean, "behavior": behavior},
-                    notes=[{"code": "rules", "rules": clean, "left_out": left}],
-                    # What may run without a question is the person's to say again.
-                    suggested=behavior != "allow")
+        key_base = f"{prefix}/permissions.{behavior}" if prefix else f"permissions.{behavior}"
+        yield Found(
+            app, SETTING, f"{key_base}@{folder}" if folder else key_base, behavior, str(source),
+            detail=f"permission_{behavior}", payload={"rules": clean, "behavior": behavior},
+            notes=[{"code": "rules", "rules": clean, "left_out": left}],
+            # What may run without a question is the person's to say again.
+            suggested=(behavior != "allow" and not folder) if suggested is None else suggested,
+            folder=folder,
+        )
+    elif left and unreadable is not None:
+        unreadable.leave_out(app, SETTING, left, "rule")
 
 
-def _codex_rules(root: Path, unreadable: Unreadable) -> Iterator[Found]:
+def _codex_rules(
+    root: Path,
+    unreadable: Unreadable,
+    *,
+    app: str = CODEX,
+    folder: str = "",
+    prefix: str = "",
+    suggested: Optional[bool] = None,
+) -> Iterator[Found]:
     found: dict[str, list[str]] = {"deny": [], "ask": [], "allow": []}
     left = 0
     for path in _children(root / "rules"):
@@ -416,15 +493,18 @@ def _codex_rules(root: Path, unreadable: Unreadable) -> Iterator[Found]:
         try:
             rules, count = codex_rules(text)
         except (SyntaxError, ValueError):
-            unreadable.add(CODEX, path)
+            unreadable.add(app, path)
             continue
         left += count
         for behavior, here in rules.items():
             found[behavior] += [rule for rule in here if rule not in found[behavior]]
     for behavior, rules in found.items():
-        yield from _permission_rules(CODEX, behavior, rules, 0, root / "rules")
+        yield from _permission_rules(
+            app, behavior, rules, 0, root / "rules",
+            folder=folder, prefix=prefix, suggested=suggested,
+        )
     if left:
-        unreadable.leave_out(CODEX, SETTING, left, "rule")
+        unreadable.leave_out(app, SETTING, left, "rule")
 
 
 def codex(unreadable: Unreadable) -> Iterator[Found]:
@@ -452,6 +532,10 @@ def codex(unreadable: Unreadable) -> Iterator[Found]:
                               (root / "config.toml", config.get("hooks"))):
             yield from hooks.read(CODEX, value, source, unreadable.leave_out)
     yield from _codex_rules(root, unreadable)
+    yield from _permission_mode(
+        CODEX, "permission_mode", codex_permission_mode(config, allow_accept_edits=False),
+        root / "config.toml", source_summary=codex_permission_summary(config),
+    )
     yield from models.read(CODEX, config.get("model"), root / "config.toml")
 
 
@@ -467,10 +551,19 @@ def cursor_app(unreadable: Unreadable) -> Iterator[Found]:
         yield from _instructions(CURSOR, path.relative_to(root).as_posix(), _rule_text(path), path)
     yield from hooks.read_cursor(CURSOR, _document(CURSOR, root / "hooks.json", unreadable).get("hooks"),
                                  root / "hooks.json", unreadable.leave_out)
-    settings = _document(CURSOR, _cli / "cli-config.json", unreadable)
+    cli_config = _cli / "cli-config.json"
+    if not cli_config.is_file() and _cli != root and (root / "cli-config.json").is_file():
+        cli_config = root / "cli-config.json"
+    settings = _document(CURSOR, cli_config, unreadable)
     if isinstance(settings.get("editor"), dict) and settings["editor"].get("vimMode") is True:
-        yield Found(CURSOR, SETTING, "editor.vimMode", "Vim", str(_cli / "cli-config.json"), detail="vim_mode",
+        yield Found(CURSOR, SETTING, "editor.vimMode", "Vim", str(cli_config), detail="vim_mode",
                     payload={"key": "editor.vim_mode", "value": True})
+    permissions = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+    for behavior in ("deny", "ask", "allow"):
+        rules = permissions.get(behavior)
+        if isinstance(rules, list) and rules:
+            kept, left = cursor_rules(rules, behavior, cli_config.parent)
+            yield from _permission_rules(CURSOR, behavior, kept, left, cli_config, unreadable=unreadable)
 
 
 def _cursor_rules(store: Path) -> str:
@@ -491,6 +584,19 @@ def antigravity(unreadable: Unreadable) -> Iterator[Found]:
     homes = [h for h in (gemini / "antigravity", gemini / "antigravity-cli", gemini / "config") if h.is_dir()]
     if not homes:
         return  # ``~/.gemini`` alone is Gemini CLI's.
+    mode: Optional[str] = None
+    mode_source: Optional[Path] = None
+    mode_summary = ""
+    ag_rules: dict[str, list[str]] = {"deny": [], "ask": [], "allow": []}
+    ag_left: dict[str, int] = {"deny": 0, "ask": 0, "allow": 0}
+    ag_rule_source: dict[str, Path] = {}
+    config_json = gemini / "config" / "config.json"
+    if config_json.is_file():
+        cfg = _document(ANTIGRAVITY, config_json, unreadable)
+        user_settings = cfg.get("userSettings") if isinstance(cfg.get("userSettings"), dict) else {}
+        raw_preset = user_settings.get("permissionPreset")
+        if mapped := antigravity_permission_mode(raw_preset):
+            mode, mode_source, mode_summary = mapped, config_json, f"permissionPreset = {raw_preset}"
     for home in homes:
         path = home / "mcp_config.json"
         yield from _servers(ANTIGRAVITY, _document(ANTIGRAVITY, path, unreadable).get("mcpServers"), path)
@@ -501,6 +607,33 @@ def antigravity(unreadable: Unreadable) -> Iterator[Found]:
             about = _document(ANTIGRAVITY, item / "metadata.json", unreadable)
             title = str(about.get("title") or item.name)
             yield from _memory(ANTIGRAVITY, item.name, title, item, _records(str(about.get("summary") or ""), title))
+        settings_path = home / "settings.json"
+        if settings_path.is_file():
+            settings = _document(ANTIGRAVITY, settings_path, unreadable)
+            if mode is None:
+                raw_preset = settings.get("permissionPreset") or settings.get("globalPreset")
+                if mapped := antigravity_permission_mode(raw_preset):
+                    mode, mode_source, mode_summary = mapped, settings_path, f"permissionPreset = {raw_preset}"
+            permissions = settings.get("permissions") if isinstance(settings.get("permissions"), dict) else {}
+            if mode is None and permissions.get("defaultMode"):
+                raw_default = permissions.get("defaultMode")
+                if mapped := claude_permission_mode(raw_default, allow_accept_edits=False):
+                    mode, mode_source, mode_summary = mapped, settings_path, f"defaultMode = {raw_default}"
+            for behavior in ("deny", "ask", "allow"):
+                rules = permissions.get(behavior)
+                if isinstance(rules, list) and rules:
+                    kept, left = antigravity_rules(rules, behavior, home)
+                    ag_rule_source.setdefault(behavior, settings_path)
+                    ag_rules[behavior] += [rule for rule in kept if rule not in ag_rules[behavior]]
+                    ag_left[behavior] += left
+    if mode is not None and mode_source is not None:
+        yield from _permission_mode(ANTIGRAVITY, "permission_mode", mode, mode_source, source_summary=mode_summary)
+    for behavior in ("deny", "ask", "allow"):
+        if ag_rules[behavior] or ag_left[behavior]:
+            yield from _permission_rules(
+                ANTIGRAVITY, behavior, ag_rules[behavior], ag_left[behavior],
+                ag_rule_source.get(behavior, homes[0] / "settings.json"), unreadable=unreadable,
+            )
     yield from _instructions(ANTIGRAVITY, "GEMINI.md", _with_imports(gemini / "GEMINI.md", gemini, set()),
                              gemini / "GEMINI.md")
 
@@ -520,6 +653,16 @@ def hermes_agent(unreadable: Unreadable) -> Iterator[Found]:
         path = root / "memories" / name
         entries = [" ".join(entry.split()) for entry in re.split(r"(?m)^\s*§\s*$", _text(path))]
         yield from _memory(HERMES, name, name, path, [e for e in entries if e], about_user=name == "USER.md")
+    approvals = config.get("approvals") if isinstance(config.get("approvals"), dict) else {}
+    if mode := hermes_permission_mode(config):
+        raw_mode = approvals.get("mode")
+        shown = "off" if raw_mode is False else str(raw_mode)
+        yield from _permission_mode(
+            HERMES, "permission_mode", mode, root / "config.yaml", source_summary=f"approvals.mode = {shown}",
+        )
+    allowlist = config.get("command_allowlist")
+    if isinstance(allowlist, list) and allowlist:
+        unreadable.leave_out(HERMES, SETTING, len(allowlist), "rule")
 
 
 READERS: dict[str, Callable[[Unreadable], Iterator[Found]]] = {

@@ -316,6 +316,9 @@ def _target(client: Any, path: str) -> Any:
     return target
 
 
+_RESOURCE_HINTS: dict[str, Any] | None = None
+
+
 def _resource_method(namespaces: type, path: str) -> Any:
     """The method ``path`` names on the resource classes ``namespaces`` annotates.
 
@@ -323,13 +326,16 @@ def _resource_method(namespaces: type, path: str) -> Any:
     instances need no loop); a blocking class has its asynchronous twin's
     name without ``Async``, in the module of ``namespaces``.
     """
+    global _RESOURCE_HINTS
     import sys
     import typing
 
     from openprogram.interfaces.sdk.resources import ResourceNamespaces
 
+    if _RESOURCE_HINTS is None:
+        _RESOURCE_HINTS = typing.get_type_hints(ResourceNamespaces)
     head, *rest = path.split(".")
-    node = typing.get_type_hints(ResourceNamespaces)[head](None)
+    node = _RESOURCE_HINTS[head](None)
     for part in rest[:-1]:
         node = getattr(node, part)
     cls = type(node)
@@ -361,6 +367,26 @@ def _alias(owner: str, old: str, path: str, method: Any, *, blocking: bool) -> A
     return alias
 
 
+class _LazyFlatAlias:
+    """Materialise a deprecated flat alias on first attribute access and cache it on the class."""
+
+    __slots__ = ("_old", "_path", "_namespaces", "_blocking")
+
+    def __init__(self, old: str, path: str, namespaces: type, *, blocking: bool) -> None:
+        self._old = old
+        self._path = path
+        self._namespaces = namespaces
+        self._blocking = blocking
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if owner is None:
+            return self
+        method = _resource_method(self._namespaces, self._path)
+        fn = _alias(owner.__name__, self._old, self._path, method, blocking=self._blocking)
+        setattr(owner, self._old, fn)
+        return fn if obj is None else fn.__get__(obj, owner)
+
+
 def install_flat_aliases(cls: type, namespaces: type, *, blocking: bool) -> None:
     """Give client class ``cls`` every name in :data:`FLAT_NAMES` as a deprecated alias.
 
@@ -369,8 +395,7 @@ def install_flat_aliases(cls: type, namespaces: type, *, blocking: bool) -> None
     """
     for old, path in FLAT_NAMES.items():
         if old not in cls.__dict__:
-            method = _resource_method(namespaces, path)
-            setattr(cls, old, _alias(cls.__name__, old, path, method, blocking=blocking))
+            setattr(cls, old, _LazyFlatAlias(old, path, namespaces, blocking=blocking))
 
 
 __all__ = ["FLAT_NAMES", "install_flat_aliases"]

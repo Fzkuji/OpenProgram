@@ -59,11 +59,9 @@ import type {
   SessionAliasRow,
   ThinkingEffort,
 } from './types.js';
-import { PERMISSION_MODES, PERMISSION_LABELS } from './types.js';
+import { ALL_THINKING_EFFORTS, PERMISSION_MODES, PERMISSION_LABELS } from './types.js';
 import { LANGUAGES, languageName, languageSetting, tr, type LanguageSetting } from '../../i18n.js';
 import { chooseLanguage } from '../../utils/languageSetting.js';
-
-const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
 export interface PickerCtx {
   client: BackendClient;
@@ -346,7 +344,8 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
         rows={settingsRows}
         actions={[
           { label: tr('Model', '模型'), command: '/model', hint: tr('switch model', '切换模型') },
-          { label: tr('Thinking effort', '思考强度'), command: '/effort', hint: 'off … xhigh' },
+          { label: tr('Thinking effort', '思考强度'), command: '/effort', hint: 'off … persistent' },
+          { label: tr('Fast mode', '高速模式'), command: '/fast', hint: tr('on / off', '开 / 关') },
           { label: tr('Permission mode', '权限模式'), command: '/permissions', hint: 'bypass … plan' },
           { label: tr('Theme', '主题'), command: '/theme', hint: tr('live preview', '实时预览') },
           { label: tr('Claude accounts', 'Claude 账号'), command: '/login', hint: tr('add · switch · rename · remove', '添加 · 切换 · 重命名 · 移除') },
@@ -468,9 +467,15 @@ export function buildPickerNode(ctx: PickerCtx): React.ReactElement | null {
   }
 
   if (pickerKind === 'effort') {
-    const items: PickerItem<ThinkingEffort>[] = THINKING_EFFORTS.map((effort) => ({
+    const levels: readonly ThinkingEffort[] =
+      modelChoice.thinkingLevels !== undefined
+        ? (modelChoice.thinkingLevels.length > 0 ? modelChoice.thinkingLevels : ['off'])
+        : ALL_THINKING_EFFORTS;
+    const descriptions = modelChoice.thinkingDescriptions ?? {};
+    const items: PickerItem<ThinkingEffort>[] = levels.map((effort) => ({
       label: effort,
-      description: effort === thinkingEffort ? tr('current', '当前') : undefined,
+      description: [effort === thinkingEffort ? tr('current', '当前') : '', descriptions[effort] ?? '']
+        .filter(Boolean).join(' · ') || undefined,
       value: effort,
     }));
     return (

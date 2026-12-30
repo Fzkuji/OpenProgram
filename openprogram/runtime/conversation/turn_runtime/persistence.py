@@ -251,6 +251,9 @@ def persist_assistant_message(
                     if blk.get("round_start"):
                         # Where a provider response began (context/session_dag/render.py).
                         tool_block["round_start"] = True
+                    if blk.get("runtime_notes"):
+                        # Mid-turn runtime notes sent right before this response.
+                        tool_block["runtime_notes"] = list(blk["runtime_notes"])
                     if _tc.get("outcome") == "cancelled":
                         # Running when the turn was stopped.
                         tool_block["outcome"] = "cancelled"
@@ -289,6 +292,8 @@ def persist_assistant_message(
             {"tool_calls": slim_calls, "blocks": blocks},
             default=str,
         )
+        if any("runtime_notes" in b for b in blocks):
+            blocks = [{k: v for k, v in b.items() if k != "runtime_notes"} for b in blocks]
     if cancel_event is not None and cancel_event.is_set():
         # A stopped reply keeps what was shown: ``final_text`` already holds
         # the cut response's text (``turn_tally._keep_stopped_response``).

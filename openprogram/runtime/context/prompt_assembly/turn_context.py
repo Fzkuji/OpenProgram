@@ -102,7 +102,7 @@ LISTS = (CATALOG, DEVICES)
 _ATTACHMENT_RANK = {"date": 0, "interrupted": 5, "rewind": 10, "plan_mode": 60, "goal": 65,
                    "todo_reminder": 70, "application": 75, "view_context": 77, "tool_guide": 78,
                    "session_hooks": 55, "message_hooks": 79,
-                   "memory_prefetch": 80, "run_note": 90}
+                   "clm_budget_cue": 80, "memory_prefetch": 81, "run_note": 90}
 _SECTION_RANK = 50
 _SECTION_ORDER = (*MOVABLE_SECTIONS, *BESIDE_ONLY_SECTIONS)
 
@@ -338,6 +338,7 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
     goal_full = None
     plan_last, plan_turn, plan_sent = None, 0, 0
     todo_turn, reminder_turn = 0, None
+    clm_budget_bands: list[str] = []
     for nid in read_ids:
         node = graph.nodes.get(nid)
         if node is None or node.id == "ROOT":
@@ -371,6 +372,10 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
                 plan_sent = 0 if plan_last == "exit" else plan_sent + 1
             elif ident == "todo_reminder":
                 reminder_turn = turns
+            elif ident == "clm_budget_cue" and entry.get("band"):
+                band = str(entry["band"])
+                if band not in clm_budget_bands:
+                    clm_budget_bands.append(band)
     now = turns + 1
     return {
         "date": date,
@@ -380,6 +385,7 @@ def turn_view(graph: Any, read_ids: list[str]) -> dict:
         "todo": {"turns_since_use": now - todo_turn,
                  "turns_since_reminder": None if reminder_turn is None else now - reminder_turn},
         "turns": turns, "compacted": compacted, "session_hooks": hooks_asked,
+        "clm_budget_bands": tuple(clm_budget_bands),
     }
 
 

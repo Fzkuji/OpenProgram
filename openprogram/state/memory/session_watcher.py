@@ -54,7 +54,7 @@ from openprogram.host._platform.filesystem import replace_file
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_IDLE_MINUTES = 360
+DEFAULT_IDLE_MINUTES = 20
 DEFAULT_POLL_INTERVAL = 300  # seconds — 5 min, the longest wait between passes
 
 STATE_FILE = "ingest-state.json"

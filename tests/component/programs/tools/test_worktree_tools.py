@@ -165,3 +165,82 @@ def test_clear_worktree_returns_to_default():
     assert current_worktree_path() == "/tmp/some-wt"
     clear_worktree()
     assert current_worktree_path() is None
+
+
+def test_resolve_path_exempts_session_files_and_installed_skills_without_weakening_outside_checks(
+    worktree_root, tmp_path, monkeypatch, caplog,
+):
+    import logging
+
+    from openprogram.extensions.skills import loader as skill_loader
+    from openprogram.runtime.execution.run_control.binding import (
+        reset_current_session_id,
+        set_current_session_id,
+    )
+    from openprogram.state.worktree import path_resolve
+
+    state_dir = tmp_path / "state"
+    fake_home = tmp_path / "home"
+    monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(state_dir))
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+    # Current session's own files/ directory vs another session's files/ and record.sqlite.
+    sid = "sess_current"
+    own_files = state_dir / "conversations" / sid / "files"
+    own_files.mkdir(parents=True)
+    own_img = own_files / "shot.png"
+    own_img.write_bytes(b"png")
+    own_db = state_dir / "conversations" / sid / "record.sqlite"
+    own_db.write_bytes(b"sqlite")
+
+    other_files = state_dir / "conversations" / "sess_other" / "files"
+    other_files.mkdir(parents=True)
+    other_img = other_files / "other.png"
+    other_img.write_bytes(b"png")
+
+    # Installed skill directories: OpenProgram user skills, plugin skills, and ~/.codex/skills.
+    user_skill = state_dir / "skills" / "my-skill" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("# skill\n")
+
+    plugin_skills_root = tmp_path / "plugin-skills"
+    plugin_skill = plugin_skills_root / "helper" / "SKILL.md"
+    plugin_skill.parent.mkdir(parents=True)
+    plugin_skill.write_text("# plugin\n")
+    skill_loader.register_plugin_skills("test-plugin", plugin_skills_root)
+
+    codex_skill = fake_home / ".codex" / "skills" / "research" / "SKILL.md"
+    codex_skill.parent.mkdir(parents=True)
+    codex_skill.write_text("# codex skill\n")
+
+    codex_auth = fake_home / ".codex" / "auth.json"
+    codex_auth.write_text("{}")
+
+    outside_secret = tmp_path / "outside-secret.txt"
+    outside_secret.write_text("secret")
+    escape_link = own_files / "escape.txt"
+    escape_link.symlink_to(outside_secret)
+    skill_escape_link = user_skill.parent / "escape.txt"
+    skill_escape_link.symlink_to(outside_secret)
+
+    sid_tok = set_current_session_id(sid)
+    try:
+        with caplog.at_level(logging.WARNING, logger=path_resolve.__name__):
+            # Expected non-worktree paths stay quiet (no warning string, no WARNING log).
+            for expected_ok in (own_img, user_skill, plugin_skill, codex_skill):
+                resolved, warn = resolve_path(str(expected_ok))
+                assert resolved == str(expected_ok)
+                assert warn is None, f"expected no warning for {expected_ok}"
+            assert caplog.records == []
+
+            # Real out-of-worktree / cross-session / symlink-escape / credential paths STILL warn!
+            for must_warn in (other_img, own_db, codex_auth, escape_link, skill_escape_link, outside_secret):
+                caplog.clear()
+                resolved, warn = resolve_path(str(must_warn))
+                assert resolved == str(must_warn)
+                assert warn is not None and "outside worktree" in warn, f"expected warning for {must_warn}"
+                assert len(caplog.records) == 1
+    finally:
+        reset_current_session_id(sid_tok)
+        skill_loader.unregister_plugin_skills("test-plugin")

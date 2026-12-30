@@ -35,6 +35,7 @@ a ``community`` one.
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import re
@@ -67,6 +68,9 @@ class CommandHook:
     powershell_command: str = field(default="", compare=False)
     # ``command`` and ``args`` of a bash or args hook as the manifest writes them.
     written: tuple[str, tuple[str, ...] | None] | None = field(default=None, compare=False)
+    fail_closed: bool = False
+    run_async: bool = False
+    priority: int = 100
 
     def placed(self, root: str, data: str = "") -> tuple[str, list[str] | None]:
         """``command`` and ``args`` for a machine on which the plugin directory
@@ -84,6 +88,24 @@ def _timeout(entry: dict) -> float:
         return float(entry.get("timeout") or 60)
     except (TypeError, ValueError):
         return 60.0
+
+
+def _priority(item: dict, outer: dict | None = None) -> int:
+    raw = item.get("priority")
+    if raw is None and outer is not None:
+        raw = outer.get("priority")
+    if raw is None:
+        return 100
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 100
+
+
+def _flag(item: dict, outer: dict, key: str) -> bool:
+    if key in item:
+        return item.get(key) is True
+    return outer.get(key) is True
 
 
 def _folders(root: str, data: str) -> dict[str, str]:
@@ -221,16 +243,25 @@ def command_hooks(value: Any, root: str = "", data: str = "") -> list[CommandHoo
             _log.warning("plugin hook for unknown event %r skipped", event)
             continue
         for entry in entries if isinstance(entries, list) else []:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get("enabled") is False:
                 continue
             nested = entry.get("hooks")
             commands = nested if isinstance(nested, list) else [entry]
             for item in commands:
-                if not isinstance(item, dict):
+                if not isinstance(item, dict) or item.get("enabled") is False:
                     continue
+                fail_closed = _flag(item, entry, "fail_closed")
+                run_async = _flag(item, entry, "async")
+                priority = _priority(item, entry)
                 if item.get("type") in ("http", "prompt"):
-                    found.append(CommandHook(bus_event, "", _timeout(item), str(entry.get("matcher") or ""),
-                                             condition=str(item.get("if") or ""), entry=dict(item)))
+                    item_entry = dict(item)
+                    if fail_closed:
+                        item_entry["fail_closed"] = True
+                    found.append(CommandHook(
+                        bus_event, "", _timeout(item), str(entry.get("matcher") or ""),
+                        condition=str(item.get("if") or ""), entry=item_entry,
+                        fail_closed=fail_closed, run_async=run_async, priority=priority,
+                    ))
                     continue
                 if item.get("type", "command") != "command":
                     continue
@@ -252,11 +283,14 @@ def command_hooks(value: Any, root: str = "", data: str = "") -> list[CommandHoo
                     # which Windows would open in an application instead.
                     in_powershell = _powershell_folders(command, _folders(root, data), call=False)
                     command, _ = hook.placed(root, data)
-                found.append(replace(hook, command=command, timeout=_timeout(item),
-                                     matcher=str(entry.get("matcher") or ""),
-                                     condition=str(item.get("if") or ""), shell=shell,
-                                     args=None if args is None else tuple(args),
-                                     powershell_command=in_powershell))
+                found.append(replace(
+                    hook, command=command, timeout=_timeout(item),
+                    matcher=str(entry.get("matcher") or ""),
+                    condition=str(item.get("if") or ""), shell=shell,
+                    args=None if args is None else tuple(args),
+                    powershell_command=in_powershell,
+                    fail_closed=fail_closed, run_async=run_async, priority=priority,
+                ))
     return found
 
 
@@ -288,6 +322,19 @@ def _sandbox_missing(hook: CommandHook) -> str:
     return sandbox.unavailable_reason() or sandbox_shell_reason(hook.shell, hook.args)
 
 
+def _register_gate(ctx, event_type: str, handler, *, fail_closed: bool, priority: int) -> None:
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(ctx.gate).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "fail_closed" in params:
+        kwargs["fail_closed"] = fail_closed
+    if "priority" in params:
+        kwargs["priority"] = priority
+    ctx.gate(event_type, handler, **kwargs)
+
+
 def mount(ctx, hook: CommandHook) -> str:
     """Subscribe one command hook through the plugin's context.
 
@@ -304,8 +351,29 @@ def mount(ctx, hook: CommandHook) -> str:
     kind = EVENTS[hook.event].kind
     if hook.entry:
         from openprogram.runtime.events.hook_handlers import subscriber
+        entry = dict(hook.entry)
+        if hook.fail_closed and not hook.run_async:
+            entry["fail_closed"] = True
+        if kind == "gate" and hook.run_async and entry.get("type") == "http":
+            made = subscriber(
+                entry,
+                "notify",
+                f"plugin {ctx.name}: {hook.event}",
+                allow_env_expansion=False,
+            )
+            if made is None:
+                return ""
+            _, function = made
+            _register_gate(
+                ctx,
+                hook.event,
+                lambda event: function(event) if _matches(hook, event) else None,
+                fail_closed=False,
+                priority=hook.priority,
+            )
+            return ""
         made = subscriber(
-            hook.entry,
+            entry,
             kind,
             f"plugin {ctx.name}: {hook.event}",
             allow_env_expansion=False,
@@ -314,7 +382,13 @@ def mount(ctx, hook: CommandHook) -> str:
             return ""
         how, function = made
         if how == "gate":
-            ctx.gate(hook.event, lambda event: function(event) if _matches(hook, event) else None)
+            _register_gate(
+                ctx,
+                hook.event,
+                lambda event: function(event) if _matches(hook, event) else None,
+                fail_closed=hook.fail_closed,
+                priority=hook.priority,
+            )
         else:
             ctx.on(hook.event, lambda event: function(event) if _matches(hook, event) else None)
         return ""
@@ -342,21 +416,51 @@ def mount(ctx, hook: CommandHook) -> str:
                  "CLAUDE_PLUGIN_DATA": data} if plugin_root else None
     args = None if hook.args is None else list(hook.args)
     if kind == "gate":
-        gate = make_shell_gate(
-            hook.command,
-            hook.timeout,
-            shell=hook.shell,
-            args=args,
-            powershell_command=hook.powershell_command,
-            placed=hook.placed,
-            sandbox=eff_sandbox,
-            trust_level=level,
-            writable_roots=w_roots,
-            network_domains=(),
-            cwd=hook_cwd,
-            extra_env=extra_env,
-        )
-        ctx.gate(hook.event, lambda event: gate(event) if _matches(hook, event) else None)
+        if hook.run_async:
+            notify = make_shell_notifier(
+                hook.command,
+                hook.timeout,
+                shell=hook.shell,
+                args=args,
+                powershell_command=hook.powershell_command,
+                placed=hook.placed,
+                sandbox=eff_sandbox,
+                trust_level=level,
+                writable_roots=w_roots,
+                network_domains=(),
+                cwd=hook_cwd,
+                extra_env=extra_env,
+            )
+            _register_gate(
+                ctx,
+                hook.event,
+                lambda event: notify(event) if _matches(hook, event) else None,
+                fail_closed=False,
+                priority=hook.priority,
+            )
+        else:
+            gate = make_shell_gate(
+                hook.command,
+                hook.timeout,
+                shell=hook.shell,
+                args=args,
+                powershell_command=hook.powershell_command,
+                placed=hook.placed,
+                sandbox=eff_sandbox,
+                trust_level=level,
+                writable_roots=w_roots,
+                network_domains=(),
+                cwd=hook_cwd,
+                extra_env=extra_env,
+                fail_closed=hook.fail_closed,
+            )
+            _register_gate(
+                ctx,
+                hook.event,
+                lambda event: gate(event) if _matches(hook, event) else None,
+                fail_closed=hook.fail_closed,
+                priority=hook.priority,
+            )
     else:
         notify = make_shell_notifier(
             hook.command,

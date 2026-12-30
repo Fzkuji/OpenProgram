@@ -314,6 +314,7 @@
 <tr><th scope="row">TestFlight</th><td><code translate="no">apps/mobile/scripts/testflight.sh</code> 在需要时复制 Telegram 的源码，归档 App 并上传；构建号由 App Store Connect 编。需要 Xcode 登录团队账号，以及 App 在 App Store Connect 里的记录。内部测试者不经审核即可安装。</td></tr>
 <tr><th scope="row">构建的日志和内存测量</th><td>只有调试构建会自行写日志、每秒测两次内存占用。Telegram 自己的代码在 TestFlight 安装里也这样做，并且在所有构建里把每次调用和数据库的每一步写进第二份日志；<code translate="no">TelegramUI.patch</code> 和 <code translate="no">TelegramCore.patch</code> 去掉了这些</td></tr>
 <tr><th scope="row">签名</th><td>归档时不签名，所以脚本先用工程的权限文件给归档里的 App 做一次临时签名，导出时再换成商店签名：Telegram 把数据放在 App 的群组里，而导出只认归档里已有的权限。</td></tr>
-<tr><th scope="row">商店审核</th><td>内置演示模式（<code translate="no">Backend/TelegramDemo.swift</code>），只有一台电脑，审核员可在配对页直接进入体验项目、对话、富文本回复、内联审批、改动、文件与设置。</td></tr>
+<tr><th scope="row">商店审核</th><td>内置演示模式（<code translate="no">Backend/TelegramDemo.swift</code>），只有一台电脑，审核员可在配对页直接进入体验项目、对话、富文本回复、内联审批、改动、文件与设置。<code translate="no">PrivacyInfo.xcprivacy</code> 声明了应用与 <code translate="no">TelegramKit</code> 使用的全部五类需说明原因 API（<code translate="no">UserDefaults</code>、<code translate="no">SystemBootTime</code>、<code translate="no">FileTimestamp</code>、<code translate="no">DiskSpace</code>、<code translate="no">ActiveKeyboards</code>）。双语隐私政策页面位于 <code translate="no">https://openprogram.io/privacy.html</code>（<code translate="no">docs/_static_root/privacy.html</code>）。</td></tr>
+<tr><th scope="row">App 备案</th><td><code translate="no">apps/mobile/scripts/icp-cert-info.sh</code> 从 Apple Distribution 证书、导出的 <code translate="no">.ipa</code> 或登录钥匙串中提取中国大陆工信部 App 备案所需的 Bundle ID、Team ID、公钥及 MD5/SHA-1/SHA-256 指纹。</td></tr>
 </tbody>
 </table>

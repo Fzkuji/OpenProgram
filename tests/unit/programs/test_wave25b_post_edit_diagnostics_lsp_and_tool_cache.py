@@ -149,29 +149,28 @@ def test_wave25b_warm_lsp_diagnostics_surfaced_with_errors_before_warnings(workt
             with self._response_arrived:
                 self._diagnostics.pop(uri, None)
                 self._opened.add(uri)
+                self._diagnostics[target_uri] = [
+                    {
+                        "severity": 2,
+                        "range": {"start": {"line": 0, "character": 0}},
+                        "source": "pyright",
+                        "message": "Unused variable warning",
+                    },
+                    {
+                        "severity": 1,
+                        "range": {"start": {"line": 1, "character": 8}},
+                        "source": "pyright",
+                        "message": 'Expression of type "str" cannot be assigned to "int"',
+                    },
+                ]
+                self._response_arrived.notify_all()
             return uri
 
         def close_file(self, _file_path: str) -> bool:
             return True
 
         def notify(self, method: str, params: dict[str, Any]) -> None:
-            if method == "workspace/didChangeWatchedFiles":
-                with self._response_arrived:
-                    self._diagnostics[target_uri] = [
-                        {
-                            "severity": 2,
-                            "range": {"start": {"line": 0, "character": 0}},
-                            "source": "pyright",
-                            "message": "Unused variable warning",
-                        },
-                        {
-                            "severity": 1,
-                            "range": {"start": {"line": 1, "character": 8}},
-                            "source": "pyright",
-                            "message": 'Expression of type "str" cannot be assigned to "int"',
-                        },
-                    ]
-                    self._response_arrived.notify_all()
+            raise AssertionError(f"unexpected LSP notify on non-delete edit: {method}")
 
     fake = _FakeWarmLSP(worktree)
     with lsp_client_mod._servers_lock:

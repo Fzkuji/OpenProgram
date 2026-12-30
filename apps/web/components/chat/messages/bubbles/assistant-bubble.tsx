@@ -35,13 +35,20 @@ import { BackgroundExitStep } from "../execution/background-exit-step";
 import {
   ExecutionStrip,
   FunctionStep,
+  PreparingStep,
   ProviderSearchStep,
   RestartStep,
   SubAgentStep,
   SubAgentStrip,
   StepRow,
   ThinkingStep,
+  preparingStripLabel,
 } from "../execution/execution-strip";
+import {
+  filterUnreconciledPreparing,
+  useToolPreparing,
+  type ToolPreparingEntry,
+} from "@/lib/chat/tool-preparing";
 import { StepExpansionScope, useOpenText } from "../execution/step-expansion";
 import type { TNode } from "../execution/tree-types";
 import { MessageActions, MessageTimestamp } from "./message-actions";
@@ -195,24 +202,37 @@ function stepNode({ id, block, running, openAt, card, tree, sessionId }: DrawnSt
 const sameStep = (a: DrawnStep, b: DrawnStep) => a.block === b.block && a.running === b.running && a.card === b.card
   && a.tree === b.tree && a.openAt === b.openAt && a.id === b.id && a.sessionId === b.sessionId;
 
+const samePreparing = (
+  a: readonly ToolPreparingEntry[] | undefined,
+  b: readonly ToolPreparingEntry[] | undefined,
+) => a === b || (
+  Boolean(a && b)
+  && a!.length === b!.length
+  && a!.every((entry, at) => entry === b![at])
+);
+
 /** One strip of a reply's work. A reply of thousands of steps is hundreds of
  *  strips, and a new step changes one of them: the others, whose steps and
  *  sentence say what they said, are not drawn again. */
-const WorkStrip = memo(function WorkStrip({ steps, retry, ...strip }: {
+const WorkStrip = memo(function WorkStrip({ steps, retry, preparing, ...strip }: {
   steps: DrawnStep[];
   /** The retry the reply waits on, on the strip it ends in. */
   retry?: ChatMsg["retryStatus"];
+  /** Ephemeral mid-generation tool calls trailing this strip. */
+  preparing?: readonly ToolPreparingEntry[];
 } & Pick<ComponentProps<typeof ExecutionStrip>, "expansionId" | "label" | "streaming" | "stopped" | "subagentHeads">) {
   return (
     <ExecutionStrip {...strip} status={retry ? <RetryTag retry={retry} /> : undefined}>
       <Steps draw={() => <>
         {steps.map(stepNode)}
+        {preparing?.map((entry) => <PreparingStep key={`prep:${entry.tool_call_id}`} entry={entry} />)}
         {retry ? <RetryStep key="retry" retry={retry} /> : null}
       </>} />
     </ExecutionStrip>
   );
-}, ({ steps, label, subagentHeads, ...rest }, { steps: nextSteps, label: nextLabel, subagentHeads: nextHeads, ...nextRest }) =>
+}, ({ steps, label, subagentHeads, preparing, ...rest }, { steps: nextSteps, label: nextLabel, subagentHeads: nextHeads, preparing: nextPreparing, ...nextRest }) =>
   steps.length === nextSteps.length && steps.every((step, at) => sameStep(step, nextSteps[at]))
+  && samePreparing(preparing, nextPreparing)
   && shallow(label, nextLabel) && shallow(subagentHeads, nextHeads) && shallow(rest, nextRest));
 
 /** One text block of a reply. The one being written (`at`, its place in the
@@ -307,6 +327,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   let stopTagged = false;
   const { streaming, waitingApproval } = useReplyLive(msg, bubbleSessionId);
   const activeExecution = streaming && !waitingApproval && !msg.retryStatus;
+  const rawPreparing = useToolPreparing(bubbleSessionId, msg.id, activeExecution);
   // A retry the reply waits on rides the last tool group's row when the
   // reply ends in one, else it is a row of its own (retry-status.tsx).
   const retry = streaming && !waitingApproval ? msg.retryStatus : undefined;
@@ -328,6 +349,7 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
   const fallbackBlocks: AssistantBlock[] = flatBlocks(msg);
   const effBlocks = msg.blocks?.length ? msg.blocks
     : fallbackBlocks.length ? fallbackBlocks : undefined;
+  const preparing = filterUnreconciledPreparing(rawPreparing, effBlocks);
   // "进行中"的行 = 时间线的最后一个块（且还在流式）。只有它有动画：
   // 思考行刷最新一行字 + 呼吸点，其余行已定格。
   const lastBlockIdx = effBlocks ? effBlocks.length - 1 : -1;
@@ -501,20 +523,38 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
                   return;
                 }
                 const options = summaryOptions(part.items);
+                const trailPreparing = si === parts.length - 1 && preparing.length > 0 ? preparing : undefined;
+                const baseSummary = summarizeToolGroup(blocksOf(part.items), options);
+                const stripLabel = trailPreparing
+                  ? { ...baseSummary, label: preparingStripLabel(trailPreparing, text, baseSummary.label) }
+                  : baseSummary;
                 rendered.push(
                   <WorkStrip
                     key={part.key}
                     expansionId={part.key}
                     retry={carriesRetry ? retry : undefined}
+                    preparing={trailPreparing}
                     stopped={stopTagged && !taskStopped && si === parts.length - 1 ? stoppedAs : undefined}
-                    streaming={options.active}
+                    streaming={options.active || Boolean(trailPreparing)}
                     subagentHeads={options.spawnHeads}
-                    label={summarizeToolGroup(blocksOf(part.items), options)}
+                    label={stripLabel}
                     steps={part.items.map(stepOf)}
                   />,
                 );
                 pushFiles(part.key, part.items);
               });
+              if (preparing.length > 0 && lastPart?.kind !== "exec") {
+                rendered.push(
+                  <ExecutionStrip
+                    key="tool-preparing"
+                    expansionId={`prep:${msg.id}`}
+                    streaming
+                    label={preparingStripLabel(preparing, text)}
+                  >
+                    {preparing.map((entry) => <PreparingStep key={`prep:${entry.tool_call_id}`} entry={entry} />)}
+                  </ExecutionStrip>,
+                );
+              }
               if (!hasTextBlock && hasContent && (msg.status !== "error" || !!msg.errorDetail)
                   && !(msg.status === "error" && isRawToolSchemaError(contentText))) {
                 rendered.push(
@@ -560,7 +600,17 @@ export function AssistantBubble({ msg: ownMsg, verdict, sessionIdOverride, embed
               {hasContent && (msg.status !== "error" || !!msg.errorDetail)
                 && !(msg.status === "error" && isRawToolSchemaError(contentText))
                 ? <MarkdownText text={contentText} streaming={streaming} /> : null}
+              {preparing.length > 0 ? (
+                <ExecutionStrip
+                  expansionId={`prep:${msg.id}`}
+                  streaming
+                  label={preparingStripLabel(preparing, text)}
+                >
+                  {preparing.map((entry) => <PreparingStep key={`prep:${entry.tool_call_id}`} entry={entry} />)}
+                </ExecutionStrip>
+              ) : null}
               {streaming && !hasContent && !waitingApproval && !verdict && !msg.retryStatus
+                && preparing.length === 0
                 && msg.rowKind === "assistant" && runtimeChildren.length === 0
                 && !msg.attachCards?.length && !msg.callRoots?.length
                 ? <TypingIndicator /> : null}

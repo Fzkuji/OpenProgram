@@ -99,7 +99,8 @@ def bring(ids: Iterable[str], with_secrets: Iterable[str] = (), conversations: I
                 if undo is None:
                     row["status"] = "present"
                 else:
-                    row.update(status="updated" if updates else "added", target=item.target, renamed=item.renamed)
+                    row.update(status="updated" if updates else "added", target=item.target, renamed=item.renamed,
+                               **({"folder": item.folder} if item.folder else {}))
                     run.add({**row, "form": form, "folder": item.folder, "before": before,
                              "undo": {"target": item.target, **undo}})
             results.append(row)
@@ -182,6 +183,13 @@ def _contents(item: Found) -> list[Any]:
         return [item.payload[0]]
     if item.kind == HOOK:
         return [(item.payload["event"], item.payload["entry"])]
+    if item.kind == SETTING and isinstance(item.payload, dict):
+        if "key" in item.payload and "value" in item.payload:
+            return [("setting", item.payload["key"], str(item.payload["value"]).casefold())]
+        if "rules" in item.payload and "behavior" in item.payload:
+            return [("rules", item.payload["behavior"], tuple(item.payload["rules"]))]
+        if "model" in item.payload:
+            return [("model", item.payload["model"])]
     return [item.id]
 
 
@@ -251,6 +259,7 @@ def undo(run_id: str = "") -> dict[str, Any]:
     shown = ("id", "app", "kind", "name", "target")
     return {"run": run["id"],
             "results": [{**{key: row.get(key, "") for key in shown}, "status": row["undo_status"],
+                         **({"folder": row["folder"]} if row.get("folder") else {}),
                          **({"error": row["undo_error"]} if row.get("undo_error") else {})} for row in run["results"]],
             "servers": [row["target"] for row in done if row["kind"] == MCP],
             "conversations": sessions,

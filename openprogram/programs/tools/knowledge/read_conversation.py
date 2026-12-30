@@ -5,19 +5,8 @@ from openprogram.programs._host.runtime import function
 from openprogram.programs._authoring.helpers import current_session_id
 
 _DESC = (
-    "Read an agent's conversation (a session branch) as a plain-text transcript: every turn's "
-    "user / assistant content plus the tool and function calls that turn "
-    "made (name, arguments, result, success or failure). Use it to learn "
-    "what was actually done in earlier work — reviewing how a task was "
-    "solved, or recovering a "
-    "procedure from a conversation that is no longer in context. "
-    "Defaults to the current session's active branch. Find session ids "
-    "and branch tips with `list_agents`. Read a turn range with "
-    "start_turn/end_turn (1-based, inclusive; negatives count from the "
-    "end — start_turn=-10 reads the last 10 turns, handy for the "
-    "conclusion of a long session). session_id may also be an execution_id "
-    "from the agent tool or send_message: that reads the agent's result, or "
-    "its status while it still runs."
+    "Read a branch transcript (turns & tool calls) or check an agent `execution_id` result/status. "
+    "Defaults to current session; find IDs via `list_agents`."
 )
 
 
@@ -37,21 +26,12 @@ def read_conversation(
     """Render a session branch as readable text.
 
     Args:
-        session_id: Session to read, or an execution_id to read that
-            agent's result. Empty means the current session.
-        head_id: Branch tip to walk back from (the HEAD half of a
-            `list_agents` `SID:HEAD` target). Empty means the
-            session's active branch.
-        start_turn: First turn to include, as the 1-based `[N]` number
-            shown in the transcript (inclusive). 0 means from the first
-            turn; negative counts from the end — `start_turn=-10` reads
-            the last 10 turns, handy for a session's conclusion.
-        end_turn: Last turn to include (inclusive). 0 means through the
-            last turn; `end_turn=-1` is the last turn.
-        include_function_calls: Include the tool / function calls each
-            turn made. Set false for a conversation-only view.
-        max_chars: Size budget for the transcript. Later turns are
-            dropped once it is reached.
+        session_id: Session/branch/agent or `execution_id` (empty = current).
+        head_id: Branch tip `HEAD` (empty = active branch).
+        start_turn: 1-based start (0 = first; negative = from end).
+        end_turn: 1-based end (0 = last; -1 = last).
+        include_function_calls: Include tool calls (default true).
+        max_chars: Max output chars.
     """
     return _read_conversation_impl(
         session_id=session_id,

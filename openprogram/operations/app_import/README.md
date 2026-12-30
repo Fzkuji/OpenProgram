@@ -43,8 +43,8 @@ names in ``with_secrets``. Conversations have their own import
 - **`models.py`** — The model another agent is set to, when OpenProgram offers it too
 - **`plugin_packages.py`** — The plugins installed in Claude Code and Codex, as plugins here
 - **`previews.py`** — What an item would bring, as text a person can read before choosing it
-- **`project_folders.py`** — What the folders of projects hold for an agent that works there: servers and rule files
-- **`rules.py`** — What another agent may do without a question, as permission rules here
+- **`project_folders.py`** — What the folders of projects hold for an agent that works there: servers, rule files and permissions
+- **`rules.py`** — What another agent may do without a question, as permission rules and modes here
 - **`servers.py`** — An MCP server of another app as an entry of ``mcp_servers.json``
 - **`sources.py`** — Where each app keeps its setup, read as :class:`~.found.Found` items
 - **`writers.py`** — How each kind is found here, written and taken back

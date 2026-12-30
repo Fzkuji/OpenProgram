@@ -197,12 +197,18 @@ def clear_unreachable(machine_id: str, route: str | None = None) -> None:
             table.pop(key, None)
 
 
+def _proxy_for(route: str) -> str | None:
+    if links._is_local_route(route):
+        return None
+    from openprogram.host.machines.peer import proxy_for_route
+
+    return proxy_for_route(route)
+
+
 @contextlib.asynccontextmanager
 async def _client(httpx: Any, route: str) -> AsyncIterator[Any]:
-    from openprogram.host.security.http_proxy import proxy_for_url
-
     loop = asyncio.get_running_loop()
-    proxy = None if links._is_local_route(route) else await asyncio.to_thread(proxy_for_url, route)
+    proxy = None if links._is_local_route(route) else await asyncio.to_thread(_proxy_for, route)
     secure = route.startswith("https://") or (proxy or "").startswith("https://")
     tls = await links._tls_context() if secure else None
     key = (loop, route, proxy, tls)
@@ -246,15 +252,21 @@ def _sent_on(scope: dict, token: str) -> list[tuple[bytes, bytes]]:
             (REMOTE_HOP_HEADER.encode("latin-1"), b"1")]
 
 
-def _trusted(route: str, token: str, *, timeout: float | None = None) -> bool:
-    from openprogram.host.machines import proof  # Not before a passage is used: every process loads this module.
+_UNSET = object()
+
+
+def _trusted(route: str, token: str, *, timeout: float | None = None, proxy: Any = _UNSET) -> bool:
+    from openprogram.host.machines import peer, proof  # Not before a passage is used: every process loads this module.
+
+    resolved_proxy = (None if links._is_local_route(route) else peer.proxy_for_route(route)) if proxy is _UNSET else proxy
+    through: dict[str, Any] = {"trust_env": False, "proxy": resolved_proxy}
     if timeout is None:
-        return proof.trusted(route, token)
+        return proof.trusted(route, token, **through)
     row = proof.row_of(token)
     if not row or time.monotonic() - proof._recent.get((route, row), float("-inf")) < proof.RECENT_SECONDS:
         return True
     machine = proof._machine_of(row)
-    return machine is None or not machine.proves or proof.admits(route, token, timeout=timeout)
+    return machine is None or not machine.proves or proof.admits(route, token, timeout=timeout, **through)
 
 
 async def _carry_request(scope: dict, receive, send, ended: asyncio.Event) -> None:

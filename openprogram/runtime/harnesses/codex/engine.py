@@ -39,6 +39,8 @@ GATEWAY_PREFIX = "openprogram:"
 INTERRUPT_GRACE_SECONDS = 5.0
 #: How often a running turn looks for steering.
 STEER_POLL_SECONDS = 0.5
+#: Backoff delays (seconds) when ``thread/resume`` hits a transient writer lock or SQLite lock.
+RESUME_RETRY_DELAYS: tuple[float, ...] = (0.25, 0.5, 1.0, 1.5)
 #: The context window assumed until Codex reports its own.
 DEFAULT_CONTEXT_WINDOW = 272_000
 
@@ -203,6 +205,63 @@ def _fallback_session_cwd(
     return None
 
 
+def _path_within_project(folder: str, project: Any) -> bool:
+    from pathlib import Path
+
+    try:
+        target = Path(folder).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    roots: list[Any] = []
+    if getattr(project, "path", None):
+        roots.append(project.path)
+    for extra in getattr(project, "source_folders", None) or ():
+        if extra:
+            roots.append(extra)
+    for raw in roots:
+        try:
+            root = Path(str(raw)).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if target == root or root in target.parents:
+            return True
+    return False
+
+
+def _imported_codex_cwd(session_id: str, bound_project: Any) -> Optional[str]:
+    """Return a Codex-imported session's original live ``imported_from.cwd`` when it is still
+    in the local project it was auto-placed into (not manually moved to another project), so
+    ``thread/resume`` does not overwrite Codex's original directory."""
+    import os
+
+    try:
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.project import project_store as _projects
+
+        if not _projects.folder_is_here(bound_project):
+            return None
+        db = default_db()
+        get_meta = getattr(db, "get_session_meta", None)
+        session_meta = (get_meta(session_id) if callable(get_meta) else db.get_session(session_id)) or {}
+        imported = session_meta.get("imported_from")
+        if not (isinstance(imported, dict) and imported.get("agent") == "codex"):
+            return None
+        folder = imported.get("cwd")
+        if not (isinstance(folder, str) and folder and os.path.isdir(folder)):
+            return None
+        placed = imported.get("placed_project_id")
+        project_id = getattr(bound_project, "id", None)
+        if placed:
+            if placed != project_id:
+                return None
+        elif not _path_within_project(folder, bound_project):
+            return None
+        return str(folder)
+    except Exception:  # noqa: BLE001
+        _log.debug("imported codex cwd lookup skipped for %s", session_id, exc_info=True)
+        return None
+
+
 def _workdir_for(
     session_id: str,
     branch_id: Optional[str],
@@ -212,7 +271,8 @@ def _workdir_for(
     import os
 
     resolved: Optional[str] = None
-    has_explicit_binding = False
+    has_worktree = False
+    bound_project: Any = None
     try:
         from openprogram.runtime.conversation.session_settings.workdir import runtime_location_for
         from openprogram.state.store.project import project_store as _projects
@@ -223,18 +283,20 @@ def _workdir_for(
         if workdir:
             resolved = str(workdir)
         bound_project = _projects.project_for_session(session_id) if session_id else None
-        has_explicit_binding = bool(
-            current_worktree_path()
-            or loc.get("worktree") is not None
-            or (bound_project is not None and not getattr(bound_project, "is_default", False))
-        )
+        has_worktree = bool(current_worktree_path() or loc.get("worktree") is not None)
     except Exception:  # noqa: BLE001 - the server's folder is never a conversation's
         _log.debug("workdir not resolved for %s", session_id, exc_info=True)
 
-    if not has_explicit_binding:
-        fallback = _fallback_session_cwd(session_id, branch_id, record_cwd=record_cwd)
-        if fallback:
-            return fallback
+    if not has_worktree:
+        has_explicit_project = bound_project is not None and not getattr(bound_project, "is_default", False)
+        if not has_explicit_project:
+            fallback = _fallback_session_cwd(session_id, branch_id, record_cwd=record_cwd)
+            if fallback:
+                return fallback
+        else:
+            preserved = _imported_codex_cwd(session_id, bound_project)
+            if preserved:
+                return preserved
     return resolved or os.path.expanduser("~")
 
 
@@ -306,6 +368,135 @@ def _agent_for(req: Any, listed: Optional[dict], machine: Any = None) -> tuple[l
 #: For a thread that began while the folder's instruction files waited for the person's agreement.
 _FOLDER_FILES_NOTE = ("The person has now agreed to the instruction files of this folder. Read the AGENTS.md files "
                       "that apply to the working directory and follow them from here on.")
+
+
+def _is_active_writer_error(exc: AppServerError) -> bool:
+    return "already has an active writer" in str(exc).lower()
+
+
+def _is_missing_thread_error(exc: AppServerError, *, machine: Any = None) -> bool:
+    """Whether Codex explicitly reported that the thread no longer exists (so starting a new
+    thread with a handoff is appropriate). Transient errors, timeouts, and writer locks are
+    NOT missing-thread errors and must never silently spawn an orphan thread."""
+    text = str(exc).lower()
+    if any(phrase in text for phrase in (
+        "no rollout found",
+        "thread not found",
+        "session not found",
+        "no conversation found",
+    )):
+        return True
+    # On another machine OpenProgram never modifies Codex's files to switch providers; a thread
+    # saved on an unconfigured provider there starts over with a handoff.
+    if machine is not None:
+        data = exc.data if isinstance(exc.data, dict) else {}
+        if data.get("type") == "modelProviderNotConfigured" or (
+            "model provider" in text and "not configured" in text
+        ):
+            return True
+    return False
+
+
+def _is_transient_resume_error(exc: AppServerError) -> bool:
+    text = str(exc).lower()
+    return _is_active_writer_error(exc) or any(
+        phrase in text for phrase in ("database is locked", "sqlite", "disk i/o error", "temporarily unavailable")
+    )
+
+
+def _active_writer_error(thread_id: str) -> AppServerError:
+    return AppServerError(
+        f"Codex thread {thread_id} is currently open in another Codex app or CLI process "
+        "(active writer lock) and cannot be resumed here yet. Close or switch away from "
+        "this conversation in Codex / ChatGPT Desktop, then send the message again.",
+        zh=f"Codex 对话 {thread_id} 当前正在另一个 Codex 应用或 CLI 进程中打开（存在活跃写入锁），"
+           "暂时无法在这里继续。请在 Codex / ChatGPT 桌面端关闭或切换到其他对话后，再重新发送消息。",
+    )
+
+
+def _resume_thread(
+    server: AppServer,
+    thread_id: str,
+    params: dict[str, Any],
+    *,
+    pool_key: str,
+    cancel_event: threading.Event,
+    machine: Any = None,
+) -> Optional[bool]:
+    """Resume ``thread_id`` on ``server``.
+
+    Returns ``True`` when resumed, ``False`` when cancelled while waiting on a transient lock,
+    or ``None`` when Codex reports the thread no longer exists. Any other failure (including a
+    persistent active writer lock held by Codex / ChatGPT Desktop) raises ``AppServerError``
+    so the caller never silently spawns an orphan thread or overwrites ``harness_threads``.
+    """
+    delays = (0.0, *RESUME_RETRY_DELAYS)
+    last_exc: Optional[AppServerError] = None
+    for attempt, delay in enumerate(delays):
+        if delay > 0 and cancel_event.wait(delay):
+            return False
+        pool().wait_closed(pool_key, cancel_event, thread_id=thread_id)
+        if cancel_event.is_set():
+            return False
+        try:
+            server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **params})
+            return True
+        except AppServerError as exc:
+            if exc.exited:
+                raise
+            if _is_missing_thread_error(exc, machine=machine):
+                _log.info("Codex thread %s no longer exists (%s); starting another", thread_id, exc)
+                return None
+            if _is_transient_resume_error(exc) and attempt + 1 < len(delays):
+                last_exc = exc
+                _log.debug(
+                    "Codex thread %s resume blocked (%s); retrying (%d/%d)",
+                    thread_id, exc, attempt + 1, len(delays) - 1,
+                )
+                continue
+            if _is_active_writer_error(exc):
+                _log.warning("Codex thread %s not resumed after retries: %s", thread_id, exc)
+                raise _active_writer_error(thread_id) from exc
+            _log.warning("Codex thread %s failed to resume: %s", thread_id, exc)
+            raise
+    if last_exc is not None:
+        if _is_active_writer_error(last_exc):
+            raise _active_writer_error(thread_id) from last_exc
+        raise last_exc
+    return False
+
+
+def _fork_thread(
+    server: AppServer,
+    thread_id: str,
+    common: dict[str, Any],
+    *,
+    machine: Any = None,
+) -> Optional[str]:
+    """Fork ``thread_id`` on ``server``; returns the new thread id, or ``None`` only when the
+    source thread no longer exists or this Codex CLI does not implement ``thread/fork``."""
+    params = {"threadId": thread_id, "excludeTurns": True, **common}
+    try:
+        answer = server.request("thread/fork", params)
+    except AppServerError as exc:
+        if exc.exited:
+            raise
+        if "excludeturns" in str(exc).lower():
+            params.pop("excludeTurns", None)
+            try:
+                answer = server.request("thread/fork", params)
+            except AppServerError as retry_exc:
+                if retry_exc.exited:
+                    raise
+                exc = retry_exc
+            else:
+                return ((answer or {}).get("thread") or {}).get("id")
+        if _is_missing_thread_error(exc, machine=machine) or exc.code == -32601 or "unknown thread/fork" in str(exc).lower():
+            _log.info("Codex thread %s not forked (%s); starting another", thread_id, exc)
+            return None
+        _log.warning("Codex thread %s failed to fork: %s", thread_id, exc)
+        raise
+    return ((answer or {}).get("thread") or {}).get("id")
 
 
 class CodexTurn(HarnessTurn):
@@ -524,23 +715,36 @@ class CodexTurn(HarnessTurn):
             if fresh or thread_id not in loaded:
                 resumed = _resume_provider(self.machine, thread_id, model)
                 try:
-                    server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **resumed, **common})
-                except AppServerError as exc:
-                    if exc.exited:
-                        raise
-                    _log.info("Codex thread %s not resumed (%s); starting another", thread_id, exc)
+                    outcome = _resume_thread(
+                        server,
+                        str(thread_id),
+                        {**resumed, **common},
+                        pool_key=self.pool_key,
+                        cancel_event=self.cancel_event,
+                        machine=self.machine,
+                    )
+                except AppServerError:
+                    # If this branch already owns the thread, record retry metadata (without
+                    # advancing ``seen``) so a UI retry on a new sibling branch resumes the
+                    # existing thread once unlocked instead of forking it.
+                    if (isinstance(own, dict) and own.get("thread_id") == thread_id
+                            and not own.get("shared") and own.get("own_turns")):
+                        handoff.write_record(
+                            db, self.req.session_id, PROVIDER, key,
+                            handoff.retry_record(self.history, getattr(self.req, "user_text", None)),
+                        )
+                    raise
+                if outcome is False:
+                    return None  # cancelled while waiting on a transient writer lock
+                if outcome is None:
                     thread_id, plan = None, handoff.ThreadPlan("start", missed=list(self.history))
             note = handoff.handoff_text(plan.missed) if thread_id else None
             if thread_id and now_on:
                 # A resumed thread keeps the instructions it began with.
                 note = "\n\n".join(part for part in (note, _FOLDER_FILES_NOTE) if part)
         elif plan.action == "fork":
-            try:
-                answer = server.request("thread/fork", {"threadId": plan.thread_id, **common})
-                thread_id = ((answer or {}).get("thread") or {}).get("id")
-            except AppServerError as exc:
-                if exc.exited:
-                    raise
+            thread_id = _fork_thread(server, str(plan.thread_id), common, machine=self.machine)
+            if not thread_id:
                 plan = handoff.ThreadPlan("start", missed=list(self.history))
         if thread_id is None:
             instructions = handoff.handoff_text(plan.missed)
@@ -596,9 +800,27 @@ class CodexTurn(HarnessTurn):
         entries.extend(image_entries)
         return entries
 
+    def _resolve_thread_key(self) -> None:
+        """Align omitted ``req.branch_id`` and sole ``active_branch_id`` onto the same branch
+        thread record so CLI/API and Web/Desktop turns do not fork each other."""
+        if self.thread_key.startswith("agent:"):
+            return
+        try:
+            from openprogram.runtime.context.session_database import default_db
+
+            db = default_db()
+            records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
+            resolved = handoff.resolve_thread_key(db, self.req, self.history, records)
+            if resolved != self.thread_key:
+                self.thread_key = resolved
+                self.pool_key = f"{self.req.session_id}:{self.thread_key}"
+        except Exception:  # noqa: BLE001 - keep default key on lookup error
+            _log.debug("Codex thread key resolution skipped for %s", self.req.session_id, exc_info=True)
+
     # -- the turn ---------------------------------------------------------
 
     def run(self) -> tuple[str, dict, list[dict]]:
+        self._resolve_thread_key()
         try:
             extra_args, env, model = self._launch()
         except machines.MachineAgentError as exc:
@@ -624,6 +846,8 @@ class CodexTurn(HarnessTurn):
             cwd = self._cwd()
             settings = permission_settings(getattr(self.req, "permission_mode", None))
             note = self._thread(server, fresh, model, cwd, {**settings, "extra": agent_params})
+            if self.thread_id is None and self.cancel_event.is_set():
+                return "", self.usage, self.tool_calls
             # The app sync leaves the thread alone while this turn writes into it.
             self.marked = (PROVIDER, str(self.thread_id))
             handoff.enter_running(self.marked)
@@ -1034,6 +1258,7 @@ class CodexCompaction:
                  model_id: Optional[str], on_event: Any,
                  cancel_event: Optional[threading.Event] = None) -> None:
         self.session_id = session_id
+        self._explicit_branch = bool(branch_id)
         self.branch_id = branch_id or "main"
         self.history = history
         self.model_id = model_id
@@ -1055,7 +1280,8 @@ class CodexCompaction:
         self.latest_context_tokens = 0
         self.context_window = DEFAULT_CONTEXT_WINDOW
 
-    def _tokens_before(self, sess: dict) -> int:
+    def _tokens_before(self, sess: dict) -> tuple[int, bool]:
+        """Return ``(tokens_before, from_recorded_usage)`` for pre-compaction context size."""
         usage = sess.get("_usage") or {}
         if isinstance(usage, str):
             try:
@@ -1065,16 +1291,16 @@ class CodexCompaction:
         if isinstance(usage, dict):
             prompt = int(usage.get("last_prompt_tokens") or 0) + int(usage.get("last_cache_read_tokens") or 0)
             if prompt > 0:
-                return prompt
+                return prompt, True
         try:
             from openprogram.runtime.context.token_accounting.session_stats import estimate_total_used
             total, _ = estimate_total_used(self.session_id, sess.get("head_id"))
             if total > 0:
-                return int(total)
+                return int(total), False
         except Exception:  # noqa: BLE001 - falls back to raw history estimate
             _log.debug("tokens_before estimate fallback failed for %s", self.session_id, exc_info=True)
         from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens
-        return int(estimate_history_tokens(self.history))
+        return int(estimate_history_tokens(self.history)), False
 
     def _emit_failed(self, error: str, *, cancelled: bool, tokens_before: int,
                      started: float) -> dict:
@@ -1180,13 +1406,23 @@ class CodexCompaction:
         except machines.MachineAgentError:
             return None  # no Codex to ask: OpenProgram compacts the conversation itself
         records = handoff.read_records(db, self.session_id, PROVIDER, machines.id_of(machine))
+        resolved_branch = handoff.resolve_thread_key(
+            db,
+            SimpleNamespace(session_id=self.session_id, branch_id=self.branch_id if self._explicit_branch else None),
+            self.history,
+            records,
+        )
+        if resolved_branch != self.branch_id:
+            self.branch_id = resolved_branch
+            self.req.branch_id = self.branch_id
+            self.pool_key = f"{self.session_id}:{self.branch_id}"
         plan = handoff.plan_thread(records, self.branch_id, self.history)
         if plan.action not in ("resume", "fork") or not plan.thread_id:
             return None
 
         sess = db.get_session(self.session_id) or {}
         active_branch_id = sess.get("active_branch_id")
-        tokens_before = self._tokens_before(sess)
+        tokens_before, tokens_before_recorded = self._tokens_before(sess)
         started = time.time()
 
         try:
@@ -1197,7 +1433,7 @@ class CodexCompaction:
         cwd = _workdir_for(self.session_id, self.branch_id)
         settings = permission_settings(branch_setting(self.req, "permission_mode"))
 
-        pool().wait_closed(self.pool_key, self.cancel_event)
+        pool().wait_closed(self.pool_key, self.cancel_event, thread_id=plan.thread_id)
         if self.cancel_event.is_set():
             return self._emit_failed(
                 "Compaction cancelled; history unchanged",
@@ -1247,24 +1483,23 @@ class CodexCompaction:
                     loaded.discard(thread_id)
                 if fresh or thread_id not in loaded:
                     resumed = _resume_provider(machine, thread_id, model)
-                    try:
-                        server.request("thread/resume", {"threadId": thread_id, "excludeTurns": True, **resumed, **common})
-                    except AppServerError as exc:
-                        if exc.exited:
-                            raise
-                        _log.info("Codex thread %s not resumed for compaction (%s)", thread_id, exc)
+                    outcome = _resume_thread(
+                        server,
+                        str(thread_id),
+                        {**resumed, **common},
+                        pool_key=self.pool_key,
+                        cancel_event=self.cancel_event,
+                        machine=machine,
+                    )
+                    if outcome is False:
+                        cancelled = True
+                        thread_id = None
+                    elif outcome is None:
+                        _log.info("Codex thread %s no longer exists for compaction; falling back to DAG", thread_id)
                         fallback_to_dag = True
                         return None
             else:
-                try:
-                    answer = server.request("thread/fork", {"threadId": plan.thread_id, **common})
-                    thread_id = ((answer or {}).get("thread") or {}).get("id")
-                except AppServerError as exc:
-                    if exc.exited:
-                        raise
-                    _log.info("Codex thread %s not forked for compaction (%s)", plan.thread_id, exc)
-                    fallback_to_dag = True
-                    return None
+                thread_id = _fork_thread(server, str(plan.thread_id), common, machine=machine)
                 if not thread_id:
                     fallback_to_dag = True
                     return None
@@ -1275,33 +1510,36 @@ class CodexCompaction:
                      **({"machine": machine.id} if machine is not None else {})},
                 )
 
-            if thread_id not in loaded:
-                loaded_at[thread_id] = time.time()
-            loaded.add(thread_id)
-            self.thread_id = thread_id
-
-            if self.cancel_event.is_set():
+            if cancelled or thread_id is None:
                 cancelled = True
             else:
-                self.marked = (PROVIDER, str(thread_id))
-                handoff.enter_running(self.marked)
-                self.on_event({"type": "chat_response", "data": {
-                    "type": "compaction_started",
-                    "session_id": self.session_id,
-                    "user_initiated": True,
-                    "trigger": "manual",
-                    "tokens_before": tokens_before,
-                }})
-                self.compacting = True
-                server.request("thread/compact/start", {"threadId": thread_id})
-                completed = self._drain()
-                if completed is None or completed.get("status") == "interrupted" or (
-                    self.cancel_event.is_set() and completed.get("status") != "failed"
-                ):
+                if thread_id not in loaded:
+                    loaded_at[thread_id] = time.time()
+                loaded.add(thread_id)
+                self.thread_id = thread_id
+
+                if self.cancel_event.is_set():
                     cancelled = True
-                elif completed.get("status") == "failed":
-                    error_message = _turn_error(completed.get("error") or self.last_error or {
-                        "message": "Codex could not compact this thread."}, self.model_id, server, machine).message
+                else:
+                    self.marked = (PROVIDER, str(thread_id))
+                    handoff.enter_running(self.marked)
+                    self.on_event({"type": "chat_response", "data": {
+                        "type": "compaction_started",
+                        "session_id": self.session_id,
+                        "user_initiated": True,
+                        "trigger": "manual",
+                        "tokens_before": tokens_before,
+                    }})
+                    self.compacting = True
+                    server.request("thread/compact/start", {"threadId": thread_id})
+                    completed = self._drain()
+                    if completed is None or completed.get("status") == "interrupted" or (
+                        self.cancel_event.is_set() and completed.get("status") != "failed"
+                    ):
+                        cancelled = True
+                    elif completed.get("status") == "failed":
+                        error_message = _turn_error(completed.get("error") or self.last_error or {
+                            "message": "Codex could not compact this thread."}, self.model_id, server, machine).message
         except AppServerError as exc:
             crashed = exc.exited or not server.alive
             if self.cancel_event.is_set() and crashed:
@@ -1345,9 +1583,21 @@ class CodexCompaction:
                 cancelled=False, tokens_before=tokens_before, started=started,
             )
 
+        # When tokens_before came from recorded Codex usage, require Codex's
+        # reported post-compaction size to shrink so stale pre-compaction usage
+        # is ignored. When tokens_before fell back to OpenProgram's local
+        # estimate, Codex's own prompt size is on a different scale, so accept
+        # Codex's authoritative thread/tokenUsage/updated directly.
         tokens_after = (
             self.latest_context_tokens
-            if (self.latest_context_tokens > 0 and (tokens_before <= 0 or self.latest_context_tokens < tokens_before))
+            if (
+                self.latest_context_tokens > 0
+                and (
+                    not tokens_before_recorded
+                    or tokens_before <= 0
+                    or self.latest_context_tokens < tokens_before
+                )
+            )
             else 0
         )
         from openprogram.runtime.context.token_accounting import measure

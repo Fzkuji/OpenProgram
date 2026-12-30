@@ -92,6 +92,17 @@ def _repair_tool_results(messages: list[Message]) -> list[Message]:
             # Keep committed partial text and calls, not incomplete reasoning
             # signatures. The original error and usage remain untouched.
             content = [block for block in msg.content if not isinstance(block, ThinkingContent)]
+            has_substantive = any(
+                (isinstance(block, TextContent) and bool(block.text))
+                or not isinstance(block, TextContent)
+                for block in content
+            )
+            if not has_substantive:
+                # An aborted or errored response that emitted no visible text or
+                # tool calls has nothing to replay; emitting a synthetic
+                # _INTERRUPTED message diverges from DAG rendering (which drops
+                # empty rounds) and breaks the cached prefix on the next turn.
+                continue
             if not any(isinstance(block, TextContent) and block.text == _INTERRUPTED for block in content):
                 content.insert(0, TextContent(text=_INTERRUPTED))
             msg = msg.model_copy(update={"content": content})

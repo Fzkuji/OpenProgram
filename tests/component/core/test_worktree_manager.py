@@ -6,6 +6,7 @@ worktree`` lifecycle against a throwaway repo in pytest's tmp_path.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -544,3 +545,67 @@ def test_the_snapshots_of_a_worktree_go_with_it(isolated_state, repo):
     assert (store.folder / "folder.json").exists()
     mgr.discard_worktree(wt.id)
     assert not (store.folder / "folder.json").exists()
+
+
+def test_prepare_and_open_pr_commits_without_git_identity(isolated_state, repo, monkeypatch):
+    """``prepare_and_open_pr`` passes fallback identity to ``git commit`` in clean environments."""
+    mgr = WorktreeManager()
+    wt = mgr.create_worktree(str(repo), label="pr-clean-env")
+    (Path(wt.worktree_path) / "feature.py").write_text("x = 42\n", encoding="utf-8")
+
+    # Remove local repo identity, disallow OS GECOS synthesis, and block global/system config.
+    subprocess.run(["git", "config", "--unset-all", "user.name"], cwd=repo, check=False)
+    subprocess.run(["git", "config", "--unset-all", "user.email"], cwd=repo, check=False)
+    subprocess.run(["git", "config", "user.useConfigOnly", "true"], cwd=repo, check=True)
+    for var in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("HOME", str(isolated_state / "empty-home"))
+    (isolated_state / "empty-home").mkdir(exist_ok=True)
+
+    # Confirm git truly lacks committer identity in this worktree.
+    ident_check = subprocess.run(
+        ["git", "var", "GIT_COMMITTER_IDENT"],
+        cwd=wt.worktree_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert ident_check.returncode != 0
+
+    gh_calls: list[list[str]] = []
+
+    def fake_gh(cmd, **_kwargs):
+        gh_calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="https://github.com/o/r/pull/99\n", stderr="")
+
+    res = mgr.prepare_and_open_pr(
+        wt.id,
+        title="Add feature",
+        body="Auto-committed in clean env",
+        commit_message="feat: add feature",
+        push=False,
+        gh_runner=fake_gh,
+    )
+
+    assert res["opened"] is True
+    assert res["pr_url"] == "https://github.com/o/r/pull/99"
+    assert gh_calls and gh_calls[0][:3] == ["gh", "pr", "create"]
+    log_out = subprocess.run(
+        ["git", "log", "-1", "--format=%s|%an|%ae"],
+        cwd=wt.worktree_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    ).stdout.strip()
+    assert log_out == "feat: add feature|OpenProgram|agent@openprogram.local"

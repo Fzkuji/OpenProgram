@@ -63,6 +63,7 @@ from .claude_live import registry, registry_dir, transcripts
 from .followed import Followed, key as source_key
 from .model import AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity
 from .reading import decode, encode
+from .sanitize import remove_secret_values
 
 _log = logging.getLogger(__name__)
 
@@ -133,6 +134,11 @@ class Writer:
 
     def write(self, batch: Batch) -> Written:
         began = time.thread_time()
+        external_projects = batch.get("external_projects")
+        if external_projects:
+            from . import placing
+            if placing.sync_external_projects(external_projects):
+                self._projects = True
         found = [decode(values) for values in batch["found"]]
         live, asked = ({(agent, source_id) for agent, source_id in batch[name]} for name in ("live", "asked"))
         took: dict[Key, float] = {}
@@ -243,6 +249,8 @@ class Follower:
         self._held: dict[Path, Optional[tuple[int, int]]] = {}
         self._held_touched_at: dict[Path, float] = {}
         self._codex_archived: Optional[set[str]] = None
+        self._codex_projects: list[dict[str, Any]] = []
+        self._synced_codex_projects: Optional[tuple] = None
         #: The conversation here of each one being answered, and the app it is shown in.
         self._here: dict[Key, dict[str, str]] = {}
         self.activity: dict[str, dict] = {}
@@ -473,7 +481,19 @@ class Follower:
 
     def _threads(self) -> list[Item]:
         db = codex_threads.state_db(self.codex_home)
-        held = [db, db.with_name(db.name + "-wal")] if db else []
+        held: list[Path] = [db, db.with_name(db.name + "-wal")] if db else []
+        for base in (
+            self.codex_home / ".codex-global-state.sqlite",
+            self.codex_home / "sqlite" / "codex.db",
+        ):
+            if base.exists():
+                held.extend([base, base.with_name(base.name + "-wal")])
+        for plain in (
+            self.codex_home / ".codex-global-state.json",
+            self.codex_home / "session_index.jsonl",
+        ):
+            if plain.exists():
+                held.append(plain)
         looked = [path for path in [*self.files.held, *held] if path.parent.is_dir()]
         held_map: dict[Path, Optional[tuple[int, int]]] = {}
         held_touched: dict[Path, float] = {}
@@ -488,11 +508,16 @@ class Follower:
                 held_touched[path] = self._touched_at(stat)
         self._held = held_map
         self._held_touched_at = held_touched
-        result = codex_threads.listing(self.codex_home) if db else None
+        result = codex_threads.catalog(self.codex_home) if db else None
         if result is None:
             self._codex_archived = None
+            self._codex_projects = []
             return []
-        threads, self._codex_archived = result
+        threads, self._codex_archived, codex_projects = result
+        self._codex_projects = [
+            {**proj.to_dict(), "name": remove_secret_values(proj.name)}
+            for proj in codex_projects
+        ]
         return [codex_sync.item_of(thread) for thread in threads]
 
     def _look(self, lists: set[str], keys: set[Key], *, registered: bool, at_once: bool = False,
@@ -548,6 +573,15 @@ class Follower:
             else:
                 self._open.pop(key, None)
         self.starting(None)
+        project_sig = tuple(
+            (str(p.get("id") or ""), str(p.get("name") or ""), tuple(p.get("roots") or ()))
+            for p in self._codex_projects
+        )
+        external_projects = (
+            self._codex_projects
+            if self._codex_projects and (everything or project_sig != self._synced_codex_projects)
+            else None
+        )
         if self.batch_size and (due or self._pending):
             # When the watcher is quiet, drain in queue order without
             # rebuilding or sorting the entire history for each batch.
@@ -559,7 +593,7 @@ class Follower:
                     if (item := self._items.get(key[0], {}).get(key[1])) is not None:
                         due[key] = item
                         changed += not self._stands(key, item, key in live, listed)
-                yield from self._syncing(due, live, priority)
+                yield from self._syncing(due, live, priority, external_projects=external_projects, project_sig=project_sig)
                 return
             for key in list(self._pending):
                 pending = self._items.get(key[0], {}).get(key[1])
@@ -568,6 +602,8 @@ class Follower:
                 else:
                     due.setdefault(key, pending)
             if not due:
+                if external_projects:
+                    yield from self._syncing({}, live, priority, external_projects=external_projects, project_sig=project_sig)
                 return
             # New/active work comes first. Leave one slot for the oldest queued
             # item so a steady stream of writes cannot starve the backfill.
@@ -583,7 +619,7 @@ class Follower:
                 selected[-1] = oldest
             selected += [key for key in ordered if key in unchanged][:UNCHANGED_BATCH_SIZE]
             due = {key: due[key] for key in selected}
-        yield from self._syncing(due, live, priority)
+        yield from self._syncing(due, live, priority, external_projects=external_projects, project_sig=project_sig)
         for key in due:
             self._pending.pop(key, None)
 
@@ -618,11 +654,16 @@ class Follower:
         self._write_all(self._syncing(due, live, priority))
 
     def _syncing(self, due: dict[Key, Item], live: dict[Key, Activity],
-                 priority: Optional[set[Key]] = None) -> Steps:
-        if not due:
+                 priority: Optional[set[Key]] = None, *,
+                 external_projects: Optional[list[dict[str, Any]]] = None,
+                 project_sig: Optional[tuple] = None) -> Steps:
+        if not due and not external_projects:
             return
         costs: dict[Key, float] = {}
-        wanted = yield from self._bring(due, live, priority, costs)
+        wanted = yield from self._bring(
+            due, live, priority, costs,
+            external_projects=external_projects, project_sig=project_sig,
+        )
         if wanted:
             yield from self._bring({key: item for key, item in due.items() if key in wanted}, live, priority,
                                    costs, whole=True)
@@ -649,7 +690,9 @@ class Follower:
             self._took[key] = took
 
     def _bring(self, due: dict[Key, Item], live: dict[Key, Activity], priority: Optional[set[Key]],
-               costs: dict[Key, float], *, whole: bool = False) -> Generator[Batch, Written, set[Key]]:
+               costs: dict[Key, float], *, whole: bool = False,
+               external_projects: Optional[list[dict[str, Any]]] = None,
+               project_sig: Optional[tuple] = None) -> Generator[Batch, Written, set[Key]]:
         """Read ``due`` and hand out what is to be written; those of them wanted whole. ``whole``: the first reading lacked text that is
         needed. The CPU time each one took, here and to write, is added to ``costs``."""
         held = app_removals.in_trash()
@@ -657,20 +700,30 @@ class Follower:
         wanted: set[Key] = set()
         found: dict[Key, list[dict[str, Any]]] = {}
         characters = 0
+        pending_projects = external_projects
 
         def hand_out() -> Steps:
-            nonlocal characters
+            nonlocal characters, pending_projects
             keys = list(found)
-            written = yield {"found": [values for read in found.values() for values in read],
-                             "live": [list(key) for key in keys if key in live],
-                             "asked": [list(key) for key in keys if key in (priority or ())]}
+            batch: Batch = {
+                "found": [values for read in found.values() for values in read],
+                "live": [list(key) for key in keys if key in live],
+                "asked": [list(key) for key in keys if key in (priority or ())],
+            }
+            if pending_projects:
+                batch["external_projects"] = pending_projects
+            written = yield batch
+            if pending_projects:
+                self._synced_codex_projects = project_sig
+                pending_projects = None
             found.clear()
             characters = 0
             wanted.update((agent, source_id) for agent, source_id in written["wanted"])
             for agent, source_id, seconds in written["took"]:
                 costs[(agent, source_id)] = costs.get((agent, source_id), 0.0) + seconds
-            for key in keys:
-                costs[key] = costs.get(key, 0.0) + written["shared"] / len(keys)
+            if keys:
+                for key in keys:
+                    costs[key] = costs.get(key, 0.0) + written["shared"] / len(keys)
 
         for key, item in due.items():
             if stopping.requested():
@@ -693,7 +746,7 @@ class Follower:
                     yield from hand_out()
             readings = None
         self.starting(None)
-        if found:
+        if found or pending_projects:
             yield from hand_out()
         return wanted
 
@@ -740,8 +793,15 @@ def _files(item: Item, *, shared: bool = False) -> list[Path]:
     return [path for path in (item.log, *item.extra_logs) if path is not None] if shared or not item.shared_log else []
 
 
+def _project_stamp(item: Item) -> Any:
+    proj = getattr(item, "external_project", None)
+    if isinstance(proj, dict):
+        return proj.get("id"), proj.get("name"), tuple(proj.get("roots") or ())
+    return "projectless" if getattr(item, "projectless", False) else None
+
+
 def _stamp(item: Item, running: bool) -> Any:
-    return item.updated_at, item.stamp(running)
+    return item.updated_at, item.stamp(running), getattr(item, "title", ""), _project_stamp(item)
 
 
 def _default_store():

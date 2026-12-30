@@ -234,6 +234,8 @@ class BoundReply:
         self._open_failure: Optional[_Failure] = None
         self._failed = False
         self._done = False
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
 
     def _still_bound(self) -> bool:
         """Verify the session has not been deleted, unbound, or repointed mid-turn."""
@@ -281,12 +283,10 @@ class BoundReply:
         with self._lock:
             if self._done or self._open_failure is not None:
                 return
-            if kind == "text" and event.get("text"):
-                delivery = self._open_locked()
-                if delivery is not None:
-                    from openprogram.state.messages.reply_text import stream_text
-                    delivery.feed(stream_text(event))
-            elif kind == "tool_use" and self._delivery is not None:
+            if piece := self._stream_text.event(event):
+                if (delivery := self._open_locked()) is not None:
+                    delivery.feed(piece)
+            if kind == "tool_use" and self._delivery is not None:
                 self._delivery.flush(response_ended=not event.get("provider_executed"))
             elif kind == "retry" and event.get("restart") and self._delivery is not None:
                 # The request is sent again after a transport failure and what it
@@ -341,6 +341,8 @@ class BoundReply:
             if self._done:
                 return
             self._done = True
+            if (tail := self._stream_text.flush()) and (delivery := self._open_locked()) is not None:
+                delivery.feed(tail)
             if self._delivery is None and self._open_failure is None:
                 return
         self._end(lambda delivery: delivery.finish("", streamed_only=True))

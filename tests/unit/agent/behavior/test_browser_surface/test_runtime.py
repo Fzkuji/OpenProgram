@@ -18,7 +18,7 @@ def test_built_in_pages_are_a_target_of_the_one_screen_tool():
 
     assert get_agent_tool("web_use") is None
     assert "computer_use" in DEFAULT_TOOLS
-    assert "computer_use" not in DEFERRED_DEFAULT_TOOLS
+    assert "computer_use" in DEFERRED_DEFAULT_TOOLS
     tool = next(item for item in agent_tools(names=["computer_use"]) if item.name == "computer_use")
     assert "browser" in tool.parameters["properties"]["type"]["enum"]
     assert apply_tool_policy([tool], source="plan") == []

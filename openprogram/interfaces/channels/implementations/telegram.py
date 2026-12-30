@@ -12,7 +12,13 @@ Protocol:
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import os
+from pathlib import Path
+import random
+import tempfile
 import threading
 import time
 from typing import Any
@@ -26,6 +32,10 @@ _log = logging.getLogger(__name__)
 TELEGRAM_API = "https://api.telegram.org"
 #: 401 = token 被撤销, 404 = URL 里的 token 不存在. 409 (另一个轮询者) 会过去, 继续重试.
 _TOKEN_REJECTED_STATUSES = frozenset({401, 404})
+_CONFLICT_WAIT_SECONDS = 5
+_POLL_BACKOFF_BASE = 2.0
+_POLL_BACKOFF_MAX = 60.0
+_RETRY_AFTER_MAX = 300.0
 #: 消息字段 → 没带文件名 / MIME 时用的默认值.
 _MEDIA_FIELDS = (
     ("voice", "voice.ogg", "audio/ogg"),
@@ -34,6 +44,88 @@ _MEDIA_FIELDS = (
     ("video_note", "video_note.mp4", "video/mp4"),
     ("animation", "animation.mp4", "video/mp4"),
 )
+
+
+def _offset_path_for_account(account_id: str) -> Path:
+    from openprogram.interfaces.channels.accounts import account_dir
+
+    return account_dir("telegram", account_id) / "offset.json"
+
+
+def _load_offset_for_account(account_id: str) -> int:
+    path = _offset_path_for_account(account_id)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            return 0
+        return max(0, int(raw.get("offset", 0)))
+    except (FileNotFoundError, json.JSONDecodeError, TypeError, ValueError, OSError):
+        return 0
+
+
+def _save_offset_for_account(account_id: str, offset: int) -> None:
+    from openprogram.host._platform.filesystem import replace_file, sync_directory
+
+    path = _offset_path_for_account(account_id)
+    payload = json.dumps({"offset": max(0, int(offset))}, sort_keys=True)
+    tmp_path: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent,
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            replace_file(tmp_path, path)
+            sync_directory(path.parent)
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+    except OSError:
+        _log.warning("[telegram:%s] could not save the poll offset", account_id)
+
+
+def _close_client(client: Any) -> None:
+    if client is None:
+        return
+    close = getattr(client, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+        return
+    exit_fn = getattr(client, "__exit__", None)
+    if callable(exit_fn):
+        with contextlib.suppress(Exception):
+            exit_fn(None, None, None)
+
+
+def _poll_backoff(consecutive_errors: int) -> float:
+    base = min(
+        _POLL_BACKOFF_MAX,
+        _POLL_BACKOFF_BASE * (2 ** min(max(consecutive_errors, 1) - 1, 5)),
+    )
+    return base * random.uniform(0.8, 1.2)
+
+
+def _extract_retry_after(data: dict[str, Any], headers: Any = None) -> float:
+    params = data.get("parameters")
+    val = params.get("retry_after") if isinstance(params, dict) else None
+    if val is None and headers is not None:
+        with contextlib.suppress(Exception):
+            val = headers.get("Retry-After")
+    if val is None:
+        return 0.0
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return 0.0
+    if parsed <= 0:
+        return 0.0
+    return min(parsed, _RETRY_AFTER_MAX)
 
 
 class TelegramChannel(Channel):
@@ -50,7 +142,7 @@ class TelegramChannel(Channel):
         self.account_id = account_id
         self.token = token
         self.base = f"{TELEGRAM_API}/bot{token}"
-        self.offset = 0
+        self.offset = _load_offset_for_account(account_id)
         # 进程内去重在重启后就没了; 启动前发的消息被编辑时不能当新消息.
         self.started_at = time.time()
         # 群聊语义 — 显式账号配置 (accounts.ACCOUNT_SETTINGS), 不是隐式
@@ -64,6 +156,7 @@ class TelegramChannel(Channel):
         # 机器人说的"并剥掉提及. _learn_identity 里 getMe 后填充.
         self.bot_username = ""
         self.bot_user_id = ""
+        self._poll_client: Any = None
 
     def peer_id_for(self, ch_msg) -> str:
         if (ch_msg.chat_type == "group"
@@ -76,49 +169,110 @@ class TelegramChannel(Channel):
         from openprogram.host.security.safe_http import safe_client
 
         tag = f"telegram:{self.account_id}"
-        if not self._learn_identity():
-            _log.warning("[%s] online (identity check failed); continuing", tag)
+        client = None
+        consecutive_errors = 0
 
-        while not stop.is_set():
+        try:
             try:
-                with self.waiting_for_platform(), safe_client("channel.telegram.api") as client:
-                    r = client.get(
-                        f"{self.base}/getUpdates",
-                        params={"offset": self.offset, "timeout": 25},
-                    )
-                if stop.is_set():
-                    # The offset stays where it was, so these updates are
-                    # handed out again after the restart.
-                    return
-                if r.status_code in _TOKEN_REJECTED_STATUSES:
-                    # 正常 return = 永久停止, 换了凭据 worker 才会重新拉起.
-                    _log.error(
-                        "[%s] bot token rejected (HTTP %s) — run `openprogram "
-                        "channels accounts login telegram --id %s`.",
-                        tag, r.status_code, self.account_id,
-                    )
-                    return
-                data = r.json() if r.is_success else {}
-                if not data.get("ok"):
-                    _log.warning("[%s] API error %s", tag, r.status_code)
-                    stop.wait(5)
-                    continue
-                updates = data.get("result", [])
-                if updates and not self.bot_user_id:
-                    # A mention is only recognised with the bot's own name,
-                    # so a failed identity check is repeated before these
-                    # messages are read; they show that Telegram answers.
-                    self._learn_identity()
-                for upd in updates:
-                    self.offset = upd["update_id"] + 1
-                    # parse 在 loop 里 (纯 dict 访问); dispatch 的
-                    # per-message 线程派发在 base.handle_inbound.
-                    self._handle_update(upd)
-            except KeyboardInterrupt:
-                raise
+                client = safe_client("channel.telegram.api")
             except Exception as e:  # noqa: BLE001
-                _log.info("[%s] poll failed: %s", tag, type(e).__name__)
-                stop.wait(3)
+                _log.info("[%s] initial HTTP client creation failed: %s", tag, type(e).__name__)
+                client = None
+            self._poll_client = client
+
+            if not self._learn_identity():
+                _log.warning("[%s] online (identity check failed); continuing", tag)
+
+            while not stop.is_set():
+                try:
+                    if client is None:
+                        client = safe_client("channel.telegram.api")
+                        self._poll_client = client
+                    with self.waiting_for_platform():
+                        r = client.get(
+                            f"{self.base}/getUpdates",
+                            params={"offset": self.offset, "timeout": 25},
+                        )
+                    if stop.is_set():
+                        # The offset stays where it was, so these updates are
+                        # handed out again after the restart.
+                        return
+                    if r.status_code in _TOKEN_REJECTED_STATUSES:
+                        # 正常 return = 永久停止, 换了凭据 worker 才会重新拉起.
+                        _log.error(
+                            "[%s] bot token rejected (HTTP %s) — run `openprogram "
+                            "channels accounts login telegram --id %s`.",
+                            tag, r.status_code, self.account_id,
+                        )
+                        return
+                    data: dict[str, Any] = {}
+                    try:
+                        parsed = r.json()
+                        if isinstance(parsed, dict):
+                            data = parsed
+                    except ValueError:
+                        data = {}
+                    if not (r.is_success and data.get("ok")):
+                        if r.status_code == 409:
+                            consecutive_errors = 0
+                            _log.warning(
+                                "[%s] poll conflict (HTTP 409); retrying in %ss",
+                                tag, _CONFLICT_WAIT_SECONDS,
+                            )
+                            stop.wait(_CONFLICT_WAIT_SECONDS)
+                            continue
+                        consecutive_errors += 1
+                        if r.status_code == 429 or data.get("error_code") == 429:
+                            retry_after = _extract_retry_after(data, getattr(r, "headers", None))
+                            wait = retry_after if retry_after > 0 else _poll_backoff(consecutive_errors)
+                            _log.warning(
+                                "[%s] rate limited (HTTP 429); retrying in %.2fs",
+                                tag, wait,
+                            )
+                            stop.wait(wait)
+                            continue
+                        wait = _poll_backoff(consecutive_errors)
+                        _log.warning("[%s] API error %s; retrying in %.2fs", tag, r.status_code, wait)
+                        if r.status_code >= 500:
+                            self._poll_client = None
+                            _close_client(client)
+                            client = None
+                        stop.wait(wait)
+                        continue
+
+                    consecutive_errors = 0
+                    updates = data.get("result", [])
+                    if updates and not self.bot_user_id:
+                        # A mention is only recognised with the bot's own name,
+                        # so a failed identity check is repeated before these
+                        # messages are read; they show that Telegram answers.
+                        self._learn_identity()
+                    prev_offset = self.offset
+                    for upd in updates:
+                        try:
+                            # parse 在 loop 里 (纯 dict 访问); dispatch 的
+                            # per-message 线程派发在 base.handle_inbound (先落 _journal).
+                            self._handle_update(upd)
+                        except Exception:  # noqa: BLE001
+                            _log.exception("[%s] update %s skipped", tag, upd.get("update_id"))
+                        uid = upd.get("update_id")
+                        if isinstance(uid, int) and uid + 1 > self.offset:
+                            self.offset = uid + 1
+                    if self.offset != prev_offset:
+                        _save_offset_for_account(self.account_id, self.offset)
+                except KeyboardInterrupt:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    self._poll_client = None
+                    _close_client(client)
+                    client = None
+                    consecutive_errors += 1
+                    wait = _poll_backoff(consecutive_errors)
+                    _log.info("[%s] poll failed (%s); retry in %.2fs", tag, type(e).__name__, wait)
+                    stop.wait(wait)
+        finally:
+            self._poll_client = None
+            _close_client(client)
 
     def _learn_identity(self) -> bool:
         """Ask Telegram for the bot's own name and id."""
@@ -134,10 +288,16 @@ class TelegramChannel(Channel):
         from openprogram.host.security.safe_http import safe_client
 
         try:
-            with safe_client("channel.telegram.api") as client:
-                r = client.get(f"{self.base}/getMe")
-            if r.is_success and r.json().get("ok"):
-                return r.json().get("result")
+            active_client = getattr(self, "_poll_client", None)
+            if active_client is not None:
+                r = active_client.get(f"{self.base}/getMe")
+            else:
+                with safe_client("channel.telegram.api") as tmp_client:
+                    r = tmp_client.get(f"{self.base}/getMe")
+            if r.is_success:
+                body = r.json()
+                if isinstance(body, dict) and body.get("ok"):
+                    return body.get("result")
         except Exception:
             # None tells the caller the bot identity is unknown.
             _log.debug("telegram getMe failed", exc_info=True)

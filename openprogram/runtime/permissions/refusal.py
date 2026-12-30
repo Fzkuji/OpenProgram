@@ -236,6 +236,7 @@ _WANTED = {
     "PLAN_EXIT": "leaving Plan mode asks",
     "SANDBOX_ESCALATION": "this command asks to leave the sandbox",
     "SITE_ASK": "sign-in and payment pages are set to ask",
+    "HOOK_ASK": "a PreToolUse hook requested explicit approval",
     "NOT_SENT": "the agent did not say which command or file",
 }
 
@@ -298,6 +299,12 @@ def _no_approver_change(name: str, args: Any, wanted: str, rule: str | None, ori
     if wanted == "SITE_ASK":
         from openprogram.runtime.permissions.site_rules import SETTINGS_PLACE
         return f"the owner sets this website to Allow in {SETTINGS_PLACE}"
+    if wanted == "HOOK_ASK":
+        return (
+            f'the owner adjusts the hook "{rule}" in Hooks in Settings'
+            if rule
+            else "the owner adjusts the hook in Hooks in Settings"
+        )
     if wanted == "SANDBOX_ESCALATION":
         return "set the mode at the bottom to Bypass permissions, or turn off the Sandbox switch for this conversation"
     if standalone_mcp:

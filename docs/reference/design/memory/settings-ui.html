@@ -21,8 +21,8 @@
 <tr><th scope="row">Automatic writing</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>on</strong></td></tr>
 <tr><th scope="row">Write frequency</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K, <strong>16K</strong>, 32K</td></tr>
 <tr><th scope="row">Verify after writing</th><td><code translate="no">memory.writer.verify</code></td><td><strong>off</strong></td></tr>
-<tr><th scope="row">Recall method</th><td><code translate="no">memory.retrieval.method</code></td><td>Agent, <strong>Keyword (BM25)</strong>, Semantic, Hybrid</td></tr>
-<tr><th scope="row">Embedding model</th><td></td><td>Status, plus <strong>Install</strong> while missing: about 110 MB with the packages, about 90 MB without</td></tr>
+<tr><th scope="row">Recall method</th><td><code translate="no">memory.retrieval.method</code></td><td><strong>Auto</strong> (hybrid when available, BM25 fallback), Agent, Keyword (BM25), Semantic, Hybrid</td></tr>
+<tr><th scope="row">Embedding model</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>Status, plus <strong>Install</strong> while missing: about 110 MB with the packages, about 90 MB without; optional multilingual preset or local ONNX path</td></tr>
 <tr><th scope="row">Hybrid weighting</th><td><code translate="no">memory.retrieval.hybrid.weighting</code></td><td>Weights: <a href="../../../capabilities/memory-settings.html">Memory settings</a>. Default <strong>Automatic</strong>. Hybrid only.</td></tr>
 <tr><th scope="row">Favour well-matched Topics</th><td><code translate="no">memory.retrieval.hybrid.file_boost</code></td><td><strong>on</strong>. Hybrid only.</td></tr>
 <tr><th scope="row">Recall depth</th><td><code translate="no">memory.retrieval.top_k</code></td><td>3, <strong>5</strong>, 8, 10. Off in Agent mode.</td></tr>

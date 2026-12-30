@@ -47,6 +47,7 @@ PROMPT = "prompt"
 #: Parts of a snapshot that are large and the same in every turn of a conversation.
 _SHARED = ("system_prompt", "tools")
 _STEER = ("steer", "x.steering")
+_BETWEEN = (*_STEER, "note")
 
 
 # Writing
@@ -68,10 +69,10 @@ def end_response(w: Write, reply: int, reply_id: str, blocks: list[dict[str, Any
 
 
 def response_start(w: Write, reply: int) -> int:
-    """The number of the first part of a reply that belongs to no finished response and is no message of the user."""
+    """The number of the first part of a reply that belongs to no finished response and is no message between rounds."""
     first = w.sql("SELECT coalesce(max(idx) + 1, 0) FROM part WHERE node=? AND type='round'", (reply,)).fetchone()[0]
     for idx, type in w.sql("SELECT idx, type FROM part WHERE node=? AND idx>=? ORDER BY idx", (reply, first)).fetchall():
-        if type not in _STEER:
+        if type not in _BETWEEN:
             return idx
         first = idx + 1
     return first
@@ -124,6 +125,12 @@ def steer(w: Write, reply: int, message: int, sent: Mapping[str, Any]) -> bool:
     return True
 
 
+def runtime_note(w: Write, reply: int, text: str) -> None:
+    """An unshown note the runtime gave the model between two responses of this turn."""
+    in_parts(w, reply)
+    w.part(reply, "note", text)
+
+
 def keep_turn(w: Write, reply: int, execution: str, turn: Mapping[str, Any]) -> None:
     """The turn an execution is at, after the ones it finished, which a hook at their end made it go on from."""
     held = w.get(TURNS, execution) or {}
@@ -154,8 +161,8 @@ def is_begun(w: Write, reply: int) -> bool:
 
 
 def go_back(w: Write, reply: int, parts: int) -> None:
-    """Take away what a reply got after its first ``parts`` parts, such as half a response, but no message of the user."""
-    gone = {part.idx: None for part in _parts(w, reply, after=parts - 1) if part.type not in _STEER}
+    """Take away what a reply got after its first ``parts`` parts, such as half a response, but no message between rounds."""
+    gone = {part.idx: None for part in _parts(w, reply, after=parts - 1) if part.type not in _BETWEEN}
     if gone:
         w.correct(reply, parts=gone, revised=True)
 
@@ -209,6 +216,7 @@ class RoundRecord:
     message: dict[str, Any]
     calls: list[CallRecord]
     steers: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -217,6 +225,7 @@ class TurnRecords:
 
     rounds: list[RoundRecord] = field(default_factory=list)
     steers_before: list[dict[str, Any]] = field(default_factory=list)
+    notes_before: list[str] = field(default_factory=list)
     parts: int = 0              # the number after the last part that a turn goes on from
     snapshot: dict[str, Any] = field(default_factory=dict)
     again: int | None = None    # the number of the first part of the failed responses at the end that were left out
@@ -258,6 +267,11 @@ def read_reply(db: sqlite3.Connection, files: Files, reply_id: str, *, parts: in
             (found.rounds[-1].steers if found.rounds else found.steers_before).append(message)
             if not held:
                 begins = found.parts = part.idx + 1
+        elif part.type == "note":
+            if part.text:
+                (found.rounds[-1].notes if found.rounds else found.notes_before).append(part.text)
+            if not held:
+                begins = found.parts = part.idx + 1
         elif part.type == "round":
             calls = [_call_of(call) for call in _calls(held)]
             found.rounds.append(RoundRecord(begins, part.idx + 1, dict(part.attrs), _message_of(part.attrs, held), calls))
@@ -270,6 +284,7 @@ def read_reply(db: sqlite3.Connection, files: Files, reply_id: str, *, parts: in
         failed = found.rounds.pop()
         found.again = failed.first
         (found.rounds[-1].steers if found.rounds else found.steers_before).extend(failed.steers)
+        (found.rounds[-1].notes if found.rounds else found.notes_before).extend(failed.notes)
     if found.rounds:
         if answered is not None:
             for at, call in enumerate(found.rounds[-1].calls[answered:], answered):
@@ -437,6 +452,6 @@ def _without_none(value: Any) -> Any:
 
 __all__ = [
     "CallRecord", "RoundRecord", "TurnRecords", "answered", "copy_up_to", "end_call", "end_response",
-    "fields_of_message", "go_back", "is_begun", "keep_snapshot", "keep_turn", "read_reply", "replies_of", "response_start", "start_call", "steer",
+    "fields_of_message", "go_back", "is_begun", "keep_snapshot", "keep_turn", "read_reply", "replies_of", "response_start", "runtime_note", "start_call", "steer",
     "suspend_call", "text_of_result", "turn_of", "withhold_call",
 ]

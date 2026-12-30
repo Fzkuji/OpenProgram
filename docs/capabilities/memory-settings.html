@@ -18,7 +18,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Setting</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row"><strong>Recall method</strong></th><td><strong>Agent</strong>: adds nothing automatically, the model reads with its tools. <strong>Keyword</strong>: BM25. <strong>Semantic</strong>: embeddings. <strong>Hybrid</strong>: both, merged.</td></tr>
+<tr><th scope="row"><strong>Recall method</strong></th><td><strong>Auto</strong> (default): activates Hybrid when local embeddings are available, otherwise falls back to BM25 + CJK tokenization. <strong>Agent</strong>: adds nothing automatically, the model reads with its tools. <strong>Keyword</strong>: BM25. <strong>Semantic</strong>: embeddings. <strong>Hybrid</strong>: both, merged.</td></tr>
+<tr><th scope="row"><strong>Embedding model</strong></th><td>Optional local ONNX preset (<code translate="no">multilingual-e5-small</code>, <code translate="no">bge-small-zh</code>, <code translate="no">paraphrase-multilingual-minilm</code>), Hugging Face repo ID, or local directory via <code translate="no">memory.retrieval.embedding_model</code>. Empty uses the default encoder.</td></tr>
 <tr><th scope="row"><strong>Hybrid weighting</strong></th><td><strong>Keyword first</strong> 70/30, <strong>Balanced</strong> 50/50, <strong>Semantic first</strong> 30/70. <strong>Automatic</strong> leans on keywords when a message has a date, quoted phrase or name, otherwise balances. Hybrid only.</td></tr>
 <tr><th scope="row"><strong>Favour well-matched Topics</strong></th><td>Ranks a Topic higher when several paragraphs match. On by default. Hybrid only.</td></tr>
 <tr><th scope="row"><strong>Recall depth</strong></th><td>Most records added to a turn: 3, 5, 8 or 10</td></tr>

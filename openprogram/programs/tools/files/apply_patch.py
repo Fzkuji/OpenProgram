@@ -33,6 +33,7 @@ Rules:
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -45,13 +46,9 @@ from openprogram.state.files.text_encoding import FileText, UnwritableText, file
 NAME = "apply_patch"
 
 DESCRIPTION = (
-    "Apply a structured multi-file patch (Add / Update / Delete). Use for "
-    "edits that span multiple files or multiple locations. For a single exact "
-    "replacement use `edit` instead; for creating/overwriting one file use `write`.\n"
-    "\n"
-    "Patch envelope:\n"
+    "Apply multi-file patch (Add/Update/Delete); prefer `edit` for single edits, `write` for full files.\n"
     "  *** Begin Patch\n"
-    "  *** Update File: /absolute/path.py\n"
+    "  *** Update File: /abs/path.py\n"
     "  @@ context\n"
     "   unchanged\n"
     "  -old\n"
@@ -67,7 +64,7 @@ SPEC: dict[str, Any] = {
         "properties": {
             "patch": {
                 "type": "string",
-                "description": "Full patch text including *** Begin Patch / *** End Patch markers.",
+                "description": "Full patch text (*** Begin Patch ... *** End Patch).",
             },
         },
         "required": ["patch"],
@@ -154,16 +151,157 @@ def _read_patch(patch: str) -> list[tuple[str, str, str | None, list[str]]]:
     return parsed
 
 
+_UNIFIED_HUNK_RE = re.compile(r"^-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@(.*)$")
+_BLOCK_CLOSE_TOKENS = frozenset({"}", "};", "},", "});", "]", "],", ")", "),", "end"})
+_BLOCK_CONTINUATION_PREFIXES = (
+    "else:", "elif ", "except", "finally:", "} else", "} catch", "} finally",
+)
+
+
+def _parse_hunk_anchor(line: str) -> str:
+    """Extract the optional context anchor from an ``@@`` hunk header line."""
+    raw = line[2:].strip()
+    if not raw:
+        return ""
+    match = _UNIFIED_HUNK_RE.match(raw)
+    if match is not None:
+        return match.group(1).strip()
+    return raw
+
+
+def _indent_width(line: str) -> int:
+    width = 0
+    for ch in line:
+        if ch == " ":
+            width += 1
+        elif ch == "\t":
+            width += 4
+        else:
+            break
+    return width
+
+
+def _anchor_block_end(lines: list[str], idx: int, limit: int) -> int:
+    """Return the exclusive end line index of the block or section starting at ``idx``."""
+    anchor_line = lines[idx]
+    anchor_indent = _indent_width(anchor_line)
+    anchor_stripped = anchor_line.strip()
+
+    # Advance past multi-line header signatures (e.g. ``def foo(\n a,\n):``).
+    paren_depth = (
+        anchor_line.count("(") - anchor_line.count(")")
+        + anchor_line.count("[") - anchor_line.count("]")
+    )
+    j = idx + 1
+    while j < limit and paren_depth > 0:
+        paren_depth += (
+            lines[j].count("(") - lines[j].count(")")
+            + lines[j].count("[") - lines[j].count("]")
+        )
+        j += 1
+    while j < limit and not lines[j].strip():
+        j += 1
+
+    # Indented block header (Python def/class, brace-block function/class/impl, YAML map).
+    if j < limit and _indent_width(lines[j]) > anchor_indent:
+        for k in range(j + 1, limit):
+            stripped = lines[k].strip()
+            if not stripped:
+                continue
+            ind = _indent_width(lines[k])
+            if ind < anchor_indent:
+                return k
+            if ind == anchor_indent:
+                if stripped in _BLOCK_CLOSE_TOKENS:
+                    return k + 1
+                if stripped.startswith(_BLOCK_CONTINUATION_PREFIXES):
+                    continue
+                return k
+        return limit
+
+    # Flat comment / section header (e.g. ``# section A`` or ``[section]``).
+    if anchor_stripped.startswith(("#", "//", "--", "[")):
+        seen_body = False
+        prev_blank = False
+        for k in range(idx + 1, limit):
+            stripped = lines[k].strip()
+            if not stripped:
+                prev_blank = True
+                continue
+            ind = _indent_width(lines[k])
+            if ind < anchor_indent:
+                return k
+            is_marker = stripped.startswith(("#", "//", "--", "["))
+            if seen_body and prev_blank and ind == anchor_indent and is_marker:
+                return k
+            if not is_marker:
+                seen_body = True
+            prev_blank = False
+    return limit
+
+
+def _narrow_regions_by_anchor(
+    lines: list[str],
+    regions: list[tuple[int, int]],
+    anchor: str,
+) -> list[tuple[int, int]]:
+    """Narrow active ``(lo, hi)`` line intervals to blocks matching ``anchor``."""
+    stripped_anchor = anchor.strip()
+    if not stripped_anchor:
+        return regions
+
+    predicates = [
+        lambda ln: ln == anchor,
+        lambda ln: ln.strip() == stripped_anchor,
+    ]
+    if len(stripped_anchor) >= 2:
+        predicates.append(lambda ln: stripped_anchor in ln.strip())
+
+    for pred in predicates:
+        next_regions: list[tuple[int, int]] = []
+        seen_starts: set[int] = set()
+        for lo, hi in regions:
+            for idx in range(lo, hi):
+                if idx in seen_starts:
+                    continue
+                if pred(lines[idx]):
+                    seen_starts.add(idx)
+                    next_regions.append((idx, _anchor_block_end(lines, idx, hi)))
+        if next_regions:
+            return next_regions
+    return []
+
+
+def _scope_hits_by_anchors(
+    lines: list[str],
+    hits: list[int],
+    anchors: list[str],
+) -> list[int] | None:
+    """Filter multi-hit hunk indices to those falling inside stacked ``@@`` anchor regions."""
+    if not anchors:
+        return None
+    regions: list[tuple[int, int]] = [(0, len(lines))]
+    for anchor in anchors:
+        regions = _narrow_regions_by_anchor(lines, regions, anchor)
+        if not regions:
+            return None
+    return [h for h in hits if any(lo <= h < hi for lo, hi in regions)]
+
+
 def _replace_line_span(
     text: str, before_lines: list[str], after_lines: list[str],
     context_of: list[int | None],
+    anchors: list[str] | tuple[str, ...] = (),
 ) -> tuple[int, str, list[str], list[int]]:
     """Replace one consecutive line sequence. Mid-line substrings do not match.
     ``context_of`` names, for each after-line, the before-line it repeats.
 
     Exact lines first, then the deterministic fallbacks of
-    ``_edit_match.find_line_window``. Every line outside the span keeps its
-    bytes, and a new line ends as the line it replaces or follows does.
+    ``_edit_match.find_line_window``. When multiple windows match and ``@@``
+    context anchors were supplied, narrows matches to the anchor region(s),
+    succeeding only when the narrowed target is unique. Every line outside the
+    span keeps its bytes, and a new line ends as the line it replaces or
+    follows does.
     """
     from ._edit_match import find_line_window, line_ending, split_lines
     rows = split_lines(text)
@@ -172,6 +310,10 @@ def _replace_line_span(
     if n == 0:
         return 0, text, [], []
     hits, after_lines, notes = find_line_window(lines, before_lines, after_lines)
+    if len(hits) > 1 and anchors:
+        scoped = _scope_hits_by_anchors(lines, hits, list(anchors))
+        if scoped:
+            hits = scoped
     if len(hits) != 1:
         hit_lines = [h + 1 for h in hits[:10]] if len(hits) > 1 else []
         return len(hits), text, notes, hit_lines
@@ -210,7 +352,8 @@ def _apply_hunks_to_text(
     # A byte order mark is no part of the first line, for the patch as for the reader.
     mark = "\ufeff" if text.startswith("\ufeff") else ""
     text = text[len(mark):]
-    hunks: list[list[str]] = []
+    hunks: list[tuple[list[str], list[str]]] = []
+    current_anchors: list[str] = []
     current: list[str] = []
     started = False
     pre_hunk_nonempty: list[str] = []
@@ -220,9 +363,13 @@ def _apply_hunks_to_text(
                 return None, (
                     f"Error: unexpected content before first '@@' hunk header in {path}: {pre_hunk_nonempty[0]!r}"
                 ), 0, []
+            anchor = _parse_hunk_anchor(ln)
             if started and current:
-                hunks.append(current)
-            current = []
+                hunks.append((current_anchors, current))
+                current_anchors = []
+                current = []
+            if anchor:
+                current_anchors.append(anchor)
             started = True
             continue
         if started:
@@ -230,15 +377,15 @@ def _apply_hunks_to_text(
         elif ln.strip():
             pre_hunk_nonempty.append(ln)
     if started and current:
-        hunks.append(current)
+        hunks.append((current_anchors, current))
     if not started:
         if not body:
             return None, f"Error: Update File section for {path} contains no hunks", 0, []
-        hunks = [body]
+        hunks = [([], body)]
 
     applied = 0
     used: list[str] = []
-    for idx, hunk in enumerate(hunks):
+    for idx, (anchors, hunk) in enumerate(hunks):
         before_lines: list[str] = []
         after_lines: list[str] = []
         context_of: list[int | None] = []
@@ -264,12 +411,12 @@ def _apply_hunks_to_text(
                 return None, (
                     f"Error: malformed hunk line in {path} (expected ' ', '+', or '-' prefix): {ln!r}"
                 ), applied, used
-        if not "\n".join(before_lines):
+        if not before_lines:
             return None, (
                 f"Error: hunk #{idx + 1} in {path} has no context or removal lines"
             ), applied, used
         count, text, notes, hit_lines = _replace_line_span(
-            text, before_lines, after_lines, context_of,
+            text, before_lines, after_lines, context_of, anchors=anchors,
         )
         if count == 0:
             diag = format_line_window_diagnostic(line_texts(text), before_lines)
@@ -295,6 +442,8 @@ def _patched(before: FileText, body: list[str], path: str) -> tuple[str | None, 
 
 
 def _add_content(body: list[str]) -> str:
+    if not body:
+        return ""
     content = "\n".join(l[1:] if l.startswith("+") else l for l in body)
     return content + ("" if content.endswith("\n") else "\n")
 

@@ -25,6 +25,32 @@ from openprogram.interfaces.server.caller import authority_of
 
 _log = logging.getLogger(__name__)
 
+_PROJECT_WARM_MARKERS = (
+    ".git", ".hg", ".svn", "pyproject.toml", "setup.py", "setup.cfg",
+    "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+    "build.gradle.kts", "CMakeLists.txt", "Makefile", "composer.json",
+    "Gemfile", "Package.swift", "build.zig", "meson.build", "mix.exs",
+    "pubspec.yaml", "deno.json", "tsconfig.json",
+)
+
+
+def _schedule_session_code_index_warmup(folder: str | None) -> None:
+    """Trigger non-blocking ``RepoCodeIndex`` and LSP warm-up when binding a session to a code project."""
+    if not folder or not any(os.path.exists(os.path.join(folder, m)) for m in _PROJECT_WARM_MARKERS):
+        return
+    try:
+        from openprogram.state.code_index_warmup import schedule_repo_index_warmup
+
+        schedule_repo_index_warmup(folder)
+    except Exception:  # noqa: BLE001 - session creation/update must never fail on warmup
+        _log.debug("session code index auto-warm skipped for %s", folder, exc_info=True)
+    try:
+        from openprogram.host.lsp import prewarm_workspace
+
+        prewarm_workspace(folder, auto=True)
+    except Exception:  # noqa: BLE001 - session creation/update must never fail on LSP warmup
+        _log.debug("session LSP prewarm skipped for %s", folder, exc_info=True)
+
 _OPENPROGRAM = "openprogram"
 _CLI_HEADLESS_SENDER = "cli"
 _CLI_HEADLESS_TURN = "headless"
@@ -679,6 +705,8 @@ def create_configured_session(
         db.update_branch_config(sid, row_doc.get("active_branch_id"), recomputed)
 
     created = _session_meta(db, sid) or {"id": sid, "agent_id": chosen_agent, "title": title}
+    if resolved_project_path:
+        _schedule_session_code_index_warmup(resolved_project_path)
     if live_worker and branch_patch:
         _agent_settings_changed(sid)
     return created, None
@@ -760,6 +788,7 @@ def update_configured_session(
             work_dir=resolved_cwd,
             project_path=target_proj.path or resolved_cwd,
         )
+        _schedule_session_code_index_warmup(target_proj.path or resolved_cwd)
         changes.append("cwd")
         settings_changed = True
 

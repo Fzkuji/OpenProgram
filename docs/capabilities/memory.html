@@ -30,8 +30,8 @@
 <table>
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">A conversation in progress</th><td>Written once its context is compacted. Set <code translate="no">memory.writer.trigger</code> to <code translate="no">tokens</code> to write every <code translate="no">memory.writer.trigger_tokens</code> instead.</td></tr>
-<tr><th scope="row">A conversation left idle</th><td>Written after <code translate="no">memory.writer.idle_minutes</code>, 360 by default.</td></tr>
+<tr><th scope="row">A conversation in progress</th><td>With <code translate="no">memory.writer.trigger</code> set to <code translate="no">auto</code> (default), written on context compaction, after <code translate="no">memory.writer.trigger_turns</code> (12 by default) substantive turns, or every <code translate="no">memory.writer.trigger_tokens</code>. Set <code translate="no">compaction</code> to wait for compaction only, or <code translate="no">tokens</code> to use token thresholds only.</td></tr>
+<tr><th scope="row">A conversation left idle</th><td>Written after <code translate="no">memory.writer.idle_minutes</code>, 20 by default (trivial one-turn greetings are skipped without a model call).</td></tr>
 <tr><th scope="row">Conversations imported from other tools</th><td>Not written unless <code translate="no">memory.writer.imported_sessions</code> is on. They stay readable and searchable as conversations.</td></tr>
 <tr><th scope="row">A <a href="../interfaces/web.html#private-chat">private chat</a></th><td>Never written, and Memory is not read in it.</td></tr>
 <tr><th scope="row">Organizing</th><td>Runs after writes gather and at 03:00, only when Topics changed. Each memory may spend <code translate="no">memory.organize.daily_tokens</code> a day, 300,000 by default.</td></tr>

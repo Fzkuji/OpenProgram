@@ -20,6 +20,11 @@ import { useActivityPageKeys } from "../pages/use-activity-page-keys";
 import { stepTitle } from "../pages/activity-run-wording";
 import { COLUMN_WIDTH, HEADER_HEIGHT, barColor, buildChart, buildWorkChart, chartWindow, closedRoom, columnsFor, focusOn, levelsOf, readableInput, forEachNode, opensInPlace, rootHeight, sizeChart, stepFocus, travelMs, type ChartAgent, type ChartNode, type ChartOptions, type ChartRoot, type WorkAgent, type WorkTask } from "./agent-chart-model";
 import { doingOf, doingWords } from "@/components/chat/messages/execution/doing";
+import {
+  filterUnreconciledPreparing,
+  getToolPreparing,
+  useSessionToolPreparing,
+} from "@/lib/chat/tool-preparing";
 import { decodeHtmlEntities } from "@/lib/format-utils/inline-text";
 import { HoverTip } from "@/components/ui/tooltip";
 import { useConversationAgentShape } from "@/components/agents/agent-avatar";
@@ -291,20 +296,30 @@ function useChartOptions(context: ActivityPanelContext, runs: ActivityRun[]) {
   const executionOf = useCallback((run: ActivityRun) => execution(run.execution_id), [execution]);
   // A run just started has no reply saved yet: its execution names the reply it is writing.
   const replyOf = useCallback((run: ActivityRun) => run.message_id ?? executionOf(run)?.display?.assistant_message_id ?? null, [executionOf]);
+  const waiting = runs.some(run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) !== null : false; });
+  const anyLive = waiting || runs.some(run => run.ended_at === null);
+  const sessionPreparing = useSessionToolPreparing(context.sessionId, anyLive);
   // The words of each reply still going, as one text: the chart is built again when what one does changes, not on every streamed word.
   const doings = useSessionStore(useCallback(state => {
     const rows = selectViewRows(context.sessionId)(state);
     const words: Record<string, string> = {};
     for (const run of runs) {
       const id = run.ended_at === null ? replyOf(run) : null;
-      const message = id ? rows[id] : undefined;
-      if (message) words[id!] = doingWords(doingOf(message.blocks ?? [], { retry: message.retryStatus }), text);
+      if (!id) continue;
+      const message = rows[id];
+      const rowPreparing = sessionPreparing.length > 0
+        ? filterUnreconciledPreparing(getToolPreparing(context.sessionId, id, true), message?.blocks)
+        : sessionPreparing;
+      if (message || rowPreparing.length > 0) {
+        words[id] = doingWords(
+          doingOf(message?.blocks ?? [], { retry: message?.retryStatus, preparing: rowPreparing }),
+          text,
+        );
+      }
     }
     return JSON.stringify(words);
-  }, [runs, context.sessionId, replyOf, text]));
+  }, [runs, context.sessionId, replyOf, text, sessionPreparing]));
   const doingByMessage = useMemo(() => JSON.parse(doings) as Record<string, string>, [doings]);
-  const waiting = runs.some(run => { const snapshot = executionOf(run); return snapshot ? context.waitingFor(snapshot) !== null : false; });
-  const anyLive = waiting || runs.some(run => run.ended_at === null);
   // While something runs its time counts up by the second, on its own clock; idle, nothing moves.
   const [clock, setClock] = useState(0);
   useEffect(() => {

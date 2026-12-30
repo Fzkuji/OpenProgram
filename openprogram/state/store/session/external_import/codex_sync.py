@@ -21,7 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from . import bring, codex, codex_threads
+from . import bring, codex, codex_threads, placing
 from .bring import Item
 from .codex_live import rollouts
 from .model import CODEX, ExternalSession
@@ -45,10 +45,13 @@ def item_of(thread: codex_threads.Thread) -> Item:
         item.originator = item.originator or codex_threads.originator(thread.path)
         return session
 
+    proj = getattr(thread, "project", None)
     item = Item(CODEX, thread.id, thread.title, thread.cwd, thread.updated_at, read, log=thread.path,
                 grown=lambda position: rollouts.read(thread.path, position, title=thread.title, cwd=thread.cwd),
                 activity=lambda: rollouts.activity(thread.path), path=str(thread.path), model=model_ref(thread),
-                originator=thread.originator)
+                originator=thread.originator,
+                external_project=proj.to_dict() if proj is not None else None,
+                projectless=bool(getattr(thread, "projectless", False)))
     item.take_written()
     return item
 
@@ -59,8 +62,19 @@ def threads(home: Optional[Path] = None) -> list[Item]:
 
 
 def sync(*, home: Optional[Path] = None, found: Optional[list[Item]] = None, **how: Any) -> list[dict[str, Any]]:
-    """Bring every changed Codex conversation in (``bring.sync``)."""
-    return bring.sync(threads(home) if found is None else found, **how)
+    """Bring every changed Codex conversation and project definition in (``bring.sync``)."""
+    if found is None:
+        resolved_home = Path(home or codex.default_home())
+        result = codex_threads.catalog(resolved_home)
+        if result is not None:
+            listed_threads, _archived, codex_projects = result
+            if codex_projects:
+                placing.sync_external_projects([proj.to_dict() for proj in codex_projects])
+            items = [item_of(thread) for thread in listed_threads]
+        else:
+            items = []
+        return bring.sync(items, **how)
+    return bring.sync(found, **how)
 
 
 __all__ = ["GATEWAY_PREFIX", "GATEWAY_PROVIDER", "HARNESS_PROVIDER", "item_of", "model_ref", "sync", "threads"]

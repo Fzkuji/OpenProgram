@@ -45,6 +45,7 @@ export type MachineState = "connected" | "connecting" | "disconnected" | "error"
 export interface MachineStatus {
   state: MachineState;
   message?: string;
+  message_zh?: string;
 }
 
 /** What the worker's shell feature says of a machine commands run on. */

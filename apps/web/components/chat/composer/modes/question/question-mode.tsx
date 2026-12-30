@@ -7,9 +7,10 @@ import { askedTool, COMMAND_TOOLS } from "./approvals/approval-display-text";
  * command. Tool approvals retain their explicit scope and operation controls.
  */
 
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { SolarIcon } from "@/components/solar-icons";
+import { unwrapToolSearch } from "@/components/chat/messages/execution/tool-presentation";
 import { ExecutionDetails, OperationCode } from "./approvals/operation-code";
 import { ComputerUseApproval } from "./approvals/computer-use-approval";
 import { asksAboutComputerUse } from "./approvals/computer-use-step";
@@ -28,7 +29,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
 import { SimpleSelect } from "@/components/ui/select";
 
-import type { PendingDecision, AskOne, FormFieldSchema } from "@/lib/session-store";
+import type { AssistantBlock, PendingDecision, AskOne, FormFieldSchema } from "@/lib/session-store";
 import { useTranslation } from "@/lib/i18n";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { platformKeyCaps, useIsMacPlatform } from "@/lib/shortcut-keys";
@@ -47,6 +48,89 @@ import formStyles from "./form-mode.module.css";
  *  locale-independent token the durable wait store accepts.
  *  Not user-visible — the button labels are translated separately. */
 const APPROVE_ANSWER = "approve";
+
+type ApprovalInlineEditDiffComponent = typeof import("@/components/chat/messages/execution/inline-edit-diff").InlineEditDiff;
+let cachedApprovalInlineEditDiff: ApprovalInlineEditDiffComponent | null = null;
+let approvalInlineEditDiffPromise: Promise<{ default: ApprovalInlineEditDiffComponent }> | null = null;
+
+function loadApprovalInlineEditDiff(): Promise<{ default: ApprovalInlineEditDiffComponent }> {
+  if (!approvalInlineEditDiffPromise) {
+    approvalInlineEditDiffPromise = import("@/components/chat/messages/execution/inline-edit-diff")
+      .then((m) => {
+        cachedApprovalInlineEditDiff = m.InlineEditDiff;
+        return { default: m.InlineEditDiff };
+      })
+      .catch((err) => {
+        approvalInlineEditDiffPromise = null;
+        throw err;
+      });
+  }
+  return approvalInlineEditDiffPromise;
+}
+
+const LazyApprovalInlineEditDiff = lazy(loadApprovalInlineEditDiff);
+
+const APPROVAL_DIFF_HUNK_RE = /(?:^|\n)@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m;
+
+function hasEmbeddedDiffField(args: Record<string, unknown>): boolean {
+  for (const key of ["unified_diff", "diff", "patch"]) {
+    const val = args[key];
+    if (typeof val === "string" && APPROVAL_DIFF_HUNK_RE.test(val)) return true;
+  }
+  return false;
+}
+
+/** Build a synthetic waiting tool block when a file-modification approval
+ *  (`edit` / `write` / `apply_patch`, including proxied `tool_search(call=...)`)
+ *  carries renderable diff details, keeping `inline-edit-diff` strictly lazy. */
+export function approvalEditBlock(
+  rawTool: string | undefined,
+  rawArgs: Record<string, unknown> | undefined,
+): AssistantBlock | null {
+  if (!rawTool || !rawArgs) return null;
+  const unwrapped = unwrapToolSearch(rawTool, rawArgs);
+  const tool = unwrapped.name;
+  const args = unwrapped.args;
+  if (tool === "edit") {
+    const hasOld = typeof args.old_string === "string";
+    const hasNew = typeof args.new_string === "string";
+    const hasSymbol = typeof args.symbol === "string" && args.symbol.trim().length > 0;
+    const renderable = (hasOld && hasNew && args.old_string !== args.new_string)
+      || (hasSymbol && hasNew && (args.new_string as string).length > 0)
+      || hasEmbeddedDiffField(args);
+    if (!renderable) return null;
+  } else if (tool === "write") {
+    const renderable = (typeof args.content === "string" && args.content.length > 0)
+      || hasEmbeddedDiffField(args);
+    if (!renderable) return null;
+  } else if (tool === "apply_patch") {
+    const patchText = (typeof args.patch === "string" && args.patch.trim())
+      || (typeof args.input === "string" && args.input.trim())
+      || "";
+    if (!patchText) return null;
+  } else {
+    return null;
+  }
+  return {
+    type: "tool",
+    tool,
+    input: JSON.stringify(args),
+    state: "waiting",
+  };
+}
+
+function ApprovalInlineEditDiff({ block }: { block: AssistantBlock }) {
+  const { text } = useTranslation();
+  const Loaded = cachedApprovalInlineEditDiff;
+  if (Loaded) {
+    return <Loaded block={block} />;
+  }
+  return (
+    <Suspense fallback={<div className="tl-inline-diff-loading">{text("Loading diff…", "正在加载差异…")}</div>}>
+      <LazyApprovalInlineEditDiff block={block} />
+    </Suspense>
+  );
+}
 
 interface QuestionModeProps {
   decision: PendingDecision;
@@ -500,21 +584,26 @@ function StepBody({
     );
   }
   if (step.kind === "approval") {
-    const { tool, outsideSandbox } = askedTool(step.tool);
-    const command = COMMAND_TOOLS.includes(tool) && typeof step.args?.command === "string"
-      ? step.args.command
-      : step.tool === "write_stdin" && typeof step.args?.chars === "string" ? step.args.chars : null;
+    const { tool: asked, outsideSandbox } = askedTool(step.tool);
+    const unwrapped = unwrapToolSearch(asked, step.args ?? {});
+    const tool = unwrapped.name;
+    const effectiveArgs = unwrapped.proxied ? unwrapped.args : step.args;
+    const command = COMMAND_TOOLS.includes(tool) && typeof effectiveArgs?.command === "string"
+      ? effectiveArgs.command
+      : tool === "write_stdin" && typeof effectiveArgs?.chars === "string" ? effectiveArgs.chars : null;
+    const editBlock = !command ? approvalEditBlock(asked, step.args) : null;
     return (
       <>
         <div className={styles.prompt}>{step.prompt}</div>
-        {simple ? <PlainApproval tool={tool} args={step.args} outsideSandbox={outsideSandbox} allowedScopes={step.allowedScopes} /> : null}
+        {simple ? <PlainApproval tool={tool} args={effectiveArgs} outsideSandbox={outsideSandbox} allowedScopes={step.allowedScopes} /> : null}
         {command ? <OperationCode value={command} language="bash" /> : null}
+        {editBlock ? <ApprovalInlineEditDiff block={editBlock} /> : null}
         {/* Why it is asked, the rules a longer yes keeps, and what else allowing it opens, above what it asks for. */}
         {step.reason ? <pre className={approvalStyles.summary}>{step.reason}</pre> : null}
         {step.args && Object.keys(step.args).length > 0 ? (
-          command || simple ? (
+          command || editBlock || simple ? (
             <>
-            {command ? null : <PlainParameters args={step.args} />}
+            {command || editBlock ? null : <PlainParameters args={effectiveArgs ?? step.args} />}
             <ExecutionDetails label={text("Execution details", "查看执行详情")}>
               <OperationCode value={JSON.stringify(step.args, null, 2)} language="json" />
             </ExecutionDetails>

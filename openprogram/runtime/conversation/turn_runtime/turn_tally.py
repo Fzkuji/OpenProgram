@@ -49,6 +49,9 @@ class _TurnTally:
     # so the partial can hold text nobody was sent; a cut response keeps
     # this, never the partial.
     forwarded: list[dict] = field(default_factory=list)
+    # Synthetic runtime notes injected after the previous round, waiting to be
+    # attached to the next response so non-durable turns replay them in order.
+    pending_notes: list[str] = field(default_factory=list)
 
 
 _TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
@@ -224,6 +227,7 @@ def _append_response_blocks(msg, tally: _TurnTally, ordered_blocks_out: list[dic
         # render sends this response back as the one message it was
         # (context/session_dag/render.py), its calls together and its text before them.
         round_start = True
+        aborted = getattr(msg, "stop_reason", None) == "aborted"
         for blk in getattr(msg, "content", None) or []:
             ordered = block_of_item(blk)
             if ordered is None:
@@ -237,7 +241,12 @@ def _append_response_blocks(msg, tally: _TurnTally, ordered_blocks_out: list[dic
                 continue
             if round_start:
                 ordered["round_start"] = True
+                if tally.pending_notes:
+                    ordered["runtime_notes"] = list(tally.pending_notes)
+                    tally.pending_notes.clear()
                 round_start = False
+            if aborted and ordered.get("type") in ("text", "tool"):
+                ordered["aborted"] = True
             ordered_blocks_out.append(ordered)
             if ordered.get("type") == "tool" and tool_id:
                 tally.seen_tool_ids.add(str(tool_id))
@@ -278,6 +287,9 @@ def _keep_stopped_response(tally: _TurnTally, ordered_blocks_out: list[dict] | N
     tally.reply.extend(tally.forwarded)
     if kept and ordered_blocks_out is not None:
         kept[0]["round_start"] = True
+        if tally.pending_notes:
+            kept[0]["runtime_notes"] = list(tally.pending_notes)
+            tally.pending_notes.clear()
         ordered_blocks_out.extend(kept)
 
 
@@ -375,6 +387,10 @@ def _record_agent_event(ev, tally: _TurnTally, *, req, on_event, ordered_blocks_
                         tally.forwarded = []
                     else:
                         _note_forwarded(tally, getattr(ev, "assistant_message_event", None))
+        if ev.type == "runtime_note":
+            note_text = getattr(ev, "text", None)
+            if isinstance(note_text, str) and note_text:
+                tally.pending_notes.append(note_text)
         if ev.type == "turn_end":
             tally.ended_response = None
             _record_turn_end(

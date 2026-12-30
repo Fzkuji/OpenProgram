@@ -7,6 +7,7 @@
 <thead><tr><th scope="col">Topic</th><th scope="col">Design</th><th scope="col">Follows</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="#anthropic">Loading on Anthropic</a></th><td><code translate="no">tool_reference</code> result plus a <code translate="no">defer_loading</code> array entry</td><td>Claude Code</td></tr>
+<tr><th scope="row"><a href="#proxy">Non-native proxy mode</a></th><td>Inline schema discovery without mutating <code translate="no">tools[]</code>, invoked via <code translate="no">tool_search(call, arguments)</code></td><td>Oh My Pi</td></tr>
 <tr><th scope="row"><a href="#catalog">Catalog</a></th><td>Beside the user message, full once, then Added / Removed</td><td>Claude Code, Codex</td></tr>
 <tr><th scope="row"><a href="#codex">A search that loads nothing</a></th><td>Says why in words the model receives; a tool already in the array is "already callable"</td><td>Claude Code, Codex</td></tr>
 <tr><th scope="row"><a href="#activation">Guides and applications</a></th><td>Default <code translate="no">autoload=False</code> names tools for <code translate="no">tool_search</code>; <code translate="no">autoload=True</code> loads them on delivery</td><td>Codex</td></tr>
@@ -45,6 +46,17 @@
 </table>
 <p>A <code translate="no">defer_loading</code> entry is validated only once a result names it, and appending one is allowed; adding an ordinary tool or rewriting one is rejected. Claude Code runs this in production, so <code translate="no">tool_search</code> results use references while optional <code translate="no">autoload=True</code> guide loads use the ordinary array-append path and announce a cache break.</p>
 </details>
+
+<h2 id="proxy">Non-native proxy mode</h2>
+<p>Providers without a declared native <code translate="no">tool_search</code> form (such as DeepSeek, Gemini, OpenAI-compatible endpoints, Anthropic Haiku, and Bedrock) use proxy-only discovery by default (<code translate="no">uses_deferred_tool_proxy</code> in <code translate="no">tool_search_spec.py</code>; set <code translate="no">OPENPROGRAM_DEFERRED_TOOL_PROXY=off</code> to restore array-append mode).</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Step</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row">Discovery (<code translate="no">select</code>)</th><td>Returns inline JSON schemas in the result text with a prompt to invoke via <code translate="no">tool_search(call="&lt;name&gt;", arguments={...})</code> and writes no <code translate="no">details["loads"]</code> record, keeping unit 0 <code translate="no">tools[]</code> byte-identical with zero <code translate="no">tools:&lt;name&gt;</code> prefix cache breaks.</td></tr>
+<tr><th scope="row">Invocation (<code translate="no">call</code> + <code translate="no">arguments</code>)</th><td>Resolves only within the active turn's allowed, non-hidden tools (rejecting recursive self-calls) and delegates via <code translate="no">ToolProfile.named_call(..., outer_allows=False)</code> and <code translate="no">GuardedToolCall.named</code>.</td></tr>
+<tr><th scope="row">Enforcement</th><td>Target schema validation, <code translate="no">tool.before</code> / <code translate="no">tool.finished</code> hooks, <code translate="no">permission_decision</code> (plan mode, ask approval, deny rules, non-escalating allow rules, Auto risk tier, capability, ABAC, taint firewall), subagent <code translate="no">read_only</code> / <code translate="no">allowed_tools</code> envelopes, active skill allowlists, <code translate="no">is_mutating_tool</code> cache invalidation, <code translate="no">screen</code> attribution, and result bounding/spill all execute identically to direct dispatch.</td></tr>
+</tbody>
+</table>
 
 <h2 id="catalog">Catalog</h2>
 <p>The list of loadable tools is the <code translate="no">deferred_catalog</code> section of <code translate="no">turn_context</code>, beside the user message. The conversation's system prompt holds none, so a server connecting mid-conversation changes no prefix byte.</p>

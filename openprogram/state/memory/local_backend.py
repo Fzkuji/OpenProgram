@@ -18,7 +18,7 @@ from .backend import (
     classify_memory_write_failure,
     fence_memory,
 )
-from .management.config import load_memory_config
+from .management.config import COMPACTION_BATCH_TOKENS, load_memory_config
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +93,12 @@ def recall_source(hit: dict[str, Any]) -> str:
     return f"{path}#^{block}" if block else path
 
 
-def render_recall(hits: list[dict[str, Any]], budget: int = RECALL_MAX_BYTES) -> str:
-    """The hits as labelled paragraphs, in rank order, within ``budget``
-    bytes. A paragraph that does not fit is passed over for the next; the
-    first is cut to fit rather than leaving the turn with nothing."""
+def _render_recall_with_used(
+    hits: list[dict[str, Any]], budget: int = RECALL_MAX_BYTES,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Render hits within ``budget`` bytes and return ``(text, included_hits)``."""
     blocks: list[str] = []
+    included: list[dict[str, Any]] = []
     used = 0
     for hit in hits:
         block = f"Source: {recall_source(hit)}\n{str(hit['content']).strip()}"
@@ -109,8 +110,46 @@ def render_recall(hits: list[dict[str, Any]], budget: int = RECALL_MAX_BYTES) ->
             block = data.decode("utf-8", errors="ignore").rstrip() + "…"
             size = len(block.encode("utf-8"))
         blocks.append(block)
+        included.append(hit)
         used += size
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), included
+
+
+def render_recall(hits: list[dict[str, Any]], budget: int = RECALL_MAX_BYTES) -> str:
+    """The hits as labelled paragraphs, in rank order, within ``budget``
+    bytes. A paragraph that does not fit is passed over for the next; the
+    first is cut to fit rather than leaving the turn with nothing."""
+    rendered, _included = _render_recall_with_used(hits, budget)
+    return rendered
+
+
+def _record_injected_recalls(layers: Any, hits: list[dict[str, Any]]) -> None:
+    """Record privacy-preserving recall counters for blocks injected into a turn."""
+    if not hits:
+        return
+    from .runtime import recall_usage
+
+    by_root: dict[Any, list[tuple[str, str]]] = {}
+    for hit in hits:
+        raw_path = str(hit.get("path") or "")
+        event_id = str(hit.get("event_id") or "")
+        if not raw_path and not event_id:
+            continue
+        layer_name = hit.get("layer")
+        if not getattr(layers, "single", True) and layer_name:
+            try:
+                layer = layers.resolve(layer_name)
+                within = (
+                    raw_path[len(layer_name) + 1:]
+                    if raw_path.startswith(f"{layer_name}:") else raw_path
+                )
+            except ValueError:
+                layer, within = layers.split(raw_path)
+        else:
+            layer, within = layers.split(raw_path)
+        by_root.setdefault(layer.root, []).append((event_id, within))
+    for root, items in by_root.items():
+        recall_usage.record_recalls(root, items)
 
 
 def _core_block(root: Any) -> str:
@@ -258,7 +297,8 @@ class LocalMemoryBackend(MemoryBackend):
             config = load_memory_config()
             if config.retrieval_method == "agent":
                 return ""
-            found = read_layers(session_id).search(
+            layers = read_layers(session_id)
+            found = layers.search(
                 query,
                 method=config.retrieval_method,
                 # A wider pool, so the hits the floor drops leave room for
@@ -277,8 +317,53 @@ class LocalMemoryBackend(MemoryBackend):
             logger.log(level, "nothing was recalled from memory: %s", exc)
             return ""
         hits = relevant(found.get("results", []))[: config.retrieval_top_k]
-        rendered = render_recall(hits)
+        rendered, included = _render_recall_with_used(hits)
+        if included:
+            _record_injected_recalls(layers, included)
         return fence_memory(rendered) if rendered else ""
+
+    def record_citations(
+        self,
+        text_or_ids: str | list[str] | tuple[str, ...],
+        *,
+        session_id: str = "",
+    ) -> str:
+        """Consume hidden citation markers (or explicit block IDs) and record usage.
+
+        When given assistant text containing ``<!-- mem-cite:<id> -->``
+        markers, records citation hits in the matching layer workspace(s)
+        and returns the text with hidden markers stripped.
+        """
+        from .project_layer import read_layers
+        from .runtime import recall_usage
+
+        if isinstance(text_or_ids, str):
+            cleaned, block_ids = recall_usage.consume_hidden_citations(text_or_ids)
+        else:
+            cleaned = ""
+            block_ids = [str(item) for item in text_or_ids if item]
+        if not block_ids:
+            return cleaned
+        try:
+            layers = read_layers(session_id)
+            for layer in layers.layers:
+                from .markdown.parser import read_topic_tree
+
+                topics_root = layer.root / "topics"
+                if not topics_root.is_dir():
+                    continue
+                topic_by_block = {
+                    unit.memory_id: f"topics/{unit.topic_path}"
+                    for unit in read_topic_tree(topics_root).units
+                }
+                matched = [bid for bid in block_ids if bid in topic_by_block]
+                if matched:
+                    recall_usage.record_citations(
+                        layer.root, matched, topic_by_block=topic_by_block,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("memory citation tracking skipped: %s", exc)
+        return cleaned
 
     # -- Writing --------------------------------------------------------
 
@@ -291,11 +376,11 @@ class LocalMemoryBackend(MemoryBackend):
     ) -> WriteFailure | None:
         """Fold the conversation into memory once there is enough of it.
 
-        Per turn, ``force`` False: cheap in the common case — a node-marker
-        scan and a token count, no model call — and it writes only
-        when the session has crossed the threshold. At a session
-        boundary, ``force`` True: there is no later batch to join, so
-        the remainder is written however little of it there is.
+        Per turn, ``force`` False: cheap in the common case — a cadence
+        check or node-marker scan and token count, no model call — and it
+        writes only when the session has crossed its trigger. At a session
+        boundary, ``force`` True: there is no later batch to join, so the
+        remainder is written (skipping trivial 1-turn greetings).
 
         ``messages`` is left out on the per-turn call. The session store
         already holds the conversation, in order, and reading it back
@@ -316,17 +401,38 @@ class LocalMemoryBackend(MemoryBackend):
         if not config.writer_enabled:
             return None
         due = False
-        if not force and config.writer_trigger == "compaction":
-            # A live conversation is written once its context has been
-            # compacted, then a batch per turn until it owes nothing.
-            if not writing.write_due(session_id):
-                return None
-            due = True
+        turn_threshold = 0
+        token_threshold = config.write_batch_tokens
+        if not force:
+            if config.writer_trigger == "compaction":
+                # A live conversation is written once its context has been
+                # compacted, then a batch per turn until it owes nothing.
+                if not writing.write_due(session_id):
+                    return None
+                due = True
+            elif config.writer_trigger == "auto":
+                if writing.write_due(session_id):
+                    due = True
+                    token_threshold = COMPACTION_BATCH_TOKENS
+                else:
+                    turn_threshold = config.writer_trigger_turns
+                    if (
+                        messages is None
+                        and turn_threshold > 0
+                        and not writing.live_turn_due(
+                            session_id, turn_threshold=turn_threshold,
+                        )
+                    ):
+                        return None
         try:
-            return writing.write(
-                session_id, messages,
-                token_threshold=config.write_batch_tokens, force=force, due=due,
-            )
+            kwargs: dict[str, Any] = {
+                "token_threshold": token_threshold,
+                "force": force,
+                "due": due,
+            }
+            if turn_threshold:
+                kwargs["turn_threshold"] = turn_threshold
+            return writing.write(session_id, messages, **kwargs)
         except Exception as exc:  # noqa: BLE001
             # Memory must never take a conversation down with it. Retry only
             # exceptions that explicitly classify themselves as transient;

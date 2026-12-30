@@ -10,11 +10,22 @@ import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { plainText, useLoaded, workerJson } from '../../../utils/workerApi.js';
 import { PanelNote } from './panel.js';
 import { tr } from '../../../i18n.js';
+import type { FastCapability, ThinkingEffort } from '../types.js';
 
-export interface ModelRow { provider: string; id: string; name?: string; provider_label?: string; default?: boolean }
+export interface ModelRow { provider: string; id: string; name?: string; provider_label?: string; default?: boolean; thinking_levels?: string[]; fast?: boolean }
 interface Harness { id: string; label?: string; provider?: string; models?: Array<{ id: string; label?: string; default?: boolean }> }
-/** What the branch shown is answered by. */
-export interface ModelChoice { provider?: string; model?: string; harness?: string }
+/** What the branch shown is answered by, including active model capabilities. */
+export interface ModelChoice {
+  provider?: string;
+  model?: string;
+  harness?: string;
+  thinkingLevels?: ThinkingEffort[];
+  thinkingDescriptions?: Partial<Record<ThinkingEffort, string>>;
+  defaultThinkingEffort?: ThinkingEffort;
+  fastCapability?: FastCapability;
+  fastSupported?: boolean;
+  serviceTier?: string | null;
+}
 /** The conversation whose project says on which machine the agent runs. */
 const ofConversation = (sessionId?: string) => (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '');
 

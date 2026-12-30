@@ -15,7 +15,7 @@ every Topic footnote cites: memory keeps no copy of the conversation.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from threading import Lock
 from typing import Any, TYPE_CHECKING
@@ -78,14 +78,86 @@ class _PendingCompactions:
 _compacted = _PendingCompactions()
 
 
+class _LiveTurnTracker:
+    """Lightweight per-session turn cadence counter for ``auto`` mode.
+
+    Avoids scanning the session store on every single turn of a fresh or
+    long conversation; once ``cadence`` live exchanges gather (e.g. 6
+    exchanges ~= 12 user+assistant turns), the tracker stays armed until
+    :meth:`reset` fires on an actual write, force flush, or compaction so
+    sub-threshold checks re-check promptly on the next turn.
+    """
+
+    _MAX_SESSIONS = 4_096
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+        self._lock = Lock()
+
+    def hit(self, session_id: str, cadence: int) -> bool:
+        if not session_id or cadence <= 1:
+            return True
+        with self._lock:
+            count = self._counts.pop(session_id, 0) + 1
+            if len(self._counts) >= self._MAX_SESSIONS:
+                self._counts.pop(next(iter(self._counts)), None)
+            self._counts[session_id] = min(count, cadence)
+            return count >= cadence
+
+    def reset(self, session_id: str) -> None:
+        if not session_id:
+            return
+        with self._lock:
+            self._counts.pop(session_id, None)
+
+
+_live_turns = _LiveTurnTracker()
+
+
 def note_compacted(session_id: str) -> None:
     """Record that ``session_id`` was compacted: its turns are now due."""
     if session_id:
         _compacted.note(session_id)
+        _live_turns.reset(session_id)
 
 
 def write_due(session_id: str) -> bool:
     return _compacted.ticket(session_id) is not None
+
+
+def live_turn_due(session_id: str, *, turn_threshold: int) -> bool:
+    """O(1) cadence gate for live uncompacted turns in ``auto`` mode."""
+    if turn_threshold <= 0:
+        return True
+    cadence = max(1, (turn_threshold + 1) // 2)
+    return _live_turns.hit(session_id, cadence)
+
+
+def is_trivial_batch(batch: Sequence[ChatTurn]) -> bool:
+    """Whether a short batch holds only greeting/filler exchanges with no
+    substantive content worth a background LLM extraction call.
+
+    Only applies to tiny batches (at most 1 user message and at most 2
+    messages total) whose user text reduces to zero content terms (e.g.
+    ``"hi"``, ``"hello"``, ``"你好"``, ``"ok"``, ``"谢谢"``) and has no
+    lengthy substantive assistant reply.
+    """
+    if not batch or len(batch) > 2:
+        return False
+    users = [turn for turn in batch if turn.role == "user"]
+    if len(users) != 1:
+        return False
+    user_text = users[0].content.strip()
+    if len(user_text) > 80:
+        return False
+    from .retrieval.words import content_terms
+
+    if content_terms(user_text):
+        return False
+    assistants = [turn for turn in batch if turn.role == "assistant"]
+    if assistants and len(assistants[0].content.strip()) > 240:
+        return False
+    return True
 
 
 def _agent(
@@ -232,6 +304,7 @@ def write_session(
     messages: list[dict[str, Any]],
     *,
     token_threshold: int,
+    turn_threshold: int = 0,
     force: bool = False,
     model: str | None = None,
 ) -> bool:
@@ -246,7 +319,10 @@ def write_session(
     with model_facts.usage_scope(call_kind="memory", session_id=session_id):
         return _write_session(
             session_id, messages,
-            token_threshold=token_threshold, force=force, model=model,
+            token_threshold=token_threshold,
+            turn_threshold=turn_threshold,
+            force=force,
+            model=model,
         )
 
 
@@ -255,6 +331,7 @@ def _write_session(
     messages: list[dict[str, Any]],
     *,
     token_threshold: int,
+    turn_threshold: int,
     force: bool,
     model: str | None,
 ) -> bool:
@@ -272,6 +349,7 @@ def _write_session(
     memory_config = load_memory_config()
     runtime = OnlineMemoryRuntime(
         root, token_counter=counter, token_threshold=token_threshold,
+        turn_threshold=turn_threshold,
         memory_config=memory_config,
     )
     pending = pending_turns(records, messages, workspace_id)
@@ -330,6 +408,16 @@ def _write_session(
             start += len(offer)
         else:
             return False
+        if force and is_trivial_batch(selected) and len(pending) == len(selected):
+            # Trivial 1-turn greeting/acknowledgement on idle flush: mark as
+            # handled without invoking an LLM or bumping organize counters.
+            BatchCommit(
+                root, sources.validate, lambda: None,
+                mark=lambda: sources.mark(tuple(selected)),
+            ).finish()
+            return True
+        if not force and is_trivial_batch(selected):
+            return False
         wrote = runtime.process(
             selected,
             writer,
@@ -339,6 +427,7 @@ def _write_session(
             history_message=f"memory: write {_session_label(db, session_id)}",
         )
     if wrote:
+        _live_turns.reset(session_id)
         from .runtime.writer_status import record_success
 
         record_success(root)
@@ -396,6 +485,7 @@ def _write_workspace(
     messages: list[dict[str, Any]] | None = None,
     *,
     token_threshold: int,
+    turn_threshold: int = 0,
     force: bool = False,
     due: bool = False,
     wrote_any: list[bool] | None = None,
@@ -446,7 +536,10 @@ def _write_workspace(
     store.ensure()
     if not force:
         wrote = write_session(
-            session_id, rows, token_threshold=token_threshold, force=due,
+            session_id, rows,
+            token_threshold=token_threshold,
+            turn_threshold=turn_threshold,
+            force=due,
         )
         if wrote_any is not None:
             wrote_any.append(bool(wrote))
@@ -490,8 +583,8 @@ def _write_workspace(
     return None
 
 
-def write(session_id: str, messages=None, *, token_threshold: int, force=False,
-          due: bool = False):
+def write(session_id: str, messages=None, *, token_threshold: int,
+          turn_threshold: int = 0, force=False, due: bool = False):
     """Restore durable policy separately for each authorized destination."""
     from .policy import current, eligible, from_snapshot, node_policy, scope
 
@@ -525,11 +618,15 @@ def write(session_id: str, messages=None, *, token_threshold: int, force=False,
     for policy in policies.values():
         with scope(policy), write_target(session_id):
             left = _write_workspace(
-                session_id, messages, token_threshold=token_threshold,
+                session_id, messages,
+                token_threshold=token_threshold,
+                turn_threshold=turn_threshold,
                 force=force, due=due, wrote_any=wrote_any,
             )
         if left is not None:
             return left
+    if force or any(wrote_any):
+        _live_turns.reset(session_id)
     # The compaction's pending turns are written once no memory the session
     # writes to took a batch this turn; one memory running out first leaves
     # the others their turns.

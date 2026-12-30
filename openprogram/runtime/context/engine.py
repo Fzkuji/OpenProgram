@@ -54,11 +54,19 @@ from openprogram.runtime.context.content import select_history
 from openprogram.runtime.context.model import Context
 from openprogram.runtime.context.token_accounting.budget import BudgetAllocator, default_allocator
 from openprogram.runtime.context.compaction.persistence import Persister, covered_chain_ids, default_persister
-from openprogram.runtime.context.compaction.summarize import Summarizer, default_summarizer
+from openprogram.runtime.context.compaction.summarize import (
+    Summarizer,
+    _accepts_kwarg,
+    default_summarizer,
+)
 from openprogram.models.providers.shared.message_history import known_messages
 from openprogram.state.store.session.reading.one_look import one_reading
 from openprogram.runtime.context.request_history import history_tokens
-from openprogram.runtime.context.token_accounting.tokens import estimate_history_tokens, real_context_window
+from openprogram.runtime.context.token_accounting.tokens import (
+    _text_tokens,
+    estimate_history_tokens,
+    real_context_window,
+)
 from openprogram.runtime.events.turn_performance import timed_compaction
 from openprogram.runtime.context.types import (
     CompactResult,
@@ -451,6 +459,126 @@ class DefaultContextEngine(ContextEngine):
                 "tokens_before": tokens_before,
             }})
 
+    @staticmethod
+    def _clm_settings() -> Any:
+        """Read live CLM-Epoch compaction settings lazily."""
+        from openprogram.state.settings import clm_compaction_settings
+        return clm_compaction_settings()
+
+    @staticmethod
+    def _effective_memory_readable(graph: Any, head_id: Optional[str]) -> bool:
+        """Monotonic memory-readability check combining scope and persisted policy."""
+        from openprogram.runtime.context.scope import memory_readable
+        if not memory_readable():
+            return False
+        if graph is None or not head_id or head_id not in getattr(graph, "nodes", {}):
+            return True
+        from openprogram.state.store.session.reading.summaries import active_summary_for_chain
+        from openprogram.state.store.session.reading.visibility import render_spine
+        active = active_summary_for_chain(graph, render_spine(graph, head_id))
+        if active is not None:
+            mp = (getattr(active, "metadata", None) or {}).get("memory_policy")
+            if isinstance(mp, dict) and mp.get("mode") == "off":
+                return False
+        head_mp = (graph.nodes[head_id].metadata or {}).get("memory_policy")
+        if isinstance(head_mp, dict) and head_mp.get("mode") == "off":
+            return False
+        return True
+
+    @staticmethod
+    def _load_clm_stage(
+        db: Any,
+        session_id: str,
+        *,
+        branch: Optional[str],
+        graph: Any,
+        head_id: Optional[str],
+        mem_ok: bool,
+    ) -> tuple[str, str, Any]:
+        """Load branch- and epoch-anchored staged pins/notes/prunes safely."""
+        from openprogram.runtime.context.compaction.staging import (
+            get_stage,
+            resolve_branch_and_anchor,
+        )
+        resolved_branch, resolved_head, prev_anchor, loaded_graph = resolve_branch_and_anchor(
+            db, session_id, branch_id=branch, head_id=head_id, graph=graph,
+        )
+        stage = get_stage(
+            session_id,
+            branch_id=resolved_branch,
+            head_id=resolved_head,
+            epoch_anchor=prev_anchor,
+            filter_to_chain=True,
+            memory_readable=mem_ok,
+            graph=loaded_graph,
+            db=db,
+        )
+        return resolved_branch, prev_anchor, stage
+
+    @staticmethod
+    def _merge_staged_notes(working_state: str, stage: Any) -> str:
+        """Guarantee model-staged notes are preserved even if fallback summary omits them."""
+        ws = str(working_state or "").strip()
+        if stage is None or not getattr(stage, "notes", ()):
+            return ws
+        staged_md = stage.render_notes_markdown()
+        if not staged_md:
+            return ws
+        if not ws:
+            return staged_md
+        missing_notes = [n for n in stage.notes if n.text and n.text not in ws]
+        if not missing_notes:
+            return ws
+        from openprogram.runtime.context.compaction.staging import StageManifest
+        subset = StageManifest(
+            branch_id=stage.branch_id,
+            epoch_anchor=stage.epoch_anchor,
+            notes=tuple(missing_notes),
+        )
+        extra = subset.render_notes_markdown()
+        return f"{ws}\n\n{extra}" if extra else ws
+
+    def _select_fork_source(
+        self,
+        *,
+        session_id: str,
+        history: list[dict],
+        view: Any,
+        model: Any,
+        trigger: str,
+        cut_idx: int,
+        clm_mode: bool = False,
+        staged_notes: str = "",
+        max_output_tokens: Optional[int] = None,
+    ) -> Any:
+        if trigger == "reactive":
+            return None
+        from openprogram.runtime.context.compaction.fork import fork_source
+        from openprogram.runtime.context.compaction.prompts import (
+            CLM_FORK_WORKING_STATE_PROMPT,
+            FORK_SUMMARY_PROMPT,
+        )
+        cap = int(getattr(self.summarizer, "max_summary_tokens", 0) or 20_000)
+        if clm_mode and max_output_tokens and int(max_output_tokens) > 0:
+            cap = min(cap, int(max_output_tokens))
+        covered_for_fork = covered_chain_ids(history[:cut_idx]) if cut_idx > 0 else ()
+        fork_prompt = CLM_FORK_WORKING_STATE_PROMPT if clm_mode else FORK_SUMMARY_PROMPT
+        if clm_mode and staged_notes and staged_notes.strip():
+            fork_prompt = (
+                fork_prompt
+                + "\n\n<staged-notes>\n"
+                + staged_notes.strip()
+                + "\n</staged-notes>"
+            )
+        return fork_source(
+            session_id,
+            getattr(view, "rendered_ids", None) or (),
+            model,
+            prompt=fork_prompt,
+            output_tokens=min(cap, int(getattr(model, "max_tokens", 0) or cap)),
+            covered_ids=covered_for_fork,
+        )
+
     async def _run_compaction_summary(
         self,
         *,
@@ -468,33 +596,46 @@ class DefaultContextEngine(ContextEngine):
         started: float,
         tokens_before: int,
         reason: str,
+        clm_mode: bool = False,
+        staged_notes: str = "",
+        max_working_state_tokens: Optional[int] = None,
     ) -> tuple[Any, CompactResult | None]:
         """Select fork source when appropriate and run ``self.summarizer.summarise``."""
-        fork = None
-        if trigger != "reactive":
-            from openprogram.runtime.context.compaction.fork import fork_source
-            from openprogram.runtime.context.compaction.prompts import FORK_SUMMARY_PROMPT
-            cap = int(getattr(self.summarizer, "max_summary_tokens", 0) or 20_000)
-            covered_for_fork = covered_chain_ids(history[:cut_idx]) if cut_idx > 0 else ()
-            fork = fork_source(
-                session_id,
-                getattr(view, "rendered_ids", None) or (),
-                model,
-                prompt=FORK_SUMMARY_PROMPT,
-                output_tokens=min(cap, int(getattr(model, "max_tokens", 0) or cap)),
-                covered_ids=covered_for_fork,
-            )
+        fork = self._select_fork_source(
+            session_id=session_id,
+            history=history,
+            view=view,
+            model=model,
+            trigger=trigger,
+            cut_idx=cut_idx,
+            clm_mode=clm_mode,
+            staged_notes=staged_notes,
+            max_output_tokens=max_working_state_tokens,
+        )
+
+        summarise_kwargs: dict[str, Any] = {
+            "messages": history,
+            "model": model,
+            "previous_summary": None,
+            "cancel_event": cancel_event,
+            "keep_recent_tokens": keep_recent_tokens,
+            "context_window": window,
+        }
+        if fork is not None:
+            summarise_kwargs["fork"] = fork
+        if clm_mode:
+            if _accepts_kwarg(self.summarizer.summarise, "clm_mode"):
+                summarise_kwargs["clm_mode"] = True
+                if _accepts_kwarg(self.summarizer.summarise, "staged_notes"):
+                    summarise_kwargs["staged_notes"] = staged_notes
+                if (
+                    max_working_state_tokens
+                    and _accepts_kwarg(self.summarizer.summarise, "max_tokens_override")
+                ):
+                    summarise_kwargs["max_tokens_override"] = int(max_working_state_tokens)
 
         try:
-            summary = await self.summarizer.summarise(
-                messages=history,
-                model=model,
-                previous_summary=None,
-                cancel_event=cancel_event,
-                keep_recent_tokens=keep_recent_tokens,
-                context_window=window,
-                **({"fork": fork} if fork is not None else {}),
-            )
+            summary = await self.summarizer.summarise(**summarise_kwargs)
         except asyncio.CancelledError:
             # A Stop closed the summary stream: the turn ends as stopped,
             # not as a failed compaction, and nothing counts toward the hold.
@@ -512,6 +653,259 @@ class DefaultContextEngine(ContextEngine):
                 default_hold.failed(held_as, summary.error)
             return None, self._compact_no_op(tokens_before, started, reason, summary.error)
         return summary, None
+
+    def _validate_clm_epoch_candidate(
+        self,
+        *,
+        db: Any,
+        session_id: str,
+        model: Any,
+        view: Any,
+        history: list[dict],
+        summary: Any,
+        stage: Any,
+        clm_cfg: Any,
+        mem_ok: bool,
+        trigger: str,
+        started: float,
+        tokens_before: int,
+        reason: str,
+        held_as: Any,
+        default_hold: Any,
+    ) -> tuple[list[str], dict, int, Any, CompactResult | None]:
+        """Assemble and validate a schema_version=2 Epoch candidate for harness fallback."""
+        if not view.unchanged(db, session_id):
+            return [], {}, 0, None, self._compact_no_op(
+                tokens_before, started, reason,
+                "Context changed during compaction; retry with current history",
+            )
+        if not 0 < summary.cut_idx < len(history):
+            return [], {}, 0, None, self._compact_no_op(
+                tokens_before, started, reason, "Invalid compaction range",
+            )
+
+        from openprogram.runtime.context.compaction.epoch import (
+            EpochPayload,
+            assemble_epoch_payload,
+            find_previous_epoch,
+            render_candidate_epoch_messages,
+            validate_epoch_commit,
+        )
+
+        covered_rows = history[:summary.cut_idx]
+        covers = covered_chain_ids(covered_rows)
+        restored = self._restored_state(session_id, view, covers)
+        merged_ws = self._merge_staged_notes(summary.summary_text, stage)
+        pin_requests = stage.to_pin_requests() if stage is not None else ()
+        prev_epoch = find_previous_epoch(view.graph, covers)
+        covered_tokens = sum(int(row.get("_context_tokens") or 0) for row in covered_rows)
+
+        current_policy = None
+        try:
+            from openprogram.state.memory.policy import current as current_memory_policy
+            current_policy = current_memory_policy()
+        except Exception:
+            current_policy = None
+
+        payload, _rejected_pins = assemble_epoch_payload(
+            graph=view.graph,
+            head_id=view.head_id,
+            covers_ids=covers,
+            working_state=merged_ws,
+            pin_requests=pin_requests,
+            previous_epoch=prev_epoch,
+            restored_state=restored.get("restored_state") or "",
+            restored_files=restored.get("restored_files"),
+            compaction_mode="harness_summary",
+            trigger=trigger,
+            model=_model_name(model),
+            authored_by="summarizer",
+            caller_authority=None,
+            covered_rows=covered_rows,
+            tokens_before=tokens_before,
+            tokens_after=0,
+            memory_readable=mem_ok,
+            current_memory_policy=current_policy,
+            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens,
+            max_pinned_tokens=clm_cfg.clm_max_pinned_tokens,
+            max_index_epochs=clm_cfg.clm_max_index_epochs,
+            rollup_batch_size=clm_cfg.clm_rollup_batch_size,
+            truncate_working_state=False,
+        )
+
+        first_pred = covered_rows[0].get("predecessor") or None
+        candidate_msgs = render_candidate_epoch_messages(
+            view.graph,
+            view.head_id,
+            payload,
+            covers,
+            predecessor=first_pred,
+            audience=view.audience,
+            reasoning_for=view.reasoning_for,
+        )
+        before_render = estimate_history_tokens(view.messages)
+        after_render = estimate_history_tokens(candidate_msgs)
+        saved = before_render - after_render
+        tokens_after = max(0, tokens_before - saved)
+
+        attrs_with_counts = payload.to_attrs()
+        attrs_with_counts["tokens_before"] = tokens_before
+        attrs_with_counts["tokens_after"] = tokens_after
+        attrs_with_counts["tokens_saved"] = max(0, saved)
+        measured_payload = EpochPayload.from_node(attrs_with_counts)
+
+        # Harness fallback has already waited until the hard threshold; require
+        # genuine shrinkage without discarding valid reductions on small windows.
+        harness_min_saved = min(
+            int(clm_cfg.clm_min_saved_tokens),
+            max(1, int(covered_tokens * 0.10)),
+        )
+        gate = validate_epoch_commit(
+            measured_payload,
+            caller_authority=None,
+            branch_requires_owner=False,
+            tokens_before=before_render,
+            tokens_after=after_render,
+            covered_tokens=covered_tokens,
+            covers_ids=covers,
+            trigger=trigger,
+            chain_unchanged=True,
+            memory_readable=mem_ok,
+            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens,
+            max_pinned_tokens=clm_cfg.clm_max_pinned_tokens,
+            min_saved_tokens=harness_min_saved,
+            min_saved_ratio=0.0,
+        )
+        if not gate.allowed:
+            err = _NO_REDUCTION if saved <= 0 else gate.message
+            default_hold.failed(held_as, err)
+            return [], {}, 0, None, self._compact_no_op(tokens_before, started, reason, err)
+        return covers, restored, saved, measured_payload, None
+
+    def _persist_clm_epoch_outcome(
+        self,
+        *,
+        db: Any = None,
+        session_id: str,
+        model: Any,
+        history: list[dict],
+        summary: Any,
+        covers: list[str],
+        restored: dict,
+        saved: int,
+        payload: Any,
+        stage: Any,
+        resolved_branch: str,
+        prev_anchor: str,
+        head_id: Optional[str],
+        mem_ok: bool,
+        window: int,
+        trigger: str,
+        reason: str,
+        user_initiated: bool,
+        tokens_before: int,
+        started: float,
+        held_as: Any,
+        default_hold: Any,
+        branch: Optional[str],
+        on_event: Optional[EventCallback],
+    ) -> CompactResult:
+        """Persist a schema_version=2 Epoch node, clear stage atomically, and emit events."""
+        covered_count = len(covers)
+        tokens_after = max(0, tokens_before - saved)
+        staged_prunes_count = len(getattr(stage, "prunes", ()) or ())
+        summary_id = self.persister.insert_epoch_node(
+            session_id,
+            payload=payload,
+            cut_idx=summary.cut_idx,
+            history=history,
+            facts={
+                "trigger": trigger,
+                "model": _model_name(model),
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "tokens_saved": max(0, saved),
+                "summarised_count": covered_count,
+                "staged_prunes_count": staged_prunes_count,
+                "compacted_at": time.time(),
+                "render_role": "user",
+            },
+            context_window=window,
+            restored_state=restored.get("restored_state") or "",
+            restored_files=restored.get("restored_files"),
+            memory_readable=mem_ok,
+            db=db,
+        )
+        if not summary_id:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=user_initiated,
+                result=self._compact_no_op(
+                    tokens_before, started, reason, "insert_epoch_node returned None",
+                ),
+                trigger=trigger,
+            )
+
+        # Clear staged pins/notes/prunes atomically only after epoch persistence succeeds.
+        try:
+            from openprogram.runtime.context.compaction.staging import clear_stage
+            clear_stage(
+                session_id,
+                branch_id=resolved_branch,
+                head_id=head_id,
+                epoch_anchor=prev_anchor,
+                db=db,
+            )
+        except Exception:
+            _log.warning("failed to clear CLM stage after epoch %s", summary_id, exc_info=True)
+
+        default_hold.done(held_as)
+        if user_initiated:
+            default_hold.clear_for(session_id, model)
+        from openprogram.runtime.context.token_accounting import measure
+        measure.forget(session_id, branch_id=branch)
+        from openprogram.runtime.context.compaction import fork
+        fork.forget(session_id, anchor_ids=[row.get("id") for row in history])
+        from openprogram.models.usage.prefix_fingerprint import expect_clm_epoch_commit
+        expect_clm_epoch_commit(session_id)
+
+        self.usage.record_compaction(session_id)
+
+        result = self._finish_compaction(
+            on_event,
+            session_id=session_id,
+            user_initiated=user_initiated,
+            result=CompactResult(
+                ok=True,
+                summary_text=summary.summary_text,
+                summary_id=summary_id,
+                summarised_count=covered_count,
+                summarised_tokens=summary.summarised_tokens,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                duration_ms=int((time.time() - started) * 1000),
+                used_previous_summary=any(m.get("covers_ids") for m in history[:summary.cut_idx]),
+                reason=("manual" if user_initiated
+                        else ("recovered" if summary.fell_back_to_structural else "auto")),
+                error=summary.error,
+                fell_back_to_structural=summary.fell_back_to_structural,
+            ),
+            trigger=trigger,
+        )
+
+        if result.ok:
+            from openprogram.state.memory.writing import note_compacted
+            note_compacted(session_id)
+        from openprogram.runtime.events import emit_safe
+        emit_safe("context.compacted", "system",
+                  {"ok": result.ok,
+                   "tokens_before": result.tokens_before,
+                   "tokens_after": result.tokens_after,
+                   "reason": result.reason,
+                   "trigger": "manual" if result.reason == "manual" else "auto",
+                   "schema_version": 2,
+                   "compaction_mode": "harness_summary"},
+                  {"session": session_id})
+        return result
 
     def _validate_compaction_reduction(
         self,
@@ -735,16 +1129,61 @@ class DefaultContextEngine(ContextEngine):
             trigger=trigger, tokens_before=tokens_before,
         )
 
+        clm_cfg = self._clm_settings()
+        use_clm_v2 = (
+            clm_cfg.compaction_mode in ("clm_epoch", "clm_immediate")
+            and getattr(view, "graph", None) is not None
+        )
+        resolved_branch = branch or "main"
+        prev_anchor = "root"
+        stage = None
+        staged_notes = ""
+        mem_ok = True
+        if use_clm_v2:
+            mem_ok = self._effective_memory_readable(view.graph, view.head_id)
+            try:
+                resolved_branch, prev_anchor, stage = self._load_clm_stage(
+                    db, session_id, branch=branch, graph=view.graph,
+                    head_id=view.head_id, mem_ok=mem_ok,
+                )
+                staged_notes = stage.render_notes_markdown() if stage is not None else ""
+            except Exception:
+                _log.warning("CLM stage load skipped during fallback compaction for %s",
+                             session_id, exc_info=True)
+
         summary, early = await self._run_compaction_summary(
             session_id=session_id, history=history, view=view, model=model, window=window,
             trigger=trigger, cut_idx=cut, keep_recent_tokens=keep_recent_tokens, cancel_event=cancel_event,
             held_as=held_as, default_hold=default_hold, started=started,
             tokens_before=tokens_before, reason=reason,
+            clm_mode=use_clm_v2, staged_notes=staged_notes,
+            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens if use_clm_v2 else None,
         )
         if early is not None:
             return self._finish_compaction(
                 on_event, session_id=session_id, user_initiated=user_initiated,
                 result=early, trigger=trigger,
+            )
+
+        if use_clm_v2:
+            covers, restored, saved, payload, invalid = self._validate_clm_epoch_candidate(
+                db=db, session_id=session_id, model=model, view=view, history=history,
+                summary=summary, stage=stage, clm_cfg=clm_cfg, mem_ok=mem_ok,
+                trigger=trigger, started=started, tokens_before=tokens_before,
+                reason=reason, held_as=held_as, default_hold=default_hold,
+            )
+            if invalid is not None:
+                return self._finish_compaction(
+                    on_event, session_id=session_id, user_initiated=user_initiated,
+                    result=invalid, trigger=trigger,
+                )
+            return self._persist_clm_epoch_outcome(
+                db=db, session_id=session_id, model=model, history=history, summary=summary,
+                covers=covers, restored=restored, saved=saved, payload=payload, stage=stage,
+                resolved_branch=resolved_branch, prev_anchor=prev_anchor, head_id=view.head_id,
+                mem_ok=mem_ok, window=window, trigger=trigger, reason=reason,
+                user_initiated=user_initiated, tokens_before=tokens_before, started=started,
+                held_as=held_as, default_hold=default_hold, branch=branch, on_event=on_event,
             )
 
         covers, restored, saved, invalid = self._validate_compaction_reduction(
@@ -763,6 +1202,351 @@ class DefaultContextEngine(ContextEngine):
             covers=covers, restored=restored, saved=saved, window=window, trigger=trigger,
             reason=reason, user_initiated=user_initiated, tokens_before=tokens_before,
             started=started, held_as=held_as, default_hold=default_hold, branch=branch,
+            on_event=on_event,
+        )
+
+    def _prepare_intra_turn_context(
+        self,
+        *,
+        db: Any,
+        session_id: str,
+        head_id: Optional[str],
+        branch_id: Optional[str],
+        model: Any,
+        trigger: str,
+    ) -> tuple[Any, Any, Any, Any, bool, str, str, Any, str]:
+        """Sync setup for ``compact_intra_turn`` (avoids async-loop import hits)."""
+        from openprogram.runtime.context.compaction.hold import default_hold, hold_key
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+
+        clm_cfg = self._clm_settings()
+        held_as = hold_key(session_id, model, branch_id)
+        held = None if trigger == "reactive" else default_hold.held(held_as)
+        graph = SessionNodeWriter(db, session_id).load()
+        mem_ok = self._effective_memory_readable(graph, head_id)
+        resolved_branch, prev_anchor, stage = self._load_clm_stage(
+            db, session_id, branch=branch_id, graph=graph, head_id=head_id, mem_ok=mem_ok,
+        )
+        staged_notes = stage.render_notes_markdown() if stage is not None else ""
+        return (
+            clm_cfg, default_hold, held_as, held,
+            mem_ok, resolved_branch, prev_anchor, stage, staged_notes,
+        )
+
+    def _persist_intra_turn_epoch(
+        self,
+        *,
+        db: Any,
+        session_id: str,
+        model: Any,
+        head_id: Optional[str],
+        covers_ids: list[str],
+        predecessor: Optional[str],
+        previous_epoch: Any,
+        summary_text: str,
+        cut_tokens: int,
+        tokens_before: int,
+        stage: Any,
+        clm_cfg: Any,
+        mem_ok: bool,
+        resolved_branch: str,
+        prev_anchor: str,
+        branch_id: Optional[str],
+        trigger: str,
+        started: float,
+        held_as: Any,
+        default_hold: Any,
+        on_event: Optional[EventCallback],
+    ) -> CompactResult:
+        """Assemble, validate, and persist an intra-turn Epoch v2 node."""
+        from openprogram.runtime.context.compaction.epoch import (
+            EpochPayload,
+            assemble_epoch_payload,
+            render_epoch_v2,
+            validate_epoch_commit,
+        )
+        from openprogram.runtime.context.compaction.restore import restored as build_restored
+        from openprogram.runtime.context.compaction.staging import clear_stage
+        from openprogram.runtime.context.token_accounting import measure
+        from openprogram.runtime.context.token_accounting.tokens import _text_tokens
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+
+        graph = SessionNodeWriter(db, session_id).load()
+        window = real_context_window(model) or 0
+        merged_ws = self._merge_staged_notes(summary_text, stage)
+        pin_requests = stage.to_pin_requests() if stage is not None else ()
+
+        restored_text, restored_files = "", None
+        try:
+            restored_text, restored_files = build_restored(session_id, graph, head_id, covers_ids)
+        except Exception:
+            _log.warning("restored state left out of intra-turn epoch for %s", session_id, exc_info=True)
+
+        current_policy = None
+        try:
+            from openprogram.state.memory.policy import current as current_memory_policy
+            current_policy = current_memory_policy()
+        except Exception:
+            current_policy = None
+
+        payload, _rejected = assemble_epoch_payload(
+            graph=graph,
+            head_id=head_id,
+            covers_ids=covers_ids,
+            working_state=merged_ws,
+            pin_requests=pin_requests,
+            previous_epoch=previous_epoch,
+            restored_state=restored_text,
+            restored_files=restored_files,
+            compaction_mode="harness_summary",
+            trigger=trigger,
+            model=_model_name(model),
+            authored_by="summarizer",
+            caller_authority=None,
+            tokens_before=tokens_before,
+            tokens_after=0,
+            memory_readable=mem_ok,
+            current_memory_policy=current_policy,
+            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens,
+            max_pinned_tokens=clm_cfg.clm_max_pinned_tokens,
+            max_index_epochs=clm_cfg.clm_max_index_epochs,
+            rollup_batch_size=clm_cfg.clm_rollup_batch_size,
+            truncate_working_state=False,
+        )
+
+        rendered_epoch_tokens = _text_tokens(render_epoch_v2(payload, epoch_id="intra_turn_candidate"))
+        saved = cut_tokens - rendered_epoch_tokens
+        tokens_after = max(0, tokens_before - max(0, saved))
+
+        attrs_with_counts = payload.to_attrs()
+        attrs_with_counts["tokens_before"] = tokens_before
+        attrs_with_counts["tokens_after"] = tokens_after
+        attrs_with_counts["tokens_saved"] = max(0, saved)
+        measured_payload = EpochPayload.from_node(attrs_with_counts)
+
+        harness_min_saved = min(
+            int(clm_cfg.clm_min_saved_tokens),
+            max(1, int(cut_tokens * 0.10)),
+        )
+        gate = validate_epoch_commit(
+            measured_payload,
+            caller_authority=None,
+            branch_requires_owner=False,
+            tokens_before=cut_tokens,
+            tokens_after=rendered_epoch_tokens,
+            covered_tokens=cut_tokens,
+            covers_ids=covers_ids,
+            trigger=trigger,
+            chain_unchanged=True,
+            memory_readable=mem_ok,
+            max_working_state_tokens=clm_cfg.clm_max_working_state_tokens,
+            max_pinned_tokens=clm_cfg.clm_max_pinned_tokens,
+            min_saved_tokens=harness_min_saved,
+            min_saved_ratio=0.0,
+        )
+        if not gate.allowed:
+            err = _NO_REDUCTION if saved <= 0 else gate.message
+            default_hold.failed(held_as, err)
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=False,
+                result=self._compact_no_op(tokens_before, started, "auto", err),
+                trigger=trigger,
+            )
+
+        summary_id = self.persister.insert_epoch_node(
+            session_id,
+            payload=measured_payload,
+            covers_ids=covers_ids,
+            predecessor=predecessor,
+            facts={
+                "trigger": trigger,
+                "scope": "intra_turn",
+                "model": _model_name(model),
+                "tokens_before": tokens_before,
+                "tokens_after": tokens_after,
+                "tokens_saved": max(0, saved),
+                "summarised_count": len(covers_ids),
+                "staged_prunes_count": len(getattr(stage, "prunes", ()) or ()),
+                "compacted_at": time.time(),
+                "render_role": "user",
+            },
+            context_window=window,
+            restored_state=restored_text,
+            restored_files=restored_files,
+            memory_readable=mem_ok,
+            db=db,
+        )
+        if not summary_id:
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=False,
+                result=self._compact_no_op(
+                    tokens_before, started, "auto", "insert_epoch_node returned None",
+                ),
+                trigger=trigger,
+            )
+
+        try:
+            clear_stage(
+                session_id,
+                branch_id=resolved_branch,
+                head_id=head_id,
+                epoch_anchor=prev_anchor,
+                db=db,
+            )
+        except Exception:
+            _log.warning("failed to clear CLM stage after intra-turn epoch %s", summary_id, exc_info=True)
+
+        default_hold.done(held_as)
+        measure.forget(session_id, branch_id=branch_id)
+        from openprogram.runtime.context.compaction import fork
+        fork.forget(session_id, anchor_ids=covers_ids)
+        from openprogram.models.usage.prefix_fingerprint import expect_clm_epoch_commit
+        expect_clm_epoch_commit(session_id)
+        self.usage.record_compaction(session_id)
+
+        result = self._finish_compaction(
+            on_event,
+            session_id=session_id,
+            user_initiated=False,
+            result=CompactResult(
+                ok=True,
+                summary_text=merged_ws,
+                summary_id=summary_id,
+                summarised_count=len(covers_ids),
+                summarised_tokens=cut_tokens,
+                tokens_before=tokens_before,
+                tokens_after=tokens_after,
+                duration_ms=int((time.time() - started) * 1000),
+                used_previous_summary=previous_epoch is not None,
+                reason="auto",
+            ),
+            trigger=trigger,
+        )
+        if result.ok:
+            from openprogram.state.memory.writing import note_compacted
+            note_compacted(session_id)
+        from openprogram.runtime.events import emit_safe
+        emit_safe("context.compacted", "system",
+                  {"ok": result.ok,
+                   "tokens_before": result.tokens_before,
+                   "tokens_after": result.tokens_after,
+                   "reason": result.reason,
+                   "trigger": trigger,
+                   "scope": "intra_turn",
+                   "schema_version": 2,
+                   "compaction_mode": "harness_summary"},
+                  {"session": session_id})
+        return result
+
+    async def compact_intra_turn(
+        self,
+        *,
+        session_id: str,
+        model: Any,
+        cut_messages: list[Any],
+        covers_ids: list[str],
+        head_id: Optional[str],
+        predecessor: Optional[str] = None,
+        previous_epoch: Any = None,
+        previous_summary_text: Optional[str] = None,
+        tokens_before: int = 0,
+        branch_id: Optional[str] = None,
+        trigger: str = "mid_turn",
+        on_event: Optional[EventCallback] = None,
+        cancel_event: Optional[threading.Event] = None,
+        db: Any = None,
+    ) -> CompactResult:
+        """Compact completed earlier tool rounds inside one active turn into a
+        durable ``schema_version=2`` Epoch node with explicit ``covers_ids``."""
+        started = time.time()
+        if not cut_messages or not covers_ids:
+            return self._compact_no_op(tokens_before, started, "auto", nothing_to_cut=True)
+        if cancel_event is not None and cancel_event.is_set():
+            return self._compact_no_op(tokens_before, started, "auto", _CANCELLED)
+
+        store = db if db is not None else session_database.turn_store(session_id)
+        (
+            clm_cfg, default_hold, held_as, held,
+            mem_ok, resolved_branch, prev_anchor, stage, staged_notes,
+        ) = self._prepare_intra_turn_context(
+            db=store,
+            session_id=session_id,
+            head_id=head_id,
+            branch_id=branch_id,
+            model=model,
+            trigger=trigger,
+        )
+        if clm_cfg.compaction_mode == "classic":
+            return self._compact_no_op(tokens_before, started, "auto", nothing_to_cut=True)
+        if held is not None:
+            return self._compact_no_op(tokens_before, started, "auto", held, held=True)
+
+        cut_tokens = estimate_history_tokens(cut_messages)
+        if previous_summary_text and previous_summary_text.strip():
+            cut_tokens += _text_tokens(previous_summary_text)
+        self._emit_compaction_started(
+            on_event, session_id=session_id, user_initiated=False,
+            trigger=trigger, tokens_before=tokens_before or cut_tokens,
+        )
+        intra_kwargs: dict[str, Any] = {
+            "messages": cut_messages,
+            "model": model,
+            "previous_summary": previous_summary_text,
+            "staged_notes": staged_notes,
+            "cancel_event": cancel_event,
+        }
+        if _accepts_kwarg(self.summarizer.summarise_intra_turn, "max_tokens_override"):
+            intra_kwargs["max_tokens_override"] = clm_cfg.clm_max_working_state_tokens
+        try:
+            summary_text = await self.summarizer.summarise_intra_turn(**intra_kwargs)
+        except asyncio.CancelledError:
+            if cancel_event is not None and cancel_event.is_set():
+                return self._finish_compaction(
+                    on_event, session_id=session_id, user_initiated=False,
+                    result=self._compact_no_op(tokens_before, started, "auto", _CANCELLED),
+                    trigger=trigger,
+                )
+            raise
+        except Exception as error:
+            default_hold.failed(held_as, f"{type(error).__name__}: {error}")
+            raise
+
+        if cancel_event is not None and cancel_event.is_set():
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=False,
+                result=self._compact_no_op(tokens_before, started, "auto", _CANCELLED),
+                trigger=trigger,
+            )
+        if not summary_text or not summary_text.strip():
+            err = "Intra-turn summary was empty"
+            default_hold.failed(held_as, err)
+            return self._finish_compaction(
+                on_event, session_id=session_id, user_initiated=False,
+                result=self._compact_no_op(tokens_before, started, "auto", err),
+                trigger=trigger,
+            )
+
+        return self._persist_intra_turn_epoch(
+            db=store,
+            session_id=session_id,
+            model=model,
+            head_id=head_id,
+            covers_ids=covers_ids,
+            predecessor=predecessor,
+            previous_epoch=previous_epoch,
+            summary_text=summary_text,
+            cut_tokens=cut_tokens,
+            tokens_before=tokens_before or cut_tokens,
+            stage=stage,
+            clm_cfg=clm_cfg,
+            mem_ok=mem_ok,
+            resolved_branch=resolved_branch,
+            prev_anchor=prev_anchor,
+            branch_id=branch_id,
+            trigger=trigger,
+            started=started,
+            held_as=held_as,
+            default_hold=default_hold,
             on_event=on_event,
         )
 
@@ -898,6 +1682,7 @@ class DefaultContextEngine(ContextEngine):
             raise RuntimeError("dag render path requires session_id")
         from openprogram.state.store.session.reading.visibility import render_context
         from openprogram.runtime.context.session_dag.render import (
+            active_epoch_media_ids,
             prune_abandoned_turns,
             render_dag_messages,
             resolve_session_directory,
@@ -924,14 +1709,27 @@ class DefaultContextEngine(ContextEngine):
         # Drop abandoned empty assistant turns while preserving tool-owning or attach nodes.
         read_ids = prune_abandoned_turns(graph, read_ids)
 
+        # Substitute persisted intra-turn Epoch v2 nodes for covered tool-call
+        # nodes so Turn 2+ and resumed turns never re-flood compacted tool rounds.
+        read_ids = _apply_intra_turn_epochs(graph, read_ids)
+
         omitted = False
         if tail_tokens is not None:
             from openprogram.runtime.context.session_dag.tail import bounded_tail
             read_ids, omitted = bounded_tail(graph, read_ids, tail_tokens)
 
         session_directory = resolve_session_directory(db, session_id)
+        pinned_media, media_aged_now = active_epoch_media_ids(graph, read_ids)
+        if media_aged_now:
+            try:
+                from openprogram.models.usage.prefix_fingerprint import expect_break
+
+                expect_break(session_id, "media_aged")
+            except Exception:
+                _log.debug("media_aged break not announced for %s", session_id, exc_info=True)
         messages = render_dag_messages(graph, read_ids, session_directory,
-                                       reasoning_for=model, audience=audience)
+                                       reasoning_for=model, audience=audience,
+                                       pinned_media_ids=pinned_media)
         if shown is not None:
             from openprogram.runtime.context.prompt_assembly.turn_context import last_sections, turn_view
             shown["section_notes"] = last_sections(graph, read_ids, audience)
@@ -1053,6 +1851,74 @@ def resolve_engine_for(agent: Any) -> ContextEngine:
     return get_engine(requested)
 
 
+def _apply_intra_turn_epochs(graph: Any, read_ids: list[str]) -> list[str]:
+    """Replace covered completed-round ``ROLE_CODE`` nodes in ``read_ids`` with
+    the active persisted ``scope="intra_turn"`` Epoch v2 node right before the
+    owning reply.
+
+    Branch isolation, rewind, and supersession by a later cross-turn epoch hold
+    automatically because an intra-turn epoch activates only when every node in
+    its ``covers_ids`` (and its owning reply) is still present in ``read_ids``.
+    """
+    if not read_ids or graph is None:
+        return read_ids
+    summaries = graph.summaries()
+    if not summaries:
+        return read_ids
+    retracted = set(getattr(graph, "retracted", ()) or ())
+    intra = [
+        node for node in summaries
+        if node.id not in retracted
+        and (node.metadata or {}).get("scope") == "intra_turn"
+        and (node.metadata or {}).get("schema_version") == 2
+    ]
+    if not intra:
+        return read_ids
+
+    from openprogram.state.store.session.reading.summaries import summary_covers_ids
+
+    read_set = set(read_ids)
+    # Pick at most one winning intra-turn epoch per owning reply: highest
+    # coverage count, tie-broken by latest seq.
+    winners: dict[str, tuple[tuple[int, int], Any, list[str]]] = {}
+    for epoch_node in intra:
+        covers = summary_covers_ids(epoch_node)
+        if not covers or not all(cid in read_set for cid in covers):
+            continue
+        owners: set[str] = set()
+        for cid in covers:
+            covered_node = graph.nodes.get(cid)
+            if covered_node is not None and covered_node.is_code() and covered_node.caller:
+                owners.add(covered_node.caller)
+        if len(owners) != 1:
+            continue
+        owner_id = next(iter(owners))
+        if owner_id not in read_set:
+            continue
+        key = (len(covers), int(getattr(epoch_node, "seq", 0) or 0))
+        prev = winners.get(owner_id)
+        if prev is None or key > prev[0]:
+            winners[owner_id] = (key, epoch_node, covers)
+
+    if not winners:
+        return read_ids
+
+    drop_ids: set[str] = set()
+    insert_before: dict[str, str] = {}
+    for owner_id, (_key, epoch_node, covers) in winners.items():
+        drop_ids.update(covers)
+        insert_before[owner_id] = epoch_node.id
+
+    out: list[str] = []
+    for nid in read_ids:
+        if nid in drop_ids:
+            continue
+        if nid in insert_before and insert_before[nid] not in read_set:
+            out.append(insert_before[nid])
+        out.append(nid)
+    return out
+
+
 # Module-level singleton + register
 default_engine: ContextEngine = DefaultContextEngine()
 register_engine(default_engine)
@@ -1066,4 +1932,5 @@ __all__ = [
     "get_engine",
     "resolve_engine_for",
     "CONTEXT_ENGINE_REGISTRY",
+    "_apply_intra_turn_epochs",
 ]

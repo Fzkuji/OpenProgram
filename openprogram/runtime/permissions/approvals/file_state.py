@@ -35,6 +35,10 @@ def fingerprint(path: str) -> dict:
 
 
 def capture(tool: str, args: dict) -> dict[str, dict]:
+    from openprogram.runtime.permissions import tool_profiles
+    unwrapped = tool_profiles.unwrap_proxy(tool, args)
+    if unwrapped is not None:
+        return capture(unwrapped[1], unwrapped[2])
     from openprogram.state.worktree.path_resolve import resolve_path
     if tool in {'edit', 'write'}:
         paths = [resolve_path(str(args['file_path']))[0]]
@@ -43,7 +47,6 @@ def capture(tool: str, args: dict) -> dict[str, dict]:
     else:
         # A tool that writes files its arguments name in its own way (a
         # patch) lists them in its profile.
-        from openprogram.runtime.permissions import tool_profiles
         found = tool_profiles.profile(tool)
         if found is None or found.written_paths is None:
             return {}

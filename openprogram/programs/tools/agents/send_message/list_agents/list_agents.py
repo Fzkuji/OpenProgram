@@ -20,19 +20,10 @@ _log = logging.getLogger(__name__)
 
 
 _DESCRIPTION = (
-    "List the agents and sessions you can talk to or manage. Each session line "
-    "shows `SID  [agent | harness]  title [busy/idle]  dir=...`, and its branches "
-    "give a ready-to-use `to=\"SID:HEAD\"` (or `to=\"SID\"` when empty) for "
-    "send_message, plus branch «name» (which works directly as `to` too), any "
-    "scheduled task, and turn count / approximate size before read_conversation. "
-    "Default scope=\"session\" shows only the current session's branches and "
-    "its running/queued jobs. Pass scope=\"all\" to discover and manage EVERY "
-    "other session across native OpenProgram and external harnesses (codex, "
-    "claude-code, antigravity, cursor, gemini-cli, deepseek-harness, hermes), "
-    "most recently active first, optionally filtered by harness=, status= "
-    "('busy'/'idle'), or query=. Archived agents/sessions are hidden from both; "
-    "scope=\"archived\" lists this session's retired branches. To CREATE a new "
-    "agent or standalone session, use the `agent` tool instead."
+    "List talkable agents/sessions with `to=\"SID:HEAD\"` (or `to=\"SID\"` / branch `«name»`) for `send_message`, "
+    "status, and turn counts for `read_conversation`. `scope=\"session\"` (default) shows current session branches/jobs; "
+    "`scope=\"all\"` lists all native and external harness sessions (filterable by `harness`, `status` busy/idle, `query`); "
+    "`scope=\"archived\"` lists retired branches. Use `agent` to create new agents/sessions."
 )
 
 _HARNESS_ALIASES = {

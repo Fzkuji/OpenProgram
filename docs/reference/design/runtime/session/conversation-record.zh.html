@@ -22,7 +22,7 @@
 <thead class="sr"><tr><th scope="col">表</th><th scope="col">内容</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">node</code></th><td>一条消息（<code translate="no">user</code>）、一次回复（<code translate="no">llm</code>）、一次调用（<code translate="no">code</code>）或一份摘要。<code translate="no">n</code> 在写入事务内分配：它是所有进程共同的时间顺序，边和引用都用它</td></tr>
-<tr><th scope="row"><code translate="no">part</code></th><td>消息的有序内容：<code translate="no">text</code>、<code translate="no">thinking</code>、<code translate="no">call</code>、<code translate="no">steer</code>、<code translate="no">file</code>、<code translate="no">round</code>、<code translate="no">view</code>，或扩展自己的类型</td></tr>
+<tr><th scope="row"><code translate="no">part</code></th><td>消息的有序内容：<code translate="no">text</code>、<code translate="no">thinking</code>、<code translate="no">call</code>、<code translate="no">steer</code>、<code translate="no">note</code>、<code translate="no">file</code>、<code translate="no">round</code>、<code translate="no">view</code>，或扩展自己的类型</td></tr>
 <tr><th scope="row"><code translate="no">body</code></th><td>调用的输入和输出；模型发出和读到的内容与之不同时，另存一份</td></tr>
 <tr><th scope="row"><code translate="no">stream</code></th><td>仍在到达的片段，以及运行中的调用打印的内容。关闭 part 时合并进去</td></tr>
 <tr><th scope="row"><code translate="no">file</code></th><td>哪条消息引用哪个文件</td></tr>
@@ -117,7 +117,8 @@
 <tr><th scope="row">工具启动</th><td><code translate="no">running</code> 和 <code translate="no">started</code>，并去掉先前的结局和等待；能否自行接着执行（<code translate="no">resumes</code>）；编辑文件时还有文件当时的状态</td><td>是，只读工具除外</td></tr>
 <tr><th scope="row">工具结束</th><td>输出、模型所见的结果、状态、结局、累计的失败及其文本、已加载的工具</td><td>是，在同一个事务里</td></tr>
 <tr><th scope="row">用户在轮次中发言</th><td>一个 <code translate="no">steer</code> part，指向那条消息</td><td>是</td></tr>
-<tr><th scope="row">响应失败并重新请求</th><td>它的 <code translate="no">round</code> 标记为 <code translate="no">failed</code></td><td>是。任何请求都不包含它；其间的 <code translate="no">steer</code> 归入下一次响应</td></tr>
+<tr><th scope="row">运行时在两轮之间加入提示</th><td>一条不向界面展示的 <code translate="no">note</code> part，保存发给模型的文本（进度提示、循环警告、续写提示）</td><td>是</td></tr>
+<tr><th scope="row">响应失败并重新请求</th><td>它的 <code translate="no">round</code> 标记为 <code translate="no">failed</code></td><td>是。任何请求都不包含它；其间的 <code translate="no">steer</code> 或 <code translate="no">note</code> 归入下一次响应</td></tr>
 </tbody>
 </table>
 <ul>

@@ -250,7 +250,8 @@ def test_the_turn_compaction_covers_the_history_before_the_turn(store, monkeypat
     result = asyncio.run(callback([*prefix, *own], "reactive"))
     assert seen_heads == ["a5"], "the chain before the turn's message"
     assert result is not None and result[-2:] == own
-    assert "compacted into this summary" in result[0].content[0].text
+    first_text = result[0].content[0].text
+    assert "compacted into Epoch" in first_text or "compacted into this summary" in first_text
     assert len(result) < len(prefix) + len(own)
     graph = SessionNodeWriter(store, "c").load()
     summary = [n for n in graph.nodes.values() if (n.metadata or {}).get("covers_ids")]

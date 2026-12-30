@@ -16,7 +16,20 @@ export interface ContextStats {
   context?: number;
   input?: number;
   cache_read?: number;
+  cache_create?: number;
+  cache_read_total?: number;
+  cache_hit_rate?: number | null;
+  last_turn_hit_rate?: number | null;
   basis?: string | null;
+}
+
+export interface CacheHitSummary {
+  /** Hit ratio in [0, 1]. */
+  rate: number;
+  /** Cached prompt tokens read on the latest request (or cumulative fallback). */
+  cached: number;
+  /** Cumulative cached prompt tokens read on the branch, when known. */
+  totalCached?: number;
 }
 
 export interface ContextOccupancy {
@@ -42,6 +55,54 @@ export function statsSnapshot(
     window: window || null,
     context_window: window || null,
     basis: stats?.basis ?? undefined,
+    ...(stats?.cache_read !== undefined ? { cache_read: stats.cache_read } : {}),
+    ...(stats?.cache_create !== undefined ? { cache_create: stats.cache_create } : {}),
+    ...(stats?.cache_read_total !== undefined ? { cache_read_total: stats.cache_read_total } : {}),
+    ...(stats?.cache_hit_rate !== undefined ? { cache_hit_rate: stats.cache_hit_rate } : {}),
+    ...(stats?.last_turn_hit_rate !== undefined ? { last_turn_hit_rate: stats.last_turn_hit_rate } : {}),
+  };
+}
+
+/** Resolve live KV-cache hit ratio & cached token count on one consistent scope:
+ *  per-turn (`last_turn_hit_rate` + `cache_read`) when a turn reading is known,
+ *  falling back to cumulative branch stats (`cache_hit_rate` + `cache_read_total`)
+ *  only when per-turn stats are absent. */
+export function cacheHitSummaryOf(
+  stats?: ContextStats | null,
+  breakdown?: ContextBreakdown | null,
+): CacheHitSummary | null {
+  const totalCached = stats?.cache_read_total ?? breakdown?.cache_read_total;
+  const pickRate = (v: number | null | undefined): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null;
+
+  const hasPerTurn =
+    pickRate(stats?.last_turn_hit_rate) !== null
+    || pickRate(breakdown?.last_turn_hit_rate) !== null
+    || stats?.cache_read !== undefined
+    || breakdown?.cache_read !== undefined;
+
+  if (hasPerTurn) {
+    const turnCached = Math.max(0, stats?.cache_read ?? breakdown?.cache_read ?? 0);
+    let turnRate = pickRate(stats?.last_turn_hit_rate) ?? pickRate(breakdown?.last_turn_hit_rate);
+    if (turnRate === null && stats) {
+      const denom = (stats.input || 0) + (stats.cache_read || 0) + (stats.cache_create || 0);
+      if (denom > 0) turnRate = Math.max(0, Math.min(1, turnCached / denom));
+    }
+    if (turnCached <= 0 && (turnRate === null || turnRate <= 0)) return null;
+    return {
+      rate: turnRate ?? 0,
+      cached: turnCached,
+      ...(typeof totalCached === "number" && totalCached > 0 ? { totalCached } : {}),
+    };
+  }
+
+  const cumRate = pickRate(stats?.cache_hit_rate) ?? pickRate(breakdown?.cache_hit_rate);
+  const cumCached = Math.max(0, totalCached ?? 0);
+  if ((cumRate === null || cumRate <= 0) && cumCached <= 0) return null;
+  return {
+    rate: cumRate ?? 0,
+    cached: cumCached,
+    ...(cumCached > 0 ? { totalCached: cumCached } : {}),
   };
 }
 
@@ -77,11 +138,19 @@ export function occupancyOf(data: ContextBreakdown | null | undefined): ContextO
 export { formatTokens };
 
 /** The ring's tip: "Context used / window (pct)", or the count alone when
- *  the window is unknown; " · est." for an estimate; then provider · model. */
-export function contextTip(occupancy: ContextOccupancy, metaLine = ""): string {
+ *  the window is unknown; " · est." for an estimate; optional KV-cache hit
+ *  rate (" · 87% cached"); then provider · model. */
+export function contextTip(
+  occupancy: ContextOccupancy,
+  metaLine = "",
+  cache?: { rate: number; cached?: number } | null,
+): string {
   const { used, window } = occupancy;
   const head = window > 0
     ? `Context ${formatTokens(used)} / ${formatTokens(window)} (${(Math.max(0, Math.min(1, used / window)) * 100).toFixed(0)}%)`
     : `Context ${formatTokens(used)}`;
-  return head + (occupancy.basis === "estimated" ? " · est." : "") + (metaLine ? ` · ${metaLine}` : "");
+  const cachePart = cache && cache.rate > 0
+    ? ` · ${Math.round(Math.max(0, Math.min(1, cache.rate)) * 100)}% cached`
+    : "";
+  return head + (occupancy.basis === "estimated" ? " · est." : "") + cachePart + (metaLine ? ` · ${metaLine}` : "");
 }

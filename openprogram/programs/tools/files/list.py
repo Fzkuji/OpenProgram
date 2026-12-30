@@ -10,12 +10,8 @@ from openprogram.runtime.permissions import tool_profiles
 
 
 _DESCRIPTION = (
-    "List the contents of a directory. Returns entries one per line, with a "
-    "trailing `/` on directories, plus a terse size column for files.\n"
-    "\n"
-    "- Path MUST be absolute.\n"
-    "- Hidden entries (starting with `.`) are omitted unless show_hidden=true.\n"
-    "- For content search use `grep`; for pattern-based file discovery use `glob`."
+    "List directory entries (`path` MUST be absolute; trailing `/` on dirs, sizes on files). "
+    "Skips dotfiles unless `show_hidden=true`."
 )
 
 
@@ -38,8 +34,8 @@ def list_dir(path: str, show_hidden: bool = False) -> str:
     """List the contents of a directory.
 
     Args:
-        path: Absolute path of the directory to list.
-        show_hidden: Include dotfiles and dot-directories. Default false.
+        path: Absolute dir path.
+        show_hidden: Include dotfiles.
     """
     from ._remote import is_mesh_uri, mesh_list_dir, remote_target
     _remote_fs = remote_target()

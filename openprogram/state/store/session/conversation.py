@@ -407,6 +407,43 @@ class Conversation:
             found += self.nodes_at([n for n, in rows])
         return found
 
+    def count_user_turns(self, ids: Iterable[str]) -> int:
+        """Count visible non-runtime user nodes among ``ids`` without hydrating node payloads."""
+        unique = list(dict.fromkeys(ids))
+        if not unique:
+            return 0
+
+        def read(db: sqlite3.Connection) -> int:
+            total = 0
+            for piece in reading.in_pieces(unique, 500):
+                marks = ",".join("?" * len(piece))
+                # Only transfer attrs when compressed or mentioning markers that could exclude the row.
+                rows = db.execute(
+                    "SELECT CASE "
+                    "WHEN attrs IS NULL THEN NULL "
+                    "WHEN typeof(attrs)='text' "
+                    "AND instr(attrs, '\"runtime\"')=0 "
+                    "AND instr(attrs, '\"announced\"')=0 "
+                    "AND instr(attrs, '\"deleted\"')=0 "
+                    "THEN NULL ELSE attrs END "
+                    f"FROM node WHERE id IN ({marks}) AND role='user' AND status<>'purged'",
+                    tuple(piece),
+                ).fetchall()
+                for (attrs,) in rows:
+                    if attrs is None:
+                        total += 1
+                        continue
+                    parsed = reading.json_cell(attrs) or {}
+                    form = parsed.get("form") or {}
+                    if "announced" in form or "deleted" in form:
+                        continue
+                    if parsed.get("display") == "runtime":
+                        continue
+                    total += 1
+            return total
+
+        return self.ask(read)
+
     def by_ids(self, ids: Iterable[str]) -> dict[str, Call]:
         """Those of these nodes that are here, read together."""
         held, wanted = self.nodes_by_id._held, list(dict.fromkeys(ids))

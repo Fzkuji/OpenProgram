@@ -433,18 +433,23 @@ def _take_frame(machine_id: str, frame: dict) -> bool:
 
 
 def _is_local_route(route: str) -> bool:
-    """Return True if *route* targets loopback, RFC1918 LAN, link-local, or `.local` mDNS."""
+    """Return True if *route* targets loopback, RFC1918 LAN, Tailscale CGNAT (100.64.0.0/10), link-local, or `.local` mDNS.
+
+    Matches :func:`openprogram.host.machines.peer.is_local_route` without importing ``peer`` on the event loop.
+    """
     import ipaddress
     from urllib.parse import urlsplit
 
-    host = (urlsplit(route).hostname or "").strip().lower().rstrip(".")
+    host = (urlsplit(route).hostname or "").strip().strip("[]").lower().rstrip(".")
     if not host or host == "localhost" or host.endswith(".local"):
         return True
     try:
         addr = ipaddress.ip_address(host)
-        return addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified
     except ValueError:
         return False
+    v4 = getattr(addr, "ipv4_mapped", None) or addr
+    is_cgnat = isinstance(v4, ipaddress.IPv4Address) and v4.packed[0] == 100 and 64 <= v4.packed[1] <= 127
+    return bool(addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified or is_cgnat)
 
 
 def _ws_proxy_for(route: str) -> str | None:
@@ -507,23 +512,59 @@ def _websocket_client() -> tuple[Any, Any]:
     return connect, client_connection()
 
 
-def _admitted(route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]) -> bool:
-    """Whether the credential may go to ``route``, asked the way the WebSocket will go (``machines.proof``)."""
+def _admitted_via(
+    route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]
+) -> tuple[bool, str | None]:
+    """Whether the credential may go to ``route`` and the effective proxy URL (None on direct fallback)."""
     import httpx
 
-    from openprogram.host.machines import proof
+    from openprogram.host.machines import peer, proof
 
-    through: dict[str, Any] = {"trust_env": False}
-    if "ssl" in tls:
-        through["verify"] = tls["ssl"]
-    if proxy_url:
-        through["proxy"] = httpx.Proxy(proxy_url, ssl_context=tls.get("proxy_ssl"))
+    def ask(active_proxy: str | None) -> bool:
+        through: dict[str, Any] = {
+            "trust_env": False,
+            "proxy": httpx.Proxy(active_proxy, ssl_context=tls.get("proxy_ssl")) if active_proxy else None,
+        }
+        if "ssl" in tls:
+            through["verify"] = tls["ssl"]
+        try:
+            return proof.admits(route, token, timeout=timeout, **through)
+        except httpx.ConnectError as exc:
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                _forget_tls_context()
+            raise
+
     try:
-        return proof.admits(route, token, timeout=timeout, **through)
-    except httpx.ConnectError as exc:
-        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-            _forget_tls_context()
+        return ask(proxy_url), proxy_url
+    except httpx.HTTPError as exc:
+        if proxy_url and peer._is_proxy_connect_error(exc, proxied=True) and peer._allows_direct_fallback():
+            return ask(None), None
         raise
+
+
+def _admitted(route: str, token: str, timeout: float, proxy_url: str | None, tls: dict[str, Any]) -> bool:
+    """Whether the credential may go to ``route``, asked the way the WebSocket will go (``machines.proof``)."""
+    return _admitted_via(route, token, timeout, proxy_url, tls)[0]
+
+
+def _should_retry_ws_direct(exc: BaseException, proxy_url: str | None) -> bool:
+    """True when a proxied WebSocket connect failed at an ambient proxy hop and may fall back direct.
+
+    Covers ``websockets.exceptions.ProxyError``, ``ConnectionRefusedError`` (dead proxy port), and
+    ``ImportError`` on ``socks*://`` proxies when ``python-socks`` is absent. Never overrides an
+    explicit ``OPENPROGRAM_PROXY_URL`` or configured ``security.outbound_url.policy_proxy``.
+    """
+    from websockets.exceptions import ProxyError as WSProxyError
+
+    from openprogram.host.machines import peer
+
+    if not proxy_url:
+        return False
+    is_socks_missing = isinstance(exc, ImportError) and proxy_url.lower().startswith("socks")
+    is_refused = any(isinstance(err, ConnectionRefusedError) for err in peer._iter_exceptions(exc))
+    if not (isinstance(exc, WSProxyError) or is_refused or is_socks_missing):
+        return False
+    return peer._allows_direct_fallback()
 
 
 async def open_socket(route: str, token: str):
@@ -544,25 +585,47 @@ async def open_socket(route: str, token: str):
         tls["proxy_ssl"] = await _tls_context()
     timeout = 5.0 if is_local else 15.0
     # An address passes from one computer to another: the credential is sent once this one is known.
-    if not await asyncio.to_thread(_admitted, route, token, timeout, proxy_url, tls):
+    admitted, effective_proxy = await asyncio.to_thread(_admitted_via, route, token, timeout, proxy_url, tls)
+    if not admitted:
         raise ConnectionError(Both(f"{route} is another computer's now", f"{route} 现在是另一台电脑的地址"))
+    effective_tls = tls if effective_proxy else {k: v for k, v in tls.items() if k != "proxy_ssl"}
+    headers = {"Authorization": f"Bearer {token}", REMOTE_HOP_HEADER: "1"}
     try:
         return await connect(
             url,
             # The hop header keeps the frames compressed when an SSH tunnel
             # makes the other computer's address a loopback one.
-            additional_headers={"Authorization": f"Bearer {token}", REMOTE_HOP_HEADER: "1"},
+            additional_headers=headers,
             open_timeout=timeout,
             max_size=None,
-            proxy=proxy_url,
+            proxy=effective_proxy,
             ping_interval=15,
             ping_timeout=20,
             create_connection=connection,
-            **tls,
+            **effective_tls,
         )
     except ssl.SSLCertVerificationError:
         _forget_tls_context()
         raise
+    except Exception as exc:
+        if not effective_proxy or not await asyncio.to_thread(_should_retry_ws_direct, exc, effective_proxy):
+            raise
+        direct_tls = {k: v for k, v in effective_tls.items() if k != "proxy_ssl"}
+        try:
+            return await connect(
+                url,
+                additional_headers=headers,
+                open_timeout=timeout,
+                max_size=None,
+                proxy=None,
+                ping_interval=15,
+                ping_timeout=20,
+                create_connection=connection,
+                **direct_tls,
+            )
+        except ssl.SSLCertVerificationError:
+            _forget_tls_context()
+            raise
 
 
 async def open_best_socket(

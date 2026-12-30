@@ -120,7 +120,7 @@
 <thead><tr><th scope="col">使用场景</th><th scope="col">推荐模式与策略预设</th><th scope="col">推荐沙箱与隔离方式</th></tr></thead>
 <tbody>
 <tr><th scope="row">日常可信仓库开发</th><td><code translate="no">bypass</code> 或 <code translate="no">auto</code> + <code translate="no">standard</code> 预设</td><td><code translate="no">sandbox.mode = auto</code>（或按对话开启 Sandbox 开关）</td></tr>
-<tr><th scope="row">不可信开源仓库或外部 PR 审查</th><td><code translate="no">ask</code> + <code translate="no">strict</code> 或 <code translate="no">readonly</code> 预设</td><td><code translate="no">sandbox.mode = workspace-write</code>，断网或启用 macOS <code translate="no">sandbox.network_domains</code></td></tr>
+<tr><th scope="row">不可信开源仓库或外部 PR 审查</th><td><code translate="no">ask</code> + <code translate="no">strict</code> 或 <code translate="no">readonly</code> 预设</td><td><code translate="no">sandbox.mode = workspace-write</code>，断网或启用 macOS/Linux <code translate="no">sandbox.network_domains</code></td></tr>
 <tr><th scope="row">长时无人值守或高危自动化</th><td>全局 <code translate="no">strict</code> 预设 + 开启 <code translate="no">hold_outbound</code></td><td>专用 Docker 容器或远程 SSH 独立主机（<a href="../execution/control.zh.html">运行控制与机器</a>）</td></tr>
 </tbody>
 </table>
@@ -141,7 +141,7 @@
 <thead class="sr"><tr><th scope="col">模块</th><th scope="col">当前状态</th></tr></thead>
 <tbody>
 <tr><th scope="row">已实现</th><td>认证 Web/WS 控制面、七层权限与身份管线、复合 Shell deny/ask 拆段、<code translate="no">web_fetch</code> 域名规则、MCP/工具通配符、<code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> 预设、设置 &gt; 通用全局安全策略与态势/审计日志界面、带令牌读取与高危守护 socket 屏蔽的 Seatbelt/bubblewrap 沙箱、56 类消费端 SSRF 校验、可恢复删除、Hook 归因名称以及 <code translate="no">security.permission_denied</code> 审计。</td></tr>
-<tr><th scope="row">未完成 / 平台限制</th><td>Windows 原生 AppContainer 进程沙箱（当前依赖路径安全校验与 WSL2 委托）、Linux bubblewrap 动态深层通配符屏蔽，以及非 macOS 平台的域名代理白名单。</td></tr>
+<tr><th scope="row">未完成 / 平台限制</th><td>Windows 原生 AppContainer 进程沙箱（当前依赖路径安全校验与 WSL2 委托）、Linux bubblewrap 动态深层通配符屏蔽，以及 Windows 原生平台的域名代理白名单。</td></tr>
 </tbody>
 </table>
 

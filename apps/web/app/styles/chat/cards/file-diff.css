@@ -95,3 +95,33 @@
 }
 .file-diff-line.is-add .file-diff-text { color: var(--accent-green); }
 .file-diff-line.is-del .file-diff-text { color: var(--accent-red); }
+.file-diff-sign { user-select: none; }
+.file-diff-line.is-add .file-diff-sign { color: var(--accent-green); }
+.file-diff-line.is-del .file-diff-sign { color: var(--accent-red); }
+/* When syntax highlighting is active, let the shared .hljs-* palette tint code
+   tokens against the subtle row wash instead of monochrome green/red text. */
+.file-diff-body.is-highlighted .file-diff-line.is-add .file-diff-text,
+.file-diff-body.is-highlighted .file-diff-line.is-del .file-diff-text {
+  color: var(--text-primary);
+}
+.file-diff-word-add,
+.file-diff-word-del {
+  color: inherit;
+  border-radius: var(--radius-2xs);
+}
+.file-diff-word-add {
+  background: color-mix(in srgb, var(--accent-green) 28%, transparent);
+}
+.file-diff-word-del {
+  background: color-mix(in srgb, var(--accent-red) 28%, transparent);
+}
+
+/* Flush variant hosted inside a bordered card (e.g. inline edit diff drawer). */
+.file-diff-body.is-flush {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.file-diff-body.is-unnumbered .file-diff-text {
+  padding-left: 8px;
+}

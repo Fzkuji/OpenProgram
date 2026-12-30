@@ -15,8 +15,9 @@ a profile is never missed because its tool had not been imported.
 """
 from __future__ import annotations
 
+import contextvars
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,6 +55,10 @@ class NamedCall:
     held_in: str = ""
     #: The shell an outside agent runs the command in, when it may be another than OpenProgram's own.
     shell: str | None = None
+    #: Whether an allow rule or allowlist entry naming the outer tool also allows this call.
+    #: False for a generic proxy such as ``tool_search(call=...)`` so allowing the proxy
+    #: never grants permission to run an arbitrary target tool.
+    outer_allows: bool = True
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,25 @@ _KEYS = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]")
 
 _profiles: dict[str, ToolProfile] = {}
 _loading_attempted = False
+_dispatch_tools: contextvars.ContextVar[tuple[Any, ...] | None] = contextvars.ContextVar(
+    "_tool_profiles_dispatch_tools",
+    default=None,
+)
+
+
+def bind_dispatch_tools(tools: Sequence[Any] | None) -> contextvars.Token[tuple[Any, ...] | None]:
+    """Bind the active dispatch round's resolved tools so proxy profiles resolve in-turn tools."""
+    return _dispatch_tools.set(tuple(tools) if tools is not None else None)
+
+
+def reset_dispatch_tools(token: contextvars.Token[tuple[Any, ...] | None]) -> None:
+    """Restore the previous dispatch-tools binding."""
+    _dispatch_tools.reset(token)
+
+
+def dispatch_tools() -> tuple[Any, ...] | None:
+    """The active dispatch round's resolved tools, or ``None`` outside dispatch."""
+    return _dispatch_tools.get()
 
 
 def register(name: str, tool_profile: ToolProfile) -> None:
@@ -149,10 +173,69 @@ def named_call(name: str, args: Any) -> NamedCall | None:
     return found.named_call(args if isinstance(args, Mapping) else {})
 
 
+_MAX_NAMED_DEPTH = 8
+
+
+def named_call_steps(name: str, args: Any) -> list[tuple[NamedCall, dict[str, Any]]]:
+    """Walk chained ``named_call`` hops iteratively with cycle and depth guards."""
+    steps: list[tuple[NamedCall, dict[str, Any]]] = []
+    cur_name = name
+    cur_args: Any = args if isinstance(args, Mapping) else {}
+    seen: set[str] = {cur_name}
+    for _ in range(_MAX_NAMED_DEPTH):
+        other = named_call(cur_name, cur_args)
+        if other is None:
+            break
+        next_name = getattr(other.tool, "name", "") or ""
+        if not next_name or next_name in seen:
+            break
+        held = cur_args.get(other.held_in) if isinstance(cur_args, Mapping) else None
+        eff_args = {**other.arguments, **held} if isinstance(held, Mapping) else dict(other.arguments)
+        steps.append((other, eff_args))
+        seen.add(next_name)
+        cur_name, cur_args = next_name, eff_args
+    return steps
+
+
+def unwrap_proxy(name: str, args: Any) -> tuple[Any, str, dict[str, Any], NamedCall] | None:
+    """Unwrap leading ``outer_allows=False`` proxy hops (such as ``tool_search(call=...)``).
+
+    Returns ``(target_tool, target_name, target_args, first_hop)`` when at least one
+    non-escalating proxy hop was unwrapped, else ``None``.
+    """
+    cur_name = name
+    cur_args: Any = args if isinstance(args, Mapping) else {}
+    seen: set[str] = {cur_name}
+    first_hop: NamedCall | None = None
+    last: tuple[Any, str, dict[str, Any]] | None = None
+    for _ in range(_MAX_NAMED_DEPTH):
+        other = named_call(cur_name, cur_args)
+        if other is None or other.outer_allows:
+            break
+        next_name = getattr(other.tool, "name", "") or ""
+        if not next_name or next_name in seen:
+            break
+        held = cur_args.get(other.held_in) if isinstance(cur_args, Mapping) else None
+        eff_args = {**other.arguments, **held} if isinstance(held, Mapping) else dict(other.arguments)
+        if first_hop is None:
+            first_hop = other
+        last = (other.tool, next_name, eff_args)
+        seen.add(next_name)
+        cur_name, cur_args = next_name, eff_args
+    if last is None or first_hop is None:
+        return None
+    return last[0], last[1], last[2], first_hop
+
+
 def later_call(name: str, args: Any) -> tuple[str, dict[str, Any]] | None:
     """The call of another tool that a call of ``name`` amounts to (``ToolProfile.later_call``), or ``None``."""
+    if not isinstance(args, Mapping):
+        return None
+    unwrapped = unwrap_proxy(name, args)
+    if unwrapped is not None:
+        name, args = unwrapped[1], unwrapped[2]
     found = profile(name)
-    if found is None or found.later_call is None or not isinstance(args, Mapping):
+    if found is None or found.later_call is None:
         return None
     return found.later_call(args)
 
@@ -165,8 +248,13 @@ def typed_command(text: Any) -> tuple[str, dict[str, Any]] | None:
 
 def file_changes(name: str, args: Any) -> list[FileChange] | None:
     """What a call does to each file, or ``None`` when its tool cannot say."""
+    if not isinstance(args, Mapping):
+        return None
+    unwrapped = unwrap_proxy(name, args)
+    if unwrapped is not None:
+        name, args = unwrapped[1], unwrapped[2]
     found = profile(name)
-    if found is None or found.file_changes is None or not isinstance(args, Mapping):
+    if found is None or found.file_changes is None:
         return None
     try:
         return found.file_changes(args)
@@ -175,9 +263,11 @@ def file_changes(name: str, args: Any) -> list[FileChange] | None:
 
 
 def call_names(name: str, args: Any) -> tuple[str, ...]:
-    """The names a call is known under: its tool's, then that of the tool it runs."""
-    other = named_call(name, args)
-    return (name,) if other is None else (name, other.tool.name)
+    """The names a call is known under: its tool's, then each chained tool it runs."""
+    steps = named_call_steps(name, args)
+    if not steps:
+        return (name,)
+    return (name, *(step.tool.name for step, _ in steps))
 
 
 def _load_programs_once() -> bool:
@@ -194,4 +284,9 @@ def _load_programs_once() -> bool:
     return True
 
 
-__all__ = ["Arguments", "FileChange", "NamedCall", "READ_ONLY_TOOLS", "ToolProfile", "call_names", "file_changes", "later_call", "named_call", "profile", "register", "typed_command"]
+__all__ = [
+    "Arguments", "FileChange", "NamedCall", "READ_ONLY_TOOLS", "ToolProfile",
+    "bind_dispatch_tools", "call_names", "dispatch_tools", "file_changes",
+    "later_call", "named_call", "named_call_steps", "profile", "register",
+    "reset_dispatch_tools", "typed_command", "unwrap_proxy",
+]

@@ -147,6 +147,10 @@ def _normalize_spec_row(row: dict[str, Any]) -> dict[str, Any]:
             "cache_write": float(out.get("cache_write_cost", 0) or 0),
             "source": "model_catalog",
         }
+    if ("fast" not in out or out.get("fast") is None) and isinstance(out.get("speed_modes"), list):
+        from openprogram.models.providers.catalog.enabled_models import default_fast
+
+        out["fast"] = default_fast(str(out.get("id") or ""), speed_modes=out["speed_modes"])
     return out
 
 

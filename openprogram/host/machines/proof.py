@@ -28,7 +28,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from openprogram.host.machines import here
-from openprogram.host.machines.peer import TIMEOUT_SECONDS, _trust_env, routes_of
+from openprogram.host.machines.peer import (
+    REMOTE_TIMEOUT_SECONDS,
+    TIMEOUT_SECONDS,
+    is_local_route,
+    proxy_for_route,
+    routes_of,
+)
 from openprogram.host.security.backend_endpoint import create_device_challenge_proof
 
 PAIRED, REVOKED, UNKNOWN = "paired", "revoked", "unknown"
@@ -51,7 +57,7 @@ def _machine_of(row: str):
                  if machine.connection is not None and machine.connection.get("device_id") == row), None)
 
 
-def ask(route: str, token: str, *, timeout: float = TIMEOUT_SECONDS, **through: Any) -> str:
+def ask(route: str, token: str, *, timeout: float | None = None, **through: Any) -> str:
     """What the computer at ``route`` proves of the credential: ``paired``, ``revoked`` (it gave it and accepts
     it no more) or ``unknown`` (another computer, or one that cannot prove itself). Raises ``httpx.HTTPError``
     when nothing answers. ``through`` is how the request goes when the caller chose it (``proxy``, ``verify``,
@@ -66,12 +72,20 @@ def ask(route: str, token: str, *, timeout: float = TIMEOUT_SECONDS, **through: 
     nonce = secrets.token_urlsafe(32)
     # Nobody else sits at an address of this computer itself, the end of a tunnel.
     at = {"at": route} if machine is not None and machine.key and not here.is_loopback(urlsplit(route).hostname) else {}
-    through = {"trust_env": _trust_env(route), **through}
-    if route.startswith("http://") and not through["trust_env"]:
+    resolved_timeout = (TIMEOUT_SECONDS if is_local_route(route) else REMOTE_TIMEOUT_SECONDS) if timeout is None else timeout
+    options: dict[str, Any] = {"trust_env": False}
+    if "proxy" not in through:
+        resolved_proxy = proxy_for_route(route)
+        if resolved_proxy:
+            options["proxy"] = resolved_proxy
+    options.update(through)
+    if options.get("proxy") is None:
+        options.pop("proxy", None)
+    if route.startswith("http://") and not options["trust_env"] and "proxy" not in options:
         # Without a context of its own each request loads the trust store.
-        through.setdefault("verify", ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+        options.setdefault("verify", ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
     response = httpx.get(f"{route}/api/auth/challenge", params={"nonce": nonce, "device": row, **at},
-                         timeout=timeout, **through)
+                         timeout=resolved_timeout, **options)
     try:
         answer = response.json() if response.status_code == 200 else {}
         state, proof = str(answer.get("device")), str(answer.get("proof"))
@@ -101,7 +115,7 @@ def prove(route: str, token: str) -> str:
         return UNKNOWN
 
 
-def admits(route: str, token: str, *, timeout: float = TIMEOUT_SECONDS, **through: Any) -> bool:
+def admits(route: str, token: str, *, timeout: float | None = None, **through: Any) -> bool:
     """Whether the credential may go to ``route`` now. Raises ``httpx.HTTPError`` when nothing answers there."""
     row = row_of(token)
     if not row or ask(route, token, timeout=timeout, **through) != UNKNOWN:
@@ -110,14 +124,14 @@ def admits(route: str, token: str, *, timeout: float = TIMEOUT_SECONDS, **throug
     return machine is None or not machine.proves
 
 
-def trusted(route: str, token: str) -> bool:
+def trusted(route: str, token: str, *, timeout: float | None = None, **through: Any) -> bool:
     """``admits`` for one of many requests: a proof holds for ``RECENT_SECONDS``, and a computer that has never
     proved itself is not asked."""
     row = row_of(token)
     if not row or time.monotonic() - _recent.get((route, row), float("-inf")) < RECENT_SECONDS:
         return True
     machine = _machine_of(row)
-    return machine is None or not machine.proves or admits(route, token)
+    return machine is None or not machine.proves or admits(route, token, timeout=timeout, **through)
 
 
 __all__ = ["PAIRED", "REVOKED", "UNKNOWN", "admits", "ask", "prove", "row_of", "trusted"]

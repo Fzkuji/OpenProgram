@@ -295,6 +295,7 @@ class SpendCircuitBreaker:
         counter_adapter: Any = None,
         soft_budget_ratio: float = 0.80,
         downgrade_model_map: Mapping[str, str] | None = None,
+        hydrate_from_ledger: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self._clock = clock
@@ -310,6 +311,8 @@ class SpendCircuitBreaker:
         self._downgrade_model_map: dict[str, str] = {
             str(k): str(v) for k, v in (downgrade_model_map or {}).items() if str(k) and str(v)
         }
+        self._hydrate_from_ledger = bool(hydrate_from_ledger)
+        self._hydrated_from_ledger = False
         # Tuple: (ts, cost_usd, tenant_id, session_id)
         self._events: deque[tuple[float, float, str | None, str | None]] = deque()
         self._byok_events: deque[tuple[float, float, str | None, str | None]] = deque()
@@ -317,6 +320,87 @@ class SpendCircuitBreaker:
         self._seen_key_set: set[str] = set()
         self._alert_seen: deque[tuple[str, int, float]] = deque(maxlen=2048)
         self._alert_seen_set: set[tuple[str, int, float]] = set()
+
+    def hydrate_from_usage_ledger(
+        self,
+        *,
+        window_seconds: float | None = None,
+        force: bool = False,
+    ) -> int:
+        """Seed rolling-window spend from persisted ``usage.db`` rows via ``usage_port``.
+
+        Opt-in (via ``hydrate_from_ledger=True`` / ``OPENPROGRAM_SPEND_HYDRATE_FROM_LEDGER=1``
+        or direct invocation). Skipped when a shared Redis/Postgres counter adapter
+        is active. Deduplicates by ``event_id`` so restarts never double-count.
+        """
+        if self._counter_adapter is not None:
+            with self._lock:
+                self._hydrated_from_ledger = True
+            return 0
+        with self._lock:
+            if self._hydrated_from_ledger and not force:
+                return 0
+            win_s = (
+                max(1.0, float(window_seconds))
+                if window_seconds is not None
+                else self._effective_caps()[3]
+            )
+        wall_now = time.time()
+        try:
+            from openprogram.models.providers.usage_port import rolling_spend_events
+
+            rows = rolling_spend_events(wall_now - win_s)
+        except Exception:
+            _log.debug("rolling spend hydration from usage ledger skipped", exc_info=True)
+            with self._lock:
+                self._hydrated_from_ledger = True
+            return 0
+
+        now_mono = self._clock()
+        added = 0
+        with self._lock:
+            if self._hydrated_from_ledger and not force:
+                return 0
+            for row in rows:
+                if not isinstance(row, Mapping):
+                    continue
+                amount = _finite_number(row.get("cost_usd"))
+                ts_wall = _finite_number(row.get("ts"))
+                if amount is None or amount <= 0.0 or ts_wall is None:
+                    continue
+                age = max(0.0, wall_now - ts_wall)
+                if age >= win_s:
+                    continue
+                dedupe_key = str(row.get("event_id") or "").strip() or None
+                if dedupe_key:
+                    if dedupe_key in self._seen_key_set:
+                        continue
+                    if len(self._seen_keys) == self._seen_keys.maxlen:
+                        evicted = self._seen_keys.popleft()
+                        self._seen_key_set.discard(evicted)
+                    self._seen_keys.append(dedupe_key)
+                    self._seen_key_set.add(dedupe_key)
+                tenant_val = row.get("tenant_id")
+                session_val = row.get("session_id")
+                tid = str(tenant_val) if tenant_val else None
+                sid = str(session_val) if session_val else None
+                bmode = "byok" if str(row.get("billing_mode") or "").strip().lower() == "byok" else "platform"
+                event_ts = now_mono - age
+                self._events.append((event_ts, amount, tid, sid))
+                if bmode == "byok":
+                    self._byok_events.append((event_ts, amount, tid, sid))
+                added += 1
+            if added:
+                self._events = deque(sorted(self._events, key=lambda item: item[0]))
+                if self._byok_events:
+                    self._byok_events = deque(sorted(self._byok_events, key=lambda item: item[0]))
+                self._prune_locked(now_mono, win_s)
+            self._hydrated_from_ledger = True
+        return added
+
+    def _maybe_hydrate_from_ledger(self, window_seconds: float | None = None) -> None:
+        if self._hydrate_from_ledger and not self._hydrated_from_ledger and self._counter_adapter is None:
+            self.hydrate_from_usage_ledger(window_seconds=window_seconds)
 
     def configure_soft_budget(
         self,
@@ -574,6 +658,7 @@ class SpendCircuitBreaker:
             if (org_id and org_id != effective_tenant)
             else None
         )
+        self._maybe_hydrate_from_ledger()
         now = self._clock()
         with self._lock:
             g_cap, t_cap, s_cap, win_s = self._effective_caps()
@@ -654,6 +739,7 @@ class SpendCircuitBreaker:
                     ws_routing_pol = routing_policy.get_gateway_routing_policy_store().get_policy(tenant_id)
             except Exception:
                 ws_routing_pol = None
+        self._maybe_hydrate_from_ledger()
         now = self._clock()
         with self._lock:
             g_cap, t_cap, s_cap, win_s = self._effective_caps()
@@ -723,8 +809,12 @@ class SpendCircuitBreaker:
                 "cap_usd": tight_cap,
             }
         if ratios and max_ratio >= soft_ratio:
-            if model and model in downgrade_map:
-                candidate_model = downgrade_map[model]
+            candidate_model = None
+            if model:
+                candidate_model = downgrade_map.get(model)
+                if candidate_model is None and "/" in model:
+                    candidate_model = downgrade_map.get(model.split("/", 1)[1])
+            if candidate_model:
                 allowed = True
                 if (
                     effective_policy is not None
@@ -766,6 +856,7 @@ class SpendCircuitBreaker:
         tenant_id: str | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
+        self._maybe_hydrate_from_ledger()
         now = self._clock()
         with self._lock:
             g_cap, t_cap, s_cap, win_s = self._effective_caps()
@@ -817,6 +908,12 @@ def _shared_budget_enabled() -> bool:
     return os.environ.get("OPENPROGRAM_STATE_BACKEND", "").strip().lower() in {"redis", "postgres"}
 
 
+def _ledger_hydration_enabled() -> bool:
+    return os.environ.get("OPENPROGRAM_SPEND_HYDRATE_FROM_LEDGER", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def get_spend_circuit_breaker() -> SpendCircuitBreaker:
     """Return the process-wide :class:`SpendCircuitBreaker` singleton."""
     global _SPEND_BREAKER
@@ -827,8 +924,195 @@ def get_spend_circuit_breaker() -> SpendCircuitBreaker:
                 from openprogram.state.backend_adapter import get_state_backend_adapter
 
                 adapter = get_state_backend_adapter()
-            _SPEND_BREAKER = SpendCircuitBreaker(counter_adapter=adapter)
+            _SPEND_BREAKER = SpendCircuitBreaker(
+                counter_adapter=adapter,
+                hydrate_from_ledger=(adapter is None and _ledger_hydration_enabled()),
+            )
         return _SPEND_BREAKER
+
+
+def _resolve_budget_scope(options: Any) -> dict[str, str | None]:
+    """Extract session/tenant/workspace/org/project identifiers from options and usage context."""
+    session_id = getattr(options, "session_id", None) if options is not None else None
+    tenant_id = getattr(options, "tenant_id", None) if options is not None else None
+    org_id = getattr(options, "org_id", None) if options is not None else None
+    project_id = getattr(options, "project_id", None) if options is not None else None
+    workspace_only_id = getattr(options, "workspace_id", None) if options is not None else None
+    if tenant_id is None and options is not None:
+        tenant_id = workspace_only_id or getattr(options, "principal_id", None)
+    if _USAGE_CONTEXT_GETTER is not None:
+        u_ctx = _USAGE_CONTEXT_GETTER()
+        if u_ctx is not None:
+            if session_id is None:
+                session_id = getattr(u_ctx, "session_id", None)
+            if workspace_only_id is None:
+                workspace_only_id = getattr(u_ctx, "workspace_id", None) or getattr(u_ctx, "tenant_id", None)
+            if tenant_id is None:
+                tenant_id = workspace_only_id or getattr(u_ctx, "principal_id", None)
+            if org_id is None:
+                org_id = getattr(u_ctx, "org_id", None)
+            if project_id is None:
+                project_id = getattr(u_ctx, "project_id", None)
+    return {
+        "session_id": str(session_id) if session_id else None,
+        "tenant_id": str(tenant_id) if tenant_id else None,
+        "workspace_id": str(workspace_only_id) if workspace_only_id else None,
+        "org_id": str(org_id) if org_id else None,
+        "project_id": str(project_id) if project_id else None,
+    }
+
+
+def has_active_budget_controls(options: Any = None) -> bool:
+    """Fast O(1) check for whether spend caps or tenant budget policies may apply.
+
+    Returns ``False`` immediately when no caps, env spend limits, or tenant/org
+    scopes are active so unbudgeted ``stream_simple`` calls pay zero overhead.
+    """
+    breaker = _SPEND_BREAKER
+    if breaker is not None and breaker._explicit_caps:
+        if any(
+            cap is not None
+            for cap in (breaker._global_cap_usd, breaker._tenant_cap_usd, breaker._session_cap_usd)
+        ):
+            return True
+    if any(
+        os.environ.get(var, "").strip()
+        for var in (
+            "OPENPROGRAM_SPEND_CAP_USD",
+            "OPENPROGRAM_TENANT_SPEND_CAP_USD",
+            "OPENPROGRAM_SESSION_SPEND_CAP_USD",
+        )
+    ):
+        return True
+    scope = _resolve_budget_scope(options)
+    return bool(scope["workspace_id"] or scope["tenant_id"] or scope["org_id"] or scope["project_id"])
+
+
+def _resolve_downgrade_model(model: Any, target_spec: str) -> Any | None:
+    """Resolve a downgrade ``target_model`` spec (``provider/id`` or bare ``id``) into a ``Model``."""
+    spec = str(target_spec or "").strip()
+    if not spec:
+        return None
+    current_prov = str(getattr(model, "provider", "") or "").strip()
+    current_id = str(getattr(model, "id", "") or "").strip()
+    if "/" in spec:
+        target_prov, target_id = spec.split("/", 1)
+    else:
+        target_prov, target_id = current_prov, spec
+    if not target_prov or not target_id:
+        return None
+    if target_prov == current_prov and target_id == current_id:
+        return None
+    try:
+        from openprogram.models.providers.catalog.models import get_model
+
+        found = get_model(target_prov, target_id)
+        if found is not None:
+            return found
+        from openprogram.models.providers.catalog.enabled_models import use_model_in_process
+
+        if use_model_in_process(target_prov, target_id):
+            found = get_model(target_prov, target_id)
+            if found is not None:
+                return found
+    except Exception:
+        _log.debug("budget downgrade lookup failed for %s/%s", target_prov, target_id, exc_info=True)
+    # Same-provider downgrade fallback for custom/test models not in ENABLED_MODELS.
+    if target_prov == current_prov and hasattr(model, "model_copy"):
+        return model.model_copy(update={"id": target_id, "name": target_id})
+    return None
+
+
+def evaluate_stream_budget_action(model: Any, options: Any = None) -> dict[str, Any] | None:
+    """Evaluate ``SpendCircuitBreaker.evaluate_budget_action()`` for ``stream_simple``.
+
+    Returns ``None`` when no budget threshold is reached (``allow``) or no budget
+    controls are active. Raises :class:`BudgetExhaustedError` on ``block``.
+    Returns a dict with ``action`` (``"warn"`` or ``"downgrade"``), resolved
+    ``model``, ``notice_reason``, ``notice_text``, and raw ``decision`` when a
+    soft-budget threshold triggers.
+    """
+    if not has_active_budget_controls(options):
+        return None
+    scope = _resolve_budget_scope(options)
+    effective_tenant = scope["workspace_id"] or scope["tenant_id"]
+    raw_mid = getattr(model, "id", None) if model is not None else None
+    prov = str(getattr(model, "provider", "") or "").strip()
+    qualified_mid = (
+        f"{prov}/{raw_mid}"
+        if (raw_mid and prov and "/" not in str(raw_mid))
+        else (str(raw_mid) if raw_mid else None)
+    )
+    breaker = get_spend_circuit_breaker()
+    decision = breaker.evaluate_budget_action(
+        tenant_id=effective_tenant,
+        session_id=scope["session_id"],
+        org_id=scope["org_id"],
+        project_id=scope["project_id"],
+        model=qualified_mid,
+    )
+    action = decision.get("action")
+    if action == "allow":
+        return None
+    if action == "block":
+        resolved_base_url = (
+            getattr(getattr(options, "credential", None), "base_url", None)
+            or (getattr(model, "base_url", None) if model is not None else None)
+            or (getattr(model, "baseUrl", None) if model is not None else None)
+        )
+        breaker.check_before_request(
+            tenant_id=effective_tenant,
+            session_id=scope["session_id"],
+            org_id=scope["org_id"],
+            project_id=scope["project_id"],
+            model_id=qualified_mid,
+            provider=prov or None,
+            base_url=str(resolved_base_url) if resolved_base_url else None,
+            model=model,
+        )
+        cap_usd = decision.get("cap_usd")
+        raise BudgetExhaustedError(
+            "budget.spend_cap_exceeded",
+            f"rolling spend reached hard budget cap (${cap_usd:.4f})"
+            if isinstance(cap_usd, (int, float))
+            else "rolling spend reached hard budget cap",
+        )
+
+    ratio = decision.get("ratio")
+    pct_text = f"{ratio * 100:.0f}%" if isinstance(ratio, (int, float)) and math.isfinite(ratio) else ">=100%"
+    cap_usd = decision.get("cap_usd")
+    cap_text = f" of ${cap_usd:.4f}" if isinstance(cap_usd, (int, float)) else ""
+    if action == "downgrade":
+        target_spec = str(decision.get("target_model") or "")
+        downgraded = _resolve_downgrade_model(model, target_spec)
+        if downgraded is not None:
+            text = (
+                f"Soft budget threshold reached ({pct_text}{cap_text}); "
+                f"downgraded {qualified_mid or raw_mid} to {downgraded.provider}/{downgraded.id}"
+            )
+            _log.warning("%s", text)
+            return {
+                "action": "downgrade",
+                "model": downgraded,
+                "notice_reason": "budget_downgrade",
+                "notice_text": text,
+                "decision": decision,
+            }
+        _log.warning(
+            "Soft budget downgrade target %r could not be resolved; keeping %s with warning",
+            target_spec,
+            qualified_mid or raw_mid,
+        )
+
+    text = f"Soft budget threshold reached ({pct_text}{cap_text}) for {qualified_mid or raw_mid}"
+    _log.warning("%s", text)
+    return {
+        "action": "warn",
+        "model": model,
+        "notice_reason": "budget_warning",
+        "notice_text": text,
+        "decision": decision,
+    }
 
 
 def reset_spend_circuit_breaker() -> None:
@@ -1041,26 +1325,12 @@ class BudgetedRequest:
         Raises :class:`QuotaExceeded` before any credential or network work
         when the request cannot be afforded or cannot be accounted for.
         """
-        session_id = getattr(options, "session_id", None) if options is not None else None
-        tenant_id = getattr(options, "tenant_id", None) if options is not None else None
-        org_id = getattr(options, "org_id", None) if options is not None else None
-        project_id = getattr(options, "project_id", None) if options is not None else None
-        workspace_only_id = getattr(options, "workspace_id", None) if options is not None else None
-        if tenant_id is None and options is not None:
-            tenant_id = workspace_only_id or getattr(options, "principal_id", None)
-        if _USAGE_CONTEXT_GETTER is not None:
-            u_ctx = _USAGE_CONTEXT_GETTER()
-            if u_ctx is not None:
-                if session_id is None:
-                    session_id = getattr(u_ctx, "session_id", None)
-                if workspace_only_id is None:
-                    workspace_only_id = getattr(u_ctx, "workspace_id", None) or getattr(u_ctx, "tenant_id", None)
-                if tenant_id is None:
-                    tenant_id = workspace_only_id or getattr(u_ctx, "principal_id", None)
-                if org_id is None:
-                    org_id = getattr(u_ctx, "org_id", None)
-                if project_id is None:
-                    project_id = getattr(u_ctx, "project_id", None)
+        scope = _resolve_budget_scope(options)
+        session_id = scope["session_id"]
+        tenant_id = scope["tenant_id"]
+        workspace_only_id = scope["workspace_id"]
+        org_id = scope["org_id"]
+        project_id = scope["project_id"]
         if org_id is not None or workspace_only_id is not None or project_id is not None:
             _resolve_org_policy_if_present(
                 org_id=str(org_id) if org_id else None,
@@ -1239,8 +1509,10 @@ __all__ = [
     "clear_budget_alert_hooks",
     "enforce_org_model_policy",
     "estimate_input_upper_bound",
+    "evaluate_stream_budget_action",
     "forward_usage_to_spend_breaker",
     "get_spend_circuit_breaker",
+    "has_active_budget_controls",
     "provider_retry_attempts",
     "register_budget_alert_hook",
     "requested_output_cap",

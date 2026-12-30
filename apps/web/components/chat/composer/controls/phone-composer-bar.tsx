@@ -300,10 +300,20 @@ function useModelChoices(model: ReturnType<typeof useChatModel>) {
   if (harness) {
     groups.push({
       label: harness.entry?.label ?? harness.id,
-      options: (harness.entry?.models ?? []).map((m) => {
+      options: (harness.entry?.models ?? []).flatMap((m) => {
+        if (m.variants && m.variants.length > 0) {
+          return m.variants.map((variant) => {
+            const key = JSON.stringify(["h", harness.provider, variant.id]);
+            const picked = model.provider === harness.provider
+              && (model.model === variant.id || (Boolean(variant.default) && model.model === m.id));
+            if (picked) value = key;
+            const label = variant.default || variant.id === m.id ? m.label : `${m.label} · ${variant.label}`;
+            return { value: key, label };
+          });
+        }
         const key = JSON.stringify(["h", harness.provider, m.id]);
         if (model.provider === harness.provider && listedModel(harness.entry, model.model)?.id === m.id) value = key;
-        return { value: key, label: m.label };
+        return [{ value: key, label: m.label }];
       }),
     });
   }

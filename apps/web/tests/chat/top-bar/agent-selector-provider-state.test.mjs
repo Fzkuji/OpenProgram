@@ -360,3 +360,38 @@ test("in Codex the menu lists Codex's models, then OpenProgram's providers run t
   assert.match(rowOf(html, "deepseek"), /DEEPSEEK-V4/);
   assert.doesNotMatch(html, />Models</);
 });
+
+test("in Antigravity models open submenus for thinking efforts and Orchestrator variants with maker icons", () => {
+  globalThis.__queries = {
+    [JSON.stringify(S.PICKER_QUERY_KEY)]: { models: MODELS, providers: PROVIDERS },
+    [JSON.stringify(S.PICKER_LIMITS_QUERY_KEY)]: STATUS,
+  };
+  const entry = {
+    id: "antigravity", provider: "antigravity-harness", label: "Antigravity", installed: true, version: "2.43.1", signedIn: true,
+    models: [
+      { id: "gemini-4-neon", label: "Gemini Neon", default: true, efforts: ["low", "medium", "high", "xhigh"], default_effort: "high", provider: "google" },
+      {
+        id: "gemini-pro-orchestrator", label: "Orchestrator", default: false, efforts: [], default_effort: null, provider: "antigravity-color",
+        variants: [
+          { id: "gemini-pro-orchestrator", label: "Default", default: true },
+          { id: "gemini-pro-orchestrator-neon", label: "Gemini Neon", provider: "google" },
+        ],
+      },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", default: false, efforts: ["low", "medium", "high"], default_effort: "medium", provider: "anthropic" },
+    ],
+    agents: [],
+  };
+  const html = renderToStaticMarkup(h(AgentSelector, {
+    currentProvider: "antigravity-harness", currentModel: "gemini-4-neon-xhigh", onClose() {},
+    harness: { id: "antigravity", provider: "antigravity-harness", entry },
+  }));
+  assert.match(html, /data-harness-model="gemini-4-neon"/);
+  assert.match(html, /data-sub-trigger=""[^>]*data-harness-model="gemini-4-neon"[\s\S]*?>Extra High</);
+  assert.match(html, /data-harness-effort="low"/);
+  assert.match(html, /data-harness-effort="xhigh"/);
+  assert.match(html, /data-sub-trigger=""[^>]*data-harness-model="gemini-pro-orchestrator"/);
+  assert.match(html, /data-harness-variant="gemini-pro-orchestrator-neon"/);
+  assert.match(html, /Antigravity → Settings → Models/);
+  assert.match(html, /data-harness-model="claude-opus-5-5"[\s\S]*?data-mark="anthropic"/);
+  assert.doesNotMatch(html, /Through OpenProgram/);
+});

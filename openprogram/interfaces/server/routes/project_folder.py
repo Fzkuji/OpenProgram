@@ -250,6 +250,33 @@ def _decide(body: dict[str, Any]) -> dict[str, Any]:
     return _review(*about, _text(body, "engine"))
 
 
+_PROJECT_WARM_MARKERS = (
+    ".git", ".hg", ".svn", "pyproject.toml", "setup.py", "setup.cfg",
+    "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+    "build.gradle.kts", "CMakeLists.txt", "Makefile", "composer.json",
+    "Gemfile", "Package.swift", "build.zig", "meson.build", "mix.exs",
+    "pubspec.yaml", "deno.json", "tsconfig.json",
+)
+
+
+def _warm_opened_project_folder(folder: str) -> None:
+    """Trigger non-blocking ``RepoCodeIndex`` and LSP warm-up when opening a real code project."""
+    if not folder or not any(os.path.exists(os.path.join(folder, m)) for m in _PROJECT_WARM_MARKERS):
+        return
+    try:
+        from openprogram.state.code_index_warmup import schedule_repo_index_warmup
+
+        schedule_repo_index_warmup(folder)
+    except Exception:  # noqa: BLE001 - opening a chat folder must never fail on warmup
+        _log.debug("project folder code index auto-warm skipped for %s", folder, exc_info=True)
+    try:
+        from openprogram.host.lsp import prewarm_workspace
+
+        prewarm_workspace(folder, auto=True)
+    except Exception:  # noqa: BLE001 - opening a chat folder must never fail on LSP warmup
+        _log.debug("project folder LSP prewarm skipped for %s", folder, exc_info=True)
+
+
 def _opened(request: Request, session_id: str, project_id: str, engine: str) -> dict[str, Any]:
     """What a window draws beside the message box of a chat, each part as its own address answers it.
 
@@ -274,8 +301,13 @@ def _opened(request: Request, session_id: str, project_id: str, engine: str) -> 
 
         return request_redaction.conversation(session_id)
 
+    def commands() -> dict[str, Any]:
+        folder = folder_of(session_id, project_id)
+        _warm_opened_project_folder(folder)
+        return _commands_view(folder)
+
     return {
-        "commands": part("projects:read", lambda: _commands_view(folder_of(session_id, project_id))),
+        "commands": part("projects:read", commands),
         "trust": part("projects:read", lambda: _review(session_id, project_id, "", engine)),
         "previews": web_preview.shown(request, session_id, project_id) if session_id else None,
         "secrets": part("system:read", secrets) if session_id else None,

@@ -228,6 +228,9 @@ def _frame_metadata_from_envelope(envelope: Any) -> tuple[str, tuple[str, ...]]:
             if event_type == "tool_progress":
                 # A slow socket needs a call's latest words only.
                 return "replace", (frame_type, event_type, session_id, str(event.get("tool_call_id") or ""))
+            if event_type == "tool_preparing":
+                # Ephemeral mid-generation tool progress coalesces per call id.
+                return "replace", (frame_type, event_type, session_id, str(event.get("tool_call_id") or ""))
         if response_type in _REPLACEABLE_TYPES:
             return "replace", (frame_type, response_type, session_id, entity_id)
         return "critical", (frame_type, response_type, session_id, entity_id)
@@ -478,7 +481,10 @@ def is_row_writing_frame(envelope: dict) -> bool:
     data = envelope.get("data")
     if frame_type != "chat_response" or not isinstance(data, dict):
         return False
-    return data.get("type") == "stream_event"
+    if data.get("type") != "stream_event":
+        return False
+    event = data.get("event")
+    return not (isinstance(event, dict) and event.get("type") == "tool_preparing")
 
 
 class ReadParking:

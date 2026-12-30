@@ -7,6 +7,7 @@ OpenProgram has no word for, has no counterpart.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import glob
 import os
 import re
@@ -18,6 +19,11 @@ _TOOLS = {
     "Read": ("read",), "Edit": ("edit", "write", "apply_patch"), "MultiEdit": ("edit", "write", "apply_patch"),
     "Write": ("write",), "Glob": ("glob",), "Grep": ("grep",), "LS": ("list",), "WebFetch": ("web_fetch",),
     "WebSearch": ("web_search",), "Agent": ("agent",), "Task": ("agent",), "Skill": ("skill",), "Bash": ("bash",),
+}
+#: Extra Claude Code tool names accepted in skill ``allowed-tools`` declarations.
+_SKILL_EXTRA_TOOLS = {
+    "AskUserQuestion": ("ask_user", "ask_user_question"),
+    "ExitPlanMode": ("exit_plan_mode",),
 }
 #: Those whose rules name files. Edit covers every tool that changes one.
 _FILE_TOOLS = {"Read": ("read",), "Edit": ("edit", "write", "apply_patch")}
@@ -46,15 +52,22 @@ def _paths(pattern: str, settings_folder: Path, *, allow: bool, folder: Path | N
     elif pattern.startswith("/"):
         whole = _folder(settings_folder) + pattern
     else:
-        name = pattern.removeprefix("./").removeprefix("**/")
-        if allow or not name:
-            return []
-        if "/" not in name.rstrip("/"):
-            whole = f"*/{name}"
-        elif folder is None:
-            return []
+        raw_rel = pattern.removeprefix("./")
+        if allow:
+            parts = re.split(r"[/\\]+", raw_rel)
+            if folder is None or not raw_rel or raw_rel.startswith(("/", "\\", "**/")) or ".." in parts:
+                return []
+            whole = f"{_folder(folder)}/{raw_rel.replace(chr(92), '/')}"
         else:
-            whole = f"{_folder(folder)}/{pattern.removeprefix('./')}"
+            name = raw_rel.removeprefix("**/")
+            if not name:
+                return []
+            if "/" not in name.rstrip("/"):
+                whole = f"*/{name}"
+            elif folder is None:
+                return []
+            else:
+                whole = f"{_folder(folder)}/{raw_rel}"
     whole = whole.rstrip("/")
     if allow:
         # ``*`` passes over a "/" here: only a whole folder, or one file, is allowed by the same words.
@@ -70,8 +83,13 @@ def claude_rule(rule: Any, behavior: str = "deny", settings_folder: Path | None 
     rule = rule.strip()
     if rule.startswith("mcp__"):
         # A server's tools are ``<server>__<tool>`` here; a server alone stands for all of them.
-        server, _, tool = rule.removeprefix("mcp__").partition("__")
-        return [f"{server}__{tool or '*'}"] if server and "(" not in rule else []
+        if "(" in rule:
+            return []
+        rest = rule.removeprefix("mcp__")
+        if rest == "*":
+            return ["mcp__*"]
+        server, _, tool = rest.partition("__")
+        return [f"{server}__{tool or '*'}"] if server else []
     match = _RULE.fullmatch(rule)
     if match is None:
         return []
@@ -107,4 +125,44 @@ def fits(condition: str, tool: str, arguments: Any, folder: str = "") -> bool | 
     return match_rule(PermissionRules(deny=rules), tool, arguments if isinstance(arguments, dict) else {})[0] is not None
 
 
-__all__ = ["claude_rule", "fits"]
+def normalize_skill_allowed_tools(entries: Any, *, folder: Path | None = None) -> list[str]:
+    """Split and normalize Claude Code / ClawHub / OpenProgram skill ``allowed-tools`` entries."""
+    from openprogram.runtime.security.taint import split_allowed_tools
+
+    out: list[str] = []
+    for raw in split_allowed_tools(entries):
+        if raw in _SKILL_EXTRA_TOOLS:
+            out.extend(_SKILL_EXTRA_TOOLS[raw])
+            continue
+        converted = claude_rule(raw, behavior="allow", folder=folder)
+        if converted:
+            out.extend(converted)
+        else:
+            out.append(raw)
+    return list(dict.fromkeys(out))
+
+
+def skill_rules_allow(
+    allowed_entries: Sequence[str] | str | None,
+    tool_name: str,
+    args: Mapping[str, Any] | None = None,
+) -> bool:
+    """Evaluate whether *tool_name* with *args* is allowed by skill ``allowed-tools`` entries."""
+    from openprogram.runtime.permissions.modes import PermissionRules
+    from openprogram.runtime.permissions.policy import match_rule
+    from openprogram.state.worktree.context import current_worktree_path
+
+    worktree = current_worktree_path() or os.getcwd()
+    folder = Path(worktree) if worktree else None
+    normalized = normalize_skill_allowed_tools(allowed_entries, folder=folder)
+    if not normalized:
+        return False
+    verdict, _rule = match_rule(
+        PermissionRules(allow=normalized),
+        tool_name,
+        dict(args) if isinstance(args, Mapping) else {},
+    )
+    return verdict == "allow"
+
+
+__all__ = ["claude_rule", "fits", "normalize_skill_allowed_tools", "skill_rules_allow"]

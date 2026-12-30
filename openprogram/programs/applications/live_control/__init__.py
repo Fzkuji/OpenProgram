@@ -24,13 +24,12 @@ ICON = "live-control"
 
 def setup(ctx) -> None:
     """Register the live_control service and clean up active sessions on disable."""
-    from . import session
     from .service import SERVICE, LiveControlService
 
     ctx.provide(SERVICE, LiveControlService())
 
     def stop_live() -> None:
-        active = session.active()
+        active = LiveControlService.active()
         if active is not None:
             active.stop_sync("disabled")
 

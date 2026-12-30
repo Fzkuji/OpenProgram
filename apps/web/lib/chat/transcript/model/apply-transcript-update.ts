@@ -214,9 +214,20 @@ type FramePlacement = { row: ChatMsg; gap: boolean };
 /** A frame whose block is reachable: extend it, or say one was lost. */
 function placeFrame(held: ChatMsg, frame: TextFrame): FramePlacement {
   const blocks = [...(held.blocks ?? [])];
-  // A block of another kind only stood in this place (a steer whose own block
-  // was still to come): the text takes it over whole.
-  const standing = blocks[frame.itemIndex];
+  let targetIndex = frame.itemIndex;
+  let standing = blocks[targetIndex];
+  // If this block id already sits at another index (for example after an
+  // authoritative row_upsert placed it while a mis-indexed held frame waited),
+  // target the existing block instead of duplicating it over a sibling slot.
+  if (standing?.id !== frame.itemId) {
+    const existingAt = blocks.findIndex((b) => b.id === frame.itemId && b.type === frame.type);
+    if (existingAt >= 0) {
+      targetIndex = existingAt;
+      standing = blocks[existingAt];
+    }
+  }
+  // A block of another kind only stood in this place (a steer or out-of-band
+  // tail tool whose own slot moves on the next upsert): the text takes it over.
   const block = standing?.type === frame.type ? standing : undefined;
   const current = block?.text ?? "";
   if (frame.offset > current.length) return { row: held, gap: true };
@@ -224,7 +235,7 @@ function placeFrame(held: ChatMsg, frame: TextFrame): FramePlacement {
   if (!fresh) return { row: held, gap: false };
   // The stamp is fixed when the block is made; the settled row carries the final one.
   const stamp = block ? {} : { ...(frame.task ? { task: frame.task } : {}), ...(frame.step ? { step: frame.step } : {}) };
-  blocks[frame.itemIndex] = { ...(block ?? { type: frame.type, ...stamp }), id: block?.id ?? frame.itemId, text: current + fresh } as never;
+  blocks[targetIndex] = { ...(block ?? { type: frame.type, ...stamp }), id: block?.id ?? frame.itemId, text: current + fresh } as never;
   const field = JOIN_FIELD[frame.type];
   // The frame that opens a block names what separates it from the text before.
   const lead = frame.separator && !current && frame.offset === 0 ? frame.separator : "";

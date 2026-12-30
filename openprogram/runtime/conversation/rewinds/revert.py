@@ -98,6 +98,11 @@ def _apply(
     payload = {**base, **result}
     if result.get("status") != "committed":
         return payload
+    if not result.get("replayed"):
+        from .rewind_marks import forget_read_baselines, sync_restored_workspace_files
+
+        forget_read_baselines(session_id)
+        sync_restored_workspace_files(result.get("restored_paths") or ())
     # Files left as they are, which the user is told about.
     payload["observed"] = sorted({
         row["path"] for turn_id in owned_turn_ids + [assistant_msg_id]

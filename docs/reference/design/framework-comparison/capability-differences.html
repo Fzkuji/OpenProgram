@@ -10,7 +10,7 @@
 <tr><th scope="row"><a href="#reasoning">Reasoning kept on Chat Completions</a></th><td>Pi, KimiCode, Maka</td><td>Kept</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#early-stop">Last-paragraph rule</a></th><td>ZCode, Hermes Agent, Alma</td><td>"Read your last paragraph" in the base prompt</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#verify">Verification mandate</a></th><td>KimiCode, Cline CLI, Alma</td><td>Verify the way the user gets it, in the base prompt</td><td>Done</td></tr>
-<tr><th scope="row"><a href="#deferred">Names-only tool catalog</a></th><td>Oh My Pi, Grok Build, Claude Code</td><td>20 resident schemas</td><td>Done</td></tr>
+<tr><th scope="row"><a href="#deferred">Names-only tool catalog</a></th><td>Oh My Pi, Grok Build, Claude Code</td><td>16 resident schemas</td><td>Done</td></tr>
 <tr><th scope="row"><a href="#ptc">Programmatic tool calling</a></th><td>DeepSeek Harness, Codex CLI, Alma, Pi, OpenCode v2</td><td><code translate="no">ptc_execute</code>, loaded on demand</td><td>Not as the main surface</td></tr>
 <tr><th scope="row"><a href="#archive">Small output placeholder</a></th><td>Maka, Cline CLI, Alma</td><td>About 40k characters inline</td><td>Measure a lower cap</td></tr>
 <tr><th scope="row"><a href="#profile">One-shot profile</a></th><td>Cline CLI, Maka, Hermes Agent, MiniMax Code</td><td><code translate="no">-p</code> runs the chat composition</td><td>Keep one composition</td></tr>
@@ -63,8 +63,8 @@
 <tbody>
 <tr><th scope="row">Mechanism</th><td>Oh My Pi mounts rarely used tools as <code translate="no">xd://</code> devices: the prompt lists names, <code translate="no">read</code> fetches docs, <code translate="no">write</code> runs them. 11 of 30 built-ins go out as schemas, and it costs within a cent of Pi. Grok Build and Claude Code put MCP tools behind a search tool</td></tr>
 <tr><th scope="row">Source</th><td>Oh My Pi <code translate="no">packages/coding-agent/src/tools/xdev.ts</code>; Grok Build user guide, MCP servers</td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> loads deferred tools on demand. The default Web prompt snapshot has 20 resident tool schemas, estimated at 8,840 tokens. In a sample of 918 local conversations, the four MCP meta tools were never called and the three Goal tools were called once in total. These tools now load from the catalog on demand. <code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.html#measured">Measured split</a></td></tr>
-<tr><th scope="row">Assessment</th><td>Done, after Oh My Pi. <code translate="no">computer_use</code>, <code translate="no">task_start</code> and <code translate="no">remind</code> stay resident for the measured reasons in <code translate="no">programs/__init__.py</code>; the snapshot test shows any regrowth</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> loads deferred tools on demand. The default Web prompt snapshot has 16 resident tool schemas, estimated at 3,773 tokens (5,637 total with the 1,864-token system prompt). Non-universal defaults (<code translate="no">computer_use</code>, <code translate="no">list_agents</code>, <code translate="no">remind</code>, <code translate="no">open_work</code>, MCP meta, and Goal tools) load on demand. <code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.html#measured">Measured split</a></td></tr>
+<tr><th scope="row">Assessment</th><td>Done, after Oh My Pi. <code translate="no">task_start</code> stays resident because every annotated tool's <code translate="no">task_progress</code> schema references its rule, and <code translate="no">chat_send</code> stays resident with a compact schema so cross-surface bound chats keep one tools array per epoch; the snapshot test shows any regrowth</td></tr>
 </tbody>
 </table>
 </details>
@@ -141,7 +141,7 @@
 <tr><th scope="row">Mechanism</th><td>DeepSeek Harness records the exact system prompt and tool schemas of each composition as test snapshots, and every package documents its token and cache effect</td></tr>
 <tr><th scope="row">Source</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code></td></tr>
 <tr><th scope="row">OpenProgram</th><td>A contract test builds the default web prompt and the resident schemas for a canonical Agent (fixed paths and OS, no AGENTS.md, memory, skills or outside agent CLIs found on the computer) and compares them with <code translate="no">system-prompt.expected.md</code>, <code translate="no">tool-schemas.expected.json</code> and a token estimate; the command in the test's docstring regenerates them. <a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
-<tr><th scope="row">Assessment</th><td>Reviewers see changes to the default Web prefix in the snapshot diff. The system prompt accounts for an estimated 1,864 tokens and tool schemas for 8,840.</td></tr>
+<tr><th scope="row">Assessment</th><td>Reviewers see changes to the default Web prefix in the snapshot diff. The system prompt accounts for an estimated 1,864 tokens and tool schemas for 3,773 (5,637 total).</td></tr>
 </tbody>
 </table>
 </details>

@@ -261,6 +261,26 @@ def _rank_models_with_router(
     return [buckets[(r.provider, r.model_id, r.priority)] for r in ranked]
 
 
+def _options_for_candidate(options: Any, *, has_fallback_candidates: bool) -> Any:
+    """Attach ``has_fallback_candidates`` for non-final failover candidates.
+
+    Leaves custom test stubs without ``model_copy`` untouched and preserves the
+    full recovery wait on the final candidate (``has_fallback_candidates=False``).
+    """
+    if has_fallback_candidates:
+        if options is None:
+            from ..types import SimpleStreamOptions
+
+            return SimpleStreamOptions(has_fallback_candidates=True)
+        if hasattr(options, "model_copy") and "has_fallback_candidates" in getattr(type(options), "model_fields", ()):
+            return options.model_copy(update={"has_fallback_candidates": True})
+        return options
+    if options is not None and getattr(options, "has_fallback_candidates", False):
+        if hasattr(options, "model_copy") and "has_fallback_candidates" in getattr(type(options), "model_fields", ()):
+            return options.model_copy(update={"has_fallback_candidates": False})
+    return options
+
+
 def stream_with_failover(
     base_stream_fn: Callable[..., Any],
     model: Any,
@@ -345,8 +365,9 @@ def stream_with_failover(
                 continue
             probe_settled = False
             attempt_started = time.monotonic()
+            cand_options = _options_for_candidate(options, has_fallback_candidates=not is_last)
             try:
-                inner = base_stream_fn(cand, context, options)
+                inner = base_stream_fn(cand, context, cand_options)
                 async for ev in inner:
                     etype = progress.observe(ev)
                     if etype == "start":

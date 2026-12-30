@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import time
 import uuid
 from contextvars import ContextVar
@@ -153,6 +154,15 @@ class _ChatRequest:
     # ``openprogram --print --no-web``: no web tool and no provider search
     # this turn.
     turn_no_web: bool | None = None
+    # ``openprogram --print`` per-turn CI controls: bounded turns, USD budget,
+    # explicit fallback models, monotonic tool filters, and appended system
+    # prompt instructions. Never saved on the branch.
+    turn_max_turns: int | None = None
+    turn_max_budget_usd: float | None = None
+    turn_fallback_models: list[str] | None = None
+    turn_allowed_tools: list[str] | None = None
+    turn_disallowed_tools: list[str] | None = None
+    turn_append_system_prompt: str | None = None
     # The message sets a Goal (``/goal <objective>``): written on its user
     # message as ``starts_goal``.
     starts_goal: bool = False
@@ -202,6 +212,80 @@ def _turn_model(value: Any) -> Any:
     return f"{provider.strip()}/{model_id.strip()}" if sep and provider.strip() and model_id.strip() else None
 
 
+_MAX_APPEND_SYSTEM_PROMPT_CHARS = 64_000
+
+
+def _turn_max_turns(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _turn_max_budget_usd(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) and num > 0.0 else None
+
+
+def _turn_fallback_models(value: Any) -> list[str] | None:
+    if isinstance(value, str):
+        raw_items = [part.strip() for part in value.split(",")]
+    elif isinstance(value, list):
+        if not value or any(not isinstance(item, str) for item in value):
+            return None
+        raw_items = [part.strip() for item in value for part in item.split(",")]
+    else:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        parsed = _turn_model(item)
+        if parsed is None:
+            return None
+        if parsed not in seen:
+            seen.add(parsed)
+            out.append(parsed)
+    return out or None
+
+
+def _turn_tool_list(value: Any) -> list[str] | None:
+    if isinstance(value, str):
+        raw_items = [part.strip() for part in value.split(",")]
+    elif isinstance(value, list):
+        if not value or any(not isinstance(item, str) for item in value):
+            return None
+        raw_items = [part.strip() for item in value for part in item.split(",")]
+    else:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not item:
+            continue
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out or None
+
+
+def _turn_append_system_prompt(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip() or len(value) > _MAX_APPEND_SYSTEM_PROMPT_CHARS:
+        return None
+    return value
+
+
+_STRICT_TURN_OVERRIDE_KEYS = (
+    ("turn_max_turns", "turn_max_turns", "--max-turns must be a positive integer"),
+    ("turn_max_budget_usd", "turn_max_budget_usd", "--max-budget-usd must be a positive number"),
+    ("turn_fallback_models", "turn_fallback_models", "--fallback-model takes PROVIDER/MODEL_ID values"),
+    ("turn_allowed_tools", "turn_allowed_tools", "--allowed-tools requires at least one tool name"),
+    ("turn_disallowed_tools", "turn_disallowed_tools", "--disallowed-tools requires at least one tool name"),
+    ("turn_append_system_prompt", "turn_append_system_prompt",
+     f"--append-system-prompt must be non-empty text of at most {_MAX_APPEND_SYSTEM_PROMPT_CHARS:,} characters"),
+)
+
+
 #: Every per-turn override a ``chat`` frame carries, in one place.
 TURN_OVERRIDES: tuple[TurnOverride, ...] = (
     TurnOverride("thinking_effort", "thinking_effort", lambda value: value or None, True),
@@ -224,6 +308,12 @@ TURN_OVERRIDES: tuple[TurnOverride, ...] = (
     TurnOverride("turn_effort", "turn_effort", lambda value: str(value) if value else None, False),
     TurnOverride("turn_permission_mode", "turn_permission_mode", _permission_mode, False, "set_permission"),
     TurnOverride("turn_no_web", "turn_no_web", lambda value: True if value is True else None, False),
+    TurnOverride("turn_max_turns", "turn_max_turns", _turn_max_turns, False),
+    TurnOverride("turn_max_budget_usd", "turn_max_budget_usd", _turn_max_budget_usd, False),
+    TurnOverride("turn_fallback_models", "turn_fallback_models", _turn_fallback_models, False),
+    TurnOverride("turn_allowed_tools", "turn_allowed_tools", _turn_tool_list, False),
+    TurnOverride("turn_disallowed_tools", "turn_disallowed_tools", _turn_tool_list, False),
+    TurnOverride("turn_append_system_prompt", "turn_append_system_prompt", _turn_append_system_prompt, False),
 )
 
 
@@ -286,7 +376,16 @@ async def _parse_chat_command(ws, cmd: dict) -> _ChatRequest | None:
     # The Agent's configuration decides the tool set; a turn only narrows
     # it to a /skill's allowed-tools (later) or overlays web search.
     tools_flag = None
-    overrides, refused = _permitted_overrides(ws, read_turn_overrides(cmd))
+    raw_overrides = read_turn_overrides(cmd)
+    for key, attr, detail in _STRICT_TURN_OVERRIDE_KEYS:
+        if cmd.get(key) is not None and raw_overrides.get(attr) is None:
+            await _send_chat_error(
+                ws, session_id, "invalid_turn_override",
+                tr(f"Invalid {key}: {detail}", f"{key} 参数无效：{detail}"),
+                retry_query=text,
+            )
+            return None
+    overrides, refused = _permitted_overrides(ws, raw_overrides)
     if refused:
         await _send_chat_error(
             ws, session_id, "permission_mode_forbidden",

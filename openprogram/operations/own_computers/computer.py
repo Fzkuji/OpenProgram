@@ -135,10 +135,10 @@ class Computer:
                 why.append(f"{route}: {exc.__class__.__name__}")
                 continue
             try:
-                answer = httpx.request(method, f"{route}{PATH}{path}", content=data, headers=headers,
-                                       timeout=httpx.Timeout(seconds, connect=peer.TIMEOUT_SECONDS),
-                                       trust_env=peer._trust_env(route))
-            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                connect_timeout = peer.TIMEOUT_SECONDS if peer.is_local_route(route) else peer.REMOTE_TIMEOUT_SECONDS
+                options = peer.httpx_options(route, timeout=httpx.Timeout(seconds, connect=connect_timeout))
+                answer = httpx.request(method, f"{route}{PATH}{path}", content=data, headers=headers, **options)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
                 why.append(f"{route}: {exc.__class__.__name__}")
                 continue
             except httpx.HTTPError as exc:

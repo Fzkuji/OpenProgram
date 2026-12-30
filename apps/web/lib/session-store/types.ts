@@ -7,6 +7,9 @@ export type {
   AssistantBlock, ChatMsg, Citation, CredentialNotice, MessageStatus, NoticeItem, RetryStatus,
   TreeNode, TurnFileSummary, TurnFileSummaryFile,
 } from "../chat/transcript/model/rows";
+export type {
+  ToolPreparingEntry, ToolPreparingEvent, ToolPreparingPhase,
+} from "../chat/tool-preparing";
 
 export interface FnParam {
   name: string;

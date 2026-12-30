@@ -7,13 +7,18 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
 import inspect
 import time
 from typing import AsyncGenerator, Awaitable, Callable
 
 from ..catalog.api_registry import get_api_provider
 from ..catalog import remote_port
-from .budget import BudgetedRequest
+from .budget import (
+    BudgetedRequest,
+    evaluate_stream_budget_action,
+    has_active_budget_controls,
+)
 from ..failures import request_repair
 from .first_token import FirstToken
 from .resend import Resend, reached_provider
@@ -30,6 +35,7 @@ from ..types import (
     AssistantMessageEvent,
     Context,
     EventError,
+    EventRetry,
     EventStart,
     Model,
     SimpleStreamOptions,
@@ -78,6 +84,33 @@ async def _routed_stream_simple(
             yield event
 
 
+_BUDGET_EVALUATED: ContextVar[bool] = ContextVar("_stream_budget_evaluated", default=False)
+
+
+def _apply_budget_action_to_request(
+    model: Model,
+    options: SimpleStreamOptions | None,
+    budget_action: dict | None,
+) -> tuple[Model, SimpleStreamOptions | None]:
+    """Apply a soft-budget model downgrade and clear stale provider credentials."""
+    if budget_action is None:
+        return model, options
+    new_model = budget_action["model"]
+    if (
+        options is not None
+        and getattr(new_model, "provider", None) != getattr(model, "provider", None)
+        and hasattr(options, "model_copy")
+    ):
+        clear_fields = {
+            field: None
+            for field in ("api_key", "credential", "only_credentials")
+            if getattr(options, field, None) is not None
+        }
+        if clear_fields:
+            options = options.model_copy(update=clear_fields)
+    return new_model, options
+
+
 async def stream_simple(
     model: Model,
     context: Context,
@@ -90,12 +123,32 @@ async def stream_simple(
     """
     from .native_bandit import bandit_stream_simple, should_use_bandit_routing
 
+    budget_action = None
+    if has_active_budget_controls(options):
+        budget_action = await asyncio.to_thread(evaluate_stream_budget_action, model, options)
+        model, options = _apply_budget_action_to_request(model, options, budget_action)
+
     if should_use_bandit_routing(model, options):
         source = bandit_stream_simple(model, context, options, deliver_fn=_routed_stream_simple)
     else:
         source = _routed_stream_simple(model, context, options)
+
+    started_emitted = False
+    if budget_action is not None and budget_action.get("notice_reason"):
+        started_emitted = True
+        yield EventStart(partial=AssistantMessage.empty(model))
+        yield EventRetry(
+            attempt=1,
+            reason=str(budget_action["notice_reason"]),
+            error=str(budget_action.get("notice_text") or ""),
+            delay_ms=0,
+        )
+
     async with aclosing(source) as events:
         async for event in events:
+            if started_emitted and _event_kind(event) == "start":
+                started_emitted = False
+                continue
             yield event
 
 
@@ -112,10 +165,19 @@ async def _stream_simple_on(model: Model, context: Context, options: SimpleStrea
     require_supported_provider(model.provider)
     with _job_operation_deadline() as record_activity:
         provider = get_api_provider(model.api)
-        async with aclosing(stream_simple_with_provider(provider, model, context, options)) as events:
-            async for event in events:
-                record_activity("provider_data")
-                yield event
+        token = _BUDGET_EVALUATED.set(True)
+        try:
+            inner = stream_simple_with_provider(provider, model, context, options)
+            async with aclosing(inner) as events:
+                async for event in events:
+                    if token is not None:
+                        _BUDGET_EVALUATED.reset(token)
+                        token = None
+                    record_activity("provider_data")
+                    yield event
+        finally:
+            if token is not None:
+                _BUDGET_EVALUATED.reset(token)
 
 
 async def _prepare_and_deliver(
@@ -183,16 +245,40 @@ async def stream_simple_with_provider(
 ) -> AsyncGenerator[AssistantMessageEvent, None]:
     """Stream through an already-resolved request-scoped provider snapshot."""
     from openprogram.models.auth.provider_policy import require_supported_provider
+
+    budget_action = None
+    if not _BUDGET_EVALUATED.get() and has_active_budget_controls(options):
+        budget_action = await asyncio.to_thread(evaluate_stream_budget_action, model, options)
+        if budget_action is not None:
+            new_model, options = _apply_budget_action_to_request(model, options, budget_action)
+            if getattr(new_model, "api", None) != getattr(model, "api", None):
+                provider = get_api_provider(new_model.api)
+            model = new_model
+
     require_supported_provider(model.provider)
     opts = options or SimpleStreamOptions()
 
     if provider is None:
         raise ValueError(f"No stream function registered for API: {model.api!r}")
 
+    started_emitted = False
+    if budget_action is not None and budget_action.get("notice_reason"):
+        started_emitted = True
+        yield EventStart(partial=AssistantMessage.empty(model))
+        yield EventRetry(
+            attempt=1,
+            reason=str(budget_action["notice_reason"]),
+            error=str(budget_action.get("notice_text") or ""),
+            delay_ms=0,
+        )
+
     async with aclosing(_prepare_and_deliver(
         provider, provider.stream_simple, model, context, opts, get_api_key=get_api_key
     )) as events:
         async for event in events:
+            if started_emitted and _event_kind(event) == "start":
+                started_emitted = False
+                continue
             yield event
 
 

@@ -23,10 +23,10 @@
   --nav-color: #5e5d59;       /* lighter than text-primary so light-mode icons aren't black */
   --nav-color-hover: #141413; /* same as text-bright */
   --bg-selected: rgba(20, 20, 19, 0.08); /* selected row, one step above hover */
-  /* Chat surfaces: the sent user bubble is the same raised surface as
-     the composer (--bg-input + --composer-shadow); the assistant
-     message sits flat on the page (no bubble tint). */
-  --user-msg-bg: var(--bg-input);
+  /* Chat surfaces: the sent user bubble carries a soft theme-accent tint
+     raised by --composer-shadow with no border; the assistant message sits
+     flat on the page (no bubble tint). */
+  --user-msg-bg: oklch(from var(--theme-accent) 0.935 min(c * 0.6, 0.036) h);
   --assistant-msg-bg: #fbfaf8;
   /* Claude light is flat: hairlines + tint carry elevation, shadows
      stay barely-there. */

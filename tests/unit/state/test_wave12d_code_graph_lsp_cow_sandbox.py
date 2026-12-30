@@ -207,7 +207,7 @@ def test_auto_warm_lsp_sync_on_edit_write_and_apply_patch(monkeypatch, tmp_path:
         # Bypass sandbox path refusal in unit test by permitting tmp_path via resolve/validate
         monkeypatch.setattr("openprogram.host.sandbox.validate_write_path", lambda _p: None)
 
-        # 1. edit_tool triggers didOpen + didChangeWatchedFiles + clears stale diagnostics + reindexes RepoCodeIndex
+        # 1. edit_tool triggers didOpen (no redundant didChangeWatchedFiles) + clears stale diagnostics + reindexes RepoCodeIndex
         res_edit = asyncio.run(
             edit_tool.execute(
                 "tc_edit_1",
@@ -222,13 +222,13 @@ def test_auto_warm_lsp_sync_on_edit_write_and_apply_patch(monkeypatch, tmp_path:
         )
         assert "Edited" in str(res_edit.content[0].text)
         assert fake_uri not in fake_srv._diagnostics
-        assert [m for m, _ in notifications[:2]] == ["textDocument/didOpen", "workspace/didChangeWatchedFiles"]
+        assert [m for m, _ in notifications] == ["textDocument/didOpen"]
 
-        # 2. write_execute on existing file triggers didChange (version 2)
+        # 2. write_execute on existing file triggers didChange (version 2) without redundant didChangeWatchedFiles
         notifications.clear()
         res_write = write_execute(str(target), content="def second_fn():\n    return 2\n")
         assert "Wrote" in res_write
-        assert [m for m, _ in notifications] == ["textDocument/didChange", "workspace/didChangeWatchedFiles"]
+        assert [m for m, _ in notifications] == ["textDocument/didChange"]
         assert fake_srv._versions[fake_uri] == 2
         assert any(s["name"] == "second_fn" for s in idx.search_symbols("second_fn"))
 

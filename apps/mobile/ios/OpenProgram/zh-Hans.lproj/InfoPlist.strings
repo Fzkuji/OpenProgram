@@ -3,7 +3,7 @@
 "NSFaceIDUsageDescription" = "你可以使用面容 ID 解锁应用，并确认对你的设备的更改。";
 "NSLocalNetworkUsageDescription" = "通过同一 Wi-Fi 连接电脑上的 OpenProgram。";
 "NSLocationAlwaysAndWhenInUseUsageDescription" = "OpenProgram 不会在后台追踪你的位置。";
-"NSLocationWhenInUseUsageDescription" = "用于在对话中发送当前位置。";
+"NSLocationWhenInUseUsageDescription" = "OpenProgram 不会访问你的位置信息。";
 "NSMicrophoneUsageDescription" = "用于语音听写消息，以及录制语音和带声音的视频。";
 "NSMotionUsageDescription" = "OpenProgram 不会访问你的运动与健身数据。";
 "NSPhotoLibraryAddUsageDescription" = "将对话中的照片和视频保存到你的相册。";

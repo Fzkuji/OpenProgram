@@ -355,3 +355,268 @@ def test_pairing_again_with_the_same_computer_renews_its_entry(cfg_path, monkeyp
     assert second.id == first.id and second.name == "Gaming laptop"
     [only] = [machine for machine in machines.list_machines() if peer.is_paired(machine)]
     assert peer.credential(only) == (["https://omen.tail1.ts.net", "http://192.168.0.105:18100"], "opd1.second")
+
+
+def test_is_local_route_bypasses_tailscale_cgnat_and_lan(monkeypatch):
+    import urllib.request
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    for local_route in (
+        "http://127.0.0.1:18100",
+        "http://localhost:18100",
+        "http://[::1]:18100",
+        "http://192.168.1.20:18100",
+        "http://10.0.0.5:18100",
+        "http://172.16.4.8:18100",
+        "http://169.254.1.2:18100",
+        "http://0.0.0.0:18100",
+        "http://studio.local:18100",
+        "http://100.64.0.1:18100",
+        "http://100.100.100.100:18100",
+        "http://100.127.255.254:18100",
+        "http://[::ffff:100.64.0.1]:18100",
+    ):
+        assert peer.is_local_route(local_route) is True, local_route
+        assert peer._trust_env(local_route) is False, local_route
+        assert peer.proxy_for_route(local_route) is None, local_route
+        opts = peer.httpx_options(local_route)
+        assert opts == {"timeout": peer.TIMEOUT_SECONDS, "trust_env": False}
+
+    for remote_route in (
+        "https://openprogram-legion.taila8b168.ts.net",
+        "http://100.63.255.255:18100",
+        "http://100.128.0.1:18100",
+    ):
+        assert peer.is_local_route(remote_route) is False, remote_route
+        assert peer._trust_env(remote_route) is True, remote_route
+        assert peer.proxy_for_route(remote_route) == "http://127.0.0.1:7890", remote_route
+        opts = peer.httpx_options(remote_route)
+        assert opts == {
+            "timeout": peer.REMOTE_TIMEOUT_SECONDS,
+            "trust_env": False,
+            "proxy": "http://127.0.0.1:7890",
+        }
+
+
+def test_paired_peer_http_callers_use_system_proxy_even_when_no_proxy_is_set(cfg_path, monkeypatch):
+    import urllib.request
+
+    from openprogram.host.machines import proof, status
+    from openprogram.host.my_devices import join as device_join
+    from openprogram.operations.own_computers import computer as own_computer
+    from openprogram.programs.tools.computer_use.computer_use import tool as cu_tool
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890", "http": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda _host: False)
+
+    seen_posts: list[tuple[str, dict]] = []
+    seen_gets: list[tuple[str, dict]] = []
+    seen_requests: list[tuple[str, dict]] = []
+
+    def fake_post(url, **kwargs):
+        seen_posts.append((url, kwargs))
+        if url.endswith("/api/auth/pair"):
+            return httpx.Response(200, json={"device_id": "a" * 16, "token": "opd1." + "a" * 16 + "." + "B" * 43})
+        if url.endswith("/api/computer-use/call"):
+            return httpx.Response(200, json={"text": "ok", "images": [], "is_error": False})
+        return httpx.Response(200, json={})
+
+    def fake_get(url, **kwargs):
+        seen_gets.append((url, kwargs))
+        if "/api/auth/challenge" in url:
+            return httpx.Response(404)
+        if url.endswith("/api/auth/session"):
+            return httpx.Response(204)
+        return httpx.Response(200, json={})
+
+    def fake_request(method, url, **kwargs):
+        seen_requests.append((url, kwargs))
+        return httpx.Response(200, json={"ok": True}, headers={"content-type": "application/json"})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "request", fake_request)
+
+    ts_route = "https://openprogram-legion.taila8b168.ts.net"
+    token = "opd1." + "a" * 16 + "." + "B" * 43
+
+    # 1. peer.redeem uses system proxy with trust_env=False and 12s timeout.
+    paired = peer.redeem(f"{ts_route}/#pair=c0de")
+    assert paired["url"] == ts_route
+    assert seen_posts[-1][1]["trust_env"] is False
+    assert seen_posts[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    assert seen_posts[-1][1]["timeout"] == peer.REMOTE_TIMEOUT_SECONDS
+
+    # 2. proof.ask uses resolved proxy by default and preserves explicit caller proxy.
+    proof._recent.clear()
+    proof.ask(ts_route, token)
+    assert seen_gets[-1][1]["trust_env"] is False
+    assert seen_gets[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    proof.ask(ts_route, token, proxy="http://127.0.0.1:9999")
+    assert seen_gets[-1][1]["proxy"] == "http://127.0.0.1:9999"
+
+    # 3. peer.reachable routes through resolved proxy.
+    machine = machines.save_machine({
+        "name": "Legion",
+        "connection": {"kind": "openprogram", "url": ts_route, "token": token, "device_id": "a" * 16},
+    })
+    machines.change_entry(machine.id, lambda raw: raw.update(mine=True))
+    assert peer.reachable(machines.get_machine(machine.id)) == (ts_route, "")
+    assert seen_gets[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    assert seen_gets[-1][1]["trust_env"] is False
+
+    # 4. my_devices/join._post routes through resolved proxy.
+    device_join._post(ts_route, "/api/auth/hello", {"v": 1})
+    assert seen_posts[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    assert seen_posts[-1][1]["trust_env"] is False
+
+    # 5. own_computers.Computer.ask routes through resolved proxy.
+    monkeypatch.setattr(proof, "trusted", lambda _r, _t: True)
+    comp = own_computer.Computer(machine.id)
+    assert comp.ask("GET", "/ping") == {"ok": True}
+    assert seen_requests[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    assert seen_requests[-1][1]["trust_env"] is False
+
+    # 6. computer_use/providers/paired routes through resolved proxy (no longer hardcoded direct).
+    status.forget()
+    res = cu_tool.run({"device": machine.id, "type": "screen", "action": "screenshot"}, "conv")
+    assert not res.is_error
+    assert seen_posts[-1][0] == f"{ts_route}/api/computer-use/call"
+    assert seen_posts[-1][1]["proxy"] == "http://127.0.0.1:7890"
+    assert seen_posts[-1][1]["trust_env"] is False
+
+
+def test_redeem_ambient_proxy_fallback_and_explicit_proxy_no_fallback(cfg_path, monkeypatch):
+    import urllib.request
+
+    from openprogram.host._platform.language import chinese_of
+
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda _host: False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+
+    ts_route = "https://openprogram-legion.taila8b168.ts.net"
+    calls: list[dict] = []
+
+    def proxy_fails_direct_succeeds(url, **kwargs):
+        calls.append(dict(kwargs))
+        if kwargs.get("proxy"):
+            raise httpx.ProxyError("502 Bad Gateway")
+        return httpx.Response(200, json={"device_id": "b" * 16, "token": "opd1.x.y"})
+
+    monkeypatch.setattr(httpx, "post", proxy_fails_direct_succeeds)
+    paired = peer.redeem(f"{ts_route}/#pair=SECRET_PAIR_CODE_1")
+    assert paired["device_id"] == "b" * 16
+    assert len(calls) == 2
+    assert calls[0]["proxy"] == "http://127.0.0.1:7890"
+    assert "proxy" not in calls[1] and calls[1]["trust_env"] is False
+
+    # Dead loopback proxy raising ConnectError(ConnectionRefusedError) also falls back once direct.
+    calls.clear()
+
+    def dead_proxy_then_direct(url, **kwargs):
+        calls.append(dict(kwargs))
+        if kwargs.get("proxy"):
+            raise httpx.ConnectError("[Errno 61] Connection refused")
+        return httpx.Response(200, json={"device_id": "c" * 16, "token": "opd1.x.z"})
+
+    monkeypatch.setattr(httpx, "post", dead_proxy_then_direct)
+    assert peer.redeem(f"{ts_route}/#pair=SECRET_PAIR_CODE_2")["device_id"] == "c" * 16
+    assert len(calls) == 2 and "proxy" not in calls[1]
+
+    # Explicit OPENPROGRAM_PROXY_URL NEVER falls back to direct.
+    calls.clear()
+    monkeypatch.setenv("OPENPROGRAM_PROXY_URL", "http://user:proxy-secret@127.0.0.1:7899")
+    monkeypatch.setattr(httpx, "post", proxy_fails_direct_succeeds)
+    with pytest.raises(peer.PairingError) as caught:
+        peer.redeem(f"{ts_route}/#pair=SECRET_PAIR_CODE_3")
+    assert len(calls) == 1
+    assert calls[0]["proxy"] == "http://user:proxy-secret@127.0.0.1:7899"
+    en, zh = str(caught.value), chinese_of(caught.value)
+    assert "proxy" in en.lower() and "Same Wi-Fi" in en
+    assert "代理" in zh and "同一 Wi-Fi" in zh
+    assert "SECRET_PAIR_CODE_3" not in en and "SECRET_PAIR_CODE_3" not in zh
+    assert "proxy-secret" not in en and "proxy-secret" not in zh
+
+    # Configured security.outbound_url.policy_proxy also NEVER falls back to direct.
+    monkeypatch.delenv("OPENPROGRAM_PROXY_URL")
+    cfg_path.write_text(
+        json.dumps({"security": {"outbound_url": {"policy_proxy": {"url": "http://127.0.0.1:7890", "enforces_target_policy": True}}}}),
+        encoding="utf-8",
+    )
+    calls.clear()
+    with pytest.raises(peer.PairingError):
+        peer.redeem(f"{ts_route}/#pair=SECRET_PAIR_CODE_4")
+    assert len(calls) == 1
+
+
+def test_redeem_bilingual_diagnostics_classify_dns_tsnet_and_ssl_without_leaking_code(monkeypatch):
+    import socket
+    import urllib.request
+
+    from openprogram.host._platform.language import chinese_of
+
+    monkeypatch.setattr(peer.here, "is_this_computer", lambda _host: False)
+    ts_route = "https://openprogram-omen.taila8b168.ts.net"
+    secret_code = "TOPSECRETPAIRCODE999"
+
+    # 1. DNS / gaierror on *.ts.net
+    def raise_dns(_url, **_kwargs):
+        raise httpx.ConnectError(f"failed {secret_code}") from socket.gaierror(8, "nodename nor servname provided")
+
+    monkeypatch.setattr(httpx, "post", raise_dns)
+    with pytest.raises(peer.PairingError) as dns_err:
+        peer.redeem(f"{ts_route}/#pair={secret_code}")
+    en, zh = str(dns_err.value), chinese_of(dns_err.value)
+    assert "DNS" in en and "Anywhere" in en and "Same Wi-Fi" in en and ts_route in en
+    assert "DNS" in zh and "任何地方" in zh and "同一 Wi-Fi" in zh and ts_route in zh
+    assert secret_code not in en and secret_code not in zh
+
+    # 2. Direct ConnectError on *.ts.net (no proxy active) -> mentions proxy/VPN, Anywhere, Same Wi-Fi.
+    monkeypatch.setattr(httpx, "post", lambda _u, **_k: (_ for _ in ()).throw(httpx.ConnectError(f"reset {secret_code}")))
+    with pytest.raises(peer.PairingError) as direct_err:
+        peer.redeem(f"{ts_route}/#pair={secret_code}")
+    en, zh = str(direct_err.value), chinese_of(direct_err.value)
+    assert "proxy or VPN" in en and "Anywhere" in en and "Same Wi-Fi" in en
+    assert "代理或 VPN" in zh and "任何地方" in zh and "同一 Wi-Fi" in zh
+    assert secret_code not in en and secret_code not in zh
+
+    # 3. Proxied SSL EOF on *.ts.net -> does NOT retry direct, explains awake + Anywhere + proxy rules.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    attempts = []
+
+    def raise_ssl_eof(_url, **kwargs):
+        attempts.append(kwargs)
+        raise httpx.ConnectError(f"[SSL: UNEXPECTED_EOF_WHILE_READING] {secret_code}")
+
+    monkeypatch.setattr(httpx, "post", raise_ssl_eof)
+    with pytest.raises(peer.PairingError) as ssl_err:
+        peer.redeem(f"{ts_route}/#pair={secret_code}")
+    assert len(attempts) == 1
+    en, zh = str(ssl_err.value), chinese_of(ssl_err.value)
+    assert "awake" in en and "Anywhere" in en and "proxy/VPN rules" in en
+    assert "未休眠" in zh and "任何地方" in zh and "代理/VPN 规则" in zh
+    assert secret_code not in en and secret_code not in zh

@@ -324,3 +324,125 @@ def test_windows_client_uses_process_alive_and_discovers_and_launches_exe(tmp_pa
     monkeypatch.setattr(client, "_launch_windows", lambda path: launched.append(path))
     assert client.running(wait=1.0) == (5151, "tok")
     assert launched == [exe]
+
+
+def test_group_models_folds_efforts_filters_tiered_and_adds_orchestrator():
+    from openprogram.runtime.harnesses.antigravity import client
+
+    raw = [
+        "claude-opus-5-5-high", "claude-opus-5-5-low", "claude-opus-5-5-medium",
+        "claude-sonnet-5-5-high", "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium",
+        "gemini-3.5-flash-lite", "gemini-3.8-flash-tiered",
+        "gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-4-carbon-medium",
+        "gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen-xhigh",
+        "gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-xhigh",
+        "gemini-helium-high", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-tiered-high",
+    ]
+    grouped = client.group_models(raw)
+    assert [m["id"] for m in grouped] == [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-pro-orchestrator",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+    ]
+    assert grouped[0]["default"] is True
+    assert grouped[0]["efforts"] == ["low", "medium", "high", "xhigh"]
+    assert grouped[0]["default_effort"] == "high"
+    assert grouped[0]["provider"] == "google"
+    orch = grouped[4]
+    assert orch["label"] == "Orchestrator"
+    assert orch["efforts"] == []
+    assert orch["provider"] == "antigravity-color"
+    assert [v["id"] for v in orch["variants"]] == ["gemini-pro-orchestrator-neon", "gemini-pro-orchestrator"]
+    assert grouped[5]["provider"] == "anthropic" and grouped[5]["efforts"] == ["low", "medium", "high"]
+
+    # Free-tier catalog without Neon/Carbon/Argon omits Orchestrator and defaults to Gemini Helium.
+    free = client.group_models([
+        "gemini-3.5-flash-lite",
+        "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high",
+        "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium",
+    ])
+    assert [m["id"] for m in free] == ["gemini-helium", "gemini-4-hydrogen"]
+    assert free[0]["default"] is True
+
+
+def test_available_models_reads_live_hub_without_launching_closed_app(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+
+    client.clear_models_cache()
+    monkeypatch.setattr(client, "home", lambda: tmp_path)
+    monkeypatch.setattr(client, "hub", lambda app_home=None: None)
+    monkeypatch.setattr(client, "running", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not launch")))
+    assert client.available_models() == []
+
+    calls = 0
+
+    def fake_post(port, token, service, method, body, timeout=60.0):
+        nonlocal calls
+        calls += 1
+        assert service == client.CONVERSATIONS and method == "CreateConversation"
+        raise client.AntigravityError(
+            'invalid_argument: unknown model "__probe__"; available models: '
+            "gemini-4-neon-low, gemini-4-neon-high, gemini-4-neon-xhigh, claude-opus-5-5-medium "
+            "(error ID: abc123)",
+            status_code=400,
+            error_code="invalid_argument",
+        )
+
+    monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+    monkeypatch.setattr(client, "_post", fake_post)
+    first = client.discover_models()
+    second = client.discover_models()
+    assert calls == 1
+    assert [m["id"] for m in first] == ["gemini-4-neon", "gemini-pro-orchestrator", "claude-opus-5-5"]
+    assert second == first
+    client.clear_models_cache()
+
+
+def test_starting_model_combines_concrete_model_with_effort_and_supports_orchestrator(app):
+    from openprogram.runtime.harnesses.antigravity.engine import _starting_model
+
+    assert _starting_model("gemini-4-neon", "xhigh") == "gemini-4-neon-xhigh"
+    assert _starting_model("gemini-4-neon", None) == "gemini-4-neon-high"
+    assert _starting_model("gemini-4-carbon", "xhigh") == "gemini-4-carbon-high"
+    assert _starting_model("claude-opus-5-5", "low") == "claude-opus-5-5-low"
+    assert _starting_model("gemini-pro-orchestrator", "xhigh") == "gemini-pro-orchestrator"
+    assert _starting_model("gemini-pro-orchestrator-neon", "high") == "gemini-pro-orchestrator-neon"
+    assert _starting_model("gemini-4-neon-low", None) == "gemini-4-neon-low"
+    assert _starting_model("gemini-4-neon-low", "xhigh") == "gemini-4-neon-xhigh"
+
+    app.reply = [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done."}]
+    req = _request("hi", model="antigravity-harness/gemini-4-neon")
+    req.thinking_effort = "xhigh"
+    _run(req)
+    assert app.created[-1]["model"] == "gemini-4-neon-xhigh"
+
+
+def test_harness_model_and_thinking_config_resolve_antigravity_efforts_and_variants(monkeypatch):
+    from openprogram.runtime.harnesses import models, thinking_effort
+    from openprogram.runtime.harnesses.antigravity import agy, client
+
+    models.forget()
+    client.clear_models_cache()
+    monkeypatch.setattr(client, "installed", lambda: True)
+    monkeypatch.setattr(client, "app_version", lambda: "2.43.1")
+    monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+    monkeypatch.setattr(client, "discover_models", lambda **kw: client.clone_models(client.MODELS))
+    monkeypatch.setattr(agy, "binary_path", lambda quick=False: None)
+
+    entry = models.read_harness("antigravity", refresh=True)
+    assert entry["models"][0]["id"] == "gemini-4-neon"
+    assert models.harness_model("antigravity-harness", "gemini-4-neon-xhigh")["id"] == "gemini-4-neon"
+    assert models.harness_model("antigravity-harness", "gemini-pro-orchestrator-neon")["id"] == "gemini-pro-orchestrator"
+
+    neon_cfg = thinking_effort.get_thinking_config_for_model("antigravity-harness", "gemini-4-neon")
+    assert [o["value"] for o in neon_cfg["options"]] == ["low", "medium", "high", "xhigh"]
+    assert neon_cfg["default"] == "high"
+
+    orch_cfg = thinking_effort.get_thinking_config_for_model("antigravity-harness", "gemini-pro-orchestrator-neon")
+    assert orch_cfg["options"] == []
+    models.forget()

@@ -18,7 +18,7 @@
   --nav-color: #c4c0e0;
   --nav-color-hover: #f2f0ff;
   --bg-selected: rgba(160, 140, 255, 0.18);
-  --user-msg-bg: var(--bg-input); /* sent bubble = the composer surface */
+  --user-msg-bg: oklch(from var(--theme-accent) 0.365 min(c * 0.7, 0.042) h); /* soft theme tint, borderless */
   --assistant-msg-bg: #171528;
   --shadow-sm: 0 1px 2px rgba(6, 4, 18, 0.4);
   --shadow: 0 4px 12px rgba(6, 4, 18, 0.45);

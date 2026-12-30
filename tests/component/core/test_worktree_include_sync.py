@@ -205,3 +205,144 @@ def test_a_directory_link_is_made_as_a_directory_link(repo, dst, monkeypatch):
     result = include_sync.sync_include_files(str(repo), str(dst))
     assert not result.failed
     assert made == {"certs.local": True, "one.local": False}
+
+
+def test_prunes_node_modules_venv_and_target_by_default(repo, dst, monkeypatch):
+    from openprogram.state.worktree import include_sync
+
+    (repo / ".worktreeinclude").write_text(".env\n**/*.local.json\n", encoding="utf-8")
+    (repo / ".env").write_text("ROOT=1\n", encoding="utf-8")
+    (repo / "packages" / "web").mkdir(parents=True)
+    (repo / "packages" / "web" / ".env").write_text("WEB=1\n", encoding="utf-8")
+    (repo / "packages" / "web" / "dev.local.json").write_text("{}", encoding="utf-8")
+
+    # Heavy artifact directories must be pruned rather than walked.
+    for heavy in ("node_modules/pkg", ".venv/lib", "target/debug", "dist/assets"):
+        p = repo / heavy
+        p.mkdir(parents=True)
+        (p / ".env").write_text("NOPE=1\n", encoding="utf-8")
+        (p / "ignored.local.json").write_text("{}", encoding="utf-8")
+
+    visited_dirs: list[str] = []
+    real_walk = include_sync.os.walk
+
+    def spy_walk(top, *args, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(top, *args, **kwargs):
+            visited_dirs.append(os.path.relpath(dirpath, top).replace(os.sep, "/"))
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(include_sync.os, "walk", spy_walk)
+    result = include_sync.sync_include_files(str(repo), str(dst))
+
+    assert not result.failed
+    assert sorted(result.copied) == [".env", "packages/web/.env", "packages/web/dev.local.json"]
+    for heavy in ("node_modules", ".venv", "target", "dist"):
+        assert not any(v == heavy or v.startswith(f"{heavy}/") for v in visited_dirs), visited_dirs
+        assert not (dst / heavy).exists()
+
+
+def test_explicitly_named_heavy_dir_is_included_while_git_stays_pruned(repo, dst):
+    (repo / ".worktreeinclude").write_text(
+        "node_modules/.cache/\ndist/manifest.json\n.git/config\n",
+        encoding="utf-8",
+    )
+    (repo / "node_modules" / ".cache").mkdir(parents=True)
+    (repo / "node_modules" / ".cache" / "state.bin").write_text("cached", encoding="utf-8")
+    (repo / "node_modules" / "lodash").mkdir(parents=True)
+    (repo / "node_modules" / "lodash" / "index.js").write_text("nope", encoding="utf-8")
+    (repo / "dist").mkdir()
+    (repo / "dist" / "manifest.json").write_text('{"ok":true}', encoding="utf-8")
+    (repo / "dist" / "other.js").write_text("nope", encoding="utf-8")
+
+    result = sync_include_files(str(repo), str(dst))
+
+    assert not result.failed
+    assert sorted(result.copied) == ["dist/manifest.json", "node_modules/.cache/state.bin"]
+    assert not (dst / "node_modules" / "lodash").exists()
+    assert not (dst / ".git").exists()
+
+
+def test_double_star_glob_patterns(repo, dst):
+    (repo / ".worktreeinclude").write_text(
+        "**/*.env\nconfig/**/*.local.json\nsecrets/**\n**/certs/\n",
+        encoding="utf-8",
+    )
+    # **/*.env matches root (0 dirs) and nested dirs
+    (repo / "root.env").write_text("R", encoding="utf-8")
+    (repo / "a" / "b").mkdir(parents=True)
+    (repo / "a" / "b" / "nested.env").write_text("N", encoding="utf-8")
+    # config/**/*.local.json matches 0 and multiple intermediate dirs, skips outside config/
+    (repo / "config" / "deep" / "sub").mkdir(parents=True)
+    (repo / "config" / "top.local.json").write_text("1", encoding="utf-8")
+    (repo / "config" / "deep" / "sub" / "bot.local.json").write_text("2", encoding="utf-8")
+    (repo / "other").mkdir()
+    (repo / "other" / "skip.local.json").write_text("3", encoding="utf-8")
+    # secrets/** matches nested files
+    (repo / "secrets" / "keys").mkdir(parents=True)
+    (repo / "secrets" / "keys" / "api.key").write_text("K", encoding="utf-8")
+    # **/certs/ matches directory at any depth
+    (repo / "svc" / "certs").mkdir(parents=True)
+    (repo / "svc" / "certs" / "tls.pem").write_text("P", encoding="utf-8")
+
+    result = sync_include_files(str(repo), str(dst))
+
+    assert not result.failed
+    assert sorted(result.copied) == [
+        "a/b/nested.env",
+        "config/deep/sub/bot.local.json",
+        "config/top.local.json",
+        "root.env",
+        "secrets/keys/api.key",
+        "svc/certs/tls.pem",
+    ]
+    assert not (dst / "other" / "skip.local.json").exists()
+
+
+def test_directory_junction_is_not_traversed_and_ls_files_batches_by_chars_with_safe_opts(
+    repo, dst, monkeypatch,
+):
+    from openprogram.state.files import git_long_paths
+    from openprogram.state.worktree import include_sync
+
+    # 1. Windows NTFS junctions (is_directory_link=True while os.path.islink=False)
+    #    must not be descended into.
+    (repo / "junction_dir").mkdir()
+    (repo / "junction_dir" / ".env").write_text("SECRET=inside\n", encoding="utf-8")
+    (repo / ".env").write_text("ROOT=1\n", encoding="utf-8")
+    (repo / ".worktreeinclude").write_text(".env\n", encoding="utf-8")
+
+    real_is_dir_link = include_sync.is_directory_link
+    monkeypatch.setattr(
+        include_sync,
+        "is_directory_link",
+        lambda p: Path(p).name == "junction_dir" or real_is_dir_link(p),
+    )
+
+    # 2. _batch_paths enforces max_chars (Windows 32k CreateProcess cap).
+    long_paths = [f"dir/{'x' * 120}_{i}.env" for i in range(250)]
+    batches = include_sync._batch_paths(long_paths, max_items=500, max_chars=20_000)
+    assert len(batches) >= 2
+    assert all(sum(len(p) + 1 for p in batch) <= 20_000 for batch in batches)
+    assert [p for batch in batches for p in batch] == long_paths
+
+    # 3. _filter_out_tracked passes LONG_PATH_OPTIONS, stdin=DEVNULL, GIT_OPTIONAL_LOCKS=0.
+    captured: list[tuple[list[str], dict]] = []
+    real_run = include_sync.run_with_deadline
+
+    def spy_run(args, **kwargs):
+        captured.append((list(args), dict(kwargs)))
+        # Strip synthetic core.longpaths option only if running on POSIX with fake LONG_PATH_OPTIONS.
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(include_sync, "run_with_deadline", spy_run)
+    monkeypatch.setattr(git_long_paths, "LONG_PATH_OPTIONS", ("-c", "core.longpaths=true"))
+
+    result = include_sync.sync_include_files(str(repo), str(dst))
+    assert not result.failed
+    assert result.copied == [".env"]
+    assert not (dst / "junction_dir").exists()
+    assert len(captured) == 1
+    cmd, kwargs = captured[0]
+    assert cmd[:5] == ["git", "-c", "core.longpaths=true", "--literal-pathspecs", "ls-files"]
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["env"]["GIT_OPTIONAL_LOCKS"] == "0"

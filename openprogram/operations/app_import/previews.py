@@ -97,10 +97,16 @@ def _setting(item: Found) -> list[Part]:
             if item.state == UPDATE else None
         return [_part(f"{item.name}.md", payload["style"][1], before and without_secrets(before)[0])]
     if "rules" in payload:
-        return [_part(f"tools.permission_rules.{payload['behavior']}", "\n".join(payload["rules"]))]
+        title = f"project · permission_rules.{payload['behavior']}" if item.folder else f"tools.permission_rules.{payload['behavior']}"
+        return [_part(title, "\n".join(payload["rules"]))]
     if "model" in payload:
         return [_part("last_used_model", "/".join(payload["model"]))]
-    return [_part(payload["key"], str(payload["value"]))]
+    title = f"project · {payload['key']}" if item.folder else payload["key"]
+    text = str(payload["value"])
+    if summary := payload.get("source_summary"):
+        text = f"{text}\n# from {summary}"
+    replaces = next((str(note["value"]) for note in item.notes if note.get("code") == "replaces" and "value" in note), None)
+    return [_part(title, text, before=replaces)]
 
 
 def preview(ident: str) -> dict[str, Any]:

@@ -37,6 +37,13 @@ _port = part_ports.filled(__name__)
 # 和 Claude Opus 4.6/4.7/4.8/5.x（speed:"fast" + beta 头）。按模型 id 判，
 # 与线路无关——同一个模型经网关转售照样有高速档。若 models.dev 声明了
 # speed_modes，则优先尊重其声明。
+def _has_fast_mode(speed_modes: list[dict]) -> bool:
+    return any(
+        isinstance(m, dict) and (m.get("id") == "fast" or m.get("service_tier") == "priority")
+        for m in speed_modes
+    )
+
+
 def default_fast(
     model_id: str,
     *,
@@ -44,20 +51,17 @@ def default_fast(
     speed_modes: list[dict] | None = None,
 ) -> bool:
     if speed_modes is not None:
-        return any(
-            isinstance(m, dict) and (m.get("id") == "fast" or m.get("service_tier") == "priority")
-            for m in speed_modes
-        )
+        return _has_fast_mode(speed_modes)
     if provider_id:
         try:
             from .sources import models_dev
-            row = models_dev.lookup(provider_id, model_id)
-            modes = row.get("speed_modes") if isinstance(row, dict) else None
+            if models_dev.lookup is not models_dev._DEFAULT_LOOKUP:
+                row = models_dev.lookup(provider_id, model_id)
+                modes = row.get("speed_modes") if isinstance(row, dict) else None
+            else:
+                modes = models_dev.lookup_speed_modes(provider_id, model_id)
             if isinstance(modes, list):
-                return any(
-                    isinstance(m, dict) and (m.get("id") == "fast" or m.get("service_tier") == "priority")
-                    for m in modes
-                )
+                return _has_fast_mode(modes)
         except Exception:  # noqa: BLE001 - optional metadata lookup falls back to id rules
             _log.debug("models_dev lookup failed for %s/%s in default_fast", provider_id, model_id, exc_info=True)
     mid = (model_id or "").lower().split("/")[-1]
@@ -229,7 +233,19 @@ def _load() -> dict[str, Model]:
     return merged
 
 
-ENABLED_MODELS: dict[str, Model] = _load()
+def _load_initial() -> dict[str, Model]:
+    # Hold any stale models.dev background refresh until module import completes
+    # so importing enabled_models/catalog.models cannot deadlock with a refresh thread.
+    from .sources import models_dev as _models_dev
+
+    _models_dev.hold_background_refresh()
+    try:
+        return _load()
+    finally:
+        _models_dev.release_background_refresh()
+
+
+ENABLED_MODELS: dict[str, Model] = _load_initial()
 
 
 def reload() -> dict[str, Model]:

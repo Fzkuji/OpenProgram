@@ -7,17 +7,9 @@ from openprogram.state.files.text_encoding import UndecodableText, UnwritableTex
 
 
 _DESCRIPTION = (
-    "Replace an exact string or a named structural AST symbol in an existing file.\n"
-    "\n"
-    "- Paths MUST be absolute.\n"
-    "- `old_string` must match the target text exactly, including indentation. "
-    "Line endings, `read` line-number prefixes, trailing spaces and curly quotes "
-    "are forgiven when the match stays unique. If it isn't unique in the file, "
-    "add more surrounding context, scope via `symbol`, or pass `replace_all=true`.\n"
-    "- Pass `symbol` (e.g. `MyClass.my_method` or `helper_fn`) with empty `old_string` "
-    "to replace the entire function/class body structurally, or with non-empty "
-    "`old_string` to scope replacement inside that symbol.\n"
-    "- Use `write` instead when creating a new file or completely rewriting one."
+    "Replace exact text or an AST `symbol` in an existing file (`file_path` MUST be absolute). "
+    "`old_string` must match uniquely (EOL, `read` line prefixes, trailing spaces, curly quotes normalize when unique); "
+    "else add context, scope via `symbol`, or pass `replace_all=true`. Use `write` for new/full rewrites."
 )
 
 
@@ -37,11 +29,11 @@ def edit(file_path: str,
     """Replace `old_string` (or `symbol` span) with `new_string` inside `file_path`.
 
     Args:
-        file_path: Absolute path of the file to edit.
-        old_string: Text to find (exact, up to normalizations; may be empty when `symbol` is given).
-        new_string: Replacement text (must differ from old_string when replacing exact text).
-        replace_all: Replace every occurrence of old_string. Default false.
-        symbol: Optional symbol name or Class.method to replace whole-body or scope `old_string`.
+        file_path: Absolute path.
+        old_string: Exact text (empty with `symbol` replaces whole symbol).
+        new_string: Replacement text.
+        replace_all: Replace all occurrences.
+        symbol: Symbol or `Class.method` scope/target.
     """
     target_symbol = str(symbol or "").strip()
     if not target_symbol and not old_string:

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>OpenProgram · Privacy Policy</title>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var forced = params.get("lang");
+  var isZh = forced ? forced.toLowerCase().startsWith("zh")
+                    : (navigator.language || "").toLowerCase().startsWith("zh");
+  document.documentElement.lang = isZh ? "zh" : "en";
+})();
+function setLang(lang) {
+  document.documentElement.lang = lang;
+  document.title = lang === "zh" ? "OpenProgram · 隐私政策" : "OpenProgram · Privacy Policy";
+}
+</script>
+<style>
+:root{color-scheme:light dark;font:normal 16px/1.65 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{margin:0;background:light-dark(#f5f5f7,#171719);color:light-dark(#1d1d1f,#f5f5f7)}
+main{max-width:44rem;margin:6vh auto;padding:1.5rem 1.5rem 4rem}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;margin-bottom:1.5rem}
+.brand{font-weight:700;letter-spacing:-0.01em}
+.lang-switch{display:flex;gap:0.75rem;font-size:0.9rem}
+.lang-switch button{background:none;border:0;padding:0;font:inherit;color:light-dark(#314f87,#b6d0fc);cursor:pointer;text-decoration:underline}
+html[lang=en] .lang-switch button[data-lang=en],html[lang=zh] .lang-switch button[data-lang=zh]{color:inherit;text-decoration:none;font-weight:600;cursor:default}
+h1{font-size:1.75rem;line-height:1.25;margin:0 0 0.5rem}
+h2{font-size:1.15rem;line-height:1.35;margin:1.8rem 0 0.5rem}
+p,li{margin:0.55rem 0}
+ul{padding-inline-start:1.3rem}
+.meta{color:light-dark(#6e6e73,#98989d);font-size:0.9rem;margin-bottom:1.5rem}
+a{color:light-dark(#314f87,#b6d0fc)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em}
+html[lang=en] section[lang=zh],html[lang=zh] section[lang=en]{display:none}
+</style>
+</head>
+<body><main>
+<header>
+  <span class="brand">OpenProgram</span>
+  <nav class="lang-switch" aria-label="Language">
+    <button type="button" data-lang="en" onclick="setLang('en')">English</button>
+    <button type="button" data-lang="zh" onclick="setLang('zh')">简体中文</button>
+  </nav>
+</header>
+
+<section lang="en">
+<h1>Privacy Policy</h1>
+<p class="meta">Applies to the OpenProgram iOS &amp; iPadOS application (<code>ai.openprogram.mobile</code>) and <code>openprogram.io</code>.</p>
+
+<h2>1. Overview and Local-First Architecture</h2>
+<p>OpenProgram for iOS is a direct client for computers you own and explicitly pair running OpenProgram. OpenProgram does not operate a cloud account server, message relay, analytics service, crash-reporting collector, or advertising SDK.</p>
+<p>We do not collect, sell, share, or track personal data from the OpenProgram iOS app.</p>
+
+<h2>2. Data Stored on Your Device</h2>
+<p>All app data remains on your device and the computers you pair with:</p>
+<ul>
+  <li><strong>Pairing credentials and device keys:</strong> Device authentication tokens and the device's Ed25519 key are stored locally in the iOS Keychain (non-backed-up, accessible after first unlock) and sent only to computers whose identity has been verified.</li>
+  <li><strong>Conversations, projects, and cached media:</strong> Project lists, recent conversations, attachments, and preferences are cached inside the app's local sandbox and App Group container (<code>group.ai.openprogram.mobile</code>) so the interface opens immediately and works reliably across network changes.</li>
+  <li><strong>Demo mode:</strong> The built-in Demo Mode operates entirely offline using bundled sample data and transmits nothing over the network.</li>
+</ul>
+
+<h2>3. Direct Communication With Your Paired Computers</h2>
+<p>When you send a message, file, setting change, or approval decision in the app, the app communicates directly with the paired computer(s) over your local Wi-Fi network or the remote endpoint configured on your own computer. When your computer processes a request using an AI model provider you configured on that computer, that transmission occurs between your computer and your chosen provider under that provider's privacy policy.</p>
+
+<h2>4. System Permissions</h2>
+<p>The app requests iOS permissions only when you use the corresponding feature:</p>
+<ul>
+  <li><strong>Camera:</strong> Scan the pairing QR code displayed on your computer and capture photos or videos to attach to a conversation.</li>
+  <li><strong>Local Network:</strong> Discover and reach OpenProgram running on your computer over the same Wi-Fi network.</li>
+  <li><strong>Microphone and Speech Recognition:</strong> Record voice messages or videos with audio and transcribe speech on device when requested.</li>
+  <li><strong>Photo Library:</strong> Pick photos or videos to send to your computer, and save received media to your library when you choose to save it.</li>
+  <li><strong>Face ID:</strong> Optionally lock the app and confirm changes to your paired devices list.</li>
+  <li><strong>Unused system frameworks:</strong> OpenProgram does not read your contacts, track your location, access motion or fitness data, or use Siri.</li>
+</ul>
+
+<h2>5. Data Deletion and Control</h2>
+<ul>
+  <li>You can remove any paired computer at any time in <strong>Settings → Devices</strong>. Removing a computer revokes this phone's credential on that computer (when reachable) and deletes all locally cached conversations, images, and files belonging to it.</li>
+  <li>Uninstalling the OpenProgram app removes all locally stored cache files and device credentials from your iOS device.</li>
+</ul>
+
+<h2>6. Pairing Links on openprogram.io</h2>
+<p>Universal pairing links (<code>https://openprogram.io/pair.html#...</code>) keep pairing codes and computer addresses strictly in the URL fragment (<code>#</code>), which browsers do not send to the web server. The static site hosted on <code>openprogram.io</code> does not set tracking cookies or log pairing credentials.</p>
+
+<h2>7. Open Source and Contact</h2>
+<p>OpenProgram is open-source software. You can inspect the source code, report privacy or security concerns, or contact the maintainers through GitHub:</p>
+<ul>
+  <li>Repository: <a href="https://github.com/Fzkuji/OpenProgram" rel="noreferrer">https://github.com/Fzkuji/OpenProgram</a></li>
+  <li>Support &amp; Privacy Inquiries: <a href="https://github.com/Fzkuji/OpenProgram/issues" rel="noreferrer">https://github.com/Fzkuji/OpenProgram/issues</a></li>
+</ul>
+</section>
+
+<section lang="zh">
+<h1>隐私政策</h1>
+<p class="meta">适用于 OpenProgram iOS / iPadOS 应用（Bundle ID：<code>ai.openprogram.mobile</code>）及 <code>openprogram.io</code> 站点。</p>
+
+<h2>一、概述与本地优先架构</h2>
+<p>OpenProgram iOS 客户端用于直接连接你本人电脑上运行的 OpenProgram 服务。OpenProgram 不运营中心化账号服务器、不架设消息中继服务器，也不接入任何第三方统计分析、崩溃上报或广告追踪 SDK。</p>
+<p>我们不会收集、出售、共享或跨应用追踪你在 OpenProgram iOS 应用中的任何个人数据。</p>
+
+<h2>二、保存在你设备本地的数据</h2>
+<p>应用产生与缓存的数据仅保存在你的手机本地以及你主动配对的电脑上：</p>
+<ul>
+  <li><strong>配对凭证与设备密钥：</strong>设备令牌和本机 Ed25519 密钥保存在 iOS 系统钥匙串（Keychain）中，不随系统备份迁移，仅在设备首次解锁后可读，且只发送给已验证身份的配对电脑。</li>
+  <li><strong>项目、对话与媒体缓存：</strong>项目列表、最近对话、附件缩略图和应用偏好保存在应用本地沙盒及 App Group 容器（<code>group.ai.openprogram.mobile</code>）中，用于秒开界面与断网容错。</li>
+  <li><strong>演示模式：</strong>应用内置的“体验演示模式”完全在本地离线运行，使用内置示例数据，不会发送任何网络请求。</li>
+</ul>
+
+<h2>三、与配对电脑的直接通信</h2>
+<p>当你在应用中发送消息、附件、审批决定或修改设置时，应用直接与已配对的电脑通信（通过同一局域网 Wi-Fi 或你在电脑端自行配置的远程访问地址）。当你配对的电脑调用你在电脑端自行配置的第三方模型服务商接口时，相关数据传输发生在你的电脑与该服务商之间，受你所选服务商的隐私政策约束。</p>
+
+<h2>四、系统权限说明</h2>
+<p>应用仅在你主动使用对应功能时申请所需的 iOS 系统权限：</p>
+<ul>
+  <li><strong>相机：</strong>扫描电脑端显示的配对二维码，或拍摄照片、视频发送至对话。</li>
+  <li><strong>本地网络：</strong>在同一 Wi-Fi 局域网内发现并连接你电脑上的 OpenProgram。</li>
+  <li><strong>麦克风与语音识别：</strong>录制语音消息、带声音的视频，或在你主动触发时进行本地语音转文字。</li>
+  <li><strong>相册：</strong>选择照片/视频发送至电脑，或在你手动保存时将对话中的媒体保存到系统相册。</li>
+  <li><strong>面容 ID（Face ID）：</strong>用于可选的应用锁，以及在移除或更改已配对设备时进行本人确认。</li>
+  <li><strong>未使用的系统权限：</strong>OpenProgram 不会读取你的通讯录、不会追踪你的位置信息、不会访问运动与健身数据，也不会使用 Siri。</li>
+</ul>
+
+<h2>五、数据管理与删除</h2>
+<ul>
+  <li>你可随时在应用内 <strong>设置 → 设备</strong> 中移除任意已配对电脑；移除时（在电脑可连接的情况下）会自动吊销该手机的访问凭证，并立即清除手机本地保存的该电脑对话与文件缓存。</li>
+  <li>卸载 OpenProgram 应用即可彻底清除设备上的全部本地缓存与凭证数据。</li>
+</ul>
+
+<h2>六、配对页面与站点隐私</h2>
+<p>通用配对链接（<code>https://openprogram.io/pair.html#...</code>）将配对码和候选地址全部保存在 URL 片段（<code>#</code> 之后）中，浏览器不会将其发送到网页服务器。<code>openprogram.io</code> 静态站点不设置追踪 Cookie，也不记录配对信息。</p>
+
+<h2>七、开源代码与联系方式</h2>
+<p>OpenProgram 为开源软件。你可以通过以下渠道查阅源码、反馈隐私或安全问题，或联系维护者：</p>
+<ul>
+  <li>代码仓库：<a href="https://github.com/Fzkuji/OpenProgram" rel="noreferrer">https://github.com/Fzkuji/OpenProgram</a></li>
+  <li>技术支持与隐私联系：<a href="https://github.com/Fzkuji/OpenProgram/issues" rel="noreferrer">https://github.com/Fzkuji/OpenProgram/issues</a></li>
+</ul>
+</section>
+</main></body></html>

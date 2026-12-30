@@ -40,7 +40,16 @@ import { autoDetail, autoLabel, isAuto } from "@/lib/models/auto-model";
 import { MENU_PANEL } from "@/components/ui/menu/menu-styles";
 import { useBoundChat } from "./bound-chat";
 import { useHarness } from "./menus/harness-menu";
-import { gatewayModel, harnessProvider, listedModel } from "@/lib/models/harnesses";
+import {
+  activeHarnessEffort,
+  antigravityEffortLabel,
+  gatewayModel,
+  harnessProvider,
+  listedModel,
+  listedModelLabel,
+  listedModelProvider,
+  listedModelVariant,
+} from "@/lib/models/harnesses";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -83,7 +92,10 @@ function fmtAgentLabel(
  *  in. Shared by the chip and the phone's settings sheet. */
 export function useChatModel(provider: string | undefined, model: string | undefined, harnessOpen = false) {
   const { text } = useTranslation();
-  const { chatKey } = useBoundChat();
+  const { sessionId, chatKey } = useBoundChat();
+  const thinkingKey = sessionId || (chatKey && chatKey !== "__new__" ? chatKey : "");
+  const currentThinking = useSessionStore((state) => (thinkingKey
+    ? state.composerSettingsBySession[thinkingKey]?.thinking : "") || "");
   const invocation = useSessionStore((state) => chatKey
     ? state.composerSettingsBySession[chatKey]?.agentInvocation : undefined);
   if (invocation?.resolvedModel) {
@@ -128,10 +140,22 @@ export function useChatModel(provider: string | undefined, model: string | undef
   // or an OpenProgram model run through it, which shows as that model.
   const harness = useHarness(harnessOpen);
   const routed = harness.harness ? gatewayModel(model) : null;
-  const markProvider = routed?.provider ?? provider;
+  const markProvider = routed?.provider ?? (harness.harness ? listedModelProvider(harness.entry, model, provider) : provider);
+  const antigravityModel = harness.harness === "antigravity" && !routed
+    ? listedModel(harness.entry, model)
+    : undefined;
+  const antigravityVariant = antigravityModel ? listedModelVariant(antigravityModel, model) : undefined;
+  const antigravityEffort = antigravityModel
+    ? activeHarnessEffort(antigravityModel, model, currentThinking, true)
+    : "";
+  const detail = antigravityModel
+    ? (antigravityVariant
+        ? (antigravityVariant.default ? text("App default", "沿用 App 设置") : antigravityVariant.label)
+        : antigravityEffort ? antigravityEffortLabel(antigravityEffort) : "")
+    : "";
   const harnessLabel = harness.harness && !routed
-    // An unlisted one shows without its provider (DeepSeek Harness's ``provider:model``).
-    ? listedModel(harness.entry, model)?.label ?? (model ?? "").replace(/^[^:/]+:/, "")
+    // Antigravity splits base label and effort/variant detail onto the same chip.
+    ? (antigravityModel?.label ?? listedModelLabel(harness.entry, model) ?? (model ?? "").replace(/^[^:/]+:/, ""))
     : null;
   const label = harnessLabel ?? (!routed && isAuto(provider) ? autoLabel(text) : routed
     ? fmtAgentLabel(routed.provider, routed.model, nameById)
@@ -139,7 +163,7 @@ export function useChatModel(provider: string | undefined, model: string | undef
   const providerLabel = (provider && enabledModels?.find((m) => m.provider === provider)?.providerLabel) || provider;
   // `ready` once the model list is read: until then the label may be
   // an id or empty, not the name it will settle on.
-  return { provider, model, label, mark, markProvider, harness, providerLabel, ready: !!picker };
+  return { provider, model, label, detail, mark, markProvider, harness, providerLabel, ready: !!picker };
 }
 
 /** The model menu's rows for a conversation's model (AgentSelector), in
@@ -179,7 +203,7 @@ export function AgentBadge({
   const [open, setOpen] = useState(false);
   const { text } = useTranslation();
   const chat = useChatModel(provider, model, open);
-  const { label, mark, markProvider } = chat;
+  const { label, detail, mark, markProvider } = chat;
 
   // A `topbar-close-menus` event (fired by another top-bar dropdown)
   // closes this menu, so only one is ever open.
@@ -197,11 +221,12 @@ export function AgentBadge({
     setOpen(next);
   }
 
+  const fullLabel = detail ? `${label} ${detail}` : label;
   // Tooltip carries the "what is this chip" intro, so the chip itself
   // shows only the provider's logo — plus the model name when one is set.
   const tipBody = (
     <TipBody
-      title={text(`Model: ${label || "none"}`, `模型：${label || "未选择"}`)}
+      title={text(`Model: ${fullLabel || "none"}`, `模型：${fullLabel || "未选择"}`)}
       detail={mark
         ? `${chat.providerLabel} · ${mark.detail}`
         : isAuto(chat.provider) ? autoDetail(text)
@@ -228,7 +253,12 @@ export function AgentBadge({
             ) : (
               <ModelMark provider={markProvider} />
             )}
-            {label ? <span className="badge-details">{label}</span> : null}
+            {label ? (
+              <span className="badge-details">
+                {label}
+                {detail ? <span className="ml-1.5 text-text-muted">{detail}</span> : null}
+              </span>
+            ) : null}
           </button>
         </DropdownMenuTrigger>
       </HoverTip>

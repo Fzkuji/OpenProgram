@@ -45,6 +45,8 @@ from bisect import bisect_left
 import json
 import inspect
 import logging
+import os
+from typing import Any
 
 from pydantic import Field
 
@@ -84,6 +86,105 @@ def _expect_break() -> None:
     break to the prompt-cache check."""
     from openprogram.models.usage.prefix_fingerprint import expect_break
     expect_break(None, "compaction")
+
+
+def responses_compact_enabled(options: SimpleStreamOptions | None = None) -> bool:
+    """Whether the OpenAI ``/responses/compact`` reactive overflow fast-path is enabled.
+
+    Precedence:
+    1. Explicit per-request ``options.responses_compact`` (bool);
+    2. ``OPENPROGRAM_OPENAI_RESPONSES_COMPACT`` env var (``reactive``/``on``/``1`` vs ``off``/``0``);
+    3. Live setting ``context.openai_responses_compact`` (default ``"off"``).
+    """
+    explicit = getattr(options, "responses_compact", None) if options is not None else None
+    if explicit is not None:
+        return bool(explicit)
+    env_raw = os.environ.get("OPENPROGRAM_OPENAI_RESPONSES_COMPACT")
+    if env_raw is not None:
+        norm = env_raw.strip().lower()
+        return norm in {"1", "true", "yes", "on", "reactive"}
+    try:
+        from openprogram.state.settings import openai_responses_compact_mode
+        return openai_responses_compact_mode() == "reactive"
+    except Exception:
+        return False
+
+
+async def try_responses_compact_prefix(
+    prefix: list,
+    model,
+    options: SimpleStreamOptions,
+    *,
+    system_prompt: str = "",
+    get_api_key=None,
+    timeout_s: float = 45.0,
+) -> tuple[list, Any] | None:
+    """Try OpenAI ``/responses/compact`` on ``prefix`` as an optional reactive fast-path.
+
+    Returns ``(compacted_messages, ResponsesCompactionResult)`` when the call
+    succeeds and strictly reduces token count, or ``None`` when disabled,
+    ineligible, unsupported, errored, timed out, or non-reducing so the caller
+    falls back cleanly to CLM-Epoch Hybrid / local text summarization.
+    """
+    if not prefix or not responses_compact_enabled(options):
+        return None
+    if getattr(model, "api", None) != "openai-responses":
+        return None
+    # blocking-ok: adapter is already loaded for the active openai-responses request
+    from openprogram.models.providers.adapters.openai_responses.openai_responses import (
+        compact_via_responses_api,
+        supports_responses_compact,
+    )
+
+    conn = getattr(options, "credential", None)
+    base_url = (conn.base_url if conn and getattr(conn, "base_url", None) else None) or getattr(model, "base_url", None)
+    if not supports_responses_compact(model, base_url=base_url):
+        return None
+
+    api_key = getattr(options, "api_key", None)
+    if not api_key and get_api_key is not None:
+        try:
+            key = get_api_key(model.provider)
+            if inspect.isawaitable(key):
+                key = await key
+            api_key = key or api_key
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fall back to local compaction
+            _log.warning("failed resolving API key for /responses/compact; falling back", exc_info=True)
+            return None
+    if not api_key:
+        return None
+
+    compact_opts = SimpleStreamOptions(
+        api_key=api_key,
+        credential=conn,
+        headers=getattr(options, "headers", None),
+        session_id=getattr(options, "session_id", None),
+        cache_retention=getattr(options, "cache_retention", None),
+        service_tier=getattr(options, "service_tier", None),
+        signal=getattr(options, "signal", None),
+    )
+    compact_ctx = Context(system_prompt=system_prompt or None, messages=list(prefix))
+    result = await compact_via_responses_api(
+        model,
+        compact_ctx,
+        compact_opts,
+        timeout_s=timeout_s,
+    )
+    if result is None or not result.messages:
+        return None
+    before_tokens = request_history.history_tokens(prefix)
+    after_tokens = request_history.history_tokens(result.messages)
+    if after_tokens >= before_tokens:
+        _log.info(
+            "POST /responses/compact did not reduce tokens (%d -> %d) for %s; falling back",
+            before_tokens,
+            after_tokens,
+            getattr(model, "id", ""),
+        )
+        return None
+    return result.messages, result
 
 
 def _is_media(block) -> bool:
@@ -348,17 +449,36 @@ class RequestCompactor:
             return prepared(messages)
 
         # 2. A checkpoint over an older complete prefix.
+        # On first-party OpenAI Responses models with reactive fast-path opted in,
+        # try /responses/compact first and fall back transparently to text summary.
         cut = self._checkpoint_cut(messages)
         if cut:
-            candidate = await self._summarized(messages, cut, model, options, get_api_key)
-            if candidate is not None:
-                retained, rest = candidate
-                messages = [*retained, *rest]
-                if fits(messages):
-                    # Map the projected prefix back to the original request.
-                    _remember_projection(retained, rest)
-                    _expect_break()
-                    return prepared(messages)
+            used_responses_compact = False
+            if responses_compact_enabled(options):
+                rc_candidate = await self._responses_compacted(
+                    messages, cut, model, options, get_api_key,
+                    system_prompt=context.system_prompt or "",
+                )
+                if rc_candidate is not None:
+                    retained, rest = rc_candidate
+                    compacted_msgs = [*retained, *rest]
+                    if fits(compacted_msgs):
+                        _remember_projection(retained, rest)
+                        _expect_break()
+                        return prepared(compacted_msgs)
+                    if estimate(retained) <= estimate(messages[:cut]) // 2:
+                        messages = compacted_msgs
+                        used_responses_compact = True
+            if not used_responses_compact:
+                candidate = await self._summarized(messages, cut, model, options, get_api_key)
+                if candidate is not None:
+                    retained, rest = candidate
+                    messages = [*retained, *rest]
+                    if fits(messages):
+                        # Map the projected prefix back to the original request.
+                        _remember_projection(retained, rest)
+                        _expect_break()
+                        return prepared(messages)
 
         turn = _turn_start(messages)
         # 3. Earlier tool results keep their head and tail.
@@ -397,6 +517,30 @@ class RequestCompactor:
             _expect_break()
             return prepared(messages)
         raise ValueError(TOO_LARGE)
+
+    async def _responses_compacted(self, messages, cut, model, options, get_api_key, *, system_prompt: str = ""):
+        """Try OpenAI ``/responses/compact`` on ``messages[:cut]``, returning
+        ``(retained, rest)`` on success or ``None`` to fall back to text summary."""
+        try:
+            compacted = await try_responses_compact_prefix(
+                messages[:cut],
+                model,
+                options,
+                system_prompt=system_prompt,
+                get_api_key=get_api_key,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fall back to _summarized
+            if options.signal is not None and options.signal.is_set():
+                raise asyncio.CancelledError()
+            _log.warning("request /responses/compact fast-path failed; falling back to text summary",
+                         exc_info=True)
+            return None
+        if compacted is None:
+            return None
+        retained, _result = compacted
+        return retained, messages[cut:]
 
     async def _summarized(self, messages, cut, model, options, get_api_key):
         """``(retained, rest)`` with the prefix before ``cut`` summarised, or

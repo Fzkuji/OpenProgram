@@ -31,7 +31,7 @@
   <text class="t-big" x="372" y="280">Send to agent</text>
 </svg>
 <ol class="flow fig-narrow">
-  <li><strong>Header</strong><small>Scope menu with its totals; … menu with Review with agent and File type</small></li>
+  <li><strong>Header</strong><small>Scope menu with its totals; … menu with Review with agent, File type and Sort by</small></li>
   <li><strong>Block header</strong><small>Revert, Stage (Unstage in Staged)</small></li>
   <li><strong>Your comment</strong><small>under its line, which ends in a dot; Edit, Delete</small></li>
   <li><strong>Agent finding</strong><small>under its line; Dismiss, Fix</small></li>
@@ -43,7 +43,8 @@
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
 <tr><th scope="row">Scope menu</th><td>The header's title: the scope's name and its +/− totals. The menu lists This turn, then Unstaged and Staged, then Branch, and ends with the source and the file count.</td></tr>
-<tr><th scope="row">… menu</th><td>Review with agent (Stop review while one runs) and File type: All, Code, Tests, Docs, Large</td></tr>
+<tr><th scope="row">… menu</th><td>Review with agent (Stop review while one runs), File type (All, Code, Tests, Docs, Large), and Sort by (Path, Recent, Category)</td></tr>
+<tr><th scope="row">File rail filter</th><td>A <code translate="no">SearchInput</code> above the file list filters files by path query via the <code translate="no">review_scope</code> protocol (debounced while typing; Enter applies immediately, Escape clears)</td></tr>
 <tr><th scope="row">Running review</th><td>✦ Reviewing, the elapsed time and a stop button, between the scope menu and the … menu, only while it runs</td></tr>
 <tr><th scope="row">File header</th><td>Stage (or Unstage) and Preview are icons that show while the header is hovered or focused; the n / N file switcher stays</td></tr>
 </tbody>
@@ -122,7 +123,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Item</th><th scope="col">Behaviour</th></tr></thead>
 <tbody>
-<tr><th scope="row">Buttons</th><td>Only the hovered or focused line has them: the file, the code editor (where one is found, in the Desktop App), a comment. On a touch screen a tapped line shows them. Keys on the focused line: F, E, Enter or C</td></tr>
+<tr><th scope="row">Buttons</th><td>Revealed on the hovered or focused line via CSS <code translate="no">:hover</code> / <code translate="no">:focus-within</code> (zero React re-renders on pointer move): the file, the code editor (where one is found, in the Desktop App), a comment. On a touch screen a tapped line focuses and shows them. Keys on the focused line: F, E, Enter or C</td></tr>
+<tr><th scope="row">Highlighting</th><td>Lazy-loaded <code translate="no">highlight.js</code> syntax highlighting by file extension (shared with <code translate="no">UnifiedDiff</code>; kept out of the initial bundle) paired with bounded intra-line word diffs on delete/add pairs (lines over 500 chars and oversized diffs degrade cleanly to plain line diff)</td></tr>
 <tr><th scope="row">File</th><td>The whole working file in place of the diff, read again, at that line, which is marked. <strong>Back to the changes</strong> or Escape returns to the same place of the diff, which stays mounted with a comment being written. A file of a project on another machine is read through the project, and no editor of this computer is offered (<code translate="no">review-file-place.ts</code>). In Staged the bar says that the file can differ from what is staged.</td></tr>
 <tr><th scope="row">Line number</th><td>The line of the working file: a removed line counts as the one that follows it (<code translate="no">workingLine</code>)</td></tr>
 <tr><th scope="row">Not offered</th><td>For a deleted file, and a file on another computer that is not in the project's folder there</td></tr>

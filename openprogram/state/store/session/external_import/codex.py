@@ -312,8 +312,8 @@ def discover(home: Optional[Path] = None) -> list[Path]:
                   if p.is_file())
 
 
-def thread_titles(home: Optional[Path] = None) -> dict[str, str]:
-    """Thread id → the name Codex shows for it (the latest rename wins)."""
+def session_index_titles(home: Optional[Path] = None) -> dict[str, str]:
+    """Thread id → explicit title from ``session_index.jsonl`` (the latest rename wins)."""
     titles: dict[str, str] = {}
     index = (home or default_home()) / "session_index.jsonl"
     try:
@@ -328,6 +328,13 @@ def thread_titles(home: Optional[Path] = None) -> dict[str, str]:
     except OSError:
         pass
     return titles
+
+
+def thread_titles(home: Optional[Path] = None) -> dict[str, str]:
+    """Thread id → the canonical name Codex shows for it across its state DB, catalog, and index."""
+    from . import codex_threads
+
+    return codex_threads.canonical_titles(Path(home or default_home()))
 
 
 def open_rollout(path: Path):

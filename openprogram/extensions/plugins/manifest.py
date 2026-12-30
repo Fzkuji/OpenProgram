@@ -115,7 +115,8 @@ def _standard_layout(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     """
     eps = data["entrypoints"]
     for key, place, joins in (("commands", "commands", False), ("agents", "agents", False),
-                              ("skills", "skills", True), ("hooks", "hooks/hooks.json", True),
+                              ("skills", "skills", True), ("outputStyles", "output-styles", True),
+                              ("hooks", "hooks/hooks.json", True),
                               ("mcpServers", ".mcp.json", True), ("lspServers", ".lsp.json", True)):
         here = root / place
         if not (here.is_file() if place.endswith(".json") else here.is_dir()):

@@ -192,7 +192,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 </details>
 <details>
 <summary>Restrict commands to public network domains</summary>
-<p>macOS: set <code translate="no">sandbox.network</code> to <code translate="no">true</code> and <code translate="no">sandbox.network_domains</code> to a map.</p>
+<p>macOS and Linux (bwrap): set <code translate="no">sandbox.network</code> to <code translate="no">true</code> and <code translate="no">sandbox.network_domains</code> to a map.</p>
 <pre translate="no" tabindex="0"><code>{"example.com":"allow","*.example.org":"allow","blocked.example.org":"deny"}</code></pre>
 <ul>
 <li>Exact hosts and <code translate="no">*.example.org</code> (subdomains at any depth, excluding the root). Deny wins. An empty map blocks every destination; <code translate="no">null</code> keeps the existing network switch.</li>
@@ -200,7 +200,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <li>Each command gets an authenticated local proxy; the sandbox prevents direct connections, including clients ignoring proxy settings. HTTP on 80 and HTTPS CONNECT on 443; clients need ordinary HTTP proxy settings.</li>
 <li>Rules authorize destinations, not encrypted HTTPS methods or contents. No TLS interception, SOCKS/UDP, arbitrary ports, local network or upstream proxy chaining. No chunked HTTP uploads or plain HTTP Upgrade; HTTPS tunnels carry HTTPS and WSS.</li>
 <li>Proxy and connections close when the command ends or is cancelled.</li>
-<li>Linux and Windows/WSL reject a configured domain policy rather than run unrestricted. A missing sandbox also rejects it, even with the unavailable policy at <code translate="no">warn</code>. Turning Sandbox off disables its restrictions.</li>
+<li>Windows/WSL and Linux without bwrap reject a domain policy rather than run unrestricted, even when the unavailable policy is <code translate="no">warn</code>. Turning Sandbox off disables it.</li>
 <li>Affects sandboxed commands, not the host's model-provider requests or other tool transports.</li>
 </ul>
 </details>

@@ -363,7 +363,7 @@ function AnotherComputer({
             onChange={(e) => setLink(e.target.value)}
           />
           <Access opens decides={decides} mine={mine} onChange={setMine} />
-          {error ? <p role="alert" className={styles.rowStatusError}>{error}</p> : null}
+          {error ? <p role="alert" className={`${styles.rowStatusError} [overflow-wrap:anywhere]`}>{error}</p> : null}
         </div>
         <DialogFooter className="shrink-0">
           <Button type="button" variant="elevated" className="sm:mr-auto" onClick={onBack}>{text("Back", "返回")}</Button>

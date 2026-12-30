@@ -41,8 +41,10 @@ from openprogram.host.machines.kinds import Kind, KindError, register
 
 _log = logging.getLogger(__name__)
 
-#: Seconds one address may take to answer before the next is tried.
+#: Seconds one local/LAN address may take to answer before the next is tried.
 TIMEOUT_SECONDS = 6.0
+#: Seconds one remote/public address (e.g. ``*.ts.net``) may take to answer before the next is tried.
+REMOTE_TIMEOUT_SECONDS = 12.0
 #: Seconds removing a computer waits for it in all.
 LEAVE_SECONDS = 6.0
 #: The connection method of a paired OpenProgram.
@@ -130,7 +132,7 @@ def system_of(route: str, token: str) -> str:
         if not proof.trusted(route, token):
             return ""
         response = httpx.get(f"{route}/api/system/features", headers={"Authorization": f"Bearer {token}"},
-                             timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+                             **httpx_options(route))
         return here.system_name(response.json().get("platform")) if response.status_code == 200 else ""
     except (httpx.HTTPError, ValueError, AttributeError):
         return ""
@@ -169,19 +171,195 @@ def _is_self(route: str, own_port: int | None) -> bool:
     return here.is_this_computer(parts.hostname) and (own_port is None or port == own_port)
 
 
-def _trust_env(route: str) -> bool:
-    """Bypass HTTP proxies for local/LAN routes; allow them for public/Tailnet domains."""
+def is_local_route(route: str) -> bool:
+    """True for loopback, RFC1918 LAN, Tailscale CGNAT (``100.64.0.0/10``), link-local, unspecified, or ``.local``."""
     import ipaddress
-    from urllib.parse import urlsplit
 
-    host = (urlsplit(route).hostname or "").strip().lower().rstrip(".")
+    host = (urlsplit(route).hostname or "").strip().strip("[]").lower().rstrip(".")
     if not host or host == "localhost" or host.endswith(".local"):
-        return False
+        return True
     try:
         addr = ipaddress.ip_address(host)
-        return not (addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified)
     except ValueError:
+        return False
+    v4 = getattr(addr, "ipv4_mapped", None) or addr
+    is_cgnat = isinstance(v4, ipaddress.IPv4Address) and v4.packed[0] == 100 and 64 <= v4.packed[1] <= 127
+    return bool(addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_unspecified or is_cgnat)
+
+
+def _trust_env(route: str) -> bool:
+    """Backwards-compatible shim: bypass HTTP proxies for local/LAN/CGNAT routes; allow them for public domains."""
+    return not is_local_route(route)
+
+
+def proxy_for_route(route: str) -> str | None:
+    """Resolved outbound proxy URL for ``route``, or ``None`` for local/direct routes."""
+    if is_local_route(route) or not _trust_env(route):
+        return None
+    from openprogram.host.security.http_proxy import proxy_for_url
+
+    return proxy_for_url(route)
+
+
+def httpx_options(route: str, *, timeout: Any = None) -> dict[str, Any]:
+    """Keyword arguments for ``httpx`` requests to a paired peer ``route``.
+
+    Always sets ``trust_env=False`` and passes an explicit ``proxy=...`` only when resolved via
+    :func:`proxy_for_route`, avoiding urllib's ``NO_PROXY``-suppresses-system-proxy bug.
+    """
+    resolved_timeout = (TIMEOUT_SECONDS if is_local_route(route) else REMOTE_TIMEOUT_SECONDS) if timeout is None else timeout
+    options: dict[str, Any] = {"timeout": resolved_timeout, "trust_env": False}
+    proxy = proxy_for_route(route)
+    if proxy:
+        options["proxy"] = proxy
+    return options
+
+
+def _allows_direct_fallback() -> bool:
+    """True when an ambient/system proxy failure may fall back to direct once.
+
+    Never overrides an explicit ``OPENPROGRAM_PROXY_URL`` or configured ``security.outbound_url.policy_proxy``.
+    """
+    from openprogram.host.security import http_proxy
+
+    if http_proxy.has_explicit_override():
+        return False
+    try:
+        from openprogram.state.user import config as user_config
+
+        security = (user_config.read_config() or {}).get("security")
+        if isinstance(security, dict):
+            outbound = security.get("outbound_url")
+            if isinstance(outbound, dict) and outbound.get("policy_proxy"):
+                return False
+    except Exception:
+        _log.debug("policy proxy lookup skipped", exc_info=True)
+    return True
+
+
+def _iter_exceptions(exc: BaseException):
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        yield cur
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+        for arg in getattr(cur, "args", ()):
+            if isinstance(arg, BaseException):
+                stack.append(arg)
+
+
+def _is_ssl_error(exc: BaseException) -> bool:
+    import ssl
+
+    for err in _iter_exceptions(exc):
+        if isinstance(err, ssl.SSLError):
+            return True
+    lowered = str(exc).lower()
+    return any(token in lowered for token in ("ssl:", "unexpected_eof", "tls", "certificate_verify_failed"))
+
+
+def _is_dns_error(exc: BaseException) -> bool:
+    import socket
+
+    for err in _iter_exceptions(exc):
+        if isinstance(err, socket.gaierror):
+            return True
+    lowered = str(exc).lower()
+    return any(
+        token in lowered
+        for token in (
+            "nodename nor servname",
+            "name or service not known",
+            "getaddrinfo failed",
+            "temporary failure in name resolution",
+            "no address associated with hostname",
+        )
+    )
+
+
+def _is_proxy_connect_error(exc: BaseException, *, proxied: bool) -> bool:
+    """True when a proxied request failed at the proxy hop before dispatching the request body."""
+    import httpx
+
+    if not proxied:
+        return False
+    if isinstance(exc, httpx.ProxyError):
         return True
+    if isinstance(exc, httpx.ConnectError):
+        if _is_ssl_error(exc):
+            return False
+        for err in _iter_exceptions(exc):
+            if isinstance(err, (ConnectionRefusedError, PermissionError)):
+                return True
+        lowered = str(exc).lower()
+        return any(token in lowered for token in ("connection refused", "econnrefused", "proxy", "socks"))
+    return False
+
+
+def _describe_pair_failure(route: str, exc: BaseException, *, proxied: bool, proxy_failed: bool = False) -> Both:
+    """Actionable bilingual failure diagnostic for ``redeem()`` without leaking pairing codes or raw error text."""
+    import httpx
+
+    kind = exc.__class__.__name__
+    host = (urlsplit(route).hostname or "").strip().lower().rstrip(".")
+    is_tsnet = host.endswith(".ts.net")
+
+    if isinstance(exc, httpx.ProxyError) or (proxied and _is_proxy_connect_error(exc, proxied=True)):
+        return Both(
+            f"{route} could not be reached through the configured proxy ({kind}). "
+            "Check your proxy or VPN settings, or try Same Wi-Fi",
+            f"无法通过当前代理访问 {route}（{kind}）。请检查代理或 VPN 设置，或改用“同一 Wi-Fi”",
+        )
+
+    if _is_dns_error(exc):
+        if is_tsnet:
+            return Both(
+                f"{route} could not be resolved (DNS error). Check that OpenProgram and Anywhere are running "
+                "on the other computer, and that your network or proxy/VPN can resolve *.ts.net (or try Same Wi-Fi)",
+                f"无法解析 {route}（DNS 错误）。请确认另一台电脑上的 OpenProgram 和“任何地方”正在运行，"
+                "且当前网络或代理/VPN 可以解析 *.ts.net（或改用“同一 Wi-Fi”）",
+            )
+        return Both(
+            f"{route} could not be resolved (DNS error). Check the address and that OpenProgram is running on the other computer",
+            f"无法解析 {route}（DNS 错误）。请检查地址，并确认另一台电脑上的 OpenProgram 正在运行",
+        )
+
+    if is_tsnet and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        if proxied:
+            return Both(
+                f"{route} did not answer ({kind}). Check that the other computer is awake with OpenProgram and "
+                "Anywhere running, and that your proxy/VPN rules allow *.ts.net (or try Same Wi-Fi)",
+                f"{route} 没有响应（{kind}）。请确认另一台电脑未休眠且已开启 OpenProgram 和“任何地方”，"
+                "并检查代理/VPN 规则是否放行 *.ts.net（或改用“同一 Wi-Fi”）",
+            )
+        if proxy_failed:
+            return Both(
+                f"{route} did not answer via proxy or directly ({kind}). Check your proxy/VPN settings, "
+                "confirm Anywhere is running on the other computer, or try Same Wi-Fi",
+                f"{route} 通过代理和直连均无响应（{kind}）。请检查代理或 VPN 设置，"
+                "确认另一台电脑已开启“任何地方”，或改用“同一 Wi-Fi”",
+            )
+        return Both(
+            f"{route} did not answer ({kind}). Reaching *.ts.net may require a proxy or VPN on this network, "
+            "and Anywhere must be running on the other computer (or try Same Wi-Fi)",
+            f"{route} 没有响应（{kind}）。当前网络访问 *.ts.net 可能需要代理或 VPN，"
+            "且另一台电脑需要开启“任何地方”（或改用“同一 Wi-Fi”）",
+        )
+
+    if proxy_failed:
+        return Both(
+            f"{route} did not answer via proxy or directly ({kind}). Check your proxy or VPN settings, or try Same Wi-Fi",
+            f"{route} 通过代理和直连均无响应（{kind}）。请检查代理或 VPN 设置，或改用“同一 Wi-Fi”",
+        )
+
+    return Both(f"{route} did not answer ({kind})", f"{route} 没有响应（{kind}）")
 
 
 def host_facts(host: Any) -> dict[str, str]:
@@ -209,22 +387,31 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
                                     "这是这台电脑自己的链接，请在另一台电脑上打开它。"))
     failures: list[Both] = []
     for route in parsed.routes:
+        url = f"{route}/api/auth/pair"
+        payload = {"code": parsed.code, "label": device_label()}
+        options = httpx_options(route)
+        used_proxy = bool(options.get("proxy"))
+        proxy_failed = False
+        # A connect timeout or proxy-connect failure occurs before the single-use code is sent.
+        # Try the next address first, then retry only the final one once on connect timeout.
+        attempts = 2 if route == parsed.routes[-1] else 1
         try:
-            url = f"{route}/api/auth/pair"
-            payload = {"code": parsed.code, "label": device_label()}
-            # A connect timeout occurs before the single-use code is sent.
-            # Try the next address first, then retry only the final one once.
-            attempts = 2 if route == parsed.routes[-1] else 1
             for attempt in range(attempts):
                 try:
-                    response = httpx.post(url, json=payload, timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+                    response = httpx.post(url, json=payload, **options)
                     break
-                except httpx.ConnectTimeout:
-                    if attempt + 1 == attempts:
-                        raise
+                except httpx.HTTPError as exc:
+                    if used_proxy and _is_proxy_connect_error(exc, proxied=True) and _allows_direct_fallback():
+                        proxy_failed = True
+                        used_proxy = False
+                        direct_options = {key: value for key, value in options.items() if key != "proxy"}
+                        response = httpx.post(url, json=payload, **direct_options)
+                        break
+                    if isinstance(exc, httpx.ConnectTimeout) and attempt + 1 < attempts:
+                        continue
+                    raise
         except httpx.HTTPError as exc:
-            failures.append(Both(f"{route} did not answer ({exc.__class__.__name__})",
-                                 f"{route} 没有响应（{exc.__class__.__name__}）"))
+            failures.append(_describe_pair_failure(route, exc, proxied=used_proxy, proxy_failed=proxy_failed))
             continue
         if response.status_code == 401:
             raise PairingError(Both("The code was used or has expired. Make a new one on the other computer.",
@@ -236,8 +423,10 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
         rest = [item for item in parsed.routes if item != route]
         paired = {"url": route, "routes": rest, "token": str(body["token"]), "device_id": str(body["device_id"])}
         return {**paired, **host_facts(body.get("host"))}
-    raise PairingError(Both("Could not pair with the other computer. " + ". ".join(failures) + ".",
-                            "无法与另一台电脑配对。" + "；".join(failure.zh for failure in failures) + "。"))
+    en_parts = [failure.rstrip(".") for failure in failures]
+    zh_parts = [failure.zh.rstrip("。") for failure in failures]
+    raise PairingError(Both("Could not pair with the other computer. " + ". ".join(en_parts) + ".",
+                            "无法与另一台电脑配对。" + "；".join(zh_parts) + "。"))
 
 
 def same_id(one, other) -> bool:
@@ -405,7 +594,7 @@ def listed_rows(route: str, token: str) -> set[str]:
 
     try:
         response = httpx.get(f"{route}/api/auth/devices", headers={"Authorization": f"Bearer {token}"},
-                             timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+                             **httpx_options(route))
         return {str(row["id"]) for row in response.json()["devices"]} if response.status_code == 200 else set()
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return set()
@@ -427,7 +616,7 @@ def _delete_row(route: str, token: str, row_id: str, timeout: float) -> int:
             return 0
         response = httpx.delete(f"{route}/api/auth/devices/{quote(row_id, safe='')}",
                                 headers={"Authorization": f"Bearer {token}"},
-                                timeout=timeout, trust_env=_trust_env(route))
+                                **httpx_options(route, timeout=timeout))
     except httpx.HTTPError as exc:
         _log.info("%s did not end a pairing that was replaced: %s", route, exc.__class__.__name__)
         return 0
@@ -532,7 +721,7 @@ def reachable(machine) -> tuple[str, str]:
                 reasons.append(Both(f"{route}: another computer", f"{route}：是另一台电脑"))
                 continue
             response = httpx.get(f"{route}/api/auth/session", headers={"Authorization": f"Bearer {token}"},
-                                 timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+                                 **httpx_options(route))
         except httpx.HTTPError as exc:
             reasons.append(Both(f"{route}: {exc.__class__.__name__}", f"{route}：{exc.__class__.__name__}"))
             continue
@@ -582,7 +771,8 @@ register(Kind(
     where=lambda settings: (routes_of(settings) or [""])[0]))
 
 
-__all__ = ["METHOD", "PairingError", "PairingLink", "TIMEOUT_SECONDS", "build_link", "computer_name", "credential",
-           "device_label", "end_row", "end_stale", "gave", "holder", "host_facts", "is_copied", "is_paired", "keep", "leave",
-           "listed_rows", "may_be_one", "named_by_address", "note_holder", "own_row", "pair_link", "parse_link",
-           "reachable", "redeem", "renew_copies", "routes_of", "rows_of", "same_id", "share_address", "share_name", "system_of"]
+__all__ = ["METHOD", "PairingError", "PairingLink", "REMOTE_TIMEOUT_SECONDS", "TIMEOUT_SECONDS", "build_link",
+           "computer_name", "credential", "device_label", "end_row", "end_stale", "gave", "holder", "host_facts",
+           "httpx_options", "is_copied", "is_local_route", "is_paired", "keep", "leave", "listed_rows", "may_be_one",
+           "named_by_address", "note_holder", "own_row", "pair_link", "parse_link", "proxy_for_route", "reachable",
+           "redeem", "renew_copies", "routes_of", "rows_of", "same_id", "share_address", "share_name", "system_of"]

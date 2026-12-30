@@ -363,6 +363,7 @@ def _run_hook(
     find_program = args is not None and sys.platform == "win32"
     if eff_sandbox != "off":
         from openprogram.host.sandbox import SandboxPolicy, SandboxUnavailable, wrap_command
+        from openprogram.host.sandbox.network_policy import parse_domains
 
         clean_domains = tuple(str(d).strip() for d in (network_domains or ()) if str(d).strip())
         if clean_domains:
@@ -370,7 +371,7 @@ def _run_hook(
                 writable_roots=tuple(writable_roots or ()),
                 pass_env=added,
                 network=True,
-                network_domains=tuple(("allow", d) for d in clean_domains),
+                network_domains=parse_domains({d: "allow" for d in clean_domains}),
             )
         else:
             policy = SandboxPolicy(

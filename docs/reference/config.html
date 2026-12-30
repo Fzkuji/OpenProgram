@@ -101,6 +101,7 @@ openprogram config set ui.web_port 8101</code></pre>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_NO_PROGRAMS_WATCH</code></th><td><code translate="no">1</code>: no file watcher on the programs directory</td><td><code translate="no">openprogram/programs/_host/watcher.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROJECT_AUTOCOMMIT</code></th><td><code translate="no">0</code>: no project auto-commit</td><td><code translate="no">openprogram/state/project_commit.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH</code></th><td><code translate="no">0</code>: a message that names code gets <a href="design/context/composition.html#code-references">no definitions from the code index</a></td><td><code translate="no">openprogram/runtime/conversation/turn_runtime/preparation.py</code></td></tr>
+<tr><th scope="row"><code translate="no">OPENPROGRAM_AUTO_WARM_CODE_INDEX</code></th><td><code translate="no">0</code>: disables background <code translate="no">RepoCodeIndex</code> auto-warming on project open and turn preparation</td><td><code translate="no">openprogram/state/code_index_warmup.py</code></td></tr>
 <tr><th scope="row"><code translate="no">OPENPROGRAM_WEBSEARCH_DISABLE</code></th><td>Disables a search provider by name, e.g. <code translate="no">ollama</code></td><td><code translate="no">openprogram/programs/tools/web/web_search/providers/ollama.py</code></td></tr>
 </tbody>
 </table>

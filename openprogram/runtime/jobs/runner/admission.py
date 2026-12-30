@@ -669,6 +669,7 @@ class AdmissionOperations:
                     self._jobs.pop(job.id, None)
                     self._done_events.pop(job.id, None)
                 done_ev.set()
+                self._notify_job_waiters(job.id)
                 handoff.end_accept(job.id)
                 raise RuntimeError(error)
         handoff.end_accept(job.id)

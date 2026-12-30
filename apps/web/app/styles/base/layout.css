@@ -297,7 +297,8 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
 .rail-resize-handle:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: -7px; }
 /* The same short grip as a split's divider, centred in the 8px gap between
    the two cards (the handle itself centres on the chat card's edge). It
-   turns the accent colour while a drag rests on the default width. */
+   turns the accent colour and elongates only while an active drag is latched
+   onto a snap width, clearing immediately on breakout or drag end. */
 .rail-resize-handle::after {
   content: "";
   position: absolute;
@@ -307,7 +308,10 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   border-radius: var(--radius-full);
   background: transparent;
   transform: translate(-50%, -50%);
-  transition: background var(--motion-medium) var(--ease-standard), height var(--motion-medium) var(--ease-standard);
+  transition:
+    background var(--motion-fast) var(--ease-standard),
+    height var(--motion-medium) var(--ease-standard),
+    box-shadow var(--motion-medium) var(--ease-standard);
   pointer-events: none;
 }
 .rail-resize-handle[data-edge="left"]::after { left: calc(50% + 4px); }
@@ -322,7 +326,11 @@ html[data-sidebar-closed] #sidebar .rail-toggle-open { opacity: 1; }
   background: var(--pane-divider-active);
   box-shadow: var(--pane-divider-active-ring);
 }
-.rail-resize-handle[data-snapped]::after { background: var(--accent-blue); }
+.rail-resize-handle[data-resizing="true"][data-snapped]::after {
+  height: 60px;
+  background: var(--accent-blue);
+  box-shadow: var(--pane-divider-snap-ring);
+}
 
 /* Column resize handle */
 /* Zero layout width — main content sits flush against the sidebar's own

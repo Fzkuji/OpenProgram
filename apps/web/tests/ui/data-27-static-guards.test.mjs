@@ -23,6 +23,7 @@ import {
   checkAllThemeContrasts,
   evaluateThemeContrast,
   parseThemeTokens,
+  resolveThemeColor,
 } from "../../scripts/settings/check-theme-contract.mjs";
 
 const webRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -159,6 +160,24 @@ describe("DATA-27: WCAG 2.1 AA semantic theme contrast guard", () => {
     assert.equal(result.count, 10);
     assert.ok(result.presets >= 15);
     assert.deepEqual(result.failures, []);
+  });
+
+  test("preserves visible soft theme tint in vivid-light default slate-blue while keeping neutral gray un-tinted", () => {
+    const colorRoot = parseThemeTokens(readFileSync(join(webRoot, "app/styles/design/color.css"), "utf8"));
+    const vividLight = {
+      ...colorRoot,
+      ...parseThemeTokens(readFileSync(join(webRoot, "app/styles/themes/vivid-light.css"), "utf8")),
+    };
+    const light = {
+      ...colorRoot,
+      ...parseThemeTokens(readFileSync(join(webRoot, "app/styles/themes/light.css"), "utf8")),
+    };
+    const [vr, vg, vb] = resolveThemeColor(vividLight["--user-msg-bg"], vividLight, "#3d475c");
+    assert.ok(vb - vr >= 24 && vb > vg, `vivid-light default #3d475c must resolve to soft blue, got rgb(${vr},${vg},${vb})`);
+    const [lr, lg, lb] = resolveThemeColor(light["--user-msg-bg"], light);
+    assert.ok(lb - lr >= 24 && lb > lg, `light theme must resolve to soft blue, got rgb(${lr},${lg},${lb})`);
+    const [gr, gg, gb] = resolveThemeColor(vividLight["--user-msg-bg"], vividLight, "#474747");
+    assert.ok(Math.max(gr, gg, gb) - Math.min(gr, gg, gb) <= 2, `vivid-light neutral #474747 must stay neutral, got rgb(${gr},${gg},${gb})`);
   });
 
   test("catches synthetic WCAG contrast regressions in light, dark, and vivid oklch themes", () => {

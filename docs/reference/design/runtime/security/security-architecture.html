@@ -120,7 +120,7 @@
 <thead><tr><th scope="col">Scenario</th><th scope="col">Mode &amp; presets</th><th scope="col">Sandbox &amp; isolation</th></tr></thead>
 <tbody>
 <tr><th scope="row">Daily trusted repository work</th><td><code translate="no">bypass</code> or <code translate="no">auto</code> + <code translate="no">standard</code> preset</td><td><code translate="no">sandbox.mode = auto</code> (or per-chat Sandbox on)</td></tr>
-<tr><th scope="row">Untrusted repo or external PR review</th><td><code translate="no">ask</code> + <code translate="no">strict</code> or <code translate="no">readonly</code> preset</td><td><code translate="no">sandbox.mode = workspace-write</code>, network off or macOS <code translate="no">sandbox.network_domains</code></td></tr>
+<tr><th scope="row">Untrusted repo or external PR review</th><td><code translate="no">ask</code> + <code translate="no">strict</code> or <code translate="no">readonly</code> preset</td><td><code translate="no">sandbox.mode = workspace-write</code>, network off or macOS/Linux <code translate="no">sandbox.network_domains</code></td></tr>
 <tr><th scope="row">Autonomous / high-risk execution</th><td>Global <code translate="no">strict</code> preset + <code translate="no">hold_outbound</code> enabled</td><td>Dedicated Docker container or remote SSH VM machine (<a href="../execution/control.html">Machines</a>)</td></tr>
 </tbody>
 </table>
@@ -141,7 +141,7 @@
 <thead class="sr"><tr><th scope="col">Area</th><th scope="col">State</th></tr></thead>
 <tbody>
 <tr><th scope="row">Implemented</th><td>Authenticated Web/WS control plane, 7-layer permission and identity pipeline, compound shell deny/ask parsing, <code translate="no">web_fetch</code> domain rules, wildcard MCP/tool rules, built-in <code translate="no">standard</code>/<code translate="no">strict</code>/<code translate="no">readonly</code> presets, Global Security Policy UI (Posture, Presets, Rules, Rule Tester, Audit Log) in Settings &gt; General, Seatbelt/bubblewrap sandbox with token read denials and daemon socket blocking, 56-consumer SSRF protection, recoverable delete, hook-name attribution, and <code translate="no">security.permission_denied</code> auditing.</td></tr>
-<tr><th scope="row">Open / Platform gaps</th><td>Per-process Windows AppContainer isolation (files rely on path guards and WSL2 delegation), Linux middle-wildcard read masking in bubblewrap, and non-macOS domain proxy allowlists.</td></tr>
+<tr><th scope="row">Open / Platform gaps</th><td>Per-process Windows AppContainer isolation (files rely on path guards and WSL2 delegation), Linux middle-wildcard read masking in bubblewrap, and native Windows domain proxy allowlists.</td></tr>
 </tbody>
 </table>
 

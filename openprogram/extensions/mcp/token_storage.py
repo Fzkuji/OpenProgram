@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import logging
 import json
 import re
@@ -145,6 +146,15 @@ class _NonClosingTransport(httpx.BaseTransport):
         return None
 
 
+def token_fingerprint_of(data: dict | None) -> Optional[str]:
+    """Stable short fingerprint of the stored access/refresh token pair."""
+    tok = data.get("tokens") if isinstance(data, dict) else None
+    if not isinstance(tok, dict):
+        return None
+    raw = f"{tok.get('access_token') or ''}\0{tok.get('refresh_token') or ''}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 class FileTokenStorage(TokenStorage):
     """One file per MCP server, holding tokens + (optional) client info.
 
@@ -171,6 +181,7 @@ class FileTokenStorage(TokenStorage):
             former = data.get("former")
             if not isinstance(former, dict) or former.get("made_for") == data.get("made_for"):
                 data.pop("former", None)
+            data.pop("reauth_needed", None)
             data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
             # ``expires_in`` is relative; persist the absolute expiry.
             if tokens.expires_in is not None:
@@ -203,6 +214,64 @@ class FileTokenStorage(TokenStorage):
         v = data.get("expires_at") if data else None
         return float(v) if isinstance(v, (int, float)) else None
 
+    def token_fingerprint(self) -> Optional[str]:
+        """Short fingerprint of the currently stored access/refresh token pair."""
+        return token_fingerprint_of(self._read())
+
+    def reauth_needed(self, token_fp: str | None = None) -> Optional[str]:
+        """Return the stored re-auth reason when the current token pair is marked dead."""
+        data = self._read()
+        if not isinstance(data, dict):
+            return None
+        fp = token_fp if token_fp is not None else token_fingerprint_of(data)
+        if not fp:
+            return None
+        rec = data.get("reauth_needed")
+        if isinstance(rec, dict) and rec.get("fingerprint") == fp:
+            return str(rec.get("reason") or SignInNeeded.shown_reason)
+        return None
+
+    def _mark_reauth_needed_unlocked(self, token_fp: str, *, reason: str | None = None) -> bool:
+        if not token_fp:
+            return False
+        data = self._read()
+        if not isinstance(data, dict) or token_fingerprint_of(data) != token_fp:
+            return False
+        recorded = False
+
+        def update(cur: dict) -> None:
+            nonlocal recorded
+            if token_fingerprint_of(cur) != token_fp:
+                return
+            cur["reauth_needed"] = {
+                "fingerprint": token_fp,
+                "reason": str(reason or SignInNeeded.shown_reason),
+            }
+            recorded = True
+
+        self._update(update)
+        return recorded
+
+    def mark_reauth_needed(self, token_fp: str, *, reason: str | None = None) -> bool:
+        """Persist that ``token_fp`` failed unattended renewal until tokens change or user re-auths."""
+        with _server_refresh_lock(self._path.stem):
+            return self._mark_reauth_needed_unlocked(token_fp, reason=reason)
+
+    def clear_reauth_needed(self) -> bool:
+        """Clear any persisted ``reauth_needed`` marker."""
+        cleared = False
+
+        def update(cur: dict) -> None:
+            nonlocal cleared
+            if "reauth_needed" in cur:
+                cur.pop("reauth_needed", None)
+                cleared = True
+
+        with _server_refresh_lock(self._path.stem):
+            if "reauth_needed" in (self._read() or {}):
+                self._update(update)
+        return cleared
+
     def needs_proactive_refresh(
         self,
         *,
@@ -212,6 +281,10 @@ class FileTokenStorage(TokenStorage):
         """Return True when stored tokens have a refresh_token and expire within ``margin_s``."""
         data = self._read()
         if not data:
+            return False
+        fp = token_fingerprint_of(data)
+        rec = data.get("reauth_needed")
+        if fp and isinstance(rec, dict) and rec.get("fingerprint") == fp:
             return False
         tok = data.get("tokens")
         exp = data.get("expires_at")
@@ -620,7 +693,14 @@ class PersistentOAuthProvider(OAuthClientProvider):
         # Gap 3: hold on to the previous refresh token when the server
         # doesn't rotate it in the response.
         prior = self.context.current_tokens
-        ok = await super()._handle_refresh_response(response)
+        if response.status_code in (400, 401, 403):
+            # Avoid the MCP SDK's noisy WARNING log on rejected refresh tokens;
+            # clear in-memory tokens and let the caller transition cleanly to reauth.
+            _log.debug("MCP OAuth refresh rejected with HTTP %s", response.status_code)
+            self.context.clear_tokens()
+            ok = False
+        else:
+            ok = await super()._handle_refresh_response(response)
         if not ok and prior is not None and self._file_storage.stored_access() not in (None, prior.access_token):
             # Another process renewed it with the same refresh token before this one.
             await self._initialize()
@@ -716,6 +796,8 @@ def refresh_expiring_mcp_token(
                 return {"server": server_name, "refreshed": False, "reason": "lock_busy"}
         try:
             storage = FileTokenStorage(server_name)
+            if storage.reauth_needed() is not None:
+                return {"server": server_name, "refreshed": False, "reason": "needs_reauth"}
             if not storage.needs_proactive_refresh(margin_s=margin_s, now=now):
                 return {"server": server_name, "refreshed": False, "reason": "not_expiring"}
 
@@ -769,6 +851,16 @@ def refresh_expiring_mcp_token(
                         data=form,
                         headers=headers,
                     )
+            if resp.status_code in (400, 401, 403):
+                fp = token_fingerprint_of(data)
+                if fp:
+                    storage._mark_reauth_needed_unlocked(fp, reason=SignInNeeded.shown_reason)
+                return {
+                    "server": server_name,
+                    "refreshed": False,
+                    "reason": "needs_reauth",
+                    "status_code": resp.status_code,
+                }
             resp.raise_for_status()
             refreshed_body = resp.json() if resp.content else {}
 
@@ -782,6 +874,7 @@ def refresh_expiring_mcp_token(
             cur_now = time.time() if now is None else float(now)
 
             def _apply_refresh(cur_data: dict) -> None:
+                cur_data.pop("reauth_needed", None)
                 cur_data["tokens"] = merged_tokens
                 exp_in = merged_tokens.get("expires_in")
                 if isinstance(exp_in, (int, float)) and not isinstance(exp_in, bool):

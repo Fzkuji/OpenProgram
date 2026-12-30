@@ -484,3 +484,95 @@ def test_a_checkout_compiles_its_changed_source_again(monkeypatch, tmp_path) -> 
     assert ink._resolve_cli_entry() == bundle and builds == []
     os.utime(source, (300, 300))
     assert ink._resolve_cli_entry() == bundle and len(builds) == 1
+
+
+def test_bundle_staleness_avoids_os_walk_and_honors_skip_env(monkeypatch, tmp_path: Path) -> None:
+    from openprogram.interfaces.cli import ink
+
+    cli = tmp_path / "apps" / "cli"
+    nested = cli / "src" / "commands"
+    nested.mkdir(parents=True)
+    (cli / "dist").mkdir()
+    pkg = cli / "package.json"
+    entry = cli / "src" / "index.tsx"
+    bundle = cli / "dist" / "index.js"
+    pkg.write_text("{}", encoding="utf-8")
+    entry.write_text("export {}", encoding="utf-8")
+    (nested / "handler.ts").write_text("export {}", encoding="utf-8")
+    bundle.write_text("built", encoding="utf-8")
+
+    # Ensure os.walk is never called during staleness checks.
+    monkeypatch.setattr(
+        ink.os,
+        "walk",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("os.walk must not be used")),
+    )
+
+    for p in (pkg, entry, nested / "handler.ts", nested, cli / "src"):
+        os.utime(p, (100, 100))
+    os.utime(bundle, (200, 200))
+    assert ink._bundle_is_stale(cli, bundle) is False
+
+    # Updating a subdirectory mtime marks bundle stale without os.walk.
+    os.utime(nested, (300, 300))
+    assert ink._bundle_is_stale(cli, bundle) is True
+
+    # OPENPROGRAM_SKIP_TUI_STALE_CHECK short-circuits cleanly.
+    monkeypatch.setenv(ink._SKIP_STALE_CHECK_ENV, "1")
+    assert ink._bundle_is_stale(cli, bundle) is False
+
+    # Updating package.json marks bundle stale when skip env is unset.
+    monkeypatch.delenv(ink._SKIP_STALE_CHECK_ENV, raising=False)
+    os.utime(nested, (100, 100))
+    os.utime(pkg, (350, 350))
+    assert ink._bundle_is_stale(cli, bundle) is True
+
+
+def test_bundle_staleness_detects_in_place_deep_nested_file_edit_and_skips_ignored_dirs(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    from openprogram.interfaces.cli import ink
+
+    cli = tmp_path / "apps" / "cli"
+    deep_dir = cli / "src" / "screens" / "repl" / "wsHandlers"
+    deep_dir.mkdir(parents=True)
+    ignored_dir = cli / "src" / "node_modules" / "somepkg"
+    ignored_dir.mkdir(parents=True)
+    (cli / "dist").mkdir()
+
+    pkg = cli / "package.json"
+    deep_file = deep_dir / "handleChatResponse.ts"
+    ignored_file = ignored_dir / "index.js"
+    bundle = cli / "dist" / "index.js"
+    pkg.write_text("{}", encoding="utf-8")
+    deep_file.write_text("export const v = 1;", encoding="utf-8")
+    ignored_file.write_text("export const ignored = 1;", encoding="utf-8")
+    bundle.write_text("built", encoding="utf-8")
+
+    monkeypatch.setattr(
+        ink.os,
+        "walk",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("os.walk must not be used")),
+    )
+
+    parents = [
+        pkg,
+        cli / "src",
+        cli / "src" / "screens",
+        cli / "src" / "screens" / "repl",
+        deep_dir,
+        deep_file,
+    ]
+    for p in parents:
+        os.utime(p, (100, 100))
+    os.utime(bundle, (200, 200))
+    # Even with a newer file under src/node_modules/, bundle is not stale.
+    os.utime(ignored_dir, (400, 400))
+    os.utime(ignored_file, (400, 400))
+    assert ink._bundle_is_stale(cli, bundle) is False
+
+    # Simulate an in-place edit at depth 4 while every parent directory mtime stays at 100.
+    os.utime(deep_file, (300, 300))
+    for p in (cli / "src", cli / "src" / "screens", cli / "src" / "screens" / "repl", deep_dir):
+        os.utime(p, (100, 100))
+    assert ink._bundle_is_stale(cli, bundle) is True

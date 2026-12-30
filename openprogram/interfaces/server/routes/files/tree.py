@@ -418,8 +418,10 @@ def register(app):
 
     def _figures(breakdown: dict) -> dict:
         """The numbers of the composer's ring, without what the count is made of."""
-        return {key: breakdown[key] for key in ("total_used", "window", "context_window", "basis", "estimated", "model", "error")
-                if key in breakdown}
+        return {key: breakdown[key] for key in (
+            "total_used", "window", "context_window", "basis", "estimated", "model", "error",
+            "cache_read", "cache_create", "cache_read_total", "cache_hit_rate", "last_turn_hit_rate",
+        ) if key in breakdown}
 
     @app.get("/api/context/draft")
     async def get_draft_context(
@@ -484,7 +486,11 @@ def register(app):
         _, auth_err = await asyncio.to_thread(authorize_session_request, request, session_id, "chat:read")
         if auth_err is not None:
             return auth_err
-        read = (lambda: _figures(_session_context(session_id, head_id))) if figures else (lambda: _session_context(session_id, head_id))
+        read = (
+            (lambda: _figures(_session_context(session_id, head_id, include_clm=False)))
+            if figures
+            else (lambda: _session_context(session_id, head_id))
+        )
         return await _conversation_read(session_id, read, counting=True)
 
     def _stored_context(session_id: str, head_id: str | None) -> dict | None:
@@ -505,13 +511,17 @@ def register(app):
             session_id, estimated_total=int(breakdown.get("input_used") or 0),
             window=_cs.session_model_window(row)[1]))
 
-    def _session_context(session_id: str, head_id: str | None) -> dict:
+    def _session_context(session_id: str, head_id: str | None, *, include_clm: bool = True) -> dict:
         from openprogram.runtime.context.token_accounting import session_stats as _cs
         from openprogram.interfaces.server import server as _s
 
         try:
             conv = _s._sessions.get(session_id) or {}
             if not conv and (known := _stored_context(session_id, head_id)) is not None:
+                if include_clm:
+                    clm = _cs.clm_telemetry(session_id, head_id or known.get("head_id"))
+                    if clm is not None:
+                        known = {**known, "clm": clm}
                 return known
             stored = conv.get("_last_context_breakdown")
             same_head = bool(stored) and head_id in (None, stored.get("head_id"))
@@ -527,7 +537,12 @@ def register(app):
                     head_id=head_id,
                     estimated_total=int(stored.get("input_used") or 0),
                 )
-                return _cs.finalize_breakdown(stored, occupancy)
+                refreshed = dict(stored)
+                if include_clm:
+                    clm = _cs.clm_telemetry(session_id, head_id or stored.get("head_id"))
+                    if clm is not None:
+                        refreshed["clm"] = clm
+                return _cs.finalize_breakdown(refreshed, occupancy)
             head = _s._selected_head(session_id)
             rev = int(conv.get("_context_rev") or 0)
             from openprogram.runtime.context.session_database import default_db
@@ -560,6 +575,10 @@ def register(app):
             estimated_total=int(bd.get("input_used") or 0),
             window=int(bd.get("context_window") or 0) or None,
         )
+        if include_clm:
+            clm = _cs.clm_telemetry(session_id, head_id or head)
+            if clm is not None:
+                bd = {**bd, "clm": clm}
         return _cs.finalize_breakdown(bd, occupancy)
 
     @app.get("/api/sessions/{session_id}/dag")
@@ -589,7 +608,6 @@ def register(app):
         _, _, auth_err = require_route_scope(request, "chat:read")
         if auth_err is not None:
             return auth_err
-        runtime_facts.load_programs()
         from openprogram.programs._host.meta_storage import load_programs_meta
 
         return JSONResponse(content=load_programs_meta({"favorites": [], "folders": {}}))

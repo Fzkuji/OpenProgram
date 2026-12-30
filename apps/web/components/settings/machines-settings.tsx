@@ -119,6 +119,26 @@ function stateText(machine: MachineInfo, text: Text): string {
   return "";
 }
 
+/** Concise localized diagnostic subtitle when a machine is in error state. */
+function statusErrorDetail(machine: MachineInfo, locale: string, text: Text): string {
+  if (machine.enabled === false || machine.status?.state !== "error") return "";
+  const raw = (locale === "zh" ? machine.status.message_zh : undefined) || machine.status.message || "";
+  const message = raw.trim();
+  if (!message) return "";
+  const where = machine.connection?.where?.trim() || "";
+  const isTsNet = isRemoteOpenProgram(machine) && (
+    extractHost(where).toLowerCase().endsWith(".ts.net") || /\.ts\.net\b/i.test(message)
+  );
+  const isConnectOrTls = /(ConnectError|ConnectTimeout|ProxyError|SSLError|SSLEOFError|TLS|SSL|EOF|timed out|refused|gaierror|nodename|DNS)/i.test(message);
+  if (isTsNet && isConnectOrTls && !/Anywhere|任何地方|proxy|VPN|代理/i.test(message)) {
+    return text(
+      `${message} — Check Anywhere on that computer and proxy/VPN access for *.ts.net.`,
+      `${message} — 请确认对方电脑已开启“任何地方”，并检查当前网络的 *.ts.net 代理或 VPN。`,
+    );
+  }
+  return message;
+}
+
 /** A device of the list that cannot be opened from here: what to do about it. */
 function reachText(device: MyDevice | undefined, name: string, text: Text): string {
   if (device?.reach === "started_again") {
@@ -476,6 +496,7 @@ export function MachinesSettings() {
     const line = here ? `${here.name} · ${where}` : opens && !mine ? text(`${where} · opens this computer too`, `${where} · 也能打开这台电脑`) : where;
     const problem = reachText(mine, machine.name, text);
     const join = isRemoteOpenProgram(machine) && !machine.host_profile ? joinText(known, opens, machine.name) : "";
+    const statusDetail = !st ? statusErrorDetail(machine, locale, text) : "";
     const machineBody = (
       <>
         <MachineIcon machine={machine} size={20} />
@@ -498,6 +519,14 @@ export function MachinesSettings() {
           {st ? (
             <span className={cn("text-fs-xs [overflow-wrap:anywhere]", st.ok ? "text-accent-green" : "text-danger-soft")}>
               {st.msg}
+            </span>
+          ) : statusDetail ? (
+            <span
+              data-machine-status-detail
+              title={statusDetail}
+              className="line-clamp-2 text-fs-xs text-danger-soft [overflow-wrap:anywhere]"
+            >
+              {statusDetail}
             </span>
           ) : null}
         </span>

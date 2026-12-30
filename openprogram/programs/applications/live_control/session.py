@@ -24,6 +24,7 @@ from . import codex_voice, direct_tools, history, host, jobs, overlay, recall, t
 from .decider import Decider, is_for_me as is_for_me_question, resolve_decider
 from .frames import Frame, FrameRing
 from .programs import ProgramRules
+from .service import TOPIC, LiveControlError
 from .voice_commands import match_voice_command
 
 if TYPE_CHECKING:
@@ -31,7 +32,6 @@ if TYPE_CHECKING:
     from .executor import InputMode
     from .realtime import RealtimeBackend, RealtimeLiveSession
 
-TOPIC = "live_control"
 SessionState = Literal["idle", "connecting", "listening", "working", "paused", "stopped", "error"]
 TransportMode = Literal["cascaded", "realtime"]
 # How long a session goes on without the window that shows it. A page that reloads is back within a few seconds.
@@ -46,24 +46,6 @@ _GO_ON = ("The user has ended the pause that stopped this work. Look at the scre
 
 _NO_INPUT_MONITOR = ("OpenProgram cannot hear the mouse and the keyboard on this computer, so it could not give way "
                      "when you take over. Restart OpenProgram, or continue without the real pointer.")
-
-
-class LiveControlError(RuntimeError):
-    """Error surfaced to routes/UI with a stable code and optional macOS permission capability."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        code: str | None = None,
-        capability: str | None = None,
-        status_code: int = 409,
-    ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.capability = capability
-        self.code = code or capability or "live_control_error"
-        self.status_code = status_code
 
 
 class LiveControlSession:

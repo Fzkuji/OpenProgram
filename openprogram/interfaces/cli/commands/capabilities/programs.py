@@ -131,7 +131,9 @@ def program_rows() -> list[dict]:
     load in the worker; here their state is read from the catalog and their
     source, and their entries show the tier they load with (``deferred``).
     """
-    import openprogram.programs  # noqa: F401 — loads every Program
+    import openprogram.programs
+
+    openprogram.programs.ensure_programs_loaded()
     from openprogram.state.program_directory import program_dirs, programs_root
     from openprogram.programs._host.ui import catalog
     from openprogram.programs._host.packages import package_statuses

@@ -67,6 +67,16 @@ from mcp.types import (
 )
 from pydantic import AnyUrl, ValidationError
 
+try:
+    from mcp.types import PromptListChangedNotification as _PromptListChangedNotification
+except ImportError:  # pragma: no cover - older supported MCP v1
+    _PromptListChangedNotification = None  # type: ignore[assignment,misc]
+
+try:
+    from mcp.types import ResourceListChangedNotification as _ResourceListChangedNotification
+except ImportError:  # pragma: no cover - older supported MCP v1
+    _ResourceListChangedNotification = None  # type: ignore[assignment,misc]
+
 from openprogram.host._platform.changes import signal
 from openprogram.host.security import safe_http
 
@@ -86,7 +96,9 @@ class _QuietSignInNeededFilter(logging.Filter):
         self._sign_in_cls = sign_in_cls
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return not (record.exc_info and isinstance(record.exc_info[1], self._sign_in_cls))
+        if not record.exc_info or record.exc_info[1] is None:
+            return True
+        return not isinstance(_leaf_exception(record.exc_info[1]), self._sign_in_cls)
 
 
 def _install_quiet_sign_in_filter(sign_in_cls: type[BaseException]) -> None:
@@ -104,6 +116,12 @@ def _token_fingerprint(storage: Any) -> Optional[str]:
         return None
     raw = f"{tok.get('access_token') or ''}\0{tok.get('refresh_token') or ''}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _clear_persisted_reauth(server_name: str) -> None:
+    from .token_storage import FileTokenStorage
+
+    FileTokenStorage(server_name).clear_reauth_needed()
 
 try:
     from mcp.client.streamable_http import (
@@ -148,7 +166,34 @@ _PROXY_ENV_KEYS = frozenset({
     "WSS_PROXY",
     "no_proxy",
     "NO_PROXY",
+    "OPENPROGRAM_SANDBOX_PROXY_TOKEN",
 })
+
+
+def _dump_mcp_item(item: Any) -> dict[str, Any]:
+    dump = getattr(item, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json", exclude_none=True)
+    if isinstance(item, dict):
+        return dict(item)
+    return dict(vars(item))
+
+
+def _format_prompts(prompts: list[Any]) -> list[dict[str, Any]]:
+    return [_dump_mcp_item(p) for p in prompts]
+
+
+def _format_resources(resources: list[Any]) -> list[dict[str, Any]]:
+    # A tool's view (``ui://``, MCP Apps) is for the chat to show, not
+    # for the model to list; reading one by URI still works (Claude Code
+    # leaves them out of its resource list the same way).
+    out: list[dict[str, Any]] = []
+    for r in resources:
+        uri = r.get("uri") if isinstance(r, dict) else getattr(r, "uri", None)
+        if str(uri or "").startswith("ui://"):
+            continue
+        out.append(_dump_mcp_item(r))
+    return out
 
 
 # What is known about a request that got no result. It decides the two things
@@ -526,9 +571,13 @@ class MCPClient:
         self._first_boot_transient_retries = max(0, int(first_boot_transient_retries))
         self._reconnect_backoff_s = max(0.0, float(reconnect_backoff_s))
         self._tools_changed_callbacks: list[Callable[[list[Tool]], Any]] = []
+        self._prompts_changed_callbacks: list[Callable[[list[dict]], Any]] = []
+        self._resources_changed_callbacks: list[Callable[[list[dict]], Any]] = []
         self._resource_updated_callbacks: list[Callable[[str], Any]] = []
         self._task_status_callbacks: list[Callable[[dict[str, Any]], Any]] = []
         self._refresh_lock = asyncio.Lock()
+        self._prompts_refresh_lock = asyncio.Lock()
+        self._resources_refresh_lock = asyncio.Lock()
         self._inflight_calls: int = 0
         #: Tasks followed to their end: between two polls no request is under way.
         self._followed_tasks: int = 0
@@ -569,6 +618,7 @@ class MCPClient:
         self._http_request_auth: tuple[dict[str, str], Any] | None = None
         self._auth_storage_key: Optional[str] = None
         self._auth_token_fp: Optional[str] = None
+        self._reauth_known: bool = False
         self._get_session_id: Optional[Callable[[], str | None]] = None
         self._protocol_version: str | int | None = None
         self._task_sessions: dict[str, ClientSession] = {}
@@ -581,6 +631,12 @@ class MCPClient:
         self._starting = False
         #: ``prompts/list`` as last answered, for the slash commands of a server in standby.
         self.prompts: list[dict] = []
+        #: ``resources/list`` as last answered, refreshed on ``notifications/resources/list_changed``.
+        self.resources: list[dict] = []
+        self._prompts_version: int = 0
+        self._resources_version: int = 0
+        self._prompts_stale: bool = False
+        self._resources_stale: bool = False
         #: Whether the server runs a tool call as a task when asked to.
         self.serves_tasks: bool = False
         #: The loop that holds the connection; None before the first start.
@@ -702,6 +758,14 @@ class MCPClient:
         """Register a sync or async callback invoked after ``tools/list`` refresh."""
         self._tools_changed_callbacks.append(callback)
 
+    def on_prompts_changed(self, callback: Callable[[list[dict]], Any]) -> None:
+        """Register a sync or async callback invoked after ``prompts/list`` refresh."""
+        self._prompts_changed_callbacks.append(callback)
+
+    def on_resources_changed(self, callback: Callable[[list[dict]], Any]) -> None:
+        """Register a sync or async callback invoked after ``resources/list`` refresh."""
+        self._resources_changed_callbacks.append(callback)
+
     def on_resource_updated(self, callback: Callable[[str], Any]) -> None:
         """Register a sync or async callback invoked on ``notifications/resources/updated``."""
         self._resource_updated_callbacks.append(callback)
@@ -743,6 +807,76 @@ class MCPClient:
                         await outcome
                 except Exception:  # noqa: BLE001
                     _log.warning("on_tools_changed callback failed for %s", self.config.name, exc_info=True)
+        self._announce()
+        return list(snapshot)
+
+    async def refresh_prompts(self) -> list[dict]:
+        """Re-fetch ``prompts/list`` on the live session and notify listeners."""
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.refresh_prompts)
+        if self._session is None:
+            self._prompts_stale = True
+            return list(self.prompts)
+        async with self._prompts_refresh_lock:
+            if self._session is None:
+                self._prompts_stale = True
+                return list(self.prompts)
+            self._prompts_stale = True
+            try:
+                prompts = await asyncio.wait_for(
+                    _every_page(self._session.list_prompts, "prompts"),
+                    timeout=self.config.timeout_seconds,
+                )
+            except Exception:  # noqa: BLE001 — server may lack capability or fail transiently
+                _log.debug("prompts/list refresh failed for '%s'", self.config.name, exc_info=True)
+                return list(self.prompts)
+            snapshot = _format_prompts(prompts)
+            self.prompts = snapshot
+            self._prompts_stale = False
+            self._prompts_version += 1
+            self.touch()
+        for cb in list(self._prompts_changed_callbacks):
+            try:
+                outcome = cb(list(snapshot))
+                if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+                    await outcome
+            except Exception:  # noqa: BLE001
+                _log.warning("on_prompts_changed callback failed for %s", self.config.name, exc_info=True)
+        self._announce()
+        return list(snapshot)
+
+    async def refresh_resources(self) -> list[dict]:
+        """Re-fetch ``resources/list`` on the live session and notify listeners."""
+        if not self._on_own_loop():
+            return await self._on_session_loop(self.refresh_resources)
+        if self._session is None:
+            self._resources_stale = True
+            return list(self.resources)
+        async with self._resources_refresh_lock:
+            if self._session is None:
+                self._resources_stale = True
+                return list(self.resources)
+            self._resources_stale = True
+            try:
+                resources = await asyncio.wait_for(
+                    _every_page(self._session.list_resources, "resources"),
+                    timeout=self.config.timeout_seconds,
+                )
+            except Exception:  # noqa: BLE001 — server may lack capability or fail transiently
+                _log.debug("resources/list refresh failed for '%s'", self.config.name, exc_info=True)
+                return list(self.resources)
+            snapshot = _format_resources(resources)
+            self.resources = snapshot
+            self._resources_stale = False
+            self._resources_version += 1
+            self.touch()
+        for cb in list(self._resources_changed_callbacks):
+            try:
+                outcome = cb(list(snapshot))
+                if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+                    await outcome
+            except Exception:  # noqa: BLE001
+                _log.warning("on_resources_changed callback failed for %s", self.config.name, exc_info=True)
         self._announce()
         return list(snapshot)
 
@@ -881,11 +1015,10 @@ class MCPClient:
             )
         except Exception:  # noqa: BLE001 — servers without capability or timed out
             return []
-        # A tool's view (``ui://``, MCP Apps) is for the chat to show, not
-        # for the model to list; reading one by URI still works (Claude Code
-        # leaves them out of its resource list the same way).
-        return [r.model_dump(mode="json", exclude_none=True)
-                for r in resources if not str(r.uri).startswith("ui://")]
+        self.resources = _format_resources(resources)
+        self._resources_stale = False
+        self._resources_version += 1
+        return list(self.resources)
 
     async def _answer(self, session: ClientSession, op_fn: Callable[[ClientSession], Any],
                       limit: float, heard: list[float]) -> Any:
@@ -1037,8 +1170,9 @@ class MCPClient:
             )
         except Exception:  # noqa: BLE001
             return []
-        self.prompts = [p.model_dump(mode="json", exclude_none=True)
-                        for p in prompts]
+        self.prompts = _format_prompts(prompts)
+        self._prompts_stale = False
+        self._prompts_version += 1
         return list(self.prompts)
 
     async def get_prompt(self, name: str,
@@ -1446,13 +1580,30 @@ class MCPClient:
         self.error = "mcp_reauthentication_required"
         self.error_kind = "needs_reauth"
         self.error_detail = sign_in_detail(exc)
+        already_known = bool(getattr(self, "_reauth_known", False))
         if type(exc).__name__ == "SignInNeeded" and self._auth_storage_key and self._auth_token_fp:
             _reauth_needed[self._auth_storage_key] = self._auth_token_fp
-        _log.info(
-            "'%s' requires re-authentication (%s)",
-            self.config.name,
-            self.error_detail or self.error,
-        )
+            if not already_known:
+                try:
+                    from .token_storage import FileTokenStorage
+
+                    FileTokenStorage(self.config.name).mark_reauth_needed(
+                        self._auth_token_fp, reason=self.error_detail,
+                    )
+                except Exception:
+                    _log.debug("failed to persist needs_reauth for '%s'", self.config.name, exc_info=True)
+        if already_known:
+            _log.debug(
+                "'%s' still requires re-authentication (%s)",
+                self.config.name,
+                self.error_detail or self.error,
+            )
+        else:
+            _log.info(
+                "'%s' requires re-authentication (%s)",
+                self.config.name,
+                self.error_detail or self.error,
+            )
         self._end_known.set()
         self._ready.set()
 
@@ -1644,16 +1795,30 @@ class MCPClient:
         proxy: DomainProxy | None = None
         proxy_port: int | None = None
         proxy_url: str | None = None
-        if eff_mode != SANDBOX_OFF and self.config.network_domains and sys.platform == "darwin":
-            if sandbox.unavailable_reason() is None:
+        proxy_socket: str | None = None
+        proxy_token: str | None = None
+        if eff_mode != SANDBOX_OFF and self.config.network_domains:
+            if sys.platform == "darwin" and sandbox.unavailable_reason() is None:
                 parsed = parse_domains({d: "allow" for d in self.config.network_domains})
                 if parsed:
                     token = secrets.token_urlsafe(32)
                     proxy = DomainProxy(parsed, token)
                     proxy_port = await proxy.start()
                     proxy_url = f"http://openprogram:{token}@127.0.0.1:{proxy_port}"
+            elif sys.platform.startswith("linux") and sandbox.bubblewrap_unavailable_reason() is None:
+                parsed = parse_domains({d: "allow" for d in self.config.network_domains})
+                if parsed:
+                    token = secrets.token_urlsafe(32)
+                    proxy = DomainProxy(parsed, token)
+                    proxy_socket = await proxy.start_unix()
+                    proxy_token = token
         try:
-            params = self._local_parameters(proxy_port=proxy_port, proxy_url=proxy_url)
+            params = self._local_parameters(
+                proxy_port=proxy_port,
+                proxy_url=proxy_url,
+                proxy_socket=proxy_socket,
+                proxy_token=proxy_token,
+            )
         except BaseException:
             if proxy is not None:
                 with contextlib.suppress(Exception):
@@ -1772,6 +1937,8 @@ class MCPClient:
         *,
         proxy_port: int | None = None,
         proxy_url: str | None = None,
+        proxy_socket: str | None = None,
+        proxy_token: str | None = None,
     ) -> StdioServerParameters:
         from openprogram.host import sandbox
         from openprogram.host.backend.local import _invocation
@@ -1831,24 +1998,38 @@ class MCPClient:
             if proxy_port is not None and proxy_url and parsed_domains is not None:
                 if sys.platform != "darwin":
                     raise sandbox.SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
+                from openprogram.host.sandbox.network_runner import proxy_env_vars
+
                 profile = sandbox._seatbelt_profile(os.path.realpath(eff_cwd), policy, proxy_port=proxy_port)
                 args: list[str] | str = ["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", command]
                 use_shell = False
                 env = sandbox.child_env(policy, dict(os.environ))
-                proxy_env = {
-                    "http_proxy": proxy_url,
-                    "HTTP_PROXY": proxy_url,
-                    "https_proxy": proxy_url,
-                    "HTTPS_PROXY": proxy_url,
-                    "all_proxy": proxy_url,
-                    "ALL_PROXY": proxy_url,
-                    "ws_proxy": proxy_url,
-                    "WS_PROXY": proxy_url,
-                    "wss_proxy": proxy_url,
-                    "WSS_PROXY": proxy_url,
-                    "no_proxy": "",
-                    "NO_PROXY": "",
-                }
+                proxy_env = proxy_env_vars(proxy_url)
+                self._last_local_used_proxy = True
+            elif proxy_socket is not None and proxy_token and parsed_domains is not None:
+                if not sys.platform.startswith("linux"):
+                    raise sandbox.SandboxUnavailable(
+                        "network domain UDS proxy confinement requires Linux bubblewrap"
+                    )
+                bwrap_err = sandbox.bubblewrap_unavailable_reason()
+                if bwrap_err is not None:
+                    raise sandbox.SandboxUnavailable(
+                        f"network domain restrictions on Linux require bubblewrap: {bwrap_err}"
+                    )
+                from openprogram.host.sandbox.network_runner import SANDBOX_PROXY_TOKEN_ENV
+
+                real_cwd = os.path.realpath(eff_cwd)
+                raw_args = sandbox._bwrap_args(
+                    command,
+                    real_cwd,
+                    policy,
+                    proxy_socket=proxy_socket,
+                )
+                record = sandbox._watch_repository(real_cwd, policy)
+                args = sandbox._watched(raw_args, record)
+                use_shell = False
+                env = sandbox.child_env(policy, dict(os.environ))
+                proxy_env = {SANDBOX_PROXY_TOKEN_ENV: proxy_token}
                 self._last_local_used_proxy = True
             else:
                 self._last_local_used_proxy = False
@@ -1862,7 +2043,7 @@ class MCPClient:
 
             safe_config_env = self._filter_config_env(
                 self.config.env,
-                block_proxy_keys=bool(proxy_env),
+                block_proxy_keys=bool(proxy_env or parsed_domains is not None),
             )
             if forced:
                 # A one-shot test gets only the variables the session's policy
@@ -2001,6 +2182,34 @@ class MCPClient:
                 task.add_done_callback(refresh_tasks.discard)
                 return
 
+            is_prompts_changed = method == "notifications/prompts/list_changed" or (
+                _PromptListChangedNotification is not None
+                and isinstance(root, _PromptListChangedNotification)
+            )
+            if is_prompts_changed:
+                self._prompts_stale = True
+                task = asyncio.create_task(
+                    self.refresh_prompts(),
+                    name=f"mcp-refresh-prompts:{server_name}",
+                )
+                refresh_tasks.add(task)
+                task.add_done_callback(refresh_tasks.discard)
+                return
+
+            is_resources_changed = method == "notifications/resources/list_changed" or (
+                _ResourceListChangedNotification is not None
+                and isinstance(root, _ResourceListChangedNotification)
+            )
+            if is_resources_changed:
+                self._resources_stale = True
+                task = asyncio.create_task(
+                    self.refresh_resources(),
+                    name=f"mcp-refresh-resources:{server_name}",
+                )
+                refresh_tasks.add(task)
+                task.add_done_callback(refresh_tasks.discard)
+                return
+
             is_res_updated = method == "notifications/resources/updated"
             is_task_status = method == "notifications/tasks/status"
             params_obj = getattr(root, "params", None)
@@ -2059,6 +2268,9 @@ class MCPClient:
             self._session_generation += 1
             session_gen = self._session_generation
             self.tools = tools
+            self.resources = []
+            self._resources_stale = True
+            self._prompts_stale = True
             self.touch()
             # Once we've reached this point at least once, clear any
             # leftover transient-error message so a successful
@@ -2069,6 +2281,9 @@ class MCPClient:
             self.error_detail = None
             if self._auth_storage_key:
                 _reauth_needed.pop(self._auth_storage_key, None)
+            self._reauth_known = False
+            if self.config.auth_kind == AUTH_OAUTH:
+                await asyncio.to_thread(_clear_persisted_reauth, self.config.name)
             self._end_known.clear()
             if self._tools_changed_callbacks:
                 await self._dispatch_callbacks(
@@ -2211,11 +2426,23 @@ class MCPClient:
             await asyncio.to_thread(storage.keep_only_for, *sign_in_identity(self.config))
             token_fp = await asyncio.to_thread(_token_fingerprint, storage)
             self._auth_token_fp = token_fp
+            self._reauth_known = False
             if unattended.get():
-                if token_fp is not None and _reauth_needed.get(storage_key) == token_fp:
-                    raise SignInNeeded(SignInNeeded.shown_reason)
+                persisted_reason = (
+                    await asyncio.to_thread(storage.reauth_needed, token_fp)
+                    if token_fp is not None
+                    else None
+                )
+                if token_fp is not None and (
+                    _reauth_needed.get(storage_key) == token_fp
+                    or persisted_reason is not None
+                ):
+                    _reauth_needed[storage_key] = token_fp
+                    self._reauth_known = True
+                    raise SignInNeeded(persisted_reason or SignInNeeded.shown_reason)
             else:
                 _reauth_needed.pop(storage_key, None)
+                await asyncio.to_thread(storage.clear_reauth_needed)
 
             # Resolve the callback port ONCE per supervisor lifetime.
             # The SDK reads redirect_uris[0] from client_metadata when

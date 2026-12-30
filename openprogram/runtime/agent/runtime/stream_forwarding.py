@@ -31,7 +31,15 @@ class _StreamCapture:
 class _StreamForwarder:
     """Relay provider/tool stream events to ``runtime.on_stream`` and persist blocks."""
 
-    def __init__(self, runtime: Any, model_call_budget: dict | None) -> None:
+    def __init__(
+        self,
+        runtime: Any,
+        model_call_budget: dict | None,
+        *,
+        hidden_tools: frozenset[str] = frozenset(),
+    ) -> None:
+        from openprogram.runtime.agent.loop.streaming import ToolPreparingTracker
+
         self.runtime = runtime
         self.model_call_budget = model_call_budget
         self.stream_start = time.time()
@@ -41,6 +49,13 @@ class _StreamForwarder:
         self.tool_index = self.capture.tool_index
         self.hidden_tool_occurrences = self.capture.hidden_tool_occurrences
         self.agent_iteration_count = self.capture.iteration_count
+        self._preparing = ToolPreparingTracker(hidden_tools=hidden_tools)
+
+    def _emit_ephemeral(self, event: dict[str, Any] | None, cb: Any) -> None:
+        """Emit an ephemeral UI-only stream event without DAG projection or SQLite writes."""
+        if event is None or not cb:
+            return
+        cb({**event, "elapsed": self._elapsed()})
 
     def _elapsed(self) -> str:
         return f"{time.time() - self.stream_start:.1f}"
@@ -184,7 +199,8 @@ class _StreamForwarder:
         if cb:
             cb(result_ev)
 
-    def _on_turn_end(self, ev: Any) -> None:
+    def _on_turn_end(self, ev: Any, cb: Any = None) -> None:
+        self._emit_ephemeral(self._preparing.clear(), cb)
         self.agent_iteration_count["value"] += 1
         tool_results = getattr(ev, "tool_results", None) or []
         st = self._call_stream()
@@ -197,6 +213,7 @@ class _StreamForwarder:
     def _on_structured_output_event(self, inner: Any, inner_type: str, cb: Any) -> None:
         forward_structured_event = True
         if inner_type == "structured_output_retry":
+            self._emit_ephemeral(self._preparing.clear(), cb)
             if self.model_call_budget is not None:
                 deadline = self.model_call_budget["deadline"]
                 forward_structured_event = not (
@@ -240,10 +257,13 @@ class _StreamForwarder:
             self._project(event)
             if cb:
                 cb(event)
+        elif inner_type in ("toolcall_start", "toolcall_delta", "toolcall_end"):
+            self._emit_ephemeral(self._preparing.on_message_update(inner), cb)
         elif inner_type in ("structured_output_retry", "structured_output_end"):
             self._on_structured_output_event(inner, inner_type, cb)
         elif inner_type == "retry" and getattr(inner, "restart", False):
             self.thinking_buf["text"] = ""
+            self._emit_ephemeral(self._preparing.clear(), cb)
             try:
                 from openprogram.runtime.agent.runtime.execution_stream.adapter import (
                     note_transport_retry,
@@ -253,9 +273,12 @@ class _StreamForwarder:
             except Exception:
                 _log.debug("stream re-send not noted on call stream", exc_info=True)
         elif inner_type == "done":
+            self._emit_ephemeral(self._preparing.on_message_update(inner), cb)
             self._project({"type": "done"})
             if cb and getattr(inner.message, "structured_output_mode", None):
                 cb({"type": "done"})
+        elif inner_type == "error":
+            self._emit_ephemeral(self._preparing.clear(), cb)
         elif inner_type in ("servertool_start", "servertool_end"):
             self._forward_server_tool(inner, inner_type, cb)
         elif inner_type == "text_end":
@@ -283,6 +306,7 @@ class _StreamForwarder:
 
     def _on_tool_execution_start(self, ev: Any, cb: Any) -> None:
         call_id = getattr(ev, "tool_call_id", "") or ""
+        was_preparing = self._preparing.on_tool_execution_start(call_id)
         occurrence_id = getattr(ev, "occurrence_id", None) or call_id
         tool_name = getattr(ev, "tool_name", "?") or "?"
         raw_args = getattr(ev, "args", "") or ""
@@ -292,6 +316,16 @@ class _StreamForwarder:
         # Hidden tools have no user-visible execution row.
         if expose == "hidden":
             self.hidden_tool_occurrences.add(occurrence_id)
+            if was_preparing and call_id:
+                self._emit_ephemeral(
+                    {
+                        "type": "tool_preparing",
+                        "tool_call_id": call_id,
+                        "tool": "",
+                        "phase": "clear",
+                    },
+                    cb,
+                )
             return
         parent_node_id = getattr(self.runtime, "_active_llm_node_id", None) or ""
         ref_node_id = self.runtime._ensure_nested_tool_node(
@@ -420,8 +454,17 @@ class _StreamForwarder:
         t = getattr(ev, "type", None)
         try:
             if t == "turn_end":
-                self._on_turn_end(ev)
-            if t == "message_update":
+                self._on_turn_end(ev, cb)
+            elif t == "agent_end":
+                self._emit_ephemeral(self._preparing.clear(), cb)
+            elif t == "message_end":
+                self._emit_ephemeral(
+                    self._preparing.on_message_end(getattr(ev, "message", None)),
+                    cb,
+                )
+            elif t == "tool_preparing":
+                self._emit_ephemeral(self._preparing.on_tool_preparing_event(ev), cb)
+            elif t == "message_update":
                 self._on_message_update(ev, cb)
             elif t == "tool_execution_start":
                 self._on_tool_execution_start(ev, cb)
@@ -434,7 +477,12 @@ class _StreamForwarder:
 
 def subscribe_stream_forwarding(runtime: Any, session: Any, model_call_budget: dict | None):
     """Subscribe to ``session.agent`` events: relay live updates and accumulate blocks."""
-    forwarder = _StreamForwarder(runtime, model_call_budget)
+    agent_tools = getattr(getattr(getattr(session, "agent", None), "state", None), "tools", None) or ()
+    hidden_tools = frozenset(
+        tool.name for tool in agent_tools
+        if getattr(tool, "_dag_expose", None) == "hidden" and getattr(tool, "name", None)
+    )
+    forwarder = _StreamForwarder(runtime, model_call_budget, hidden_tools=hidden_tools)
     unsub = session.agent.subscribe(forwarder.forward)
     return unsub, forwarder.capture
 

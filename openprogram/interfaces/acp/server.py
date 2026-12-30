@@ -216,6 +216,8 @@ class _Session:
         self.open_questions: dict[str, str] = {}
         # A wait's frame can come by the prompt's sink and by the event bus.
         self.seen_questions: set[str] = set()
+        from openprogram.state.messages.reply_text import StreamText
+        self.stream_text = StreamText()
         self.lock = threading.Lock()
 
 
@@ -519,6 +521,12 @@ class ACPServer:
             # the execution does.
             final, stuck = self._follow(sess, adapter.store, execution_id)
         finally:
+            if tail := sess.stream_text.flush():
+                self._notify(sess.id, {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": tail},
+                })
+            sess.stream_text.reset()
             with sess.lock:
                 if sess.execution_id == execution_id:
                     sess.execution_id = None
@@ -637,13 +645,12 @@ class ACPServer:
         ev = data.get("event") or {}
         etype = ev.get("type")
 
-        if etype == "text":
-            from openprogram.state.messages.reply_text import stream_text
+        if piece := sess.stream_text.event(ev):
             self._notify(sess.id, {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": stream_text(ev)},
+                "content": {"type": "text", "text": piece},
             })
-        elif etype == "thinking":
+        if etype == "thinking":
             self._notify(sess.id, {
                 "sessionUpdate": "agent_thought_chunk",
                 "content": {"type": "text", "text": ev.get("text") or ""},

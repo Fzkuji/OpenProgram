@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from openprogram.models.providers.types import ToolCall
@@ -87,24 +88,53 @@ def _canonical_name(tool: Any) -> str | None:
     return str(getattr(tool, "name", "") or "").strip() if tool is not None else None
 
 
-def _outside_skill(tool: Any, tool_call: ToolCall, runs: str | None = None) -> str | None:
+def _outside_skill(
+    tool: Any,
+    tool_call: ToolCall,
+    runs: str | Sequence[str] | None = None,
+    *,
+    args: Any = None,
+    outer_allows: bool = True,
+) -> str | None:
+    from openprogram.runtime.permissions import tool_profiles
     from openprogram.runtime.security.taint import check_active_skill_tool_allowed
 
+    raw_args = args if isinstance(args, Mapping) else (
+        tool_call.arguments if isinstance(tool_call.arguments, Mapping) else {}
+    )
+    eff_args: dict[str, Any] = dict(raw_args)
+    if runs and not outer_allows:
+        unwrapped = tool_profiles.unwrap_proxy(tool_call.name, eff_args)
+        if unwrapped is not None and isinstance(unwrapped[2], Mapping):
+            eff_args = dict(unwrapped[2])
     return check_active_skill_tool_allowed(
-        resolve_current_session_id(), tool_call.name, canonical_name=_canonical_name(tool), runs=runs,
+        resolve_current_session_id(),
+        tool_call.name,
+        canonical_name=_canonical_name(tool),
+        runs=runs,
+        args=eff_args,
+        outer_allows=outer_allows,
     )
 
 
 def hold_to_limits(
-    tool: Any, tool_call: ToolCall, args: Any, *, checked: bool, runs: str | None = None,
+    tool: Any,
+    tool_call: ToolCall,
+    args: Any,
+    *,
+    checked: bool,
+    runs: str | Sequence[str] | None = None,
+    outer_allows: bool = True,
 ) -> None:
     """Refuse a call the active skill or the envelope leaves out; count the rest against the envelope.
 
     ``checked`` says ``args`` passed the tool's schema: only then can they
     show that a call reads and nothing more. ``runs`` is the tool this call
-    runs: both names are looked up, and it stays one call.
+    runs: both names are looked up, and it stays one call. When ``outer_allows``
+    is False (generic proxy such as ``tool_search(call=...)``), the outer
+    proxy's presence on an allowlist cannot authorize ``runs``.
     """
-    why = _outside_skill(tool, tool_call, runs)
+    why = _outside_skill(tool, tool_call, runs, args=args, outer_allows=outer_allows)
     if why is not None:
         raise refusal.hook(tool_call.name, tool_call.arguments, why, hook_name="skill_allowed_tools")
     envelope = _envelope()
@@ -116,6 +146,7 @@ def hold_to_limits(
         canonical_name=name,
         runs=runs,
         is_known_read_only=checked and reads_only(tool, args),
+        outer_allows=outer_allows,
     )
     if why is None:
         why = envelope.try_consume_tool_call(name or tool_call.name)
@@ -125,6 +156,10 @@ def hold_to_limits(
 
 def leaves_read_uncounted(tool: Any, tool_call: ToolCall) -> bool:
     """Whether skill and envelope let this read through and keep no count it would be missing from."""
+    from openprogram.runtime.permissions import tool_profiles
+
+    if tool is not None and tool_profiles.named_call(tool.name, tool_call.arguments) is not None:
+        return False
     if _outside_skill(tool, tool_call) is not None:
         return False
     envelope = _envelope()

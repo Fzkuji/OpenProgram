@@ -122,10 +122,15 @@ def _announce(changed: list[dict[str, Any]]) -> None:
     for row in changed:
         if row["kind"] in ("skill", "plugin"):
             _emit("skills:changed", {"name": row["target"]})
-    if "rule_file" in kinds or "mcp" in kinds:
-        _tell(_projects_changed)  # A project's servers and rules register its folder.
+    if "rule_file" in kinds or "mcp" in kinds or any(row.get("folder") for row in changed):
+        _tell(_projects_changed)  # A project's servers, rules and settings register its folder.
     if "setting" in kinds:
         _tell(lambda: _broadcast_permission_rules("", is_global=True))
+        from openprogram.operations.app_import.writers import project_at
+        for folder in dict.fromkeys(row["folder"] for row in changed if row.get("kind") == "setting" and row.get("folder")):
+            project = project_at(folder)
+            if project is not None:
+                _tell(lambda pid=project.id: _broadcast_permission_rules(pid))
 
 
 def _tell(send: Any) -> None:

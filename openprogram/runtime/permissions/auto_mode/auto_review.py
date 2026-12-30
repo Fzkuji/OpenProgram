@@ -27,11 +27,17 @@ async def prepare_review(agent_tool, req, call_id, args, *, operation_id=None):
     name = agent_tool.name
     import copy
     import os
+    from openprogram.runtime.permissions import tool_profiles
     from openprogram.state.worktree.context import current_worktree_path
     from openprogram.runtime.permissions.auto_mode.classifier import auto_classify_tool, ReviewResult
     from openprogram.runtime.permissions.auto_mode.auto_history import for_operation
     working_dir = current_worktree_path() or os.getcwd()
     reviewed_args = copy.deepcopy(args)
+    unwrapped = tool_profiles.unwrap_proxy(name, reviewed_args)
+    if unwrapped is not None:
+        eff_name, eff_args = unwrapped[1], unwrapped[2]
+    else:
+        eff_name, eff_args = name, reviewed_args
     decision = permission_decision(agent_tool, req, reviewed_args).outcome
     if req.permission_mode != "auto" or decision not in {"auto", "allow"}:
         return None
@@ -40,7 +46,7 @@ async def prepare_review(agent_tool, req, call_id, args, *, operation_id=None):
     files = {}
     reviewed_screen = False
     try:
-        files = capture(name, reviewed_args)
+        files = capture(eff_name, eff_args)
         history = for_operation(req, name, call_id, reviewed_args, operation_id, files=files)
         record = history.get() if history else None
         if record is not None:
@@ -48,7 +54,7 @@ async def prepare_review(agent_tool, req, call_id, args, *, operation_id=None):
         elif decision == "allow":
             verdict = ReviewResult(False, "allowed by policy", "AUTO_CLASSIFIER_ALLOW")
         else:
-            verdict = await auto_classify_tool(name, copy.deepcopy(reviewed_args), context={
+            verdict = await auto_classify_tool(eff_name, copy.deepcopy(eff_args), context={
                 "working_directory": working_dir,
                 "user_request": getattr(req, "user_text", ""),
                 "permission_mode": req.permission_mode,
@@ -73,9 +79,9 @@ async def prepare_review(agent_tool, req, call_id, args, *, operation_id=None):
             verdict = ReviewResult(record["blocked"], record["reason"], record["code"])
         if reviewed_screen and not verdict.blocked:
             from openprogram.runtime.permissions.policy import keeps_screen_review
-            if keeps_screen_review(name):
+            if keeps_screen_review(eff_name):
                 from openprogram.runtime.permissions.auto_mode import app_grants
-                app_grants.grant(req, name, reviewed_args)
+                app_grants.grant(req, eff_name, eff_args)
     except Exception:
         verdict = ReviewResult(True, "automatic permission history is unavailable", "AUTO_HISTORY_UNAVAILABLE")
     return PreparedReview(str(call_id), reviewed_args, verdict, record, history, files, working_dir)

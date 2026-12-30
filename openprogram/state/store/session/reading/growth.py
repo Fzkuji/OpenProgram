@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from ..conversation import Conversation
 
 #: Parts no client shows. A block is numbered without them.
-UNSHOWN = frozenset({"round", "view", "file"})
+UNSHOWN = frozenset({"round", "view", "file", "note"})
 TEXTS = frozenset({"text", "thinking"})
 
 

@@ -7,8 +7,14 @@ builds ``Runtime("openai:<id>")``) — no dedicated class.
 
 # Each name loads its module on first use: registering the providers and signing in load no stream module (catalog/adapter_index.py).
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "ResponsesCompactionResult": ("openai_responses", "ResponsesCompactionResult"),
+    "build_responses_compact_payload": ("openai_responses", "build_responses_compact_payload"),
+    "compact_via_responses_api": ("openai_responses", "compact_via_responses_api"),
+    "parse_responses_compact_output": ("openai_responses", "parse_responses_compact_output"),
+    "reset_responses_compact_fallback": ("openai_responses", "reset_responses_compact_fallback"),
     "stream_openai_responses": ("openai_responses", "stream_openai_responses"),
     "stream_simple_openai_responses": ("openai_responses", "stream_simple_openai_responses"),
+    "supports_responses_compact": ("openai_responses", "supports_responses_compact"),
 }
 
 
@@ -24,6 +30,12 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "ResponsesCompactionResult",
+    "build_responses_compact_payload",
+    "compact_via_responses_api",
+    "parse_responses_compact_output",
+    "reset_responses_compact_fallback",
     "stream_openai_responses",
     "stream_simple_openai_responses",
+    "supports_responses_compact",
 ]

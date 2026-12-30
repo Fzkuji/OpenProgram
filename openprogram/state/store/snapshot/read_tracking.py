@@ -69,11 +69,26 @@ class _Fingerprint:
     sha1: str
 
 
+@dataclass(frozen=True)
+class DeliveredRange:
+    """One 1-based inclusive line range already delivered in the active context."""
+    sha1: str
+    start_line: int
+    end_line: int
+    total_lines: int
+    line_cap: int = 2000
+    truncated_lines: bool = False
+
+
 # session_id -> { abs_path -> _Fingerprint }. In-memory LRU; rebuilt per
 # process. A stale entry only ever causes a *conservative* refusal
 # (agent re-reads), never a silent clobber, so we don't persist it.
 _MAX_SEEN_SESSIONS = 256
+_MAX_DELIVERED_PER_FILE = 64
 _seen: "OrderedDict[str, dict[str, _Fingerprint]]" = OrderedDict()
+# session_id -> { abs_path -> (sha1, [DeliveredRange, ...]) }. Used only when
+# no anchored branch ledger is active (same fallback scope as _seen).
+_delivered: "OrderedDict[str, dict[str, tuple[str, list[DeliveredRange]]]]" = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -205,9 +220,10 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
             pass
 
     # A summary the line itself passes through is in effect whatever of the
-    # turns it covers is left on the line.
-    for message_id in chain:
+    # turns it covers is left on the line (and every node earlier on the chain).
+    for idx, message_id in enumerate(chain):
         if message_id.startswith("summary_"):
+            covered_ids.update(str(cid) for cid in chain[:idx] if cid)
             _collect_summary(store.get_node(session_id, message_id), on_line=True)
 
     # Compaction summaries are spliced as side branches, so look too at those
@@ -224,17 +240,8 @@ def _line_of(session_id: str, anchor: str) -> Optional[tuple[set, float, set[str
     return branch_ids, since, covered_ids
 
 
-def record_baseline(session_id: str, env: str, path: str, digest: str, size: int) -> Optional[dict]:
-    """Record what the turn in flight saw of ``path``; the record, or
-    ``None`` outside a turn (then only this process remembers it)."""
-    anchor = current_anchor()
-    ledger_path = _ledger_file(session_id) if anchor else None
-    if ledger_path is None:
-        return None
+def _append_ledger_entry(ledger_path: Path, entry: dict) -> None:
     import json
-    import time
-    entry = {"node": anchor, "env": env, "path": path_key(path, env), "hash": digest,
-             "size": size, "ts": time.time()}
     encoded = json.dumps(entry) + "\n"
     with _lock:
         with _ledger_file_lock(ledger_path):
@@ -248,6 +255,54 @@ def record_baseline(session_id: str, env: str, path: str, digest: str, size: int
                         _write_ledger_lines(ledger_path, lines[-LEDGER_LIMIT:])
             except OSError:
                 pass
+
+
+def record_baseline(session_id: str, env: str, path: str, digest: str, size: int) -> Optional[dict]:
+    """Record what the turn in flight saw of ``path``; the record, or
+    ``None`` outside a turn (then only this process remembers it)."""
+    anchor = current_anchor()
+    ledger_path = _ledger_file(session_id) if anchor else None
+    if ledger_path is None:
+        return None
+    import time
+    entry = {"node": anchor, "env": env, "path": path_key(path, env), "hash": digest,
+             "size": size, "ts": time.time()}
+    _append_ledger_entry(ledger_path, entry)
+    return entry
+
+
+def record_delivered(
+    session_id: str,
+    env: str,
+    path: str,
+    digest: str,
+    size: int,
+    *,
+    start_line: int,
+    end_line: int,
+    total_lines: int,
+    line_cap: int = 2000,
+    truncated_lines: bool = False,
+) -> Optional[dict]:
+    """Record a delivered text line range for ``path`` on the branch in flight."""
+    anchor = current_anchor()
+    ledger_path = _ledger_file(session_id) if anchor else None
+    if ledger_path is None:
+        return None
+    import time
+    entry = {
+        "node": anchor,
+        "env": env,
+        "path": path_key(path, env),
+        "hash": digest,
+        "size": size,
+        "ts": time.time(),
+        "range": [int(start_line), int(end_line)],
+        "total_lines": int(total_lines),
+        "line_cap": int(line_cap),
+        "truncated_lines": bool(truncated_lines),
+    }
+    _append_ledger_entry(ledger_path, entry)
     return entry
 
 
@@ -304,6 +359,71 @@ def branch_baseline(session_id: str, env: str, path: str) -> tuple[bool, Optiona
     return True, found
 
 
+def branch_delivered_ranges(session_id: str, env: str, path: str) -> tuple[bool, list[DeliveredRange]]:
+    """``(tracked, ranges)``: active delivered ranges for ``path`` on the
+    current branch since its latest compaction, invalidated by any later
+    record with a different content hash."""
+    anchor = current_anchor()
+    ledger_path = _ledger_file(session_id) if anchor else None
+    if ledger_path is None:
+        return False, []
+    line = _line_of(session_id, anchor)
+    if line is None:
+        return False, []
+    on_line, since, covered_ids = line
+    key = path_key(path, env)
+    import json
+    with _lock:
+        lines = _read_raw_lines(ledger_path)
+    active_sha1: Optional[str] = None
+    ranges: list[DeliveredRange] = []
+    for raw in lines:
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        node_id = entry.get("node")
+        if not (
+            entry.get("path") == key
+            and entry.get("env") == env
+            and node_id in on_line
+            and node_id not in covered_ids
+            and float(entry.get("ts") or 0) > since
+        ):
+            continue
+        entry_hash = str(entry.get("hash") or "")
+        if entry_hash != active_sha1:
+            active_sha1 = entry_hash
+            ranges = []
+        span = entry.get("range")
+        total = entry.get("total_lines")
+        if (
+            isinstance(span, list)
+            and len(span) == 2
+            and isinstance(span[0], int)
+            and isinstance(span[1], int)
+            and isinstance(total, int)
+            and 1 <= span[0] <= span[1]
+            and total >= 1
+        ):
+            ranges.append(
+                DeliveredRange(
+                    sha1=entry_hash,
+                    start_line=span[0],
+                    end_line=span[1],
+                    total_lines=total,
+                    line_cap=int(entry.get("line_cap") or 2000),
+                    truncated_lines=bool(entry.get("truncated_lines", False)),
+                )
+            )
+    return True, ranges
+
+
+def is_active_session(session_id: Optional[str] = None) -> bool:
+    """Whether a conversation session is currently active for read tracking."""
+    return bool(session_id or _current_session())
+
+
 def mark_seen(abs_path: str, data: Optional[bytes] = None, *, session_id: Optional[str] = None) -> Optional[dict]:
     """Record ``data``, or what the file holds now, as the agent's baseline.
 
@@ -339,7 +459,149 @@ def _remember(sid: str, abs_path: str, fp: _Fingerprint) -> Optional[dict]:
         _seen.move_to_end(sid)
         while len(_seen) > _MAX_SEEN_SESSIONS:
             _seen.popitem(last=False)
+        deliv_bucket = _delivered.get(sid)
+        if deliv_bucket is not None:
+            existing = deliv_bucket.get(key)
+            if existing is not None and existing[0] != fp.sha1:
+                deliv_bucket.pop(key, None)
     return record_baseline(sid, LOCAL_ENV, abs_path, fp.sha1, fp.size)
+
+
+def mark_delivered(
+    abs_path: str,
+    sha1: str,
+    size: int,
+    *,
+    start_line: int,
+    end_line: int,
+    total_lines: int,
+    line_cap: int = 2000,
+    truncated_lines: bool = False,
+    session_id: Optional[str] = None,
+) -> Optional[dict]:
+    """Record that lines ``start_line..end_line`` (1-based inclusive) of
+    ``abs_path`` at content hash ``sha1`` were delivered to the active context.
+
+    Held back alongside :func:`mark_seen` during speculative early reads so
+    discarded reads never suppress a later verbatim read.
+    """
+    if not abs_path or not sha1 or start_line < 1 or end_line < start_line or total_lines < 1:
+        return None
+    sid = session_id or _current_session()
+    if not sid:
+        return None
+    item = DeliveredRange(
+        sha1=sha1,
+        start_line=int(start_line),
+        end_line=int(end_line),
+        total_lines=int(total_lines),
+        line_cap=int(line_cap),
+        truncated_lines=bool(truncated_lines),
+    )
+    return record_read(partial(_remember_delivered, sid, abs_path, size, item))
+
+
+def _remember_delivered(sid: str, abs_path: str, size: int, item: DeliveredRange) -> Optional[dict]:
+    key = path_key(abs_path)
+    with _lock:
+        bucket = _delivered.get(sid)
+        if bucket is None:
+            bucket = {}
+            _delivered[sid] = bucket
+        existing = bucket.get(key)
+        if existing is None or existing[0] != item.sha1:
+            items = [item]
+        else:
+            items = existing[1]
+            if item not in items:
+                items.append(item)
+                if len(items) > _MAX_DELIVERED_PER_FILE:
+                    del items[:-_MAX_DELIVERED_PER_FILE]
+        bucket[key] = (item.sha1, items)
+        _delivered.move_to_end(sid)
+        while len(_delivered) > _MAX_SEEN_SESSIONS:
+            _delivered.popitem(last=False)
+    return record_delivered(
+        sid,
+        LOCAL_ENV,
+        abs_path,
+        item.sha1,
+        size,
+        start_line=item.start_line,
+        end_line=item.end_line,
+        total_lines=item.total_lines,
+        line_cap=item.line_cap,
+        truncated_lines=item.truncated_lines,
+    )
+
+
+def delivered_ranges(abs_path: str, *, session_id: Optional[str] = None) -> list[DeliveredRange]:
+    """Delivered line ranges for ``abs_path`` currently in the active branch context."""
+    if not abs_path:
+        return []
+    sid = session_id or _current_session()
+    if not sid:
+        return []
+    tracked, ranges = branch_delivered_ranges(sid, LOCAL_ENV, abs_path)
+    if tracked:
+        return ranges
+    key = path_key(abs_path)
+    with _lock:
+        seen_fp = _seen.get(sid, {}).get(key)
+        existing = _delivered.get(sid, {}).get(key)
+        if existing is None:
+            return []
+        sha1, items = existing
+        if seen_fp is not None and seen_fp.sha1 != sha1:
+            return []
+        return list(items)
+
+
+def check_delivered(
+    abs_path: str,
+    sha1: str,
+    *,
+    offset: int,
+    limit: int,
+    line_cap: int = 2000,
+    session_id: Optional[str] = None,
+    ranges: Optional[list[DeliveredRange]] = None,
+) -> Optional[tuple[int, int, int]]:
+    """Return ``(start_line, end_line, total_lines)`` if the requested range of
+    ``abs_path`` (at content hash ``sha1``) is already covered in the active
+    uncompacted branch context without looser line truncation; else ``None``."""
+    if not abs_path or not sha1:
+        return None
+    if ranges is None:
+        ranges = delivered_ranges(abs_path, session_id=session_id)
+    matching = [item for item in ranges if item.sha1 == sha1 and item.total_lines >= 1]
+    if not matching:
+        return None
+    total_lines = matching[-1].total_lines
+    req_start = max(1, int(offset))
+    if req_start > total_lines:
+        return None
+    req_end = min(total_lines, req_start + max(1, int(limit)) - 1)
+    eligible = [
+        (item.start_line, item.end_line)
+        for item in matching
+        if (not item.truncated_lines) or (int(line_cap) <= item.line_cap)
+    ]
+    if not eligible:
+        return None
+    eligible.sort()
+    merged_start, merged_end = eligible[0]
+    for s_line, e_line in eligible[1:]:
+        if s_line <= merged_end + 1:
+            if e_line > merged_end:
+                merged_end = e_line
+        else:
+            if merged_start <= req_start and req_end <= merged_end:
+                return req_start, req_end, total_lines
+            merged_start, merged_end = s_line, e_line
+    if merged_start <= req_start and req_end <= merged_end:
+        return req_start, req_end, total_lines
+    return None
 
 
 # Outcome codes from :func:`check_fresh`.
@@ -393,14 +655,18 @@ def stale_message(abs_path: str, outcome: str) -> str:
 
 
 def forget_session(session_id: str) -> None:
-    """Drop a session's baselines (e.g. on session delete). Best-effort."""
+    """Drop a session's baselines and delivered ranges (e.g. on rewind or delete)."""
     with _lock:
         _seen.pop(session_id, None)
+        _delivered.pop(session_id, None)
 
 
 __all__ = [
-    "mark_seen", "check_fresh", "stale_message", "forget_session",
-    "record_baseline", "branch_baseline", "path_key", "LOCAL_ENV",
+    "DeliveredRange",
+    "mark_seen", "mark_delivered", "delivered_ranges", "check_delivered",
+    "is_active_session", "check_fresh", "stale_message", "forget_session",
+    "record_baseline", "record_delivered", "branch_baseline", "branch_delivered_ranges",
+    "path_key", "LOCAL_ENV",
     "Held", "held_back", "record", "record_read",
     "FRESH", "UNTRACKED", "NEVER_READ", "STALE",
 ]

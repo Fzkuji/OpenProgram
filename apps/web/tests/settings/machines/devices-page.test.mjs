@@ -3,13 +3,21 @@
 // what the page asks when an entry is removed or replaced.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { installLoader, STUBS } from "../../_support/load.mjs";
+import { installLoader } from "../../_support/load.mjs";
 import { installDom, render } from "../../_support/dom.mjs";
 import { UI_STUBS, fakeFetch, settle } from "../../_support/provider-fixtures.mjs";
 
 installLoader({
   stubs: {
-    "@/lib/i18n": STUBS.i18n,
+    "@/lib/i18n": [
+      "const byLocale = {",
+      "  en: { t: (key) => key, text: (en) => en, locale: 'en' },",
+      "  zh: { t: (key) => key, text: (_en, zh) => zh, locale: 'zh' },",
+      "};",
+      "export const useTranslation = () => byLocale[globalThis.__testLocale ?? 'en'] ?? byLocale.en;",
+      "export const translateText = (en, zh) => (globalThis.__testLocale === 'zh' ? zh : en);",
+      "export const getLocale = () => globalThis.__testLocale ?? 'en';",
+    ].join("\n"),
     "next/link": "export default () => null;",
     "next/navigation": "export const useRouter = () => ({ push() {} }); export const useSearchParams = () => new URLSearchParams(); export const usePathname = () => '/settings/machines';",
     "@tanstack/react-query": "export * from '@tanstack/query-core'; export const queryOptions = (x) => x; export const useQueryClient = () => ({ invalidateQueries() {} }); export const useQuery = () => ({ data: null, isLoading: false, isFetching: false, isError: false, refetch: async () => {} });",
@@ -57,7 +65,7 @@ let view;
 afterEach(async () => {
   await view?.unmount();
   view = null;
-  for (const key of ["wsCalls", "wsAnswers", "confirmRequests", "confirmAnswer", "toasts"]) delete globalThis[key];
+  for (const key of ["wsCalls", "wsAnswers", "confirmRequests", "confirmAnswer", "toasts", "__testLocale"]) delete globalThis[key];
 });
 
 /** The page over these devices; a removed one is gone from the next listing. */
@@ -228,4 +236,56 @@ test("an entry from before the other computer lost its data is replaced only on 
 test("pairing with a computer that says nothing of an older entry asks nothing", async () => {
   assert.equal(await pair({ ok: true, id: "omen" }), true);
   assert.equal(globalThis.confirmRequests, undefined);
+});
+
+test("AnotherComputer pairing error wraps long URL and proxy hints inside the dialog", async () => {
+  const err = "Could not pair with the other computer. https://openprogram-legion.taila8b168.ts.net did not answer (ConnectError). Reaching *.ts.net may require a proxy or VPN on this network.";
+  assert.equal(await pair({ ok: false, error: err }), false);
+  const alert = view.container.querySelector('[role="alert"]');
+  assert.ok(alert, "expected an error alert element");
+  assert.equal(alert.textContent, err);
+  assert.match(alert.className, /\[overflow-wrap:anywhere\]/);
+});
+
+test("unreachable remote OpenProgram renders a clamped localized diagnostic subtitle under Can't reach it", async () => {
+  const unreachable = {
+    id: "omen-ts",
+    name: "Omen",
+    enabled: true,
+    host_id: OMEN,
+    status: {
+      state: "error",
+      message: "ConnectError: [SSL: UNEXPECTED_EOF_WHILE_READING]",
+      message_zh: "ConnectError：[SSL: UNEXPECTED_EOF_WHILE_READING]",
+    },
+    connection: { kind: "openprogram", label: "OpenProgram", known: true, where: "https://openprogram-omen.taila8b168.ts.net" },
+  };
+  await open([local, unreachable], []);
+  const line = view.container.querySelector('[data-machine="omen-ts"]');
+  assert.match(line.textContent, /Can't reach it/);
+  const detail = line.querySelector("[data-machine-status-detail]");
+  assert.ok(detail, "expected diagnostic subtitle under unreachable machine");
+  assert.match(detail.className, /line-clamp-2/);
+  assert.match(detail.className, /\[overflow-wrap:anywhere\]/);
+  assert.match(detail.textContent, /UNEXPECTED_EOF_WHILE_READING/);
+  assert.match(detail.textContent, /Anywhere/);
+  assert.match(detail.textContent, /\*\.ts\.net/);
+
+  // Manual Test output replaces the automatic subtitle instead of duplicating it.
+  globalThis.wsAnswers.test_machine = { id: "omen-ts", ok: false, message: "manual test failure" };
+  await click(view, items(line).find((item) => item.textContent.trim() === "Test"));
+  assert.equal(line.querySelector("[data-machine-status-detail]"), null);
+  assert.match(line.textContent, /manual test failure/);
+
+  // Chinese locale uses message_zh and localized *.ts.net guidance.
+  await view.unmount();
+  view = null;
+  globalThis.__testLocale = "zh";
+  await open([local, unreachable], []);
+  const zhLine = view.container.querySelector('[data-machine="omen-ts"]');
+  const zhDetail = zhLine.querySelector("[data-machine-status-detail]");
+  assert.ok(zhDetail);
+  assert.match(zhDetail.textContent, /ConnectError：/);
+  assert.match(zhDetail.textContent, /任何地方/);
+  assert.match(zhDetail.textContent, /代理或 VPN/);
 });

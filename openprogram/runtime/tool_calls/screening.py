@@ -130,6 +130,7 @@ def _record_taint(tool_call: Any, result: AgentToolResult, session_id: str | Non
             tool_call.arguments if isinstance(tool_call.arguments, dict) else None,
             text_of(result),
             _data_of(result),
+            is_mcp=bool(isinstance(result.details, dict) and result.details.get("mcp_server")),
         )
         if rec is None:
             return result

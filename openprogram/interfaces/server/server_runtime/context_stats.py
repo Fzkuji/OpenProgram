@@ -39,6 +39,39 @@ def _broadcast_context_stats(session_id: str, msg_id: str, chat_runtime=None, ex
         _measured_count(session_id, msg_id, chat_runtime, exec_runtime)
 
 
+def _cache_telemetry_fields(chat_usage: dict | None, breakdown: dict | None = None,
+                            prev_stats: dict | None = None) -> dict:
+    """Live KV-cache hit rate and cached token counts for ``context_stats`` & ``/context``."""
+    out: dict = {}
+    if isinstance(chat_usage, dict):
+        input_tok = max(0, int(chat_usage.get("input_tokens") or 0))
+        cache_read = max(0, int(chat_usage.get("cache_read") or 0))
+        cache_create = max(0, int(chat_usage.get("cache_create") or 0))
+        denom = input_tok + cache_read + cache_create
+        if denom > 0:
+            out["cache_read"] = cache_read
+            out["cache_create"] = cache_create
+            out["last_turn_hit_rate"] = round(cache_read / denom, 4)
+    for source in (breakdown, prev_stats):
+        if not isinstance(source, dict):
+            continue
+        if "cache_hit_rate" not in out and isinstance(source.get("cache_hit_rate"), (int, float)):
+            out["cache_hit_rate"] = round(max(0.0, min(1.0, float(source["cache_hit_rate"]))), 4)
+        if "cache_read_total" not in out and isinstance(source.get("cache_read_total"), int):
+            out["cache_read_total"] = max(0, source["cache_read_total"])
+        if "last_turn_hit_rate" not in out and isinstance(source.get("last_turn_hit_rate"), (int, float)):
+            out["last_turn_hit_rate"] = round(max(0.0, min(1.0, float(source["last_turn_hit_rate"]))), 4)
+        if "cache_read" not in out and isinstance(source.get("cache_read"), int):
+            out["cache_read"] = max(0, source["cache_read"])
+        if "cache_create" not in out and isinstance(source.get("cache_create"), int):
+            out["cache_create"] = max(0, source["cache_create"])
+    if "cache_hit_rate" not in out and "last_turn_hit_rate" in out:
+        out["cache_hit_rate"] = out["last_turn_hit_rate"]
+    if "cache_read_total" not in out and "cache_read" in out:
+        out["cache_read_total"] = out["cache_read"]
+    return out
+
+
 def _measured_count(session_id: str, msg_id: str, chat_runtime, exec_runtime) -> None:
     """Broadcast chat & exec token usage stats to frontend: the numbers of the ring.
 
@@ -122,15 +155,22 @@ def _measured_count(session_id: str, msg_id: str, chat_runtime, exec_runtime) ->
         else:
             conv.pop("_chat_usage", None)
 
+    chat_usage = conv.get("_chat_usage", dict(_zero))
+    cache_fields = _cache_telemetry_fields(
+        conv.get("_chat_usage"),
+        conv.get("_last_context_breakdown"),
+        conv.get("_last_context_stats"),
+    )
     stats = {
         "type": "context_stats",
         "context_usage_version": 2,
-        "chat": conv.get("_chat_usage", dict(_zero)),
+        "chat": chat_usage,
         "exec": exec_stats,
         "provider": provider_name,
         "model": chat_model,
         "context_window": occupancy["window"],
         **occupancy,
+        **cache_fields,
         "head_id": head_id,
         "_context_rev": rev,
     }
@@ -435,19 +475,28 @@ def session_context_stats(
         head_id is None or head_id == state._selected_head(session_id)
     ) and same_rev:
         out = {k: prev[k] for k in
-                ("window", "total_used", "basis", "estimated", "offset", "_context_rev")
+                ("window", "total_used", "basis", "estimated", "offset", "_context_rev",
+                 "cache_read", "cache_create", "cache_read_total", "cache_hit_rate", "last_turn_hit_rate")
                 if k in prev}
         if estimated_total is not None:
             out["estimated"] = int(estimated_total)
         out["window"] = int(window or 0) or None
         return out
-    return state._build_context_occupancy(
+    occ = state._build_context_occupancy(
         session_id,
         dict(conv),
         head_id=head_id,
         window=window,
         estimated_total=estimated_total,
     )
+    cache_fields = _cache_telemetry_fields(
+        conv.get("_chat_usage"),
+        conv.get("_last_context_breakdown"),
+        prev,
+    )
+    if cache_fields:
+        occ = {**occ, **cache_fields}
+    return occ
 
 
 def refresh_context_stats(session_id: str, msg_id: str = "") -> None:

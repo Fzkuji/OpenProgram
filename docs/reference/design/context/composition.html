@@ -161,9 +161,9 @@ Also writable: {dirs}
 <tbody>
 <tr><th scope="row">Which names</th><td>Those written as code: joined words (<code translate="no">load_user</code>, <code translate="no">UserStore</code>), a call (<code translate="no">load()</code>), or a name behind its class or module (<code translate="no">UserStore.load</code>). At most eight. A file named in the message tells equal names apart; a name still defined in more than three places is left out.</td></tr>
 <tr><th scope="row">What is shown</th><td>At most four definitions and 1,800 characters: name, path, lines, signature. Lines of a file edited since it was indexed are taken from the file as it is; a definition that is gone is left out.</td></tr>
-<tr><th scope="row">Where it looks</th><td>An existing index of the conversation's project or its active worktree; none is made for a turn. The owner's read restrictions, the sandbox and the check for secrets apply. Nothing is shown for a blocked read or an empty recall query.</td></tr>
+<tr><th scope="row">Where it looks</th><td>An existing index of the conversation's project or its active worktree. When an eligible code project has no index yet, a debounced, single-flight, bounded background build is scheduled without blocking the current turn (skipping home, temp, state, system, and non-project directories, honoring <code translate="no">.gitignore</code>, and stopping on shutdown). The owner's read restrictions, the sandbox and the check for secrets apply. Nothing is shown for a blocked read or an empty recall query.</td></tr>
 <tr><th scope="row">A failure</th><td>The turn goes on without it, and the log says so as it does for <a href="../memory/overview.html#search-index">recall</a></td></tr>
-<tr><th scope="row">Setting</th><td>On by default. <code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0</code> turns it off.</td></tr>
+<tr><th scope="row">Setting</th><td>On by default. <code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0</code> turns off both prefetch and auto-warming; <code translate="no">OPENPROGRAM_AUTO_WARM_CODE_INDEX=0</code> turns off background auto-warming only.</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

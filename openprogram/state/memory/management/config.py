@@ -3,6 +3,21 @@
 from dataclasses import dataclass
 from typing import Any
 
+WRITER_TRIGGERS = ("auto", "compaction", "tokens")
+DEFAULT_WRITER_TRIGGER = "auto"
+DEFAULT_WRITER_IDLE_MINUTES = 20
+# Unwritten substantive ChatTurns (user + assistant messages; 12 ~= 6 exchanges)
+# before ``auto`` mode flushes an uncompacted live conversation.
+DEFAULT_WRITER_TRIGGER_TURNS = 12
+# Minimum unwritten tokens required before the turn-count trigger fires so
+# brief acknowledgements cannot cause redundant background writes.
+MIN_TURN_TRIGGER_TOKENS = 120
+RETRIEVAL_METHODS = ("auto", "agent", "bm25", "embedding", "hybrid")
+DEFAULT_RETRIEVAL_METHOD = "auto"
+# A write that waited for compaction has a long backlog; larger batches
+# mean fewer writer runs, each of which pays for the workspace again.
+COMPACTION_BATCH_TOKENS = 32_000
+
 
 @dataclass(frozen=True)
 class MemoryConfig:
@@ -13,18 +28,24 @@ class MemoryConfig:
     max_budget_usd: float | None = None
     writer_enabled: bool = True
     writer_trigger_tokens: int = 16_000
-    # When a live conversation is written: ``compaction`` waits until its
-    # context is compacted (the turns are about to leave the model's
-    # view), ``tokens`` writes each time ``writer_trigger_tokens`` gather.
-    # Either way an idle conversation is written after
-    # ``writer_idle_minutes``.
-    writer_trigger: str = "compaction"
-    writer_idle_minutes: int = 360
+    # When a live conversation is written: ``auto`` captures promptly by
+    # flushing on compaction, every ``writer_trigger_turns`` unwritten turns
+    # (with substantive content), or when ``writer_trigger_tokens`` gather;
+    # ``compaction`` waits until context compaction; ``tokens`` writes each
+    # time ``writer_trigger_tokens`` gather. Either way an idle conversation
+    # is written after ``writer_idle_minutes``.
+    writer_trigger: str = DEFAULT_WRITER_TRIGGER
+    writer_idle_minutes: int = DEFAULT_WRITER_IDLE_MINUTES
+    writer_trigger_turns: int = DEFAULT_WRITER_TRIGGER_TURNS
     # Whether turns imported from another tool's history (Claude Code,
     # Codex, ...) are written. Off: only what was said here is.
     writer_imported_sessions: bool = False
-    retrieval_method: str = "bm25"
+    retrieval_method: str = DEFAULT_RETRIEVAL_METHOD
     retrieval_top_k: int = 5
+    # Optional ONNX embedding model preset (e.g. ``multilingual-e5-small``,
+    # ``bge-small-zh``), Hugging Face repo ID, or local snapshot directory.
+    # Empty uses the pinned default encoder.
+    retrieval_embedding_model: str = ""
     # Hybrid recall: how much the embedding ranking counts against BM25,
     # and whether several matches in one Topic lift that Topic's best one.
     hybrid_weighting: str = "auto"
@@ -60,23 +81,19 @@ class MemoryConfig:
         if self.writer_trigger_tokens not in {8_000, 16_000, 32_000}:
             raise ValueError("writer_trigger_tokens must be 8000, 16000 or 32000")
         if self.writer_trigger not in WRITER_TRIGGERS:
-            raise ValueError("writer_trigger must be compaction or tokens")
+            raise ValueError("writer_trigger must be auto, compaction or tokens")
         if not 5 <= self.writer_idle_minutes <= 10_080:
             raise ValueError("writer_idle_minutes must be in 5..10080")
-        if self.retrieval_method not in {
-            "agent", "bm25", "embedding", "hybrid",
-        }:
+        if self.writer_trigger_turns != 0 and not 4 <= self.writer_trigger_turns <= 200:
+            raise ValueError("writer_trigger_turns must be 0 or in 4..200")
+        if self.retrieval_method not in RETRIEVAL_METHODS:
             raise ValueError("unsupported retrieval_method")
+        if not isinstance(self.retrieval_embedding_model, str):
+            raise ValueError("retrieval_embedding_model must be a string")
         if not 1 <= self.retrieval_top_k <= 10:
             raise ValueError("retrieval_top_k must be in 1..10")
         if self.hybrid_weighting not in HYBRID_WEIGHTINGS:
             raise ValueError("unsupported hybrid_weighting")
-
-
-WRITER_TRIGGERS = ("compaction", "tokens")
-# A write that waited for compaction has a long backlog; larger batches
-# mean fewer writer runs, each of which pays for the workspace again.
-COMPACTION_BATCH_TOKENS = 32_000
 
 
 # Share of the fused score given to the embedding ranking; BM25 gets the
@@ -156,11 +173,24 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
     weighting = hybrid.get("weighting", "auto")
     if not isinstance(weighting, str) or weighting not in HYBRID_WEIGHTINGS:
         weighting = "auto"
-    method = retrieval.get("method", "bm25")
-    if not isinstance(method, str) or method not in {
-        "agent", "bm25", "embedding", "hybrid",
-    }:
-        method = "bm25"
+    method = retrieval.get("method", DEFAULT_RETRIEVAL_METHOD)
+    if not isinstance(method, str) or method not in RETRIEVAL_METHODS:
+        method = DEFAULT_RETRIEVAL_METHOD
+    raw_embedding_model = retrieval.get("embedding_model", "")
+    embedding_model = (
+        raw_embedding_model.strip()
+        if isinstance(raw_embedding_model, str) else ""
+    )
+    raw_trigger_turns = writer.get("trigger_turns")
+    if raw_trigger_turns == 0 and not isinstance(raw_trigger_turns, bool):
+        trigger_turns = 0
+    elif isinstance(raw_trigger_turns, str) and raw_trigger_turns.strip() == "0":
+        trigger_turns = 0
+    else:
+        trigger_turns = _integer(
+            raw_trigger_turns, DEFAULT_WRITER_TRIGGER_TURNS,
+            minimum=4, maximum=200,
+        )
     max_budget_usd = _positive_float(
         writer.get("max_budget_usd") if "max_budget_usd" in writer else memory.get("max_budget_usd")
     )
@@ -178,16 +208,19 @@ def load_memory_config(config: dict[str, Any] | None = None) -> MemoryConfig:
         ),
         writer_trigger=(
             writer.get("trigger")
-            if writer.get("trigger") in WRITER_TRIGGERS else "compaction"
+            if writer.get("trigger") in WRITER_TRIGGERS else DEFAULT_WRITER_TRIGGER
         ),
         writer_idle_minutes=_integer(
-            writer.get("idle_minutes"), 360, minimum=5, maximum=10_080,
+            writer.get("idle_minutes"), DEFAULT_WRITER_IDLE_MINUTES,
+            minimum=5, maximum=10_080,
         ),
+        writer_trigger_turns=trigger_turns,
         writer_imported_sessions=_flag(writer, "imported_sessions", False),
         retrieval_method=method,
         retrieval_top_k=_integer(
             retrieval.get("top_k"), 5, maximum=10,
         ),
+        retrieval_embedding_model=embedding_model,
         hybrid_weighting=weighting,
         hybrid_file_boost=_flag(hybrid, "file_boost", True),
         project_layer=_flag(layers, "project", True),

@@ -9,8 +9,18 @@ Mirrors openai-responses.ts
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from dataclasses import dataclass
+import json
+import logging
 import os
+import re
+import threading
+import time
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+_log = logging.getLogger(__name__)
 
 from openprogram.models.providers.shared.github_copilot_headers import build_copilot_dynamic_headers, has_copilot_vision_input
 from openprogram.models.providers.shared.openai_responses import (
@@ -19,6 +29,7 @@ from openprogram.models.providers.shared.openai_responses import (
     read_responses_reply,
     with_reported_status,
 )
+from openprogram.models.providers.shared import responses_ws as _responses_ws
 from openprogram.models.providers.shared.responses_ws import (
     responses_ws_enabled,
     try_open_responses_ws_turn,
@@ -579,3 +590,528 @@ def _untyped_output_text(raw: dict[str, Any]) -> str:
                 parts.extend(block["text"].strip() for block in content
                              if isinstance(block, dict) and isinstance(block.get("text"), str))
     return "\n\n".join(part for part in parts if part)
+
+
+# ---------------------------------------------------------------------------
+# OpenAI ``POST /responses/compact`` reactive fast-path
+# ---------------------------------------------------------------------------
+
+_RESPONSES_COMPACT_LOCK = threading.Lock()
+_RESPONSES_COMPACT_REFUSED: set[tuple[str, str, str]] = set()
+_COMPACTION_ITEM_TYPES = frozenset({"compaction", "compaction_summary"})
+_RESPONSES_COMPACT_UNSUPPORTED_RE = re.compile(
+    r"not supported"
+    r"|unsupported"
+    r"|unknown url"
+    r"|invalid url"
+    r"|not found"
+    r"|not implemented"
+    r"|method not allowed"
+    r"|model_not_found"
+    r"|does not support.*compact"
+    r"|/responses/compact",
+    re.I,
+)
+_DATA_URL_IMAGE_RE = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", re.S)
+
+
+@dataclass(frozen=True)
+class ResponsesCompactionResult:
+    """Parsed result of OpenAI ``POST /responses/compact``."""
+
+    response_id: str | None
+    messages: list[Any]
+    raw_output: list[dict[str, Any]]
+    compaction_count: int
+    usage: Any | None = None
+    sealer_model: str = ""
+
+
+def _responses_compact_key(model: "Model", base_url: str | None = None) -> tuple[str, str, str]:
+    eff_base = (
+        str(base_url or "").strip()
+        or str(getattr(model, "base_url", None) or "").strip()
+        or "https://api.openai.com/v1"
+    ).rstrip("/").lower()
+    return (str(getattr(model, "provider", None) or "openai"), eff_base, str(getattr(model, "id", None) or ""))
+
+
+def _is_first_party_openai_url(base_url: str | None) -> bool:
+    raw = str(base_url or "").strip()
+    if not raw:
+        return True
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() == "https"
+        and (parts.hostname or "").lower() == "api.openai.com"
+        and port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def supports_responses_compact(
+    model: "Model",
+    *,
+    base_url: str | None = None,
+    allow_custom_base_url: bool = False,
+) -> bool:
+    """Whether ``model`` is eligible for OpenAI's ``POST /responses/compact``
+    reactive fast-path.
+
+    True only for first-party OpenAI Responses API models (``api == "openai-responses"``
+    and ``provider == "openai"`` on ``api.openai.com``, unless
+    ``allow_custom_base_url=True``) that have not previously refused
+    ``/responses/compact`` in this process.
+    """
+    if getattr(model, "api", None) != "openai-responses":
+        return False
+    provider = str(getattr(model, "provider", None) or "").strip().lower()
+    if provider != "openai":
+        return False
+    eff_base = base_url if base_url is not None else getattr(model, "base_url", None)
+    if not allow_custom_base_url and not _is_first_party_openai_url(eff_base):
+        return False
+    with _RESPONSES_COMPACT_LOCK:
+        return _responses_compact_key(model, eff_base) not in _RESPONSES_COMPACT_REFUSED
+
+
+def reset_responses_compact_fallback() -> None:
+    """Clear per-process ``/responses/compact`` refusal memory (for tests)."""
+    with _RESPONSES_COMPACT_LOCK:
+        _RESPONSES_COMPACT_REFUSED.clear()
+
+
+def _note_responses_compact_refused(model: "Model", base_url: str | None = None) -> None:
+    with _RESPONSES_COMPACT_LOCK:
+        _RESPONSES_COMPACT_REFUSED.add(_responses_compact_key(model, base_url))
+
+
+def build_responses_compact_payload(
+    model: "Model",
+    context: "Context",
+    opts: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the JSON request body for OpenAI ``POST /responses/compact``."""
+    from openprogram.models.providers.request_hygiene.sanitize_unicode import sanitize_surrogates
+
+    options = opts or {}
+    input_items = convert_responses_messages(model, context, include_system_prompt=False)
+    payload: dict[str, Any] = {
+        "model": model.id,
+        "input": input_items,
+    }
+    if context.system_prompt:
+        payload["instructions"] = sanitize_surrogates(context.system_prompt)
+    cache_ret = options.get("cache_retention")
+    if cache_ret != "none":
+        session_id = options.get("session_id")
+        if session_id:
+            payload["prompt_cache_key"] = str(session_id)
+        if _resolve_cache_retention(cache_ret) == "long":
+            payload["prompt_cache_retention"] = "24h"
+    service_tier = options.get("service_tier")
+    if service_tier in ("auto", "default", "flex", "priority"):
+        payload["service_tier"] = service_tier
+    return payload
+
+
+def _parse_compact_content_parts(value: Any) -> list[Any]:
+    from openprogram.models.providers.types import ImageContent, TextContent
+
+    if isinstance(value, str):
+        return [TextContent(text=value)] if value else []
+    parts: list[Any] = []
+    for part in value or ():
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype in ("input_text", "output_text", "text"):
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                parts.append(TextContent(text=text))
+        elif ptype == "input_image":
+            raw_url = part.get("image_url")
+            url = raw_url.get("url") if isinstance(raw_url, dict) else raw_url
+            if isinstance(url, str):
+                match = _DATA_URL_IMAGE_RE.match(url.strip())
+                if match:
+                    parts.append(ImageContent(mime_type=match.group(1), data=match.group(2)))
+        elif ptype == "input_file":
+            fname = str(part.get("filename") or "file").strip() or "file"
+            parts.append(TextContent(text=f"[{fname} compacted]"))
+    return parts
+
+
+def parse_responses_compact_output(
+    model: "Model",
+    payload: Any,
+) -> ResponsesCompactionResult:
+    """Parse an OpenAI ``POST /responses/compact`` JSON body into internal messages.
+
+    Encrypted ``compaction`` items are stored on an ``AssistantMessage`` as
+    ``ThinkingContent(thinking="", thinking_signature=<json>, redacted=True)``
+    so ``convert_responses_messages`` replays them verbatim to the same OpenAI
+    Responses model while ``transform_messages`` drops them safely if the
+    conversation later moves to a different model or provider.
+    """
+    from openprogram.models.providers.catalog.models import calculate_cost
+    from openprogram.models.providers.types import (
+        AssistantMessage,
+        TextContent,
+        ThinkingContent,
+        ToolCall,
+        ToolResultMessage,
+        Usage,
+        UserMessage,
+    )
+
+    if not isinstance(payload, dict):
+        raise ValueError("/responses/compact returned a non-object JSON payload")
+    raw_output = payload.get("output")
+    if not isinstance(raw_output, list) or not raw_output:
+        raise ValueError("/responses/compact returned an empty output list")
+
+    now_ms = int(time.time() * 1000)
+    messages: list[Any] = []
+    pending_assistant: list[Any] = []
+    tool_names: dict[str, str] = {}
+    tool_ids: dict[str, str] = {}
+    compaction_count = 0
+
+    def _flush_assistant() -> None:
+        if not pending_assistant:
+            return
+        has_tool_call = any(isinstance(b, ToolCall) for b in pending_assistant)
+        messages.append(
+            AssistantMessage(
+                content=list(pending_assistant),
+                api=model.api,
+                provider=model.provider,
+                model=model.id,
+                usage=Usage(),
+                stop_reason="toolUse" if has_tool_call else "stop",
+                timestamp=now_ms,
+            )
+        )
+        pending_assistant.clear()
+
+    clean_output: list[dict[str, Any]] = []
+    for item in raw_output:
+        if not isinstance(item, dict):
+            continue
+        clean_output.append(item)
+        kind = item.get("type") or ("message" if "role" in item else None)
+
+        if kind == "message":
+            role = item.get("role")
+            parts = _parse_compact_content_parts(item.get("content"))
+            if role in ("system", "developer"):
+                continue
+            if role == "assistant":
+                msg_id = str(item.get("id") or "").strip() or None
+                for part in parts:
+                    if isinstance(part, TextContent):
+                        pending_assistant.append(
+                            part.model_copy(update={"text_signature": msg_id}) if msg_id else part
+                        )
+            elif parts:
+                _flush_assistant()
+                messages.append(UserMessage(content=parts, timestamp=now_ms))
+
+        elif kind in _COMPACTION_ITEM_TYPES:
+            sealed = item.get("encrypted_content")
+            if not isinstance(sealed, str) or not sealed.strip():
+                raise ValueError("/responses/compact compaction item missing encrypted_content")
+            kept = {k: v for k, v in item.items() if k != "id" and v is not None}
+            pending_assistant.append(
+                ThinkingContent(
+                    type="thinking",
+                    thinking="",
+                    thinking_signature=json.dumps(kept, ensure_ascii=False),
+                    redacted=True,
+                )
+            )
+            compaction_count += 1
+
+        elif kind == "reasoning":
+            summary = "\n\n".join(
+                str(s.get("text") or "")
+                for s in (item.get("summary") or ())
+                if isinstance(s, dict) and s.get("text")
+            ).strip()
+            sealed = item.get("encrypted_content")
+            if isinstance(sealed, str) and sealed.strip():
+                kept = {k: v for k, v in item.items() if k != "id" and v is not None}
+                pending_assistant.append(
+                    ThinkingContent(
+                        type="thinking",
+                        thinking=summary,
+                        thinking_signature=json.dumps(kept, ensure_ascii=False),
+                        redacted=not bool(summary),
+                    )
+                )
+            elif summary:
+                pending_assistant.append(ThinkingContent(type="thinking", thinking=summary))
+
+        elif kind == "function_call":
+            call_id = str(item.get("call_id") or "").strip()
+            item_id = str(item.get("id") or "").strip()
+            tc_id = f"{call_id}|{item_id}" if (call_id and item_id) else (call_id or item_id or "call_0")
+            name = str(item.get("name") or "").strip()
+            if call_id:
+                tool_ids[call_id] = tc_id
+                if name:
+                    tool_names[call_id] = name
+            pending_assistant.append(
+                ToolCall(
+                    type="toolCall",
+                    id=tc_id,
+                    name=name,
+                    **read_tool_arguments(item.get("arguments")).fields(),
+                )
+            )
+
+        elif kind == "function_call_output":
+            _flush_assistant()
+            call_id = str(item.get("call_id") or "").strip()
+            raw_out = item.get("output")
+            if isinstance(raw_out, str):
+                out_parts = [TextContent(text=raw_out)]
+            else:
+                out_parts = _parse_compact_content_parts(raw_out) or [TextContent(text="")]
+            messages.append(
+                ToolResultMessage(
+                    tool_call_id=tool_ids.get(call_id, call_id),
+                    tool_name=tool_names.get(call_id, ""),
+                    content=out_parts,
+                    is_error=False,
+                    timestamp=now_ms,
+                )
+            )
+
+    _flush_assistant()
+    if not messages or compaction_count <= 0:
+        raise ValueError("/responses/compact output contained no usable compaction items")
+
+    usage_obj: Usage | None = None
+    usage_raw = payload.get("usage")
+    if isinstance(usage_raw, dict):
+        details = usage_raw.get("input_tokens_details") or {}
+        cached = int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
+        total_in = int(usage_raw.get("input_tokens") or 0)
+        in_tok = max(0, total_in - cached)
+        out_tok = int(usage_raw.get("output_tokens") or 0)
+        tot_tok = int(usage_raw.get("total_tokens") or (in_tok + out_tok + cached))
+        usage_obj = Usage(
+            input=in_tok,
+            output=out_tok,
+            cache_read=cached,
+            total_tokens=tot_tok,
+            tokens_reported=usage_raw.get("input_tokens") is not None,
+        )
+        calculate_cost(model, usage_obj)
+
+    resp_id = str(payload.get("id") or "").strip() or None
+    sealer = f"{model.provider}/{model.id}" if getattr(model, "provider", None) else str(model.id)
+    return ResponsesCompactionResult(
+        response_id=resp_id,
+        messages=messages,
+        raw_output=clean_output,
+        compaction_count=compaction_count,
+        usage=usage_obj,
+        sealer_model=sealer,
+    )
+
+
+def _record_compact_usage_sync(model: "Model", usage: Any) -> None:
+    from openprogram.models.providers import usage_port
+    from openprogram.models.providers.types import AssistantMessage
+
+    msg = AssistantMessage(
+        content=[],
+        api=model.api,
+        provider=model.provider,
+        model=model.id,
+        usage=usage,
+        stop_reason="stop",
+        timestamp=int(time.time() * 1000),
+    )
+    with usage_port.usage_scope(call_kind="compaction", call_label="responses_compact"):
+        usage_port.record_message(model, msg)
+
+
+def _is_responses_compact_unsupported(status_code: int, payload: Any, text: str) -> bool:
+    if status_code in (404, 405, 501):
+        return True
+    if status_code != 400:
+        return False
+    err_msg = ""
+    err_code = ""
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            err_msg = str(err.get("message") or "")
+            err_code = str(err.get("code") or "")
+    combined = f"{err_code} {err_msg} {text}"
+    return bool(_RESPONSES_COMPACT_UNSUPPORTED_RE.search(combined))
+
+
+async def _await_with_cancel(coro: Any, *, timeout_s: float, signal: Any) -> Any:
+    """Await ``coro`` with ``timeout_s`` while polling caller ``signal``."""
+    task = asyncio.ensure_future(coro)
+    deadline = time.monotonic() + max(0.5, float(timeout_s))
+    try:
+        while True:
+            if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
+                task.cancel()
+                raise asyncio.CancelledError("responses compact cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                task.cancel()
+                raise TimeoutError(f"POST /responses/compact timed out after {timeout_s}s")
+            wait_step = min(remaining, 0.25) if signal is not None else remaining
+            done, _ = await asyncio.wait({task}, timeout=wait_step)
+            if task in done:
+                return task.result()
+    except BaseException:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+        raise
+
+
+async def compact_via_responses_api(
+    model: "Model",
+    context: "Context",
+    options: "SimpleStreamOptions | dict[str, Any] | None" = None,
+    *,
+    timeout_s: float = 45.0,
+    allow_custom_base_url: bool = False,
+    record_usage: bool = True,
+) -> ResponsesCompactionResult | None:
+    """Invoke OpenAI ``POST /responses/compact`` as a reactive fast-path.
+
+    Returns a :class:`ResponsesCompactionResult` on success, or ``None`` when
+    the model/credential is ineligible, the endpoint rejects compaction
+    (remembered per process on 400/404/405/501), or the call times out or
+    errors — allowing callers to fall back seamlessly to CLM-Epoch Hybrid /
+    local text summarization. Caller cancellation still raises
+    :class:`asyncio.CancelledError`.
+    """
+    opts: dict[str, Any] = (
+        dict(options)
+        if isinstance(options, dict)
+        else (
+            {
+                "api_key": getattr(options, "api_key", None),
+                "credential": getattr(options, "credential", None),
+                "headers": getattr(options, "headers", None),
+                "session_id": getattr(options, "session_id", None),
+                "cache_retention": getattr(options, "cache_retention", None),
+                "service_tier": getattr(options, "service_tier", None),
+                "signal": getattr(options, "signal", None),
+            }
+            if options is not None
+            else {}
+        )
+    )
+    signal = opts.get("signal")
+    if signal is not None and callable(getattr(signal, "is_set", None)) and signal.is_set():
+        raise asyncio.CancelledError("responses compact cancelled")
+
+    conn = opts.get("credential")
+    if conn is not None and getattr(conn, "kind", None) in ("oauth", "device_code", "import"):
+        return None
+    api_key = str(opts.get("api_key") or "").strip()
+    if not api_key:
+        return None
+
+    conn_base_url = conn.base_url if conn and getattr(conn, "base_url", None) else None
+    conn_headers = conn.headers if conn and getattr(conn, "headers", None) else {}
+    resolved_base_url, resolved_headers = _resolve_transport_config(
+        model,
+        context,
+        api_key,
+        opts.get("headers"),
+        conn_base_url=conn_base_url,
+        conn_headers=conn_headers,
+        session_id=opts.get("session_id"),
+    )
+    if not supports_responses_compact(
+        model,
+        base_url=resolved_base_url or getattr(model, "base_url", None),
+        allow_custom_base_url=allow_custom_base_url,
+    ):
+        return None
+
+    body = build_responses_compact_payload(model, context, opts)
+    if not body.get("input"):
+        return None
+
+    eff_base, client, req_headers = _responses_ws._responses_http_client(
+        resolved_base_url or getattr(model, "base_url", None),
+        api_key,
+        resolved_headers,
+    )
+    eff_timeout = max(1.0, float(timeout_s))
+
+    try:
+        reply = await _await_with_cancel(
+            client.post(
+                f"{eff_base}/responses/compact",
+                json=body,
+                headers=req_headers,
+                timeout=eff_timeout,
+            ),
+            timeout_s=eff_timeout,
+            signal=signal,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - caller falls back to local compaction
+        _log.warning("POST /responses/compact failed for %s; falling back: %s", model.id, exc)
+        return None
+
+    status = int(getattr(reply, "status_code", 0) or 0)
+    raw_text = str(getattr(reply, "text", "") or "")
+    try:
+        payload = reply.json()
+    except ValueError:
+        payload = None
+
+    if status < 200 or status >= 300:
+        if _is_responses_compact_unsupported(status, payload, raw_text):
+            _note_responses_compact_refused(model, eff_base)
+            _log.info(
+                "POST /responses/compact unsupported for %s (HTTP %d); remembering fallback",
+                model.id,
+                status,
+            )
+        else:
+            _log.warning(
+                "POST /responses/compact returned HTTP %d for %s; falling back: %s",
+                status,
+                model.id,
+                raw_text[:200],
+            )
+        return None
+
+    try:
+        result = parse_responses_compact_output(model, payload)
+    except ValueError as exc:
+        _log.warning("POST /responses/compact returned unusable output for %s: %s", model.id, exc)
+        return None
+
+    if record_usage and result.usage is not None:
+        try:
+            _record_compact_usage_sync(model, result.usage)
+        except Exception:  # noqa: BLE001 - telemetry never fails compaction
+            _log.debug("failed recording /responses/compact usage", exc_info=True)
+
+    return result

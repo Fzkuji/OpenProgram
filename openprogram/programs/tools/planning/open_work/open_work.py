@@ -18,17 +18,9 @@ def _current() -> str:
 @function(
     name="open_work",
     description=(
-        "This conversation's open work: what you still owe the user after the "
-        "current task (a reply you wait on, a check you promised, a draft the "
-        "user has not answered). It stays with the conversation and shows in "
-        "your system prompt on every turn here. For planning the steps of the "
-        "current task, use task_start instead.\n"
-        "\n"
-        "Args:\n"
-        "  action: list | add | update | done | remove.\n"
-        "  text: for add, or a new text for update: one line.\n"
-        "  note: details or the latest state (optional).\n"
-        "  id: the item, for update, done and remove."
+        "Track cross-turn follow-ups owed to the user in this conversation (shown in `<open_work>` every turn; "
+        "use `task_start` for current-turn steps). "
+        "Args: action (list|add|update|done|remove), text (1 line for add/update), note (optional), id (for update/done/remove)."
     ),
     toolset=["core"],
 )

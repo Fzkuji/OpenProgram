@@ -240,3 +240,18 @@ def test_title_typed_while_the_first_turn_runs_is_kept(db, model, monkeypatch):
     titles._maybe_auto_title(db, SID, began, user, reply)
     assert db.get_session(SID)["title"] == "Phone test two"
     assert model == []
+
+
+def test_externally_synced_session_title_is_not_overwritten_by_auto_title(db, model):
+    db.update_session(
+        SID,
+        title="Codex thread title",
+        imported_from={"agent": "codex", "source_id": "th-1", "title": "Codex thread title"},
+    )
+    _append(db, [GITHUB_TURNS[1]], start=0)
+    user, reply = GITHUB_TURNS[1]
+    titles._maybe_auto_title(db, SID, db.get_session(SID), user, reply)
+    row = db.get_session(SID)
+    assert row["title"] == "Codex thread title"
+    assert not (row.get("extra_meta") or {}).get("_auto_titled")
+    assert model == []

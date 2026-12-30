@@ -4,6 +4,12 @@
  *  update applied here. An update that does not follow the cursor means the
  *  view missed something, and it reads once at the anchor. */
 import { applyTranscriptChanges, viewHoldsTurn, type UpdateEffect } from "@/lib/chat/transcript/model/apply-transcript-update";
+import { isSettled } from "@/lib/chat/transcript/model/row-status";
+import {
+  clearToolPreparingForRow,
+  clearToolPreparingForSession,
+  reconcileToolPreparing,
+} from "@/lib/chat/tool-preparing";
 import { isSubAgentChatKey } from "@/lib/chat/transcript/sub-agent-keys";
 import { reloadSubAgentTranscript, subAgentCursor, advanceSubAgentCursor, forgetSubAgentCursor, subAgentViews } from "@/lib/chat/transcript/sub-agent-transcripts";
 import type { TranscriptChange } from "@/lib/chat/transcript/model/wire-types.generated";
@@ -46,10 +52,55 @@ function runEffect(view: string, effect: UpdateEffect): void {
 
 onTextFrameGap(readAtAnchor);
 
+function reconcilePreparingRow(
+  sessionId: string,
+  row: { id?: unknown; status?: unknown; blocks?: unknown },
+): void {
+  const rowId = typeof row.id === "string" ? row.id : "";
+  if (!rowId) return;
+  if (typeof row.status === "string" && isSettled(row.status)) {
+    clearToolPreparingForRow(sessionId, rowId);
+    return;
+  }
+  if (!Array.isArray(row.blocks) || row.blocks.length === 0) return;
+  const ids: string[] = [];
+  for (const raw of row.blocks) {
+    if (raw && typeof raw === "object") {
+      const block = raw as { type?: unknown; tool_call_id?: unknown };
+      if (block.type === "tool" && typeof block.tool_call_id === "string" && block.tool_call_id) {
+        ids.push(block.tool_call_id);
+      }
+    }
+  }
+  if (ids.length > 0) reconcileToolPreparing(sessionId, rowId, ids);
+}
+
+function reconcilePreparingChanges(sessionId: string, changes: readonly TranscriptChange[]): void {
+  for (const change of changes) {
+    if (change.kind === "item_upsert") {
+      if (change.list === "blocks" && change.item?.type === "tool"
+          && typeof change.item.tool_call_id === "string" && change.item.tool_call_id) {
+        reconcileToolPreparing(sessionId, change.rowId, [change.item.tool_call_id]);
+      }
+    } else if (change.kind === "row_upsert") {
+      reconcilePreparingRow(sessionId, change.row);
+    } else if (change.kind === "turn_upsert") {
+      for (const row of change.turn.rows) reconcilePreparingRow(sessionId, row);
+    } else if (change.kind === "row_patch") {
+      if (typeof change.fields.status === "string" && isSettled(change.fields.status)) {
+        clearToolPreparingForRow(sessionId, change.rowId);
+      }
+    }
+  }
+}
+
 /** A chat ack told a socket with no view of its session what the view holds. */
 export function applyFirstRead(sessionId: string, read: { turns: WireTurn[]; window: TurnWindow }): void {
   if (staleHistoryRead(sessionId, read.window)) return;
   applyReadToView(sessionId, seedWholeRead(sessionId, read.turns, read.window));
+  for (const turn of read.turns) {
+    for (const row of turn.rows) reconcilePreparingRow(sessionId, row);
+  }
 }
 
 /** Apply one update, or send the view for one read when it has fallen behind. */
@@ -81,6 +132,7 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
     { holdsTurn: viewHoldsTurn(historyWindow, rows), atLatest, windowListsTurn: historyWindow ? (turnId) => historyWindow.knowsTurn(turnId) : undefined },
   );
   store.writeView(view, result);
+  reconcilePreparingChanges(frame.session_id, frame.changes);
   if (isSubAgent) advanceSubAgentCursor(view, frame.revision);
   else if (page) {
     if (historyWindow) {
@@ -100,6 +152,7 @@ export function applyTranscriptUpdate(frame: UpdateFrame): void {
 
 /** The socket lost updates for this session: every view of it reads once. */
 export function repairSessionViews(sessionId: string): void {
+  clearToolPreparingForSession(sessionId);
   if (useSessionHistory.getState().pages[sessionId]) { noteBehind(sessionId); readAtAnchor(sessionId); }
   for (const view of subAgentViews(sessionId)) readAtAnchor(view);
 }

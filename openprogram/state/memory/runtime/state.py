@@ -180,11 +180,20 @@ def should_incremental_write(
     now: datetime,
     *,
     token_threshold: int,
-    idle_after: timedelta = timedelta(hours=1),
+    idle_after: timedelta = timedelta(minutes=20),
+    unprocessed_turns: int = 0,
+    turn_threshold: int = 0,
+    min_turn_tokens: int = 120,
 ) -> bool:
-    return unprocessed_tokens >= token_threshold or (
-        unprocessed_tokens > 0 and now - last_message_at >= idle_after
-    )
+    if unprocessed_tokens >= token_threshold:
+        return True
+    if (
+        turn_threshold > 0
+        and unprocessed_turns >= turn_threshold
+        and unprocessed_tokens >= min(min_turn_tokens, token_threshold)
+    ):
+        return True
+    return unprocessed_tokens > 0 and now - last_message_at >= idle_after
 
 
 def should_local_reorganize(

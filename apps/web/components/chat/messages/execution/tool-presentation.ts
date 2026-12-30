@@ -142,6 +142,63 @@ export function parseToolArgs(input?: string): Args {
   }
 }
 
+/** Unwrap cache-safe deferred proxy calls: `tool_search(call="<tool>", arguments={...})`
+ *  resolves to the underlying tool name and argument object so timeline rows,
+ *  group summaries, inline diffs, and approval cards render the real operation. */
+export function unwrapToolSearch(name: string, args: Args): { name: string; args: Args; proxied: boolean } {
+  if (name !== "tool_search") return { name, args, proxied: false };
+  const target = typeof args.call === "string" ? args.call.trim() : "";
+  if (!target || target === "tool_search") return { name, args, proxied: false };
+  const rawNested = args.arguments;
+  let nested: Args = {};
+  if (rawNested && typeof rawNested === "object" && !Array.isArray(rawNested)) {
+    const { task_progress: _progress, ...rest } = rawNested as Args;
+    nested = rest;
+  } else if (typeof rawNested === "string" && rawNested.trim()) {
+    nested = parseToolArgs(rawNested);
+  }
+  return { name: target, args: nested, proxied: true };
+}
+
+function toolSearchTarget(args: Args): string | undefined {
+  const raw = pick(args, "select", "query");
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/^select:\s*/i, "").trim();
+  if (!cleaned) return raw;
+  return cleaned.includes(",") ? cleaned.split(",").map((s) => s.trim()).filter(Boolean).join(", ") : cleaned;
+}
+
+function waitAgentsTarget(args: Args, text: Text): string | undefined {
+  if (Array.isArray(args.ids)) {
+    const ids = args.ids.map(str).filter((v): v is string => Boolean(v));
+    if (ids.length === 1) return ids[0];
+    if (ids.length > 1) return text(`${ids.length} agents`, `${ids.length} 个 Agent`);
+  }
+  const singleId = pick(args, "ids", "id");
+  if (singleId) return singleId;
+  if (args.wait_all === true) return text("all", "全部");
+  return undefined;
+}
+
+function contextManagePresentation(args: Args, text: Text): ToolPresentation {
+  const action = (pick(args, "action") ?? "").toLowerCase();
+  const titles: Record<string, [string, string]> = {
+    pin: ["Staged context pin", "暂存上下文固定项"],
+    unpin: ["Removed context pin", "移除上下文固定项"],
+    note: ["Staged context note", "暂存上下文笔记"],
+    stage_prune: ["Staged context prune", "暂存上下文裁剪"],
+    commit_epoch: ["Committed epoch", "提交上下文纪元"],
+    search: ["Searched archive", "搜索历史归档"],
+    expand: ["Expanded archive", "展开历史归档"],
+    status: ["Inspected context", "查看上下文状态"],
+    inspect: ["Inspected context", "查看上下文状态"],
+  };
+  const [en, zh] = titles[action] ?? ["Managed context", "管理上下文"];
+  const target = firstLine(pick(args, "label", "section", "query", "target", "epoch_id", "text"))
+    ?? (action && !(action in titles) ? action : undefined);
+  return { icon: "layers", tone: "memory", title: text(en, zh), target };
+}
+
 /** Where a computer_use step lands on its target, for the verb's phrase. */
 function placeOf(call: CallTarget, app: string | undefined): { place: Place; list: Place } {
   const machine = call.machine ? machineLabel(call.machine) : "";
@@ -220,11 +277,28 @@ export function presentTool(
   text: Text,
   options: PresentToolOptions = {},
 ): ToolPresentation {
-  const name = GIVEN_TOOL.exec(calledAs)?.[1] ?? calledAs;
-  if (options.providerExecuted && name === "web_search") return presentProviderSearch(input, text);
-  const args = parseToolArgs(input);
+  const rawName = GIVEN_TOOL.exec(calledAs)?.[1] ?? calledAs;
+  if (options.providerExecuted && rawName === "web_search") return presentProviderSearch(input, text);
+  const rawArgs = parseToolArgs(input);
+  const unwrapped = unwrapToolSearch(rawName, rawArgs);
+  if (unwrapped.proxied) {
+    return presentTool(unwrapped.name, JSON.stringify(unwrapped.args), text, options);
+  }
+  const name = unwrapped.name;
+  const args = unwrapped.args;
   const path = shortPath(pick(args, "path", "file_path", "filename", "file", "notebook_path"));
   switch (name) {
+    case "tool_search":
+      return { icon: "magnifier", tone: "system", title: text("Loaded tools", "加载工具"),
+        target: toolSearchTarget(args) };
+    case "wait_agents":
+      return { icon: "ghost", tone: "agent", title: text("Waited for agents", "等待子 Agent"),
+        target: waitAgentsTarget(args, text) };
+    case "context_manage":
+      return contextManagePresentation(args, text);
+    case "chat_send":
+      return { icon: "plain-2", tone: "agent", title: text("Sent message", "发送消息"),
+        target: firstLine(pick(args, "channel", "to", "text")) };
     case "computer_use":
       return computerUseToolPresentation(args, text);
     case "gui_agent":

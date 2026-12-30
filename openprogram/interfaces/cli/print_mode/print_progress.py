@@ -158,6 +158,8 @@ class Progress:
         self.answer = ""  # what stdout got, as it was streamed
         self.after_steps = False
         self.ended = False
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
 
     # -- lines --
 
@@ -187,6 +189,8 @@ class Progress:
 
     def _end_text(self) -> None:
         """Finish the answer's line before something else is written."""
+        if tail := self._stream_text.flush():
+            self._text(tail)
         if self.answer and not self.answer.endswith("\n"):
             self._write_answer("\n")
 
@@ -229,11 +233,9 @@ class Progress:
 
     def _event(self, event: dict) -> None:
         what = event.get("type")
-        if what == "text":
-            from openprogram.state.messages.reply_text import stream_text
-
-            self._text(stream_text(event))
-        elif what == "thinking":
+        if piece := self._stream_text.event(event):
+            self._text(piece)
+        if what == "thinking":
             if not self.calls:
                 self.live.show(tr("Thinking", "正在思考"), self._plan_note())
         elif what in ("tool_use", "tool_start"):

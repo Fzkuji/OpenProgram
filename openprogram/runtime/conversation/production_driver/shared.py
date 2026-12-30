@@ -191,6 +191,8 @@ _ADDED_REQUEST_DEFAULTS = {
     "recall_query": None, "detached": False, "starts_goal": False,
     "channel_origin": None, "limit_continuation": None, "auto_choice": None, "model_switch": None,
     "compare": None,
+    "max_turns": None, "max_budget_usd": None, "fallback_models": None,
+    "allowed_tools": None, "disallowed_tools": None, "append_system_prompt": None,
 }
 
 

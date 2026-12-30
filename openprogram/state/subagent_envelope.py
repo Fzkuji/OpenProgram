@@ -53,6 +53,9 @@ READ_ONLY_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "grep",
     "list",
     "repo_code_graph",
+    "lsp_definition",
+    "lsp_references",
+    "lsp_diagnostics",
     "lsp_hover",
     "lsp_symbols",
     "lsp_call_hierarchy",
@@ -64,6 +67,7 @@ READ_ONLY_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "search_knowledge",
     "list_jobs",
     "job_output",
+    "wait_agents",
     "web_search",
     "web_fetch",
     "tool_search",
@@ -255,13 +259,17 @@ class SubagentEnvelopeTracker:
         tool_name: str,
         *,
         canonical_name: str | None = None,
-        runs: str | None = None,
+        runs: str | tuple[str, ...] | list[str] | None = None,
         is_known_read_only: bool = False,
+        outer_allows: bool = True,
     ) -> str | None:
         """Return denial reason if *tool_name* (or resolved alias) is disallowed by this or any parent envelope.
 
-        ``runs`` is the tool a call of this one runs (``program`` runs a Program): the call is
-        denied when either is, and allowed when either is on the allow list.
+        ``runs`` is the tool (or chained sequence of tools) a call of this one runs:
+        the call is denied when any hop is denied, and allowed when any hop is on the
+        allow list (unless ``outer_allows=False``, as for a generic proxy like
+        ``tool_search(call=...)``, where only the inner ``runs`` hops can satisfy
+        ``read_only`` or ``allowed_tools``).
         """
         names: list[str] = []
         raw_clean = str(tool_name or "").strip().lower()
@@ -270,30 +278,45 @@ class SubagentEnvelopeTracker:
         can_clean = str(canonical_name or "").strip().lower()
         if can_clean and can_clean not in names:
             names.append(can_clean)
-        runs_clean = str(runs or "").strip().lower()
-        if runs_clean and runs_clean not in names:
-            names.append(runs_clean)
+        raw_runs = (runs,) if isinstance(runs, str) else tuple(runs or ())
+        runs_names: list[str] = []
+        for item in raw_runs:
+            item_clean = str(item or "").strip().lower()
+            if item_clean:
+                if item_clean not in runs_names:
+                    runs_names.append(item_clean)
+                if item_clean not in names:
+                    names.append(item_clean)
         if not names:
             return "empty tool name denied by subagent envelope"
+
+        allow_check_names = runs_names if (runs_names and not outer_allows) else names
+        shown_name = runs_names[-1] if (runs_names and not outer_allows) else (can_clean or raw_clean)
 
         env = self.envelope
         if env.read_only:
             for nm in names:
                 if nm in READ_ONLY_DENIED_TOOLS:
                     return f"tool {nm!r} is forbidden inside read_only subagent envelope"
-            if not is_known_read_only and not any(nm in READ_ONLY_ALLOWED_TOOLS for nm in names):
-                return f"tool {can_clean or raw_clean!r} is not on read_only allowlist inside subagent envelope"
+            if not is_known_read_only:
+                if runs_names and not outer_allows:
+                    disallowed = next((nm for nm in runs_names if nm not in READ_ONLY_ALLOWED_TOOLS), None)
+                    if disallowed is not None:
+                        return f"tool {disallowed!r} is not on read_only allowlist inside subagent envelope"
+                elif not any(nm in READ_ONLY_ALLOWED_TOOLS for nm in names):
+                    return f"tool {shown_name!r} is not on read_only allowlist inside subagent envelope"
         for nm in names:
             if nm in env.denied_tools:
                 return f"tool {nm!r} is explicitly denied by subagent envelope"
-        if env.allowed_tools is not None and not any(nm in env.allowed_tools for nm in names):
-            return f"tool {can_clean or raw_clean!r} is not in subagent envelope allowed_tools"
+        if env.allowed_tools is not None and not any(nm in env.allowed_tools for nm in allow_check_names):
+            return f"tool {shown_name!r} is not in subagent envelope allowed_tools"
         if self.parent is not None:
             return self.parent.check_tool_allowed(
                 tool_name,
                 canonical_name=canonical_name,
                 runs=runs,
                 is_known_read_only=is_known_read_only,
+                outer_allows=outer_allows,
             )
         return None
 

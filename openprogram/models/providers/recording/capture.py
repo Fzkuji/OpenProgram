@@ -436,6 +436,8 @@ def _block_message_units(message: Any) -> list[Unit]:
             kind = next(iter(block), "block")
         units.append(Unit(f"history:{role}:{kind}",
                           _canonical({"role": role, "first": index == 0, "block": block})))
+    if not units and role == "system" and isinstance(message.get("output_config"), dict):
+        units.append(Unit("history:system:output_config", _canonical(_unmarked(message))))
     return units
 
 

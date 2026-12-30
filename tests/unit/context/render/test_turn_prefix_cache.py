@@ -691,3 +691,166 @@ def test_a_replayed_tool_receipt_must_identify_the_same_call(receipt):
     with pytest.raises(ValueError, match="tool receipt does not match the call"):
         record.record_tool_result("requested", {**receipt, "content": []}, is_error=False, outcome="completed", repeat_failures={})
     assert record.position == position and record.state.tool_results() == []
+
+
+# Mid-turn synthetic runtime notes --------------------------------------------
+
+
+def test_a_quiet_turn_progress_note_keeps_the_prefix_across_turns(bench, tmp_path):
+    """After ``QUIET_ROUNDS`` tool-only rounds, the loop appends ``progress_note.NOTE``
+    into the turn's context. Recording it as an unshown note lets the next turn
+    replay the exact cached prefix without showing the note in the UI."""
+    from openprogram.interfaces.server.transcript.blocks import project_blocks
+    from openprogram.runtime.agent.loop.progress_note import NOTE, QUIET_ROUNDS
+    from openprogram.state.messages.reply_text import reply_text
+    from openprogram.state.store.session.reading.parts import blocks_of
+
+    quiet_calls = _calls(bench, *(f"k{n}" for n in range(QUIET_ROUNDS + 1)))
+    first = bench.turn("inspect everything", *quiet_calls, _text(bench, "All checked."))
+    bench.turn("follow up", _text(bench, "ok"))
+
+    assert _count(bench.history(QUIET_ROUNDS - 1), NOTE) == 0
+    assert _count(bench.history(QUIET_ROUNDS), NOTE) == 1
+    assert _count(bench.history(-1), NOTE) == 1
+    _assert_next_turn_extends(bench)
+    assert [check.break_cause for check in _checks(bench, tmp_path)] == [None] * len(bench.requests)
+
+    # Unshown everywhere users or clients read the reply.
+    assert NOTE not in first.final_text
+    assert all("runtime_notes" not in block and block.get("type") != "note" for block in first.blocks)
+    node = bench.db.get_node("c1", first.assistant_msg_id)
+    assert NOTE not in (node.output or "")
+    stored_blocks = blocks_of(node)
+    assert all("runtime_notes" not in block and block.get("type") != "note" for block in stored_blocks)
+    assert NOTE not in reply_text(stored_blocks)
+    drawn, _tools, _thinking = project_blocks(first.assistant_msg_id, stored_blocks)
+    assert all(NOTE not in (b.get("text") or "") for b in drawn)
+
+
+def test_a_tool_loop_warning_keeps_the_prefix_across_turns(bench, tmp_path):
+    """A mid-turn tool-loop warning stays in the replayed prefix of Turn 2 so
+    the provider cache stays hot, while staying hidden from user-facing blocks."""
+    from openprogram.runtime.agent.loop.tool_loop_guard import ToolLoopGuard
+
+    warn_at = ToolLoopGuard()._warn_after
+    repeated = [call(bench.model, n, key="same") for n in range(1, warn_at + 1)]
+    pivot = call(bench.model, warn_at + 1, key="other")
+    first = bench.turn("check same", *repeated, pivot, _text(bench, "Switched to other."))
+    bench.turn("thanks", _text(bench, "ok"))
+
+    assert _count(bench.history(-2), "Loop warning:") == 1
+    assert _count(bench.history(-1), "Loop warning:") == 1
+    _assert_next_turn_extends(bench)
+    assert [check.break_cause for check in _checks(bench, tmp_path)] == [None] * len(bench.requests)
+    assert "Loop warning:" not in first.final_text
+
+
+def test_a_length_continuation_note_keeps_the_prefix_across_turns(bench, tmp_path):
+    """An automatic continuation note after ``stop_reason='length'`` is replayed
+    in Turn 2 at the same position without appearing in the reply text."""
+    first = bench.turn(
+        "write a long answer",
+        reply(bench.model, TextContent(text="First half "), stop="length"),
+        _text(bench, "second half."),
+    )
+    bench.turn("continue", _text(bench, "ok"))
+
+    continuation = "Continue from the completed work"
+    assert _count(bench.history(1), continuation) == 1
+    assert _count(bench.history(2), continuation) == 1
+    _assert_next_turn_extends(bench)
+    assert [check.break_cause for check in _checks(bench, tmp_path)] == [None] * len(bench.requests)
+    assert continuation not in first.final_text
+
+
+def test_durable_turn_record_runtime_note_replays_in_render_and_resume(bench):
+    """Durable turns write unshown ``note`` parts via ``TurnRecord.record_note``.
+    Resumed continuations and next-turn DAG renders replay them in wire order
+    while ``blocks_of``, ``growth``, and ``reply_text`` hide them."""
+    from types import SimpleNamespace
+
+    from openprogram.runtime.agent.loop.progress_note import NOTE
+    from openprogram.runtime.conversation.checkpoint import AgentContinuation
+    from openprogram.runtime.conversation.turn_runtime.call_records import record_call
+    from openprogram.runtime.context.session_dag.render import render_dag_messages
+    from openprogram.runtime.execution.turn_record import TurnRecord, load_turn
+    from openprogram.state.messages.reply_text import reply_text
+    from openprogram.state.store.session.reading.growth import UNSHOWN
+    from openprogram.state.store.session.reading.parts import blocks_of, responses_of
+    from tests.support.turn_records import TURN, conversation
+
+    model = bench.model
+    sessions = conversation("c1")
+    record = TurnRecord("c1", "run-1", sessions=sessions)
+    req = SimpleNamespace(session_id="c1", agent_id="main", source="web", user_msg_id=TURN["user_message_id"])
+
+    r1 = reply(model, ToolCall(id="call_1|fc_1", name="lookup", arguments={"key": "a"}), stop="toolUse")
+    r2 = reply(model, TextContent(text="Checking b."),
+               ToolCall(id="call_2|fc_2", name="lookup", arguments={"key": "b"}), stop="toolUse")
+    r3 = _text(bench, "All done.")
+
+    def _finish_call(call_id: str, key: str) -> None:
+        sent_args = json.dumps({"key": key})
+        result_text = f"value of {key} is 42"
+        node_id = record.call_id(call_id)
+        record.record_tool_result(
+            call_id,
+            ToolResultMessage(
+                tool_call_id=call_id, tool_name="lookup", timestamp=0,
+                content=[TextContent(text=result_text)],
+            ).model_dump(mode="json"),
+            is_error=False, outcome="completed", repeat_failures={},
+            write_call=lambda: record_call(
+                sessions, req, TURN["assistant_message_id"], call_id,
+                name="lookup", sent=sent_args, result=result_text, programs={},
+                is_error=False, outcome="completed", node_id=node_id, made=sent_args,
+            ),
+        )
+
+    record.record_decision(r1.model_dump(mode="json"), action_id="a1", turn=TURN)
+    _finish_call("call_1|fc_1", "a")
+    record.record_note(NOTE, turn=TURN)
+    record.record_decision(r2.model_dump(mode="json"), action_id="a2", turn=TURN)
+    _finish_call("call_2|fc_2", "b")
+    record.record_decision(r3.model_dump(mode="json"), action_id="a3", turn=TURN)
+
+    # 1. Reload via TurnRecord / AgentContinuation (resume path).
+    loaded = load_turn("c1", record.place(), sessions=sessions)
+    assert loaded.decisions[0].notes_after == [NOTE]
+    cont = AgentContinuation(
+        checkpoint=None, request=None, state=loaded, place=record.place(),
+        user_message_id=TURN["user_message_id"], assistant_message_id=TURN["assistant_message_id"],
+        assistant_message=r3, tool_results=(), resolved_snapshot={}, display=(),
+    )
+    prior = cont.prior_messages()
+    assert [getattr(m, "role", None) for m in prior] == [
+        "assistant", "toolResult", "user", "assistant", "toolResult",
+    ]
+    assert prior[2].content == NOTE and prior[2].synthetic_note is True
+
+    # 2. Unshown in UI / blocks_of / growth / reply_text; present in responses_of(include_notes=True).
+    assert "note" in UNSHOWN
+    reply_node = sessions.get_node("c1", TURN["assistant_message_id"])
+    assert all(b.get("type") != "note" and "runtime_notes" not in b for b in blocks_of(reply_node))
+    assert NOTE not in reply_text(blocks_of(reply_node))
+    assert all(part.type != "note" for response in (responses_of(reply_node) or []) for part in response)
+    with_notes = responses_of(reply_node, include_notes=True)
+    assert with_notes is not None
+    assert [[part.type for part in response] for response in with_notes] == [
+        ["call"], ["note", "text", "call"], ["text"],
+    ]
+
+    # 3. DAG render replays the exact synthetic UserMessage between Round 1's tool result and Round 2.
+    from openprogram.state.store.session.nodes import Graph
+
+    nodes = sessions.get_nodes("c1")
+    graph = Graph()
+    for n in nodes:
+        graph.add(n)
+    rendered = render_dag_messages(graph, [TURN["user_message_id"], TURN["assistant_message_id"],
+                                           *[n.id for n in nodes if n.is_code()]])
+    note_msgs = [m for m in rendered if getattr(m, "role", None) == "user" and getattr(m, "synthetic_note", False)]
+    assert [m.content for m in note_msgs] == [NOTE]
+    note_idx = rendered.index(note_msgs[0])
+    assert getattr(rendered[note_idx - 1], "role", None) == "toolResult"
+    assert getattr(rendered[note_idx + 1], "role", None) == "assistant"

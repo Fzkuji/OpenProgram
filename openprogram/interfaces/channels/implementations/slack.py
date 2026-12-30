@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from openprogram.host._platform.language import Both
 from openprogram.interfaces.channels.base import Channel
@@ -31,6 +32,12 @@ def _login_rejected(error: Exception) -> bool:
 
 class SlackChannel(Channel):
     platform_id = "slack"
+    #: How often Socket Mode liveness checks ``client.is_connected()``.
+    LIVENESS_CHECK_INTERVAL_SECONDS = 5.0
+    #: Consecutive disconnected duration before raising ``ConnectionError`` so
+    #: :meth:`Channel.run_forever` marks the adapter retrying and reconnects.
+    DISCONNECT_GRACE_SECONDS = 15.0
+    _LOOP_POLL_SECONDS = 0.5
 
     def peer_id_for(self, ch_msg) -> str:
         # Scoped peer id: channel_id + user_id so a shared channel and a
@@ -206,8 +213,44 @@ class SlackChannel(Channel):
                 return
             raise
         try:
+            is_connected = getattr(client, "is_connected", None)
+            next_check = time.monotonic() + self.LIVENESS_CHECK_INTERVAL_SECONDS
+            disconnected_since: float | None = None
             while not stop.is_set():
-                stop.wait(0.5)
+                if stop.wait(self._LOOP_POLL_SECONDS):
+                    break
+                if not callable(is_connected):
+                    continue
+                now = time.monotonic()
+                if now < next_check:
+                    continue
+                next_check = now + self.LIVENESS_CHECK_INTERVAL_SECONDS
+                try:
+                    connected = bool(is_connected())
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning(
+                        "[%s] socket liveness check failed: %s",
+                        tag, type(exc).__name__,
+                    )
+                    connected = False
+                if connected:
+                    disconnected_since = None
+                    continue
+                if disconnected_since is None:
+                    disconnected_since = now
+                    _log.warning(
+                        "[%s] Socket Mode connection dropped; waiting up to %.0fs before reconnecting",
+                        tag, self.DISCONNECT_GRACE_SECONDS,
+                    )
+                elif now - disconnected_since >= self.DISCONNECT_GRACE_SECONDS:
+                    elapsed = now - disconnected_since
+                    _log.warning(
+                        "[%s] Socket Mode disconnected for %.1fs; triggering reconnect",
+                        tag, elapsed,
+                    )
+                    raise ConnectionError(
+                        f"Slack Socket Mode disconnected for {elapsed:.1f}s"
+                    )
         finally:
             print(f"[{tag}] disconnecting")  # noqa: T201 - terminal status
             try:
@@ -215,3 +258,9 @@ class SlackChannel(Channel):
             except Exception:
                 # Shutting down anyway; the socket closes with the process.
                 _log.debug("[%s] slack disconnect failed", tag, exc_info=True)
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    _log.debug("[%s] slack close failed", tag, exc_info=True)

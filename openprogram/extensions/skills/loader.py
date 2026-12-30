@@ -159,6 +159,13 @@ def _source_dirs(project: str | os.PathLike | None = None) -> list[tuple[str, Pa
     return out
 
 
+from openprogram.state.worktree.path_resolve import (  # noqa: E402
+    register_allowed_root_provider as _register_allowed_root_provider,
+)
+
+_register_allowed_root_provider("skills", lambda: [root for _source, root in _source_dirs()])
+
+
 # --- parsing --------------------------------------------------------------
 
 def _bool(v) -> bool:
@@ -196,9 +203,15 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
     if isinstance(category, list):
         category = category[0] if category else ""
     optional = _bool(fm.get("optional", False))
-    allowed_tools = fm.get("allowed-tools", []) or fm.get("allowed_tools", []) or []
-    if isinstance(allowed_tools, str):
-        allowed_tools = [allowed_tools]
+    raw_allowed = fm.get("allowed-tools")
+    if raw_allowed in (None, "", []):
+        raw_allowed = fm.get("allowed_tools", [])
+    if raw_allowed:
+        from openprogram.runtime.permissions.claude_rules import normalize_skill_allowed_tools
+
+        allowed_tools = normalize_skill_allowed_tools(raw_allowed)
+    else:
+        allowed_tools = []
     # triggers may be a nested map — our flat parser stores it as a string list.
     # Accept either shape; if not a dict, fall back to {}.
     triggers_raw = fm.get("triggers", {})

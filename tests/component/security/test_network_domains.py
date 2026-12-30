@@ -24,9 +24,24 @@ def test_invalid_domain_policy_rejected(domains):
 
 def test_unsupported_domain_sandbox_fails_closed(tmp_path, monkeypatch):
     policy = sandbox.policy_from_dict({'network': True, 'network_domains': {'example.com': 'allow'}})
-    monkeypatch.setattr(sandbox.sys, 'platform', 'linux')
+    monkeypatch.setattr(sandbox.sys, 'platform', 'win32')
     with pytest.raises(sandbox.SandboxUnavailable, match='domain'):
         sandbox.wrap_command('true', str(tmp_path), policy)
+
+    monkeypatch.setattr(sandbox.sys, 'platform', 'linux')
+    monkeypatch.setattr(sandbox, 'bubblewrap_unavailable_reason', lambda: 'bwrap missing')
+    with pytest.raises(sandbox.SandboxUnavailable, match='domain'):
+        sandbox.wrap_command('true', str(tmp_path), policy)
+
+
+def test_linux_bwrap_domain_sandbox_wraps_with_network_runner(tmp_path, monkeypatch):
+    data = {'network': True, 'network_domains': {'*.example.com': 'allow', 'blocked.example.com': 'deny'}}
+    policy = sandbox.policy_from_dict(data)
+    monkeypatch.setattr(sandbox.sys, 'platform', 'linux')
+    monkeypatch.setattr(sandbox, 'bubblewrap_unavailable_reason', lambda: None)
+    argv, shell = sandbox.wrap_command('curl https://a.example.com', str(tmp_path), policy)
+    assert not shell and 'openprogram.host.sandbox.network_runner' in argv
+    assert json.loads(argv[-1])['policy']['network_domains'] == data['network_domains']
 
 
 def test_domain_decisions_and_nonpublic_dns_are_rejected():

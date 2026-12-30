@@ -371,10 +371,12 @@ class BlockViewsMixin:
         units = self._check_block_references(units)
         moved = self._moved_topics(units)
         self._carry_first_seen(moved, units)
+        from ..runtime import first_seen, recall_usage
+
+        recall_usage.carry_moves(self.memory_dir, moved)
         limit = self.config.recent_limit
         state_store = RuntimeStateStore(self.stage_dir)
         state = state_store.load()
-        from ..runtime import first_seen
 
         derived = rebuild_derived_views(
             self.stage_dir,
@@ -395,7 +397,9 @@ class BlockViewsMixin:
             if (self.stage_dir / memory_guide.GUIDE_FILE).is_file():
                 memory_guide.write_core(self.stage_dir, "")
         self.last_core_block = render_core_block(
-            self.stage_dir, budget_tokens=self.config.core_max_tokens
+            self.stage_dir,
+            budget_tokens=self.config.core_max_tokens,
+            usage_scores=recall_usage.block_utilities(self.memory_dir),
         )
         # The map is the memory agents' to keep; the Runtime only writes a
         # first one for a workspace that has none, takes out the lines of

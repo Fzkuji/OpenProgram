@@ -65,7 +65,7 @@ READS = 4
 RECEIPT = 5
 SUMMARY = "summary"
 #: The parts of a reply no client is shown.
-UNSEEN = ("round", "view", "file")
+UNSEEN = ("round", "view", "file", "note")
 #: What the node of a call keeps for the turn that made it. It says nothing of the call to anybody else.
 TURN_FACTS = frozenset({"started", "resumes", "file_evidence", "failures", "loaded", "waits_for"})
 
@@ -164,9 +164,12 @@ class RecordSource:
         bodies = self._content()
         if self.role == ROLE_CODE or OUTPUT in bodies:
             return bodies.get(OUTPUT)
-        said = text_of(self._parts)
-        if self.open and self.role == ROLE_LLM:
-            said = attachment_markers.markers_as_names(said)   # the files of a reply are named by whoever ends it
+        if self.role == ROLE_LLM:
+            said = text_of(self._parts)
+            if self.open:
+                said = attachment_markers.markers_as_names(said)   # the files of a reply are named by whoever ends it
+        else:
+            said = "".join(part.text or "" for part in self._parts if part.type == "text")
         return None if not said and "unsaid" in self.form else said
 
     def extra(self) -> dict[str, Any]:
@@ -279,7 +282,7 @@ def state_of_part(part: StoredPart) -> dict[str, str] | None:
 
 
 def attrs_beside_call(part: StoredPart) -> dict[str, Any]:
-    return {key: value for key, value in part.attrs.items() if key not in _SAID}
+    return {key: value for key, value in part.attrs.items() if key not in _SAID and key != "runtime_notes"}
 
 
 def facts_beside(attrs: Mapping[str, Any], parts: Iterable[StoredPart]) -> dict[str, Any]:
@@ -299,12 +302,14 @@ def block_from(part: StoredPart) -> dict[str, Any]:
     """A stored part as the clients' frames carry it."""
     if part.type == "call":
         return {"type": "tool", **said_of(part), **attrs_beside_call(part)}
+    attrs = ({key: value for key, value in part.attrs.items() if key != "runtime_notes"}
+             if "runtime_notes" in part.attrs else part.attrs)
     text = {} if part.text is None else {"text": part.text}
     if part.type == "steer":
         assert part.node is not None
-        return {"type": "steering", "message_id": part.node.id, **text, **part.attrs}
+        return {"type": "steering", "message_id": part.node.id, **text, **attrs}
     kind = _KEPT_AS.get(part.type, part.type)
-    return {"type": kind, **text, **part.attrs}
+    return {"type": kind, **text, **attrs}
 
 
 def text_of(parts: Iterable[StoredPart]) -> str:
@@ -320,7 +325,7 @@ def blocks_from(parts: Iterable[StoredPart]) -> list[dict[str, Any]]:
     for part in parts:
         if part.type == "round":
             starts = True
-        elif part.type not in ("view", "file"):
+        elif part.type not in UNSEEN:
             block = block_from(part)
             if starts and part.type != "steer":
                 block["round_start"], starts = True, False

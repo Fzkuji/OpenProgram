@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from openprogram.runtime.permissions import command_acts, tool_profiles
-from openprogram.runtime.security.taint import TaintSummary
+from openprogram.runtime.security.taint import TaintSummary, is_mcp_tool, resolve_mcp_tool
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
 
 RiskTier = Literal["low", "medium", "high", "critical"]
@@ -63,6 +63,18 @@ def _annotation_flag(annotations: Any, key: str) -> Any:
     return getattr(annotations, key, None)
 
 
+def _resolve_tool(tool_name: str, agent_tool: Any) -> Any:
+    if agent_tool is not None:
+        return agent_tool
+    clean = str(tool_name or "").strip()
+    if not clean:
+        return None
+    for candidate in tool_profiles.dispatch_tools() or ():
+        if getattr(candidate, "name", None) == clean:
+            return candidate
+    return resolve_mcp_tool(clean, None)
+
+
 def assess_tool_risk(
     tool_name: str,
     args: dict[str, Any] | None = None,
@@ -75,6 +87,14 @@ def assess_tool_risk(
     del req  # reserved for mode/workspace refinements without changing caller signature
     name = (tool_name or "").lower()
     args_dict = args if isinstance(args, dict) else {}
+    unwrapped = tool_profiles.unwrap_proxy(tool_name, args_dict)
+    if unwrapped is not None:
+        return assess_tool_risk(
+            unwrapped[1],
+            unwrapped[2],
+            agent_tool=unwrapped[0],
+            taint=taint,
+        )
     suspicious_taint = bool(taint is not None and taint.suspicious)
     reasons: list[str] = []
 
@@ -136,8 +156,9 @@ def assess_tool_risk(
         if rated.tier in ("high", "critical"):
             return rated
 
-    sends = bool(getattr(agent_tool, "_sends_on_behalf", False))
-    annotations = _mcp_annotations(agent_tool)
+    eff_tool = _resolve_tool(tool_name, agent_tool)
+    sends = bool(getattr(eff_tool, "_sends_on_behalf", False))
+    annotations = _mcp_annotations(eff_tool)
     readonly_hint = _annotation_flag(annotations, "readOnlyHint") is True
     destructive_hint = _annotation_flag(annotations, "destructiveHint") is True
 
@@ -176,7 +197,7 @@ def assess_tool_risk(
             fast_allow=True,
         )
 
-    if name.startswith("mcp__") and readonly_hint and not destructive_hint and not sends:
+    if is_mcp_tool(tool_name, eff_tool) and readonly_hint and not destructive_hint and not sends:
         if suspicious_taint:
             return RiskAssessment(
                 tier="medium",
@@ -219,9 +240,9 @@ def assess_tool_risk(
     )
 
 
-def card_level(tool_name: str, args: dict[str, Any]) -> str:
+def card_level(tool_name: str, args: dict[str, Any], *, agent_tool: Any = None) -> str:
     """The danger an approval card shows: ``low``, ``medium`` or ``high``."""
-    tier = assess_tool_risk(tool_name, args).tier
+    tier = assess_tool_risk(tool_name, args, agent_tool=agent_tool).tier
     return "high" if tier == "critical" else tier
 
 

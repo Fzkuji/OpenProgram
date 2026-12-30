@@ -85,6 +85,7 @@ def may_change_state(tool: Any, args: Any, *, failed: bool) -> bool:
     """
     from openprogram.runtime.agent.loop.tool_cache import is_mutating_tool
     from openprogram.runtime.permissions.auto_mode.risk_tier import _annotation_flag, _mcp_annotations
+    from openprogram.runtime.security.taint import is_mcp_tool
     from openprogram.runtime.tool_calls.limits import reads_only
 
     name = tool.name
@@ -92,9 +93,9 @@ def may_change_state(tool: Any, args: Any, *, failed: bool) -> bool:
         return not failed
     if name == "program":
         return not reads_only(tool, args)
-    if name.startswith("mcp__"):
+    if is_mcp_tool(name, tool):
         return _annotation_flag(_mcp_annotations(tool), "readOnlyHint") is not True
-    return name in _INDIRECT_TOOLS or is_mutating_tool(name)
+    return name in _INDIRECT_TOOLS or is_mutating_tool(name, args)
 
 
 def clear_after_change(failures: dict[str, int], own_key: str) -> None:

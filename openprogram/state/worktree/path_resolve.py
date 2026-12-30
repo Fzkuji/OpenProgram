@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +31,24 @@ from openprogram.state.worktree.context import current_worktree_path
 
 
 _LOG = logging.getLogger(__name__)
+
+# Lower-layer ports filled by upper layers (runtime session binding, skills loader)
+# so openprogram.state never imports runtime or extensions upward.
+_session_id_provider: Optional[Callable[[], Optional[str]]] = None
+_allowed_root_providers: dict[str, Callable[[], Iterable[Path | str]]] = {}
+
+
+def register_session_id_provider(provider: Optional[Callable[[], Optional[str]]]) -> None:
+    """Register a callback returning the active conversation's session id."""
+    global _session_id_provider
+    _session_id_provider = provider
+
+
+def register_allowed_root_provider(
+    name: str, provider: Callable[[], Iterable[Path | str]],
+) -> None:
+    """Register a callback yielding expected read-only directories outside the worktree."""
+    _allowed_root_providers[name] = provider
 
 
 def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
@@ -80,8 +99,9 @@ def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
         Path(file_path).resolve().relative_to(Path(wt_real).resolve())
         return file_path, None
     except ValueError:
-        if _in_reference(file_path):
-            # A registered reference is meant to be read from here.
+        if _is_expected_external_path(file_path):
+            # Registered references, the current session's own files/, and installed
+            # skill directories are expected non-worktree reads; stay quiet.
             return file_path, None
         msg = (
             f"[outside worktree] {file_path!r} is outside the active "
@@ -93,12 +113,103 @@ def resolve_path(file_path: str) -> tuple[str, Optional[str]]:
         return file_path, None
 
 
-def _in_reference(file_path: str) -> bool:
-    from openprogram.state.directory_references import list_references
+def _under_root(target: str, root: str) -> bool:
+    return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _is_expected_external_path(file_path: str) -> bool:
     target = os.path.realpath(file_path)
-    for item in list_references():
-        root = os.path.realpath(item.path)
-        if target == root or target.startswith(root.rstrip(os.sep) + os.sep):
+    return (
+        _in_reference(target)
+        or _in_session_files(target)
+        or _in_installed_skills(target)
+    )
+
+
+def _in_reference(target: str) -> bool:
+    try:
+        from openprogram.state.directory_references import list_references
+
+        for item in list_references():
+            root = os.path.realpath(item.path)
+            if _under_root(target, root):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _in_session_files(target: str) -> bool:
+    """Whether ``target`` lies inside the current conversation's own ``files/`` directory."""
+    provider = _session_id_provider
+    if provider is None:
+        return False
+    try:
+        from openprogram.state.paths import get_state_dir
+        from openprogram.state.store.record.record import folder_name
+        from openprogram.state.store.session.files.placement import conversations_of
+        from openprogram.state.store.session.session_store.storage import is_session_id
+
+        session_id = provider()
+        if not session_id or not is_session_id(session_id):
+            return False
+        files_dir = conversations_of(get_state_dir() / "projects") / folder_name(session_id) / "files"
+        root = os.path.realpath(str(files_dir))
+        return _under_root(target, root)
+    except Exception:
+        _LOG.debug("could not resolve current session files directory", exc_info=True)
+        return False
+
+
+def _installed_skill_roots() -> list[Path]:
+    roots: list[Path] = []
+    try:
+        from openprogram.state.paths import get_state_dir
+
+        state_dir = get_state_dir()
+        roots.append(state_dir / "skills")
+        roots.append(state_dir / "cache" / "skills")
+        roots.append(state_dir / "cache" / "openprogram-remotes")
+    except Exception:
+        _LOG.debug("could not resolve state skill directories", exc_info=True)
+    for name, provider in list(_allowed_root_providers.items()):
+        try:
+            for item in provider():
+                roots.append(Path(item))
+        except Exception:
+            _LOG.debug("allowed root provider %r failed", name, exc_info=True)
+    try:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME")
+        cache_base = Path(xdg_cache).expanduser() if xdg_cache else (Path.home() / ".cache")
+        roots.append(cache_base / "openprogram" / "skills")
+    except Exception:
+        _LOG.debug("could not resolve XDG skill cache directory", exc_info=True)
+    try:
+        home = Path.home()
+        codex_home = os.environ.get("CODEX_HOME")
+        if codex_home and codex_home.strip():
+            roots.append(Path(codex_home).expanduser() / "skills")
+        for rel in (
+            (".codex", "skills"),
+            (".agents", "skills"),
+            (".claude", "skills"),
+            (".cursor", "skills"),
+            (".gemini", "skills"),
+        ):
+            roots.append(home.joinpath(*rel))
+    except Exception:
+        _LOG.debug("could not resolve user home skill directories", exc_info=True)
+    return roots
+
+
+def _in_installed_skills(target: str) -> bool:
+    """Whether ``target`` lies inside an installed skill directory."""
+    for candidate in _installed_skill_roots():
+        try:
+            root = os.path.realpath(str(candidate))
+        except Exception:
+            continue
+        if _under_root(target, root):
             return True
     return False
 
@@ -127,4 +238,10 @@ def resolve_root(path: Optional[str]) -> tuple[str, Optional[str]]:
     return resolve_path(path)
 
 
-__all__ = ["resolve_path", "resolve_root", "default_root"]
+__all__ = [
+    "resolve_path",
+    "resolve_root",
+    "default_root",
+    "register_session_id_provider",
+    "register_allowed_root_provider",
+]

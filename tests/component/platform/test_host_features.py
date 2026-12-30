@@ -62,7 +62,7 @@ def test_a_bare_windows_refuses_each_missing_feature_by_name(host):
         assert row["available"] is (row["reason"] == ""), row
     assert rows["command_sandbox"]["reason"].startswith("Sandbox unavailable: needs WSL2 (Windows sandbox needs wsl.exe)")
     assert "wsl --install" in rows["command_sandbox"]["reason"]
-    assert "macOS only" in rows["sandbox_network_domains"]["reason"]
+    assert "macOS and Linux" in rows["sandbox_network_domains"]["reason"]
     assert "macOS" in rows["computer_use_code"]["reason"]
     assert rows["workflow_recording"]["reason"] == "Recording other programs works on macOS only; the App's browser can be recorded everywhere."
     assert "computer's sound" in rows["application_system_audio"]["reason"]
@@ -93,7 +93,20 @@ def test_a_headless_linux_refuses_each_desktop_feature_by_name(host):
     assert "no graphical session" in rows["reveal_in_file_manager"]["reason"]
     assert "Wayland" in rows["clipboard"]["reason"]
     assert rows["command_sandbox"]["available"] is False and rows["command_sandbox"]["reason"]
+    assert rows["sandbox_network_domains"]["available"] is False and "bubblewrap" in rows["sandbox_network_domains"]["reason"]
     assert rows["worker_service"]["available"]
+
+
+def test_linux_with_working_bwrap_exposes_sandbox_network_domains(host, monkeypatch):
+    from openprogram.host import sandbox
+
+    monkeypatch.setattr(sandbox, "bubblewrap_unavailable_reason", lambda: None)
+    rows = host("linux", tools=("bwrap",))
+    assert rows["sandbox_network_domains"] == {
+        **rows["sandbox_network_domains"],
+        "available": True,
+        "reason": "",
+    }
 
 
 def test_a_linux_desktop_with_the_tools_has_the_desktop_features(host):

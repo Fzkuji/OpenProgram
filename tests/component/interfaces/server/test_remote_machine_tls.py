@@ -58,6 +58,7 @@ def test_repeated_attempts_load_the_trust_store_once_and_never_on_the_loop(attem
 
 def test_only_encrypted_hops_get_a_context(attempts):
     attempts["proxy"] = "https://proxy.example:3128"
+    attempts["error"] = OSError("host unreachable")
     _attempt(["http://192.168.1.20:18100"])
     _attempt(["http://node.example"])
     _attempt([WSS[0]])

@@ -74,3 +74,10 @@ def reset_current_session_id(token) -> None:
         # ContextVar.reset raises ValueError for a token from another
         # context and RuntimeError for one already spent.
         _log.debug("session id token already spent or foreign", exc_info=True)
+
+
+from openprogram.state.worktree.path_resolve import (  # noqa: E402
+    register_session_id_provider as _register_session_id_provider,
+)
+
+_register_session_id_provider(get_current_session_id)

@@ -9,7 +9,7 @@ import { SPAWNING_TOOL_NAMES } from "../../../../lib/chat/transcript/owned-child
 import { isTaskTool } from "../../../../lib/chat/transcript/task-blocks.ts";
 import { isAgentLive } from "../../../../lib/chat/transcript/model/row-status.ts";
 import { callWords, headingOf, type CallWords } from "../../../../lib/chat/transcript/model/call-state.ts";
-import { parseToolArgs, presentTool } from "./tool-presentation.ts";
+import { parseToolArgs, presentTool, unwrapToolSearch } from "./tool-presentation.ts";
 import { GUI_TOOL_NAMES, isGuiToolCall } from "./gui-tool-view.ts";
 import { USER_BROWSERS } from "../../../../lib/computer-use/browsers.ts";
 import { callStep, callTarget, machineLabel } from "../../../../lib/computer-use/computer-use-call.ts";
@@ -60,8 +60,9 @@ export const LINE_DIFF_CAP = 2000;
 
 type Kind =
   | "command" | "create" | "edit" | "delete" | "read" | "list" | "search"
-  | "websearch" | "fetch" | "browser" | "agent" | "peer" | "imagegen" | "imageanalyze"
-  | "translate" | "todo" | "ask" | "memory" | "program" | "skill" | "gui" | "computer" | "other";
+  | "toolsearch" | "websearch" | "fetch" | "browser" | "agent" | "wait_agents" | "peer" | "message"
+  | "imagegen" | "imageanalyze" | "translate" | "todo" | "ask" | "memory"
+  | "program" | "skill" | "gui" | "computer" | "other";
 
 interface Bucket {
   kind: Kind;
@@ -124,14 +125,16 @@ function quote(pattern: string): string {
 /** Number of lines in a text, ignoring one trailing newline. */
 export function countLines(s: string): number {
   if (!s) return 0;
-  const n = s.split("\n").length;
-  return s.endsWith("\n") ? n - 1 : n;
+  const normalized = s.replace(/\r\n/g, "\n");
+  const n = normalized.split("\n").length;
+  return normalized.endsWith("\n") ? n - 1 : n;
 }
 
 function splitLines(s: string): string[] {
   if (!s) return [];
-  const lines = s.split("\n");
-  if (s.endsWith("\n")) lines.pop();
+  const normalized = s.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (normalized.endsWith("\n")) lines.pop();
   return lines;
 }
 
@@ -190,6 +193,8 @@ export function parsePatch(patch: string): PatchSection[] {
  *  reply is summarised again with every step, and its finished calls are the
  *  same objects each time. */
 interface CallFacts {
+  /** Unwrapped tool name (resolving `tool_search(call=...)` proxies). */
+  tool: string;
   args: Args;
   /** Sections of an apply_patch call. */
   patch: PatchSection[];
@@ -204,10 +209,12 @@ const readCalls = new WeakMap<AssistantBlock, CallFacts>();
 function callFacts(b: AssistantBlock): CallFacts {
   let facts = readCalls.get(b);
   if (!facts) {
-    const args = parseToolArgs(b.input);
-    const patch = b.tool === "apply_patch" ? parsePatch(pick(args, "patch", "input") ?? "") : [];
-    const path = b.tool === "apply_patch" ? undefined : filePath(args);
-    facts = { args, patch, paths: path ? [path] : patch.map((s) => s.path) };
+    const unwrapped = unwrapToolSearch(b.tool || "", parseToolArgs(b.input));
+    const tool = unwrapped.name;
+    const args = unwrapped.args;
+    const patch = tool === "apply_patch" ? parsePatch(pick(args, "patch", "input") ?? "") : [];
+    const path = tool === "apply_patch" ? undefined : filePath(args);
+    facts = { tool, args, patch, paths: path ? [path] : patch.map((s) => s.path) };
     readCalls.set(b, facts);
   }
   return facts;
@@ -245,6 +252,10 @@ function turnCalls(turn: readonly AssistantBlock[]): TurnCalls {
 }
 
 function kindOf(tool: string, text: Text, args: Args = {}): Kind {
+  if (tool === "tool_search") return "toolsearch";
+  if (tool === "wait_agents") return "wait_agents";
+  if (tool === "context_manage") return "memory";
+  if (tool === "chat_send") return "message";
   if (COMMAND.has(tool)) return "command";
   if (tool === "read" || tool === "pdf") return "read";
   if (tool === "list") return "list";
@@ -292,15 +303,15 @@ function writeCreates(path: string, b: AssistantBlock, turn: readonly AssistantB
 }
 
 function fileOps(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary): FileOp[] {
-  const { patch, paths } = callFacts(b);
-  if (b.tool === "apply_patch") {
+  const { tool, patch, paths } = callFacts(b);
+  if (tool === "apply_patch") {
     return patch.map((s) => ({
       kind: s.op === "add" ? "create" : s.op === "delete" ? "delete" : "edit",
       path: s.path,
     }));
   }
   const path = paths[0] ?? "";
-  if (b.tool === "write" && path && writeCreates(path, b, turn, turnFiles)) return [{ kind: "create", path }];
+  if (tool === "write" && path && writeCreates(path, b, turn, turnFiles)) return [{ kind: "create", path }];
   return [{ kind: "edit", path }];
 }
 
@@ -308,11 +319,11 @@ function fileOps(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?:
 function callStats(b: AssistantBlock, turn: readonly AssistantBlock[], turnFiles?: TurnFileSummary):
   Map<string, { added: number; removed: number } | null> {
   const facts = callFacts(b);
-  if (b.tool === "apply_patch") {
+  if (facts.tool === "apply_patch") {
     return new Map(facts.patch.map((s) => [s.path, s.op === "delete" ? null : { added: s.added, removed: s.removed }]));
   }
   const path = facts.paths[0] ?? "";
-  if (b.tool === "edit") return new Map([[path, editCounts(b, facts)]]);
+  if (facts.tool === "edit") return new Map([[path, editCounts(b, facts)]]);
   // write
   const { content } = facts.args;
   return new Map([[path, typeof content === "string" && path && writeCreates(path, b, turn, turnFiles)
@@ -327,7 +338,7 @@ function badge(
 ): { added: number | null; removed: number | null } {
   const none = { added: null, removed: null };
   const groupSet = new Set(group);
-  const writers = group.filter((b) => b.type === "tool" && FILE_WRITERS.has(b.tool || "") && b.state === "done");
+  const writers = group.filter((b) => b.type === "tool" && FILE_WRITERS.has(callFacts(b).tool) && b.state === "done");
   if (writers.length === 0) return none;
   // Per path: the settled turn summary when every write to it is in this
   // group, otherwise the sum of what each call says.
@@ -338,7 +349,7 @@ function badge(
       if (authoritative.has(path)) continue;
       const row = path ? turnFiles?.files.find((f) => f.path === path) : undefined;
       const onlyHere = row && (turnCalls(turn).naming.get(path) ?? [])
-        .every((t) => groupSet.has(t) || !FILE_WRITERS.has(t.tool || ""));
+        .every((t) => groupSet.has(t) || !FILE_WRITERS.has(callFacts(t).tool));
       if (row && onlyHere && row.added !== null && row.removed !== null) {
         perPath.set(path, { added: row.added, removed: row.removed });
         authoritative.add(path);
@@ -413,6 +424,8 @@ function pastPhrase(bucket: Bucket, text: Text, plain = false): string {
     case "search":
       return calls === 1 && named ? text(`searched for ${named}`, `搜索了${named}`)
         : calls === 1 ? text("ran a search", "搜索了 1 次") : text(`ran ${calls} searches`, `搜索了 ${calls} 次`);
+    case "toolsearch":
+      return calls === 1 ? text("loaded tools", "加载了工具") : text(`loaded tools ${calls} times`, `加载了 ${calls} 次工具`);
     case "websearch":
       return calls === 1 ? text("searched the web", "搜索了网页") : text(`searched the web ${calls} times`, `搜索了 ${calls} 次网页`);
     case "fetch":
@@ -435,9 +448,13 @@ function pastPhrase(bucket: Bucket, text: Text, plain = false): string {
     case "agent":
       return named ? text(`ran sub-agent ${named}`, `运行了子 Agent ${named}`)
         : n === 1 ? text("ran a sub-agent", "运行了 1 个子 Agent") : text(`ran ${n} sub-agents`, `运行了 ${n} 个子 Agent`);
+    case "wait_agents":
+      return text("waited for agents", "等待了子 Agent");
     case "peer":
       return n === 1 ? text("messaged another conversation", "给另一个对话发了消息")
         : text(`messaged ${n} conversations`, `给 ${n} 个对话发了消息`);
+    case "message":
+      return calls === 1 ? text("sent a message", "发送了 1 条消息") : text(`sent ${calls} messages`, `发送了 ${calls} 条消息`);
     case "imagegen":
       return calls === 1 ? text("generated an image", "生成了 1 张图片") : text(`generated ${calls} images`, `生成了 ${calls} 张图片`);
     case "imageanalyze":
@@ -479,13 +496,16 @@ function presentPhrase(bucket: Bucket, text: Text, plain = false): string {
     case "read": return t ? text(`reading ${t}`, `正在读取 ${t}`) : text("reading a file", "正在读取文件");
     case "list": return text("listing a folder", "正在列出目录");
     case "search": return t ? text(`searching for ${t}`, `正在搜索${t}`) : text("searching", "正在搜索");
+    case "toolsearch": return text("loading tools", "正在加载工具");
     case "websearch": return text("searching the web", "正在搜索网页");
     case "fetch": return t ? text(`fetching ${t}`, `正在抓取 ${t}`) : text("fetching a page", "正在抓取网页");
     case "browser": return text("operating the browser", "正在操作浏览器");
     case "gui": return text("running a GUI call", "正在执行 GUI 调用");
     case "computer": return t ? text(`operating ${t}`, `正在操作 ${t}`) : text("operating an app", "正在操作应用");
     case "agent": return t ? text(`running sub-agent ${t}`, `正在运行子 Agent ${t}`) : text("running a sub-agent", "正在运行子 Agent");
+    case "wait_agents": return text("waiting for agents", "正在等待子 Agent");
     case "peer": return text("messaging another conversation", "正在给另一个对话发消息");
+    case "message": return text("sending a message", "正在发送消息");
     case "imagegen": return text("generating an image", "正在生成图片");
     case "imageanalyze": return text("analyzing an image", "正在分析图片");
     case "translate": return t ? text(`translating ${t}`, `正在翻译 ${t}`) : text("translating a document", "正在翻译文档");
@@ -598,7 +618,7 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
     const words = callWords(b);
     if (words.heading) { notRun.set(words, (notRun.get(words) ?? 0) + 1); return; }
     if (b.state === "failed") failed++;
-    const tool = b.tool || "";
+    const { tool, args } = callFacts(b);
     const running = words.tone === "running";
     if (FILE_WRITERS.has(tool)) {
       for (const op of fileOps(b, turn, turnFiles)) {
@@ -610,7 +630,6 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
       }
       return;
     }
-    const { args } = callFacts(b);
     // A send the tool turned down reached no one.
     if (tool === "send_message" && (b.result ?? "").startsWith("[send_message ")) return;
     const to = tool === "send_message" ? pick(args, "to") : undefined;
@@ -662,6 +681,100 @@ function groupFacts(all: AssistantBlock[], options: ToolGroupOptions) {
 export function livePhrase(blocks: AssistantBlock[], options: ToolGroupOptions): string {
   const { live } = groupFacts(blocks, options);
   return live ? presentPhrase(live, options.text, options.plain) : "";
+}
+
+export interface InlineEditSummary {
+  /** Whether the call carries renderable diff/change details for an inline drawer. */
+  hasDiff: boolean;
+  /** Applied +/- counts for the collapsed step header (null when unknown or not applied). */
+  added: number | null;
+  removed: number | null;
+  /** Short target label when `presentTool` has no top-level path (multi-file `apply_patch`). */
+  target?: string;
+}
+
+const INLINE_UNIFIED_HUNK = /(?:^|\\n)@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/m;
+
+function shortDiffPath(p: string): string {
+  const separator = p.includes("\\") ? "\\" : "/";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? ["…", ...parts.slice(-3)].join(separator) : p;
+}
+
+function hasEmbeddedUnifiedDiff(args: Args, result?: string): boolean {
+  for (const key of ["unified_diff", "diff", "patch"]) {
+    const val = args[key];
+    if (typeof val === "string" && INLINE_UNIFIED_HUNK.test(val)) return true;
+  }
+  return typeof result === "string" && INLINE_UNIFIED_HUNK.test(result);
+}
+
+/** Fast WeakMap-backed check for whether a file-edit tool block can expand an
+ *  inline diff drawer and what +/- stats to show on its collapsed row head. */
+export function inlineEditSummary(block: AssistantBlock, text: Text): InlineEditSummary | null {
+  if (block.type !== "tool") return null;
+  const facts = callFacts(block);
+  const tool = facts.tool;
+  if (!FILE_WRITERS.has(tool)) return null;
+  const applied = block.state !== "failed" && block.state !== "not_run";
+  const result = typeof block.result === "string" ? block.result : undefined;
+
+  if (tool === "edit") {
+    const symbol = str(facts.args.symbol);
+    const oldText = typeof facts.args.old_string === "string" ? facts.args.old_string : "";
+    const newText = typeof facts.args.new_string === "string" ? facts.args.new_string : "";
+    if (symbol && oldText.length === 0 && countLines(newText) > 0) {
+      return {
+        hasDiff: true,
+        added: applied ? countLines(newText) : null,
+        removed: null,
+      };
+    }
+    const counts = editCounts(block, facts);
+    if (counts && (counts.added > 0 || counts.removed > 0)) {
+      return {
+        hasDiff: true,
+        added: applied ? counts.added : null,
+        removed: applied ? counts.removed : null,
+      };
+    }
+    return hasEmbeddedUnifiedDiff(facts.args, result)
+      ? { hasDiff: true, added: null, removed: null }
+      : { hasDiff: false, added: null, removed: null };
+  }
+
+  if (tool === "write") {
+    if (hasEmbeddedUnifiedDiff(facts.args, result)) {
+      return { hasDiff: true, added: null, removed: null };
+    }
+    const content = typeof facts.args.content === "string" ? facts.args.content : "";
+    const lines = countLines(content);
+    return lines > 0
+      ? { hasDiff: true, added: applied ? lines : null, removed: null }
+      : { hasDiff: false, added: null, removed: null };
+  }
+
+  // apply_patch
+  const patchRaw = pick(facts.args, "patch", "input") ?? "";
+  if (facts.patch.length > 0) {
+    const hasMove = patchRaw.includes("*** Move to:");
+    const renderable = facts.patch.some((s) => s.op === "delete" || s.added > 0 || s.removed > 0) || hasMove;
+    const target = facts.patch.length === 1
+      ? shortDiffPath(facts.patch[0].path)
+      : text(`${facts.patch.length} files`, `${facts.patch.length} 个文件`);
+    if (!renderable) return { hasDiff: false, added: null, removed: null, target };
+    const hasDelete = facts.patch.some((s) => s.op === "delete");
+    const added = applied && !facts.patch.every((s) => s.op === "delete")
+      ? facts.patch.reduce((sum, s) => sum + s.added, 0)
+      : null;
+    const removed = applied && !hasDelete
+      ? facts.patch.reduce((sum, s) => sum + s.removed, 0)
+      : null;
+    return { hasDiff: true, added, removed, target };
+  }
+  return hasEmbeddedUnifiedDiff(facts.args, result) || INLINE_UNIFIED_HUNK.test(patchRaw)
+    ? { hasDiff: true, added: null, removed: null }
+    : { hasDiff: false, added: null, removed: null };
 }
 
 /** Summarise one folded group of thinking and tool blocks. */

@@ -18,7 +18,7 @@ from typing import Any
 
 from ..workspace_layout import runtime_dir
 from .bm25 import MemoryBM25Index, limits, source_line
-from .embedding_model import load_encoder
+from .embedding_model import configured_model_id, load_encoder
 from .events import MemoryEvent, path_prefix_of, time_window
 from .index import EVENT, TopicIndex, event_of
 
@@ -31,24 +31,33 @@ _HOLD = 0.25
 _SPARE = 1_000
 
 _default_encoder: Any | None = None
+_default_encoder_model: str = ""
 _default_encoder_lock = threading.RLock()
 
 
 def load_default_encoder(*, local_files_only: bool = True) -> Any:
-    """Load the fixed encoder once without downloading runtime assets."""
-    global _default_encoder
-    if _default_encoder is None:
+    """Load the active local encoder once without downloading runtime assets."""
+    global _default_encoder, _default_encoder_model
+    configured = configured_model_id()
+    if _default_encoder is None or _default_encoder_model != configured:
         with _default_encoder_lock:
-            if _default_encoder is None:
-                _default_encoder = load_encoder(local_files_only=local_files_only)
+            if _default_encoder is None or _default_encoder_model != configured:
+                if configured:
+                    _default_encoder = load_encoder(
+                        local_files_only=local_files_only, model=configured,
+                    )
+                else:
+                    _default_encoder = load_encoder(local_files_only=local_files_only)
+                _default_encoder_model = configured
     return _default_encoder
 
 
 def forget_default_encoder() -> None:
     """Drop the loaded encoder: its files were removed, or a new copy was installed."""
-    global _default_encoder
+    global _default_encoder, _default_encoder_model
     with _default_encoder_lock:
         _default_encoder = None
+        _default_encoder_model = ""
 
 
 def default_model_is_available() -> bool:
@@ -185,7 +194,7 @@ class MemoryEmbeddingIndex:
     ):
         self.memory_dir = Path(memory_dir).resolve()
         self._lexical = MemoryBM25Index(self.memory_dir)
-        self._encoder = encoder
+        self._explicit_encoder = encoder
         self._cache = _DiskEmbeddingCache(
             Path(cache_path) if cache_path else runtime_dir(self.memory_dir) / "embeddings.sqlite",
         ) if enable_disk_cache else None
@@ -196,45 +205,59 @@ class MemoryEmbeddingIndex:
         self._keys: list[str] = []
         self._vectors: Any | None = None
         self._width: int | None = None
-        #: The index and the state of it these were made from.
-        self._made_from: tuple[Any, Any] | None = None
+        #: The index, its revision, and the encoder model these were made from.
+        self._made_from: tuple[Any, Any, str] | None = None
 
     @property
     def encoder(self) -> Any:
-        if self._encoder is None:
-            with self._lock:
-                if self._encoder is None:
-                    self._encoder = load_default_encoder(local_files_only=True)
-        return self._encoder
+        if self._explicit_encoder is not None:
+            return self._explicit_encoder
+        return load_default_encoder(local_files_only=True)
 
     @staticmethod
     def _search_text(event: MemoryEvent) -> str:
         headings = " ".join(event.headings)
         return f"{event.content} {event.path} {headings} {event.date}"
 
+    @staticmethod
+    def _model_of(encoder: Any) -> str:
+        return str(
+            getattr(encoder, "model_name", None)
+            or getattr(encoder, "model_id", None)
+            or getattr(type(encoder), "__name__", "default")
+        )
+
     @property
     def _model(self) -> str:
-        encoder = self.encoder
-        return str(getattr(encoder, "model_name", None) or getattr(encoder, "model_id", None)
-                   or getattr(type(encoder), "__name__", "default"))
+        return self._model_of(self.encoder)
 
-    def _key(self, text: str) -> str:
-        return hashlib.sha256(f"{self._model}\0{text}".encode("utf-8")).hexdigest()
+    def _key(self, text: str, *, model: str | None = None) -> str:
+        active_model = self._model if model is None else model
+        return hashlib.sha256(f"{active_model}\0{text}".encode("utf-8")).hexdigest()
 
     # -- keeping the vectors ---------------------------------------------------
 
-    def _follow(self, index: TopicIndex, until: float | None) -> bool:
+    def _follow(
+        self,
+        index: TopicIndex,
+        until: float | None,
+        *,
+        encoder: Any | None = None,
+    ) -> bool:
         """Have a vector for every event. Whether that was done before ``until``."""
         import numpy as np
 
         with self._lock:
+            active_encoder = self.encoder if encoder is None else encoder
+            model = self._model_of(active_encoder)
             made, changed = index.state("made"), index.state("changed")
-            if self._made_from == (made, changed):
+            if self._made_from == (made, changed, model):
                 return True
             numbers = index.ask(lambda db: [number for number, in db.execute("SELECT id FROM event ORDER BY id")])
-            if self._made_from is None or self._made_from[0] != made:
-                self._numbers, self._keys, self._vectors = [], [], None     # another file: its numbers mean others
-            self._made_from = (made, None)
+            if self._made_from is None or self._made_from[0] != made or self._made_from[2] != model:
+                # Different index file or switched embedding model: drop stale RAM vectors.
+                self._numbers, self._keys, self._vectors, self._width = [], [], None, None
+            self._made_from = (made, None, model)
             self._forget(set(numbers))
             have = set(self._numbers)
             missing = [number for number in numbers if number not in have]
@@ -244,13 +267,16 @@ class MemoryEmbeddingIndex:
                 late = until is not None and at > 0 and time.monotonic() > until
                 if late:
                     break
-                part = self._vectors_of(index, missing[at:at + _BATCH])
+                part = self._vectors_of(
+                    index, missing[at:at + _BATCH],
+                    encoder=active_encoder, model=model,
+                )
                 if part is None:
                     continue
                 if parts and part.shape[1] != parts[0].shape[1]:
                     # The vectors on disk are of an encoder with the same name and another width: all again.
-                    self._made_from, self._numbers, self._keys, self._vectors = None, [], [], None
-                    return self._follow(index, until)
+                    self._made_from, self._numbers, self._keys, self._vectors, self._width = None, [], [], None, None
+                    return self._follow(index, until, encoder=active_encoder)
                 parts.append(part)
             if parts:
                 self._vectors = np.concatenate(parts) if len(parts) > 1 else parts[0]
@@ -258,7 +284,7 @@ class MemoryEmbeddingIndex:
                 return False
             if missing and self._cache is not None:
                 self._cache.keep_only(self._keys)
-            self._made_from = (made, changed)
+            self._made_from = (made, changed, model)
             return True
 
     def _forget(self, numbers: set[int]) -> None:
@@ -268,9 +294,19 @@ class MemoryEmbeddingIndex:
             self._numbers = [self._numbers[at] for at in kept]
             self._keys = [self._keys[at] for at in kept]
 
-    def _vectors_of(self, index: TopicIndex, numbers: list[int]) -> Any | None:
+    def _vectors_of(
+        self,
+        index: TopicIndex,
+        numbers: list[int],
+        *,
+        encoder: Any | None = None,
+        model: str | None = None,
+    ) -> Any | None:
         """The vectors of these events, each of length one, and note whose they are."""
         import numpy as np
+
+        active_encoder = self.encoder if encoder is None else encoder
+        active_model = self._model_of(active_encoder) if model is None else model
 
         def look(db: sqlite3.Connection) -> list[tuple[int, str]]:
             return [(row[0], self._search_text(event_of(row[1:]))) for row in db.execute(
@@ -278,19 +314,34 @@ class MemoryEmbeddingIndex:
         rows = index.ask(look)
         if not rows:
             return None
-        keys = [self._key(text) for _, text in rows]
-        vectors = self._encoded(keys, [text for _, text in rows])
+        keys = [self._key(text, model=active_model) for _, text in rows]
+        vectors = self._encoded(
+            keys, [text for _, text in rows],
+            encoder=active_encoder, model=active_model,
+        )
         lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
         self._numbers += [number for number, _ in rows]
         self._keys += keys
         return np.divide(vectors, lengths, out=np.zeros_like(vectors), where=lengths != 0)
 
-    def _encoded(self, keys: list[str], texts: list[str]) -> Any:
+    def _encoded(
+        self,
+        keys: list[str],
+        texts: list[str],
+        *,
+        encoder: Any | None = None,
+        model: str | None = None,
+    ) -> Any:
         """The vectors of these texts, from the disk where it has them."""
         import numpy as np
 
+        active_encoder = self.encoder if encoder is None else encoder
+        active_model = self._model_of(active_encoder) if model is None else model
+
         def encode(places: list[int]) -> None:
-            made = np.asarray(self.encoder.encode([texts[at] for at in places]), dtype="<f4")
+            batch_texts = [texts[at] for at in places]
+            encode_fn = getattr(active_encoder, "encode_passages", active_encoder.encode)
+            made = np.asarray(encode_fn(batch_texts), dtype="<f4")
             self._width = made.shape[1]
             found.update({keys[at]: made[row] for row, at in enumerate(places)})
 
@@ -305,7 +356,7 @@ class MemoryEmbeddingIndex:
             encode(other)
         written = {keys[at]: found[keys[at]] for at in missing + other}
         if self._cache is not None:
-            self._cache.put_many([(key, self._model, len(vector), array("f", vector.tolist()).tobytes())
+            self._cache.put_many([(key, active_model, len(vector), array("f", vector.tolist()).tobytes())
                                   for key, vector in written.items()])
         return np.stack([found[key] for key in keys])
 
@@ -346,13 +397,14 @@ class MemoryEmbeddingIndex:
         if not query or index is None:
             return []
 
-        self.encoder  # Loaded first: where the packages are missing it says which.
+        active_encoder = self.encoder  # Loaded first: where the packages are missing it says which.
         import numpy as np
 
-        done = self._follow(index, until)
         with self._lock:
-            numbers, vectors = self._numbers, self._vectors
-            asked = np.asarray(self.encoder.encode([query]), dtype="<f4")[0]
+            done = self._follow(index, until, encoder=active_encoder)
+            numbers, vectors = list(self._numbers), self._vectors
+        query_encode_fn = getattr(active_encoder, "encode_queries", active_encoder.encode)
+        asked = np.asarray(query_encode_fn([query]), dtype="<f4")[0]
         if not done:
             self._go_on(index)
         if vectors is None:

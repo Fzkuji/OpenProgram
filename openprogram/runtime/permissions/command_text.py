@@ -38,6 +38,8 @@ class Command:
     fed: bool = False
     #: The text of the pipeline it is part of.
     pipeline: str = ""
+    #: Whether the command runs asynchronously in the background (POSIX ``&``).
+    background: bool = False
 
     @property
     def name(self) -> str:
@@ -99,7 +101,10 @@ def commands(text: str, shell: str) -> list[Command] | None:
         if start == len(words) or not literal[start] or words[start].lower() in _RESERVED \
                 or (shell != "powershell" and "=" in words[start]):
             return False
-        out.append(Command(shell, tuple(words), tuple(literal), start, text[begin:stop].strip(), tuple(writes), fed))
+        out.append(Command(
+            shell, tuple(words), tuple(literal), start, text[begin:stop].strip(),
+            tuple(writes), fed, background=(shell == "posix" and sign == "&"),
+        ))
         words, literal, writes, start, fed = [], [], [], 0, sign == "|"
         return True
 

@@ -9,7 +9,7 @@ import secrets
 from dataclasses import dataclass
 
 from openprogram.host.machines import Machine
-from openprogram.host.machines.peer import TIMEOUT_SECONDS, PairingError, _trust_env, host_facts, keep, routes_of
+from openprogram.host.machines.peer import PairingError, host_facts, httpx_options, keep, routes_of
 from openprogram.host.my_devices import facts, key, store
 
 
@@ -36,7 +36,7 @@ class Hello:
 def _post(route: str, path: str, payload: dict) -> tuple[int, dict]:
     import httpx
 
-    response = httpx.post(f"{route}{path}", json=payload, timeout=TIMEOUT_SECONDS, trust_env=_trust_env(route))
+    response = httpx.post(f"{route}{path}", json=payload, **httpx_options(route))
     try:
         said = response.json()
     except ValueError:

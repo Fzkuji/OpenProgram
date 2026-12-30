@@ -90,7 +90,7 @@ def test_what_the_user_says_is_done_and_answered_in_the_chat(tmp_path, monkeypat
         turns, voice = _turns(chat, monkeypatch), Voice()
         live = await LiveControlService.start(
             mode="background", planner_model="provider/model", draft_id=DRAFT, realtime_backend=voice, require_access=False,
-            capture_fn=lambda: (b"\xff\xd8screen\xff\xd9", 32, 20, 1, (0.0, 0.0), 1.0), start_capture=False, start_input_tap=False)
+            capture_fn=lambda: (b"\xff\xd8\xff\xe0screen\xff\xd9", 32, 20, 1, (0.0, 0.0), 1.0), start_capture=False, start_input_tap=False)
         try:
             voice.say(LiveEvent("barge_in", item_id="u1"), LiveEvent("speech_stopped", item_id="u1"),
                       LiveEvent("transcript", role="user", text=WORDS, item_id="u1"),

@@ -114,6 +114,7 @@ def test_tune_reads_the_ledger_and_the_settings(monkeypatch, tmp_path):
     assert result.compaction[0].current == 95
     assert result.compaction[0].facts.calls == 120  # the compaction call is not a turn
     assert result.cache is not None and result.cache.current == "5m"
+    assert result.clm == tuning.CLMCompactionStats()
     assert result.to_dict()["compaction"][0]["model"] == "anthropic/claude-x"
 
 

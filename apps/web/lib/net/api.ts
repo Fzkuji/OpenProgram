@@ -201,10 +201,16 @@ export const api = {
   // where "switching to Opus" silently kept routing to Sonnet).
   /** Pin a conversation's model on the branch the pane shows (``branchId``),
    *  like every other branch setting; see ``branchTarget``. */
-  switchModel: (provider: string, model: string, session_id?: string, branchId?: string | null) =>
+  switchModel: (provider: string, model: string, session_id?: string, branchId?: string | null, thinkingEffort?: string) =>
     jsonFetch<ModelPickReply>("/api/model", {
       method: "POST",
-      body: JSON.stringify({ provider, model, session_id, ...branchTarget(branchId) }),
+      body: JSON.stringify({
+        provider,
+        model,
+        session_id,
+        ...branchTarget(branchId),
+        ...(thinkingEffort ? { thinking_effort: thinkingEffort } : {}),
+      }),
     }),
 
   getAgentSettings: () => jsonFetch<Record<string, unknown>>("/api/agent_settings"),

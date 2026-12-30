@@ -60,8 +60,18 @@ def _deepseek(parts: tuple[str, ...]) -> Optional[Kind]:
     return Kind.FILE if len(parts) == 4 and parts[0] == "sessions" and parts[3] == deepseek_harness.LOG_NAME else None
 
 
+_CODEX_LIST_FILES = frozenset({
+    *_store(".codex-global-state.sqlite"),
+    ".codex-global-state.json",
+    "session_index.jsonl",
+})
+_CODEX_CATALOG_FILES = frozenset(_store("codex.db"))
+
+
 def _codex(parts: tuple[str, ...]) -> Optional[Kind]:
-    if len(parts) == 1 and _CODEX_STATE.fullmatch(parts[0]):
+    if len(parts) == 1 and (_CODEX_STATE.fullmatch(parts[0]) or parts[0] in _CODEX_LIST_FILES):
+        return Kind.LIST
+    if len(parts) == 2 and parts[0] == "sqlite" and parts[1] in _CODEX_CATALOG_FILES:
         return Kind.LIST
     return Kind.FILE if len(parts) > 1 and parts[0] == "sessions" and parts[-1].startswith("rollout-") else None
 

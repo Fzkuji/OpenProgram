@@ -8,7 +8,6 @@ from __future__ import annotations
 import argparse
 import sys
 from openprogram.host._platform.language import tr
-from openprogram.models.auth.account.aliases import resolve as _resolve_alias
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -18,6 +17,7 @@ def dispatch(args: argparse.Namespace) -> int:
     subparser dest). Returns a shell-style exit code so the outer
     ``main()`` can propagate to ``sys.exit``.
     """
+    from openprogram.models.auth.account.aliases import resolve as _resolve_alias
     from .logout import _cmd_aliases, _cmd_logout, _cmd_status
     from .catalog import _cmd_adopt, _cmd_adopt_all, _cmd_available, _cmd_discover, _cmd_list
     from .doctor import _cmd_doctor

@@ -161,6 +161,7 @@
 <tr><th scope="row">分支</th><td>每个分支有自己的 Codex 线程，以及它看到的最后一条消息的 id。</td></tr>
 <tr><th scope="row">哪些轮次</th><td>自带工具允许清单的轮次留在 OpenProgram 自己的循环里，由它执行这份清单。跑在对话旁边的轮次（always-on 签到、定时任务、<code translate="no">agent</code> 工具启动的助手），只有在引擎把助手的线程和分支的线程分开保存时才交给引擎（Antigravity：<code translate="no">agent:&lt;它的第一条消息&gt;</code>）；其他引擎上它留在 OpenProgram 的循环里，正在用的线程不会被恢复，也不会被覆盖。</td></tr>
 <tr><th scope="row">交接</th><td>线程在已有历史的对话上开始，或在它没运行的轮次之后恢复时，先收到这些轮次的限长记录，保留最新的。切回 OpenProgram 不需要交接：Codex 的轮次已按普通消息和工具调用保存。</td></tr>
+<tr><th scope="row">恢复失败</th><td>仅当线程已不存在（<code translate="no">no rollout found</code>）时才携带交接记录新建线程。遇到活跃写入锁（<code translate="no">already has an active writer</code>）或短暂 SQLite 锁冲突时，先等待正在关闭的同线程 OpenProgram 进程并短暂重试；若仍被锁定或出现其他错误，本轮失败并保留原线程记录。</td></tr>
 <tr><th scope="row">从网关移回</th><td>从网关 provider 移回的线程先改成可移植的：不是 OpenAI 封装的推理项改成 Codex 会跳过的 <code translate="no">openprogram_reasoning</code>，在压缩历史里直接去掉；行长不变，在 Codex 的写入锁下进行（magpie 的 <code translate="no">PortCodexRollouts</code>）。关掉网关时在后台对所有线程做同样的事</td></tr>
 <tr><th scope="row">崩溃</th><td>进程退出会让正在进行的一轮失败；下一轮启动新进程并恢复线程。一轮还在跑时来的第二轮用它自己的进程，结束时关掉；保留的那个进程在下一轮前重新载入线程。</td></tr>
 </tbody>
@@ -266,7 +267,7 @@
 <tr><th scope="row">消息没有送到</th><td>对话记录里 120 秒既没有出现这条消息，也没有正在进行的步骤，这一轮就失败；模型已经说的内容保留</td></tr>
 <tr><th scope="row">停止</th><td><code translate="no">CancelCascadeInvocation</code>；没结束的卡片记为已停止</td></tr>
 <tr><th scope="row">分开记</th><td>这里跑的每一轮按用户消息所在的步骤记下（<code translate="no">step:&lt;n&gt;</code>），同步不会再写一遍；之后在 App 里聊的回合进到开启它的那个对话</td></tr>
-<tr><th scope="row">模型</th><td>新对话从 Flash、Pro 或 Flash Lite 开始；同步来的对话沿用它的数据库为各步记下的模型（记录自己的字段可能是 <code translate="no">MODEL_…</code> 占位名），换成这个名字对应的 App 模型。只装了 agy 时，菜单列出 <code translate="no">agy models</code> 给出的模型</td></tr>
+<tr><th scope="row">模型</th><td>App 运行时（关闭时不拉起），OpenProgram 读取 <code translate="no">CreateConversation</code> 接受的模型，把带思考力度后缀的 id（<code translate="no">gemini-4-neon-*</code>、<code translate="no">claude-opus-5-5-*</code> 等）聚合为带思考力度二级菜单与品牌图标的条目，并列出 <code translate="no">Orchestrator</code> 变体；桌面端模型按钮直接内联显示当前力度并隐藏独立思考强度按钮。App 未运行时回退到 <code translate="no">agy models</code>、缓存或默认列表</td></tr>
 <tr><th scope="row">权限</th><td>执行沿用 App 自己的设置：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。App 运行时（关闭时不拉起），OpenProgram 通过 <code translate="no">GetPermissionSettings</code> 只读读取当前预设来标注执行项（如 <code translate="no">Turbo</code> 配 <code translate="no">Antigravity</code> 标签与“在 Antigravity 中修改”说明，读不到时回退为“按 Antigravity 的设置”），同时在菜单里提供单会话的 <code translate="no">Plan</code>（只读规划前缀）</td></tr>
 </tbody>
 </table>

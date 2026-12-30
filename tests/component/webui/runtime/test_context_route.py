@@ -90,3 +90,58 @@ def test_context_endpoint_uses_the_current_model_window(client, monkeypatch):
     assert response.status_code == 200
     assert response.json()["context_window"] == 1_000_000
     assert response.json()["window"] == 1_000_000
+
+
+def test_context_route_figures_skips_clm_telemetry_on_cache_hit(client, monkeypatch):
+    from openprogram.interfaces.server import server as srv
+    from openprogram.runtime.context.token_accounting import session_stats as cs
+
+    sid = "sess_figures_fast"
+    conv = {
+        "id": sid,
+        "_context_rev": 1,
+        "_last_context_breakdown": {
+            "head_id": "h1",
+            "_context_rev": 1,
+            "input_used": 1_000,
+            "total_used": 1_000,
+            "window": 100_000,
+            "context_window": 100_000,
+            "basis": "measured",
+            "messages": 1_000,
+            "tools": [],
+        },
+        "_last_context_stats": {
+            "context_usage_version": 2,
+            "_context_rev": 1,
+            "basis": "measured",
+            "total_used": 1_000,
+            "window": 100_000,
+            "last_turn_hit_rate": 0.85,
+            "cache_read": 850,
+        },
+    }
+    monkeypatch.setitem(srv._sessions, sid, conv)
+    monkeypatch.setattr(srv, "_selected_head", lambda _s: "h1")
+    monkeypatch.setattr(srv, "_conv_context_window", lambda _c, _h=None: 100_000)
+
+    clm_calls: list[tuple] = []
+
+    def _spy_clm(session_id, head_id=None, **kw):
+        clm_calls.append((session_id, head_id))
+        return {"mode": "clm_epoch", "epoch_seq": 1}
+
+    monkeypatch.setattr(cs, "clm_telemetry", _spy_clm)
+
+    r_fig = client.get(f"/api/sessions/{sid}/context?figures=1")
+    assert r_fig.status_code == 200
+    assert clm_calls == [], "figures=1 ring read must skip clm_telemetry SQLite load"
+    body_fig = r_fig.json()
+    assert body_fig["total_used"] == 1_000
+    assert body_fig["last_turn_hit_rate"] == 0.85
+    assert "clm" not in body_fig
+
+    r_full = client.get(f"/api/sessions/{sid}/context")
+    assert r_full.status_code == 200
+    assert len(clm_calls) == 1
+    assert r_full.json()["clm"]["epoch_seq"] == 1

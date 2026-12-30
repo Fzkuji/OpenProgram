@@ -42,6 +42,12 @@ _cache: dict[str, Any] = {
     "last_attempt_at": 0.0,
     "refreshing": False,
 }
+_SPEED_MODES_SIDECAR_VERSION = 1
+_SPEED_MODES_SIDECAR_MIN_BYTES = 65_536
+_speed_modes_cache: dict[str, Any] = {
+    "key": None,
+    "modes": None,
+}
 _logger = logging.getLogger(__name__)
 
 
@@ -148,6 +154,11 @@ def _fetch_catalogue(timeout: float) -> dict[str, Any]:
         data = _slim(json_codec.members(fetched))
         if data:
             _write_disk_cache(fetched)
+            if (
+                _write_disk_cache is _DEFAULT_WRITE_DISK_CACHE
+                and len(fetched) >= _SPEED_MODES_SIDECAR_MIN_BYTES
+            ):
+                _write_speed_modes_sidecar(data)
         return data
     except Exception:
         return {}
@@ -360,6 +371,78 @@ def _disk_cache_written_at() -> float:
         return 0.0
 
 
+def _speed_modes_sidecar_path():
+    return _disk_cache_path().with_name("models_dev_speed_modes.json")
+
+
+def _extract_speed_modes(catalogue: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Build the compact ``provider/model -> speed_modes`` index (~5 KB vs 7.5 MB)."""
+    index: dict[str, list[dict[str, Any]]] = {}
+    for pid, provider in catalogue.items():
+        if not isinstance(provider, dict):
+            continue
+        models = provider.get("models")
+        if not isinstance(models, dict):
+            continue
+        for mid, raw in models.items():
+            if not isinstance(raw, dict):
+                continue
+            modes = _normalise_speed_modes(raw)
+            if modes:
+                index[f"{pid}/{mid}"] = modes
+    return index
+
+
+def _persist_speed_modes_sidecar(
+    modes: dict[str, list[dict[str, Any]]],
+    *,
+    source_mtime_ns: int,
+    source_size: int,
+) -> None:
+    """Atomically write ``models_dev_speed_modes.json`` with a per-process/thread temp file."""
+    sidecar = _speed_modes_sidecar_path()
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    payload = json_codec.dumps({
+        "version": _SPEED_MODES_SIDECAR_VERSION,
+        "source_mtime_ns": source_mtime_ns,
+        "source_size": source_size,
+        "modes": modes,
+    })
+    tmp = sidecar.with_name(f"{sidecar.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        replace_file(tmp, sidecar)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _write_speed_modes_sidecar(
+    catalogue: dict[str, Any],
+    *,
+    source_path=None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Persist the compact speed-modes sidecar matched to ``models_dev.json``'s stat."""
+    modes = _extract_speed_modes(catalogue)
+    try:
+        path = source_path or _disk_cache_path()
+        st = path.stat()
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        with _cache_lock:
+            _speed_modes_cache.update(key=cache_key, modes=modes)
+        _persist_speed_modes_sidecar(
+            modes,
+            source_mtime_ns=st.st_mtime_ns,
+            source_size=st.st_size,
+        )
+    except Exception:
+        _logger.debug("models.dev speed-modes sidecar not written", exc_info=True)
+    return modes
+
+
 def _write_disk_cache(fetched: bytes) -> None:
     try:
         path = _disk_cache_path()
@@ -370,6 +453,9 @@ def _write_disk_cache(fetched: bytes) -> None:
     except Exception:
         # Disk cache is best-effort; the next fetch rewrites it.
         _logger.debug("models.dev disk cache not written", exc_info=True)
+
+
+_DEFAULT_WRITE_DISK_CACHE = _write_disk_cache
 
 
 def _read_disk_cache() -> dict[str, Any]:
@@ -498,6 +584,13 @@ def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
     # "fast" = service_tier:priority). Normalised into a small list the
     # composer's speed pill consumes: ``[{id, service_tier, cost}]``.
     # When a model has none, the pill simply doesn't render for it.
+    speed_modes = _normalise_speed_modes(raw)
+    if speed_modes:
+        out["speed_modes"] = speed_modes
+    return out
+
+
+def _normalise_speed_modes(raw: dict[str, Any]) -> list[dict[str, Any]]:
     modes = (raw.get("experimental") or {}).get("modes") or {}
     speed_modes: list[dict[str, Any]] = []
     if isinstance(modes, dict):
@@ -512,9 +605,86 @@ def _normalise(raw: dict[str, Any]) -> dict[str, Any]:
             if isinstance(spec.get("cost"), dict):
                 entry["cost"] = spec["cost"]
             speed_modes.append(entry)
-    if speed_modes:
-        out["speed_modes"] = speed_modes
-    return out
+    return speed_modes
+
+
+def lookup_speed_modes(provider_id: str, model_id: str) -> list[dict[str, Any]] | None:
+    """Resolve only ``speed_modes`` for ``(provider_id, model_id)`` without
+    hydrating or slimming the full 7.5 MB ``models_dev.json`` catalogue.
+
+    Reads the already-loaded in-memory catalogue when present, otherwise reads
+    the tiny precomputed ``models_dev_speed_modes.json`` sidecar (~5 KB) keyed
+    by ``models_dev.json``'s ``(mtime_ns, size)``. Never initiates a network
+    fetch or background refresh thread.
+    """
+    pid = _PROVIDER_ID_ALIASES.get(provider_id, provider_id)
+    snapshot = local_view.get()
+    in_memory = snapshot[0] if snapshot else None
+    if in_memory is None:
+        with _cache_lock:
+            in_memory = _cache["data"]
+    if isinstance(in_memory, dict) and in_memory:
+        provider = in_memory.get(pid)
+        models = provider.get("models") if isinstance(provider, dict) else None
+        raw = models.get(model_id) if isinstance(models, dict) else None
+        if isinstance(raw, dict):
+            return _normalise_speed_modes(raw) or None
+        return None
+
+    try:
+        path = _disk_cache_path()
+        st = path.stat()
+    except OSError:
+        return None
+
+    cache_key = (str(path), st.st_mtime_ns, st.st_size)
+    with _cache_lock:
+        if _speed_modes_cache["key"] == cache_key and isinstance(_speed_modes_cache["modes"], dict):
+            return _speed_modes_cache["modes"].get(f"{pid}/{model_id}")
+
+    sidecar = _speed_modes_sidecar_path()
+    try:
+        doc = json_codec.loads(sidecar.read_bytes())
+        if (
+            isinstance(doc, dict)
+            and doc.get("version") == _SPEED_MODES_SIDECAR_VERSION
+            and doc.get("source_mtime_ns") == st.st_mtime_ns
+            and doc.get("source_size") == st.st_size
+            and isinstance(doc.get("modes"), dict)
+        ):
+            modes_map = doc["modes"]
+            with _cache_lock:
+                _speed_modes_cache.update(key=cache_key, modes=modes_map)
+            return modes_map.get(f"{pid}/{model_id}")
+    except (OSError, ValueError):
+        pass
+
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return None
+
+    if b'"modes"' not in raw_bytes:
+        modes_map: dict[str, list[dict[str, Any]]] = {}
+    else:
+        try:
+            parsed = json_codec.loads(raw_bytes)
+        except ValueError:
+            return None
+        modes_map = _extract_speed_modes(parsed) if isinstance(parsed, dict) else {}
+
+    with _cache_lock:
+        _speed_modes_cache.update(key=cache_key, modes=modes_map)
+    if st.st_size >= _SPEED_MODES_SIDECAR_MIN_BYTES:
+        try:
+            _persist_speed_modes_sidecar(
+                modes_map,
+                source_mtime_ns=st.st_mtime_ns,
+                source_size=st.st_size,
+            )
+        except Exception:
+            _logger.debug("models.dev speed-modes sidecar not written", exc_info=True)
+    return modes_map.get(f"{pid}/{model_id}")
 
 
 def lookup(provider_id: str, model_id: str) -> dict[str, Any] | None:
@@ -696,3 +866,6 @@ _PROVIDER_ID_ALIASES: dict[str, str] = {
     "openai-codex": "openai",        # models.dev tracks one OpenAI catalogue
     "gemini-subscription": "google",  # CodeAssist surfaces the same Gemini set
 }
+
+#: Sentinel for detecting when a test monkeypatches ``lookup``.
+_DEFAULT_LOOKUP = lookup

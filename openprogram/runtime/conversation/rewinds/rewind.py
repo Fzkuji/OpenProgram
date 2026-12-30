@@ -38,7 +38,7 @@ from openprogram.state.store.snapshot.checkpoint.store import (
 from openprogram.state.store.snapshot.project_snapshots import contents as snapshot_contents
 
 from .history_ownership import unattributed_records
-from .rewind_marks import forget_read_baselines, rewind_meta_updates
+from .rewind_marks import forget_read_baselines, rewind_meta_updates, sync_restored_workspace_files
 from .snapshot_facts import snapshot_facts
 
 _log = logging.getLogger(__name__)
@@ -761,6 +761,7 @@ def rewind_to(
         )
     if result is not None and result.get("status") == "committed" and not result.get("replayed"):
         forget_read_baselines(session_id)
+        sync_restored_workspace_files(result.get("restored_paths") or ())
         if result.get("head_changed"):
             from openprogram.runtime.conversation import turn_hooks
             turn_hooks.conversation_moved(session_id)

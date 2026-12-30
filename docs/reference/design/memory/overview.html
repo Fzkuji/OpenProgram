@@ -151,9 +151,9 @@
 <table class="stack">
 <thead><tr><th scope="col">Trigger</th><th scope="col">Call</th><th scope="col">Effect</th></tr></thead>
 <tbody>
-<tr><th scope="row">A turn finishes</th><td><code translate="no">write()</code></td><td>With <code translate="no">memory.writer.trigger</code> at <code translate="no">compaction</code> (default): nothing until the conversation's context is compacted, then one batch of 32,000 tokens per turn until none is left. At <code translate="no">tokens</code>: the leading turns that reach <code translate="no">memory.writer.trigger_tokens</code> (8,000, 16,000 default, 32,000)</td></tr>
+<tr><th scope="row">A turn finishes</th><td><code translate="no">write()</code></td><td>With <code translate="no">memory.writer.trigger</code> at <code translate="no">auto</code> (default): writes on compaction (32,000-token batches), or once <code translate="no">memory.writer.trigger_turns</code> (12 by default, ~6 exchanges) substantive unwritten turns or <code translate="no">memory.writer.trigger_tokens</code> gather. At <code translate="no">compaction</code>: waits for compaction only. At <code translate="no">tokens</code>: leading turns that reach <code translate="no">memory.writer.trigger_tokens</code> (8,000, 16,000 default, 32,000)</td></tr>
 <tr><th scope="row">Imported turns</th><td><code translate="no">_records()</code></td><td>Turns imported from another tool's history (<code translate="no">source</code> <code translate="no">import</code>) are not sources unless <code translate="no">memory.writer.imported_sessions</code> is on (off by default). Over 30 days they were about nine tenths of all writing.</td></tr>
-<tr><th scope="row">Idle for <code translate="no">memory.writer.idle_minutes</code> (360 by default; looked at when it goes idle, at most 5 minutes apart)</th><td><code translate="no">write(force=True)</code></td><td>Repeats until nothing is left, however small; the watcher marks the session processed on the way out</td></tr>
+<tr><th scope="row">Idle for <code translate="no">memory.writer.idle_minutes</code> (20 by default; looked at when it goes idle, at most 5 minutes apart)</th><td><code translate="no">write(force=True)</code></td><td>Repeats until nothing is left, skipping trivial one-turn greetings without a model call; the watcher marks the session processed on the way out</td></tr>
 <tr><th scope="row">After each watcher scan</th><td><code translate="no">organize_after_scan()</code></td><td>Organizes each memory whose writes reached a threshold; see <a href="#why-the-nightly-reorganize-exists">Organizing</a></td></tr>
 <tr><th scope="row">03:00 local, daily</th><td><code translate="no">reorganize()</code></td><td>Files notes, splits oversized files, organizes what changed. No Topic changed since the last pass and none left over: returns <code translate="no">unchanged</code> with no model call</td></tr>
 </tbody>
@@ -312,9 +312,10 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">memory.retrieval.method</code></th><th scope="col">Ranking</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">auto</code> (default)</th><td>Hybrid BM25 + local ONNX embeddings when available, falling back cleanly to BM25 + CJK tokenization</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td>None automatic; the model uses the tools</td></tr>
-<tr><th scope="row"><code translate="no">bm25</code> (default)</th><td>Keywords over Topic blocks</td></tr>
-<tr><th scope="row"><code translate="no">embedding</code></th><td>Cosine similarity, local sentence-transformer</td></tr>
+<tr><th scope="row"><code translate="no">bm25</code></th><td>Keywords over Topic blocks</td></tr>
+<tr><th scope="row"><code translate="no">embedding</code></th><td>Cosine similarity, local ONNX encoder (configurable via <code translate="no">memory.retrieval.embedding_model</code>)</td></tr>
 <tr><th scope="row"><code translate="no">hybrid</code></th><td>Both, merged</td></tr>
 </tbody>
 </table>

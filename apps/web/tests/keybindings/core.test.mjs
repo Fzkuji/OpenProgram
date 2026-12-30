@@ -65,7 +65,9 @@ test("defaults follow the platform and the surface", () => {
   assert.deepEqual(windows.byAction["split.tileLeft"], [], "the ⌃⌥ tiling keys are macOS only");
   assert.ok(mac.byAction["webpage.find"], "the App has web page keys");
   assert.equal(windows.byAction["webpage.find"], undefined, "a browser tab has none");
-  assert.equal(windows.byAction["app.toolsExpand"], undefined, "the terminal's actions are its own");
+  assert.equal(windows.byAction["app.contextSearch"], undefined, "the terminal's actions are its own");
+  assert.equal(formatSequence(mac.byAction["app.permissionCycle"][0], "mac"), "⇧⇥");
+  assert.equal(formatSequence(windows.byAction["app.toolsExpand"][0], "windows"), "Ctrl+O");
 });
 
 test("a key the person binds is taken from the default that had it", () => {
@@ -106,7 +108,7 @@ test("what the file cannot use becomes a warning and the rest still applies", ()
     "tabs.next": "mod+k mod+n",
     "chat.find": "j k",
     "input.voice": "alt+v alt+v",
-    "app.toolsExpand": "ctrl+t",
+    "app.contextSearch": "ctrl+t",
     "app.openSettings": "mod+;",
   }, web);
   assert.deepEqual(resolved.warnings, [
@@ -133,12 +135,12 @@ test("a chord fires on its second key, and only then", () => {
 });
 
 test("recording a key writes the entries that give it to the action", () => {
-  const overrides = { "chat.find": "mod+j", "app.toolsExpand": "ctrl+t" };
+  const overrides = { "chat.find": "mod+j", "app.contextSearch": "ctrl+t" };
   const resolved = resolveBindings(overrides, web);
   // A key another of the person's bindings holds moves: that one loses it.
   const changes = planAssign(resolved, overrides, "app.newChat", [seq("mod+j")]);
   assert.deepEqual(changes, { "app.newChat": "mod+j", "chat.find": "none" });
-  assert.deepEqual(applyChanges(overrides, changes), { "chat.find": "none", "app.toolsExpand": "ctrl+t", "app.newChat": "mod+j" });
+  assert.deepEqual(applyChanges(overrides, changes), { "chat.find": "none", "app.contextSearch": "ctrl+t", "app.newChat": "mod+j" });
   // A default holder needs no entry: it gives the key up on its own.
   assert.deepEqual(clashesWith(resolved, "app.newChat", seq("mod+k")), ["app.commandPalette"]);
   assert.deepEqual(planAssign(resolved, overrides, "app.newChat", [seq("mod+k")]), { "app.newChat": "mod+k" });

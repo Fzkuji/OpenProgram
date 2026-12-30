@@ -1,7 +1,9 @@
 """Transparent N-Computer MeshExecutionBackend & mesh:// URI parser for unified remote execution."""
 from __future__ import annotations
 
+import atexit
 import base64
+from collections import OrderedDict
 import contextlib
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as _wait_futures
 from dataclasses import dataclass
@@ -13,7 +15,7 @@ import secrets
 import shlex
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 from urllib.parse import quote, urlsplit
 import uuid
 
@@ -40,6 +42,136 @@ _SAFE_MESH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _log = logging.getLogger(__name__)
 _ROUTE_HEALTH_LOCK = threading.Lock()
 _ROUTE_HEALTH: dict[str, dict[str, tuple[float, int]]] = {}
+
+@dataclass
+class _PooledMeshClientEntry:
+    client: Any
+    in_use: int = 0
+    retired: bool = False
+
+
+_POOLED_CLIENTS_LOCK = threading.Lock()
+_POOLED_CLIENTS: OrderedDict[tuple[str, str], _PooledMeshClientEntry] = OrderedDict()
+_MAX_POOLED_CLIENTS = 32
+
+_RACE_EXECUTOR_LOCK = threading.Lock()
+_RACE_EXECUTOR: ThreadPoolExecutor | None = None
+_MAX_RACE_WORKERS = 8
+
+
+def _build_mesh_http_client(
+    route: str,
+    *,
+    transport: Any | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> Any:
+    """Single ``httpx.Client`` constructor for pooled and injected-transport mesh calls."""
+    import httpx
+
+    kwargs: dict[str, Any] = {
+        "base_url": route,
+        "follow_redirects": False,
+    }
+    if transport is not None:
+        kwargs["transport"] = transport
+        if headers is not None:
+            kwargs["headers"] = headers
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+    else:
+        kwargs["limits"] = httpx.Limits(
+            max_connections=16,
+            max_keepalive_connections=8,
+            keepalive_expiry=30.0,
+        )
+    return httpx.Client(**kwargs)
+
+
+def _make_pooled_mesh_client(route: str) -> Any:
+    return _build_mesh_http_client(route)
+
+
+def _close_client_quietly(client: Any) -> None:
+    try:
+        client.close()
+    except Exception:  # noqa: BLE001 - best-effort pooled client cleanup
+        _log.debug("mesh pooled http client close failed", exc_info=True)
+
+
+@contextlib.contextmanager
+def _lease_mesh_client(route: str, token: str) -> Iterator[Any]:
+    """Lease a pooled keepalive HTTP client with refcounted safe eviction/shutdown."""
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    key = (route, token_hash)
+    to_close: list[Any] = []
+    with _POOLED_CLIENTS_LOCK:
+        entry = _POOLED_CLIENTS.get(key)
+        if entry is None or entry.retired or getattr(entry.client, "is_closed", False):
+            new_client = _make_pooled_mesh_client(route)
+            if entry is not None:
+                entry.retired = True
+                if entry.in_use == 0:
+                    to_close.append(entry.client)
+            entry = _PooledMeshClientEntry(client=new_client)
+            _POOLED_CLIENTS[key] = entry
+            if len(_POOLED_CLIENTS) > _MAX_POOLED_CLIENTS:
+                _, evicted = _POOLED_CLIENTS.popitem(last=False)
+                evicted.retired = True
+                if evicted.in_use == 0:
+                    to_close.append(evicted.client)
+        else:
+            _POOLED_CLIENTS.move_to_end(key)
+        entry.in_use += 1
+    for client in to_close:
+        _close_client_quietly(client)
+    try:
+        yield entry.client
+    finally:
+        should_close = False
+        with _POOLED_CLIENTS_LOCK:
+            entry.in_use = max(0, entry.in_use - 1)
+            if entry.retired and entry.in_use == 0:
+                should_close = True
+        if should_close:
+            _close_client_quietly(entry.client)
+
+
+def _get_race_executor() -> ThreadPoolExecutor:
+    global _RACE_EXECUTOR
+    with _RACE_EXECUTOR_LOCK:
+        if _RACE_EXECUTOR is None or getattr(_RACE_EXECUTOR, "_shutdown", False):
+            _RACE_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_MAX_RACE_WORKERS,
+                thread_name_prefix="mesh-route-race",
+            )
+        return _RACE_EXECUTOR
+
+
+def close_mesh_http_clients(*, wait: bool = False) -> None:
+    """Close idle pooled mesh HTTP clients, retire active leases, and shut down the race executor."""
+    global _RACE_EXECUTOR
+    to_close: list[Any] = []
+    with _POOLED_CLIENTS_LOCK:
+        entries = list(_POOLED_CLIENTS.values())
+        _POOLED_CLIENTS.clear()
+        for entry in entries:
+            entry.retired = True
+            if entry.in_use == 0:
+                to_close.append(entry.client)
+    for client in to_close:
+        _close_client_quietly(client)
+    with _RACE_EXECUTOR_LOCK:
+        executor = _RACE_EXECUTOR
+        _RACE_EXECUTOR = None
+    if executor is not None:
+        try:
+            executor.shutdown(wait=wait, cancel_futures=True)
+        except Exception:  # noqa: BLE001 - best-effort shutdown cleanup
+            _log.debug("mesh route executor shutdown failed", exc_info=True)
+
+
+atexit.register(close_mesh_http_clients)
 
 
 def _record_route_health(node_id: str, route: str, ok: bool, rtt_ms: float) -> None:
@@ -331,30 +463,38 @@ class MeshExecutionBackend(Backend):
         is_idempotent = upper_method in {"GET", "HEAD", "OPTIONS"}
 
         def _try_http(route: str) -> tuple[int, dict[str, Any]]:
-            import httpx
-
-            class _BorrowedTransport(httpx.BaseTransport):
-                def __init__(self, inner: httpx.BaseTransport) -> None:
-                    self._inner = inner
-
-                def handle_request(self, request: httpx.Request) -> httpx.Response:
-                    return self._inner.handle_request(request)
-
-                def close(self) -> None:
-                    return None
-
             hdrs = {"Authorization": f"Bearer {token}", "X-Mesh-Idempotency-Key": req_idemp_key}
             if tp := current_traceparent():
                 hdrs["traceparent"] = tp
-            tx = _BorrowedTransport(self._transport) if self._transport is not None else None
-            with httpx.Client(
-                transport=tx,
-                base_url=route,
-                headers=hdrs,
-                timeout=eff_timeout,
-                follow_redirects=False,
-            ) as client:
-                resp = client.request(upper_method, path, json=body)
+            if self._transport is not None:
+                import httpx
+
+                class _BorrowedTransport(httpx.BaseTransport):
+                    def __init__(self, inner: httpx.BaseTransport) -> None:
+                        self._inner = inner
+
+                    def handle_request(self, request: httpx.Request) -> httpx.Response:
+                        return self._inner.handle_request(request)
+
+                    def close(self) -> None:
+                        return None
+
+                with _build_mesh_http_client(
+                    route,
+                    transport=_BorrowedTransport(self._transport),
+                    headers=hdrs,
+                    timeout=eff_timeout,
+                ) as client:
+                    resp = client.request(upper_method, path, json=body)
+            else:
+                with _lease_mesh_client(route, token) as client:
+                    resp = client.request(
+                        upper_method,
+                        path,
+                        json=body,
+                        headers=hdrs,
+                        timeout=eff_timeout,
+                    )
             data: dict[str, Any] = {}
             if resp.content:
                 if len(resp.content) > _MAX_MESH_RESPONSE_BYTES:
@@ -402,9 +542,9 @@ class MeshExecutionBackend(Backend):
             raise ConnectionError(f"mesh node {self.node_id!r} unreachable across direct & relay routes{detail}")
 
         # Staggered concurrent Happy-Eyeballs race (200ms stagger) for idempotent reads across routes.
-        pool = ThreadPoolExecutor(max_workers=min(4, len(attempts)))
+        pool = _get_race_executor()
+        in_flight: dict[Any, tuple[str, float]] = {}
         try:
-            in_flight: dict[Any, tuple[str, float]] = {}
             idx = 0
             stagger_s = 0.20
 
@@ -432,8 +572,6 @@ class MeshExecutionBackend(Backend):
                         res = fut.result()
                         if res is not None:
                             _record_route_health(self.node_id, lbl, True, elapsed_ms)
-                            for rem in in_flight:
-                                rem.cancel()
                             return int(res[0]), dict(res[1] or {})
                         _record_route_health(self.node_id, lbl, False, elapsed_ms)
                     except Exception as exc:
@@ -442,7 +580,8 @@ class MeshExecutionBackend(Backend):
                 if idx < len(attempts):
                     _submit_next()
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            for rem in in_flight:
+                rem.cancel()
 
         detail = f": {last_exc}" if last_exc is not None else ""
         raise ConnectionError(f"mesh node {self.node_id!r} unreachable across direct & relay routes{detail}")
@@ -742,6 +881,7 @@ __all__ = [
     "MeshRelayRpcHook",
     "MeshSubagentRunnerHook",
     "MeshTarget",
+    "close_mesh_http_clients",
     "format_mesh_uri",
     "get_mesh_relay_rpc_hook",
     "get_mesh_subagent_runner",

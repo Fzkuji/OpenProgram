@@ -46,6 +46,14 @@ import { finishStoppedSend } from "@/lib/chat/run/pending-stop";
 import { admitSendBranch, observeBusyRefusal, requeueRejected } from "@/lib/chat/send/send-queue";
 import { conflictsWithPendingAck, frameNamesPendingSend, rejectUnadmittedSend } from "./unacked-sends";
 import { offSelectedBranch } from "../../chat/run/selected-branch.ts";
+import {
+  clearAllToolPreparing,
+  clearToolPreparingForRow,
+  clearToolPreparingForSession,
+  noteToolPreparing,
+  reconcileToolPreparing,
+  type ToolPreparingEvent,
+} from "../../chat/tool-preparing.ts";
 import { noteToolProgress } from "../../chat/tool-progress.ts";
 import { appendCredentialNotice, patchHeldRow, placeCitations, queueTextFrame } from "./text-frames.ts";
 import { normalizeCitations } from "../../chat/transcript/web-sources.ts";
@@ -105,6 +113,15 @@ interface StreamEvent {
   /** tool_progress: the call, and its words in Chinese where the tool has them. */
   tool_call_id?: string | null;
   text_zh?: string;
+  /** retry with restart: drops earlier partial output and preparing rows. */
+  restart?: boolean;
+  /** tool_preparing / tool_use fields. */
+  tool?: string;
+  phase?: string;
+  input?: string;
+  target_hint?: string;
+  bytes?: number;
+  lines?: number;
 }
 
 interface ChatResponseData {
@@ -155,6 +172,7 @@ const sessionByMsgId = new Map<string, string>();
 /** Connection teardown forgets which session each turn belongs to. */
 export function clearSessionByMsgId(): void {
   sessionByMsgId.clear();
+  clearAllToolPreparing();
 }
 
 function isTurnEnd(type: string): boolean {
@@ -250,16 +268,19 @@ function handleAck(
 }
 
 function handleResponse(d: ChatResponseData | undefined): void {
-  if (!d || !d.msg_id) return;
+  if (!d) return;
+  const isPreparingFrame = d.type === "tool_preparing"
+    || (d.type === "stream_event" && d.event?.type === "tool_preparing");
+  if (!d.msg_id && !isPreparingFrame) return;
   // The socket reader validates duplicate admission receipts before dispatch.
   if (d.type === "error" && d.code === "request_admitted") return;
   // Older envelopes may lack `session_id`; their turn is then known from its
   // `chat_ack` or from the running task that owns the msg_id. Never the
   // conversation on screen: after a reload, a run started earlier would
   // land in whichever chat the user opened.
-  const sid = d.session_id || sessionByMsgId.get(d.msg_id)
+  const sid = d.session_id || (d.msg_id ? (sessionByMsgId.get(d.msg_id)
     || Object.values(useSessionStore.getState().runningTasks)
-      .find(task => task?.msg_id === d.msg_id)?.session_id;
+      .find(task => task?.msg_id === d.msg_id)?.session_id) : undefined);
   if (!sid) return;
   // A turn on a branch other than the selected one is not drawn: its rows
   // are not in this transcript, and switching to it loads them.
@@ -269,13 +290,22 @@ function handleResponse(d: ChatResponseData | undefined): void {
     && d.client_request_id === getPendingUserRequestId(sid);
   if (!refusedPending && offSelectedBranch(d.branch_id,
     useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id)) {
-    if (isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
+    if (d.msg_id && isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
+    return;
+  }
+  if (d.type === "tool_preparing") {
+    noteToolPreparing(sid, d.row_id, d as unknown as ToolPreparingEvent);
     return;
   }
   if (d.type === "stream_event") {
-    if (d.event) applyStreamFrame(d, d.event);
+    if (d.event?.type === "tool_preparing") {
+      noteToolPreparing(sid, d.row_id, d.event as unknown as ToolPreparingEvent);
+      return;
+    }
+    if (d.event && d.msg_id) applyStreamFrame(sid, d, d.event);
     return;
   }
+  if (!d.msg_id) return;
   if (d.job_id) {
     if (isTurnEnd(d.type)) sessionByMsgId.delete(d.msg_id);
     return;
@@ -356,7 +386,15 @@ function notSentDetail(d: ChatResponseData): { errorDetail?: string } {
   return typeof text === "string" && text ? { errorDetail: text } : {};
 }
 
-function applyStreamFrame(d: ChatResponseData, event: StreamEvent): void {
+function applyStreamFrame(sid: string, d: ChatResponseData, event: StreamEvent): void {
+  if (event.type === "tool_preparing") {
+    noteToolPreparing(sid, d.row_id, event as ToolPreparingEvent);
+    return;
+  }
+  if (event.type === "tool_use" && event.tool_call_id) {
+    reconcileToolPreparing(sid, d.row_id, [event.tool_call_id]);
+    return;
+  }
   if (event.tool_call_id && event.type === "tool_progress") {
     if (event.text) noteToolProgress(d.session_id, event.tool_call_id, translateText(event.text, event.text_zh || event.text));
     return;
@@ -387,6 +425,10 @@ function applyStreamFrame(d: ChatResponseData, event: StreamEvent): void {
     return;
   }
   if (event.type === "retry" || event.type === "structured_output_retry") {
+    if (event.type === "structured_output_retry" || event.restart === true) {
+      if (d.row_id) clearToolPreparingForRow(sid, d.row_id);
+      else clearToolPreparingForSession(sid);
+    }
     if (d.row_id) patchHeldRow(d.row_id, {
       retryStatus: {
         attempt: event.next_attempt ?? event.attempt ?? 2,
@@ -404,6 +446,8 @@ function applyStreamFrame(d: ChatResponseData, event: StreamEvent): void {
 /** The row's end comes as an update; these are the parts only the frame says. */
 function endTurn(sid: string, d: ChatResponseData, answersSend: boolean): void {
   const rowId = d.row_id;
+  if (rowId) clearToolPreparingForRow(sid, rowId);
+  else clearToolPreparingForSession(sid);
   const store = useSessionStore.getState();
   if (rowId) {
     patchHeldRow(rowId, { retryStatus: undefined });

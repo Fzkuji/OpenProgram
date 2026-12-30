@@ -14,6 +14,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ChevronRight, FoldVertical } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { Badge } from "@/components/ui/badge";
 import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { FillIcon } from "@/components/ui/fill-icon";
 import { useSessionStore } from "@/lib/session-store";
@@ -28,13 +29,14 @@ import {
 } from "@/components/ui/menu/menu-styles";
 import { getSocket } from "@/lib/net/ws/socket";
 import { revealMessage } from "@/lib/chat/history/reveal-message";
-import { occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
+import { cacheHitSummaryOf, occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
 import {
   readContextBreakdownCache,
   readDraftContextBreakdown,
   showContextParts,
   subscribeContextBreakdownCache,
   warmDraftContextBreakdown,
+  type ClmContextTelemetry,
   type ContextBreakdown as Breakdown,
 } from "@/lib/chat/context-breakdown-cache";
 import { isCompacting } from "@/lib/chat/run/run-operation";
@@ -199,6 +201,12 @@ function skillsItem(d: Breakdown, text: Text): Item {
   };
 }
 
+interface BarThreshold {
+  pct: number;
+  label: string;
+  tone: "warn" | "commit";
+}
+
 /** Stacked meter; ``onPick`` makes each segment a button. */
 function StackedBar({
   segments,
@@ -206,12 +214,14 @@ function StackedBar({
   hovered,
   onHover,
   onPick,
+  thresholds,
 }: {
   segments: { key: string; label: string; tokens: number; color: string }[];
   total: number;
   hovered: string | null;
   onHover: (key: string | null) => void;
   onPick?: (key: string) => void;
+  thresholds?: BarThreshold[];
 }) {
   let offset = 0;
   return (
@@ -261,7 +271,100 @@ function StackedBar({
           />
         );
       })}
+      {thresholds?.map((tick) => {
+        if (!(tick.pct > 0 && tick.pct < 100)) return null;
+        return (
+          <span
+            key={`${tick.tone}-${tick.pct}`}
+            data-clm-threshold={tick.tone}
+            data-pct={tick.pct}
+            title={tick.label}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-[1px] z-[3] h-[10px] w-px"
+            style={{
+              left: `${tick.pct}%`,
+              background: tick.tone === "commit" ? "var(--danger-soft)" : "var(--warning-soft)",
+              opacity: 0.75,
+            }}
+          />
+        );
+      })}
     </div>
+  );
+}
+
+function ClmEpochSection({
+  clm,
+  open,
+  onToggle,
+  text,
+}: {
+  clm: ClmContextTelemetry;
+  open: boolean;
+  onToggle: () => void;
+  text: Text;
+}) {
+  const stagedTotal = clm.staged_pins + clm.staged_notes + clm.staged_prunes;
+  const epochLabel = clm.epoch_seq > 0
+    ? text(`Epoch #${clm.epoch_seq}`, `纪元 #${clm.epoch_seq}`)
+    : text("Epoch 0", "纪元 0");
+  const trailing = stagedTotal > 0
+    ? `${epochLabel} · ${text(`${stagedTotal} staged`, `${stagedTotal} 暂存`)}`
+    : clm.archived_epochs > 0
+      ? `${epochLabel} · ${text(`${clm.archived_epochs} archived`, `${clm.archived_epochs} 归档`)}`
+      : epochLabel;
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={onToggle}
+        data-clm-toggle=""
+        className={cn(itemCls(open), "w-full text-left")}
+      >
+        <Swatch color="var(--accent-blue)" />
+        <span className="min-w-0 flex-1 truncate">{text("CLM Epoch", "CLM 纪元")}</span>
+        <Trailing value={trailing} chevron={open ? "down" : "right"} />
+      </button>
+      <MotionDrawer open={open} slidePx={4} scaleFrom={0.995}>
+        <div className="space-y-1 px-1.5 pt-0.5 pb-1.5 pl-6 text-fs-2xs text-text-muted" data-clm-details="">
+          <div className="flex items-center justify-between gap-2">
+            <span>{text("Working state", "工作状态")}</span>
+            <span className="text-text-primary">
+              {fmt(clm.working_state_tokens)} / {fmt(clm.working_state_cap)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>
+              {text("Pinned evidence", "固定证据")}
+              {clm.pinned_count ? ` (${clm.pinned_count})` : ""}
+            </span>
+            <span className="text-text-primary">
+              {fmt(clm.pinned_tokens)} / {fmt(clm.pinned_cap)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>{text("Staged scratchpad", "暂存区")}</span>
+            <span className="text-text-primary">
+              {text(
+                `${clm.staged_pins}p · ${clm.staged_notes}n · ${clm.staged_prunes}x`,
+                `${clm.staged_pins} 固定 · ${clm.staged_notes} 笔记 · ${clm.staged_prunes} 裁剪`,
+              )}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>{text("Thresholds", "触发阈值")}</span>
+            <span className="text-text-primary">
+              {text(
+                `${Math.round(clm.soft_warn_pct)}% warn · ${Math.round(clm.soft_commit_pct)}% commit`,
+                `${Math.round(clm.soft_warn_pct)}% 提醒 · ${Math.round(clm.soft_commit_pct)}% 提交`,
+              )}
+            </span>
+          </div>
+        </div>
+      </MotionDrawer>
+    </>
   );
 }
 
@@ -374,6 +477,7 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
   const [view, setView] = useState<Category["key"] | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [hovered, setHovered] = useState<string | null>(null);
+  const [clmOpen, setClmOpen] = useState(false);
 
   useEffect(() => {
     const sync = () => {
@@ -395,6 +499,22 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
   // A measurement the window cannot hold was several passes summed (an
   // older record); the server no longer keeps one, and it is not shown.
   const shownMeasured = lastMeasured && (!win || lastMeasured <= win * 1.05) ? lastMeasured : 0;
+  const cacheInfo = cacheHitSummaryOf(ringStats, data);
+  const clm = data?.clm;
+  const barThresholds: BarThreshold[] | undefined = win > 0
+    ? [
+        {
+          pct: clm?.soft_warn_pct ?? 65,
+          label: text(`Soft warn (${Math.round(clm?.soft_warn_pct ?? 65)}%)`, `软提醒（${Math.round(clm?.soft_warn_pct ?? 65)}%）`),
+          tone: "warn",
+        },
+        {
+          pct: clm?.soft_commit_pct ?? 85,
+          label: text(`Soft commit (${Math.round(clm?.soft_commit_pct ?? 85)}%)`, `建议提交（${Math.round(clm?.soft_commit_pct ?? 85)}%）`),
+          tone: "commit",
+        },
+      ]
+    : undefined;
 
   const categories = useMemo(
     () => buildCategories(data ?? ({} as Breakdown), text, (id) => {
@@ -541,8 +661,31 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
               hovered={hovered}
               onHover={setHovered}
               onPick={openView}
+              thresholds={barThresholds}
             />
           </div>
+          {cacheInfo ? (
+            <div
+              className="flex items-center justify-between gap-2 px-1.5 pb-1 text-fs-2xs text-text-muted"
+              data-kv-cache=""
+            >
+              <span>{text("KV cache", "KV 缓存")}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <Badge
+                  variant={cacheInfo.rate >= 0.7 ? "success" : "secondary"}
+                  className="h-4 px-1.5 text-fs-2xs"
+                >
+                  {text(
+                    `${Math.round(cacheInfo.rate * 100)}% hit`,
+                    `命中 ${Math.round(cacheInfo.rate * 100)}%`,
+                  )}
+                </Badge>
+                {cacheInfo.cached > 0 ? (
+                  <span>{text(`${fmt(cacheInfo.cached)} cached`, `${fmt(cacheInfo.cached)} 已缓存`)}</span>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
           {shown.map((category) => {
             const clickable = category.key !== "unclassified";
             return (
@@ -568,6 +711,17 @@ export function ContextBreakdownPanel({ sessionId, headId, onClose }: Props) {
               </button>
             );
           })}
+          {clm ? (
+            <>
+              <div className={MENU_SEPARATOR} />
+              <ClmEpochSection
+                clm={clm}
+                open={clmOpen}
+                onToggle={() => setClmOpen((v) => !v)}
+                text={text}
+              />
+            </>
+          ) : null}
           {/* A chat with no session has nothing to compact. */}
           {sessionId && <div className={MENU_SEPARATOR} />}
           {sessionId && compactRow}

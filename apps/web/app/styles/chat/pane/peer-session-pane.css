@@ -10,6 +10,7 @@
    text vertically. Drop the gutter to a plain padding and let the column
    use the full pane width. */
 .peer-session-pane {
+  position: relative;
   /* Matches main pane's composer side margin (24px inputArea padding + 40px
      content alignment = 64px) so bubbles and composer align flush. */
   --chat-column-gutter: 64px;

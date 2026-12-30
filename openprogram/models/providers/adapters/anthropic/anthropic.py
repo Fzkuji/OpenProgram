@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Optional
 from urllib.parse import urlsplit
@@ -81,6 +82,7 @@ from ...shared.simple_options import (
     claude_sampling_refused,
     claude_disabled_thinking_type,
     claude_supports_adaptive_thinking,
+    claude_supports_context_editing,
     claude_supports_threshold_compaction,
 )
 from ...shared.tool_attachments import AttachmentMessage
@@ -122,7 +124,8 @@ _BETA_INTERLEAVED = "interleaved-thinking-2025-05-14"
 #     the 1M window is included — it runs even with usage credits
 #     exhausted, no per-token surcharge.
 # Sending the wrong one is what billed $1.98 for a single 1M probe.
-_BETA_CONTEXT_1M = "context-management-2025-06-27"
+_BETA_CONTEXT_MANAGEMENT = "context-management-2025-06-27"
+_BETA_CONTEXT_1M = _BETA_CONTEXT_MANAGEMENT
 # Claude 的高速档（Opus 4.6+）：请求体 speed:"fast" + 本 beta 头。订阅
 # 账户没充 usage credits 时 Anthropic 会 429（"Usage credits are
 # required for fast mode"）——如实透传给界面，不代表模型不支持。
@@ -136,11 +139,557 @@ _BETA_COMPACT = "compact-2026-01-12"
 _BETA_CODE_EXECUTION = "code-execution-2025-08-25"
 _BETA_MCP_CLIENT = "mcp-client-2025-11-20"
 _BETA_FILES_API = "files-api-2025-04-14"
+# Mid-conversation effort updates via role:"system" turns with
+# output_config.effort, avoiding top-level output_config mutation that breaks
+# prompt-cache unit 0.
+_BETA_MID_CONVERSATION_OUTPUT_CONFIG = "mid-conversation-output-config-2026-07-01"
 #: The text beside a result made only of tool_reference blocks: a user
 #: message may not end in one (Claude Code ``messages.ts``). Sent on every
 #: request, so the bytes never change once sent.
 TOOL_LOADED_TEXT = "Tool loaded."
 _TOOL_SEARCH = "tool_search"
+
+_MID_CONV_EFFORT_LOCK = threading.Lock()
+_MID_CONV_EFFORT_REFUSED: set[tuple[str, str, str]] = set()
+_BETA_GENERIC_400_RE = re.compile(
+    r"anthropic-beta"
+    r"|unexpected value.*beta"
+    r"|extra inputs are not permitted"
+    r"|extra_forbidden",
+    re.I,
+)
+_MID_CONV_EFFORT_SPECIFIC_RE = re.compile(
+    r"mid-conversation-output-config"
+    r"|output_config"
+    r"|messages\.\d+\.role"
+    r"|role.*(?:must be|input should be|invalid).*(?:user|assistant)",
+    re.I,
+)
+_MID_CONV_EFFORT_400_RE = re.compile(
+    _MID_CONV_EFFORT_SPECIFIC_RE.pattern + "|" + _BETA_GENERIC_400_RE.pattern,
+    re.I,
+)
+
+_CONTEXT_EDITS_LOCK = threading.Lock()
+_CONTEXT_EDITS_REFUSED: set[tuple[str, str, str]] = set()
+_CONTEXT_EDITS_SPECIFIC_RE = re.compile(
+    r"context_management"
+    r"|context-management-2025-06-27"
+    r"|clear_tool_uses"
+    r"|clear_thinking",
+    re.I,
+)
+_CONTEXT_EDITS_400_RE = re.compile(
+    _CONTEXT_EDITS_SPECIFIC_RE.pattern + "|" + _BETA_GENERIC_400_RE.pattern,
+    re.I,
+)
+_DEFAULT_CONTEXT_EDIT_EXCLUDE_TOOLS: tuple[str, ...] = ("tool_search", "context_manage")
+_DEFAULT_KEEP_TOOL_USES = 6
+_DEFAULT_KEEP_THINKING_TURNS = 2
+
+
+def _mid_conv_effort_key(model: Model, base_url: str | None = None) -> tuple[str, str, str]:
+    url = (
+        str(base_url or "").strip()
+        or str(getattr(model, "base_url", None) or "").strip()
+        or str(getattr(model, "baseUrl", None) or "").strip()
+        or "https://api.anthropic.com"
+    ).rstrip("/").lower()
+    return (str(model.provider or "anthropic"), url, _strip_1m(str(model.id or "")))
+
+
+def _is_first_party_anthropic_url(base_url: str | None) -> bool:
+    raw = str(base_url or "").strip()
+    if not raw:
+        return True
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() == "https"
+        and (parts.hostname or "").lower() == "api.anthropic.com"
+        and port in (None, 443)
+        and parts.username is None
+        and parts.password is None
+    )
+
+
+def supports_mid_conversation_effort(
+    model: Model,
+    *,
+    is_oauth: bool = False,
+    base_url: str | None = None,
+) -> bool:
+    """Whether ``model`` can carry effort switches via mid-conversation
+    ``role: system`` ``output_config.effort`` turns without mutating top-level
+    ``output_config``."""
+    if is_oauth or (model.provider or "anthropic") != "anthropic":
+        return False
+    url = base_url if base_url is not None else (
+        getattr(model, "base_url", None) or getattr(model, "baseUrl", None)
+    )
+    if not _is_first_party_anthropic_url(url) or not _supports_adaptive_thinking(model.id):
+        return False
+    with _MID_CONV_EFFORT_LOCK:
+        return _mid_conv_effort_key(model, url) not in _MID_CONV_EFFORT_REFUSED
+
+
+def reset_mid_conversation_effort_fallback() -> None:
+    """Clear per-process mid-conversation effort 400 fallback memory (for tests)."""
+    with _MID_CONV_EFFORT_LOCK:
+        _MID_CONV_EFFORT_REFUSED.clear()
+
+
+def _note_mid_conversation_effort_refused(model: Model, base_url: str | None = None) -> None:
+    with _MID_CONV_EFFORT_LOCK:
+        _MID_CONV_EFFORT_REFUSED.add(_mid_conv_effort_key(model, base_url))
+
+
+def _extract_400_text(exc: Exception, provider: str) -> str | None:
+    """Return error text if ``exc`` is HTTP 400 / ``invalid_request_error``, else ``None``."""
+    reported = _reported_error(exc, provider)
+    status = getattr(reported, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    body = getattr(exc, "body", None)
+    err_type = ""
+    err_msg = ""
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            err_type = str(err.get("type") or "")
+            err_msg = str(err.get("message") or "")
+    if status != 400 and err_type != "invalid_request_error":
+        return None
+    return f"{exc}\n{err_msg}"
+
+
+def _is_mid_conversation_effort_400(exc: Exception, provider: str) -> bool:
+    """True when ``exc`` is an HTTP 400 / invalid_request_error indicating
+    rejection of the mid-conversation output_config beta or system-turn shape."""
+    text = _extract_400_text(exc, provider)
+    return bool(text and _MID_CONV_EFFORT_400_RE.search(text))
+
+
+def supports_context_editing(
+    model: Model,
+    *,
+    is_oauth: bool = False,
+    base_url: str | None = None,
+) -> bool:
+    """Whether ``model`` accepts first-party Anthropic server-side context edits
+    (``clear_tool_uses_20250919``, ``clear_thinking_20251015``) via the
+    ``context-management-2025-06-27`` beta.
+
+    Never returns True for OAuth/subscription credentials, non-Anthropic
+    providers, custom proxy base URLs, unsupported model families, or models
+    that previously rejected context-management edits with HTTP 400.
+    """
+    if is_oauth or (model.provider or "anthropic") != "anthropic":
+        return False
+    url = base_url if base_url is not None else (
+        getattr(model, "base_url", None) or getattr(model, "baseUrl", None)
+    )
+    if not _is_first_party_anthropic_url(url) or not claude_supports_context_editing(model.id):
+        return False
+    with _CONTEXT_EDITS_LOCK:
+        return _mid_conv_effort_key(model, url) not in _CONTEXT_EDITS_REFUSED
+
+
+def reset_context_editing_fallback() -> None:
+    """Clear per-process context-editing 400 fallback memory (for tests)."""
+    with _CONTEXT_EDITS_LOCK:
+        _CONTEXT_EDITS_REFUSED.clear()
+
+
+def _note_context_editing_refused(model: Model, base_url: str | None = None) -> None:
+    with _CONTEXT_EDITS_LOCK:
+        _CONTEXT_EDITS_REFUSED.add(_mid_conv_effort_key(model, base_url))
+
+
+def _is_context_editing_400(exc: Exception, provider: str) -> bool:
+    """True when ``exc`` is an HTTP 400 / invalid_request_error indicating
+    rejection of ``context_management`` edits or the context-management beta."""
+    text = _extract_400_text(exc, provider)
+    return bool(text and _CONTEXT_EDITS_400_RE.search(text))
+
+
+def _estimate_context_tokens(context: Context) -> int:
+    """Fast local token estimate (no upward runtime imports) for threshold gating."""
+    chars = len(context.system_prompt or "")
+    extra_tokens = 0
+    for msg in context.messages or ():
+        content = getattr(msg, "content", None)
+        if isinstance(content, str):
+            chars += len(content)
+            continue
+        for block in content or ():
+            btype = getattr(block, "type", None)
+            if btype == "text":
+                chars += len(getattr(block, "text", "") or "")
+            elif btype == "thinking":
+                chars += len(getattr(block, "thinking", "") or "")
+                chars += len(getattr(block, "thinking_signature", "") or "")
+            elif btype == "compaction":
+                chars += len(getattr(block, "content", "") or "")
+            elif btype == "toolCall":
+                chars += len(getattr(block, "name", "") or "")
+                args = getattr(block, "arguments", None)
+                if args:
+                    chars += len(str(args))
+            elif btype == "image":
+                extra_tokens += 1600
+            elif btype == "document":
+                data = getattr(block, "data", None) or ""
+                extra_tokens += max(1600, min(200_000, len(data) // 20))
+    return (chars // 4) + extra_tokens
+
+
+def _count_thinking_turns(messages: list[Any]) -> int:
+    """Number of assistant turns in ``messages`` carrying at least one thinking block."""
+    count = 0
+    for msg in messages:
+        if not isinstance(msg, AssistantMessage):
+            continue
+        if any(isinstance(b, ThinkingContent) for b in (msg.content or ())):
+            count += 1
+    return count
+
+
+def _default_context_edit_trigger_tokens(model: Model) -> int:
+    """Cache-preserving input-token threshold for server-side context edits.
+
+    Placed at 75% of the effective auto-compact limit (e.g. 120K on a 200K
+    window, 300K on a 1M window) so normal intra-epoch turns stay below the
+    trigger and keep the prefix cache warm.
+    """
+    window = int(getattr(model, "context_window", None) or 200_000)
+    if window <= 0:
+        window = 200_000
+    compact_limit = min(int(window * 0.80), 400_000) if window > 500_000 else int(window * 0.80)
+    try:
+        from openprogram.state.settings import auto_compact_tokens
+        configured = int(auto_compact_tokens(window) or 0)
+        if configured > 0:
+            compact_limit = configured
+    except Exception:
+        _log.debug("failed reading auto_compact_tokens for context edit trigger", exc_info=True)
+    raw_trigger = int(compact_limit * 0.75)
+    upper = max(10_000, min(300_000, window - 16_000)) if window > 32_000 else max(1_000, int(window * 0.75))
+    lower = min(50_000, upper)
+    return max(lower, min(upper, raw_trigger))
+
+
+def _resolve_context_edits_setting() -> Any:
+    """Resolve global env / live setting for Anthropic context editing (default ``"off"``)."""
+    env_raw = os.environ.get("OPENPROGRAM_ANTHROPIC_CONTEXT_EDITS")
+    if env_raw is not None:
+        norm = env_raw.strip().lower()
+        if norm in {"0", "false", "no", "off", ""}:
+            return "off"
+        if norm in {"1", "true", "yes", "on", "auto"}:
+            return "auto"
+        if norm in {"tools_only", "tools"}:
+            return "tools_only"
+        return "off"
+    try:
+        from openprogram.state.settings import anthropic_context_edits_mode
+        return anthropic_context_edits_mode()
+    except Exception:
+        return "off"
+
+
+def _normalize_tool_uses_edit(raw: dict[str, Any], *, default_trigger: int) -> dict[str, Any]:
+    """Validate and normalize a ``clear_tool_uses_20250919`` edit dict."""
+    edit: dict[str, Any] = {"type": "clear_tool_uses_20250919"}
+
+    trigger = raw.get("trigger")
+    if isinstance(trigger, int) and not isinstance(trigger, bool) and trigger > 0:
+        edit["trigger"] = {"type": "input_tokens", "value": trigger}
+    elif isinstance(trigger, dict):
+        ttype = trigger.get("type")
+        tval = trigger.get("value")
+        if ttype in ("input_tokens", "tool_uses") and isinstance(tval, int) and not isinstance(tval, bool) and tval > 0:
+            edit["trigger"] = {"type": ttype, "value": tval}
+    elif "trigger" not in raw:
+        edit["trigger"] = {"type": "input_tokens", "value": default_trigger}
+
+    keep = raw.get("keep")
+    if isinstance(keep, int) and not isinstance(keep, bool) and keep >= 0:
+        edit["keep"] = {"type": "tool_uses", "value": keep}
+    elif isinstance(keep, dict):
+        ktype = keep.get("type")
+        kval = keep.get("value")
+        if ktype == "tool_uses" and isinstance(kval, int) and not isinstance(kval, bool) and kval >= 0:
+            edit["keep"] = {"type": "tool_uses", "value": kval}
+    elif "keep" not in raw:
+        edit["keep"] = {"type": "tool_uses", "value": _DEFAULT_KEEP_TOOL_USES}
+
+    clear_at_least = raw.get("clear_at_least")
+    if isinstance(clear_at_least, int) and not isinstance(clear_at_least, bool) and clear_at_least > 0:
+        edit["clear_at_least"] = {"type": "input_tokens", "value": clear_at_least}
+    elif isinstance(clear_at_least, dict):
+        ctype = clear_at_least.get("type")
+        cval = clear_at_least.get("value")
+        if ctype == "input_tokens" and isinstance(cval, int) and not isinstance(cval, bool) and cval > 0:
+            edit["clear_at_least"] = {"type": "input_tokens", "value": cval}
+
+    exclude = raw.get("exclude_tools")
+    if isinstance(exclude, (list, tuple, set)):
+        clean_exclude = [str(name).strip() for name in exclude if isinstance(name, str) and name.strip()]
+        if clean_exclude:
+            edit["exclude_tools"] = clean_exclude
+
+    clear_inputs = raw.get("clear_tool_inputs")
+    if isinstance(clear_inputs, bool):
+        edit["clear_tool_inputs"] = clear_inputs
+    elif isinstance(clear_inputs, (list, tuple)):
+        clean_inputs = [str(name).strip() for name in clear_inputs if isinstance(name, str) and name.strip()]
+        if clean_inputs:
+            edit["clear_tool_inputs"] = clean_inputs
+
+    return edit
+
+
+def _normalize_thinking_edit(
+    raw: dict[str, Any],
+    *,
+    context: Context,
+) -> dict[str, Any] | None:
+    """Validate and normalize a ``clear_thinking_20251015`` edit dict.
+
+    Supports an optional client-side ``trigger_tokens`` cache-preservation gate
+    (not sent on the wire) so callers can keep prefix cache warm below a token
+    threshold even though Anthropic's schema has no server-side trigger field
+    on ``clear_thinking_20251015``.
+    """
+    gate = raw.get("trigger_tokens")
+    if isinstance(gate, int) and not isinstance(gate, bool) and gate > 0:
+        if _estimate_context_tokens(context) < gate:
+            return None
+
+    edit: dict[str, Any] = {"type": "clear_thinking_20251015"}
+    keep = raw.get("keep")
+    if keep == "all":
+        edit["keep"] = {"type": "all"}
+    elif isinstance(keep, int) and not isinstance(keep, bool) and keep >= 1:
+        edit["keep"] = {"type": "thinking_turns", "value": keep}
+    elif isinstance(keep, dict):
+        ktype = keep.get("type")
+        if ktype == "all":
+            edit["keep"] = {"type": "all"}
+        elif ktype == "thinking_turns":
+            kval = keep.get("value")
+            if isinstance(kval, int) and not isinstance(kval, bool) and kval >= 1:
+                edit["keep"] = {"type": "thinking_turns", "value": kval}
+    elif "keep" not in raw:
+        edit["keep"] = {"type": "thinking_turns", "value": _DEFAULT_KEEP_THINKING_TURNS}
+    return edit
+
+
+def _build_context_management_edits(
+    model: Model,
+    context: Context,
+    opts: SimpleStreamOptions,
+    *,
+    reasoning_enabled: bool,
+    is_oauth: bool,
+    base_url: str | None,
+) -> list[dict[str, Any]]:
+    """Build cache-safe ``clear_thinking_20251015`` / ``clear_tool_uses_20250919``
+    edits for Anthropic ``context_management.edits``.
+
+    Anthropic requires ``clear_thinking_20251015`` to precede
+    ``clear_tool_uses_20250919`` and requires active thinking when clearing
+    thinking blocks. Returns ``[]`` when disabled, unsupported, OAuth/proxy,
+    or previously refused with HTTP 400.
+    """
+    explicit = opts.get("context_edits")
+    if explicit is False:
+        return []
+    if isinstance(explicit, str) and explicit.strip().lower() in {"off", "false", "0", "no"}:
+        return []
+
+    spec = explicit if explicit is not None else _resolve_context_edits_setting()
+    if not spec or (isinstance(spec, str) and spec.strip().lower() == "off"):
+        return []
+    if not supports_context_editing(model, is_oauth=is_oauth, base_url=base_url):
+        return []
+
+    default_trigger = _default_context_edit_trigger_tokens(model)
+    default_clear_at_least = 16_384 if default_trigger >= 200_000 else 8_192
+
+    thinking_edit: dict[str, Any] | None = None
+    tool_uses_edit: dict[str, Any] | None = None
+
+    if spec is True or (isinstance(spec, str) and spec.strip().lower() in {"auto", "tools_only", "tools"}):
+        mode = "auto" if (spec is True or str(spec).strip().lower() == "auto") else "tools_only"
+        tool_uses_edit = {
+            "type": "clear_tool_uses_20250919",
+            "trigger": {"type": "input_tokens", "value": default_trigger},
+            "keep": {"type": "tool_uses", "value": _DEFAULT_KEEP_TOOL_USES},
+            "clear_at_least": {"type": "input_tokens", "value": default_clear_at_least},
+            "exclude_tools": list(_DEFAULT_CONTEXT_EDIT_EXCLUDE_TOOLS),
+        }
+        if (
+            mode == "auto"
+            and reasoning_enabled
+            and _estimate_context_tokens(context) >= default_trigger
+            and _count_thinking_turns(list(context.messages or ())) > _DEFAULT_KEEP_THINKING_TURNS
+        ):
+            thinking_edit = {
+                "type": "clear_thinking_20251015",
+                "keep": {"type": "thinking_turns", "value": _DEFAULT_KEEP_THINKING_TURNS},
+            }
+    elif isinstance(spec, dict):
+        etype = spec.get("type")
+        if etype == "clear_tool_uses_20250919":
+            tool_uses_edit = _normalize_tool_uses_edit(spec, default_trigger=default_trigger)
+        elif etype == "clear_thinking_20251015":
+            if reasoning_enabled:
+                thinking_edit = _normalize_thinking_edit(spec, context=context)
+        else:
+            raw_tools = spec.get("clear_tool_uses")
+            if raw_tools is True:
+                tool_uses_edit = _normalize_tool_uses_edit(
+                    {
+                        "clear_at_least": default_clear_at_least,
+                        "exclude_tools": list(_DEFAULT_CONTEXT_EDIT_EXCLUDE_TOOLS),
+                    },
+                    default_trigger=default_trigger,
+                )
+            elif isinstance(raw_tools, dict):
+                tool_uses_edit = _normalize_tool_uses_edit(raw_tools, default_trigger=default_trigger)
+
+            raw_thinking = spec.get("clear_thinking")
+            if reasoning_enabled:
+                if raw_thinking is True:
+                    thinking_edit = _normalize_thinking_edit({}, context=context)
+                elif isinstance(raw_thinking, dict):
+                    thinking_edit = _normalize_thinking_edit(raw_thinking, context=context)
+    elif isinstance(spec, (list, tuple)):
+        for item in spec:
+            if not isinstance(item, dict):
+                continue
+            itype = item.get("type")
+            if itype == "clear_thinking_20251015" and reasoning_enabled and thinking_edit is None:
+                thinking_edit = _normalize_thinking_edit(item, context=context)
+            elif itype == "clear_tool_uses_20250919" and tool_uses_edit is None:
+                tool_uses_edit = _normalize_tool_uses_edit(item, default_trigger=default_trigger)
+
+    edits: list[dict[str, Any]] = []
+    if thinking_edit is not None:
+        edits.append(thinking_edit)
+    if tool_uses_edit is not None:
+        edits.append(tool_uses_edit)
+    return edits
+
+
+def _resolve_mid_conversation_effort(
+    model: Model,
+    messages: list[Any],
+    requested_effort: str,
+) -> tuple[str, dict[int, str]]:
+    """Resolve ``(top_level_effort, {msg_index: delta_effort})`` for adaptive thinking.
+
+    Keeps top-level ``output_config.effort`` pinned to the active epoch's
+    baseline effort and emits ``role: "system"`` effort delta turns right
+    before each user message where effort changed. Falls back to top-level
+    ``(requested_effort, {})`` when no baseline effort is known (single-turn
+    requests or legacy conversations without recorded per-turn effort).
+    """
+    from openprogram.models.providers.settings.thinking_spec import translate_reasoning
+
+    provider_id = model.provider or "anthropic"
+    baseline: str | None = None
+    running: str | None = None
+    deltas: dict[int, str] = {}
+    seen_assistant = False
+    turn_has_user = False
+    turn_has_effort = False
+    last_user_idx: int | None = None
+
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, AssistantMessage):
+            if baseline is None and turn_has_user and not turn_has_effort:
+                # An earlier completed turn had no recorded effort: we cannot
+                # know what top-level effort it sent, so stay on top-level.
+                return requested_effort, {}
+            if baseline is not None:
+                seen_assistant = True
+            turn_has_user = False
+            turn_has_effort = False
+            continue
+        if not isinstance(msg, UserMessage) or getattr(msg, "synthetic_note", False):
+            continue
+        turn_has_user = True
+        last_user_idx = idx
+        raw_effort = getattr(msg, "effort", None)
+        if raw_effort is None:
+            continue
+        norm = str(raw_effort).strip().lower()
+        if norm in ("off", "none"):
+            # Toggling thinking off mutates top-level ``thinking`` anyway; any
+            # later enabled turn establishes a fresh baseline.
+            baseline = None
+            running = None
+            deltas.clear()
+            seen_assistant = False
+            turn_has_effort = True
+            continue
+        translated = translate_reasoning(provider_id, model.id, norm)
+        if not isinstance(translated, str) or not translated:
+            continue
+        turn_has_effort = True
+        if baseline is None:
+            baseline = translated
+            running = translated
+        elif translated != running:
+            deltas[idx] = translated
+            running = translated
+
+    if baseline is None or not seen_assistant:
+        return requested_effort, {}
+
+    if requested_effort != running:
+        if last_user_idx is None:
+            return requested_effort, {}
+        deltas[last_user_idx] = requested_effort
+
+    if not deltas:
+        return requested_effort, {}
+    return baseline, deltas
+
+
+def _is_current_turn_effort_switch(messages: list[Any], deltas: dict[int, str]) -> bool:
+    """True when ``deltas`` marks a switch on the current turn's initial user
+    message (before any assistant reply for that turn has appeared)."""
+    if not deltas:
+        return False
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if isinstance(msg, AssistantMessage):
+            return False
+        if isinstance(msg, UserMessage) and not getattr(msg, "synthetic_note", False):
+            return idx in deltas
+    return False
+
+
+def _with_effort_deltas(context: Context, deltas: dict[int, str]) -> Context:
+    """Attach per-message ``effort_delta`` markers without mutating caller messages."""
+    if not deltas:
+        return context
+    updated = list(context.messages)
+    changed = False
+    for idx, effort in deltas.items():
+        if 0 <= idx < len(updated):
+            msg = updated[idx]
+            if isinstance(msg, UserMessage) and getattr(msg, "effort_delta", None) != effort:
+                updated[idx] = msg.model_copy(update={"effort_delta": effort})
+                changed = True
+    return context.model_copy(update={"messages": updated}) if changed else context
 
 
 def _wants_1m(model_id: str) -> bool:
@@ -329,10 +878,12 @@ def _build_client(
     fast: bool = False,
     tool_search: bool = False,
     compact: bool = False,
+    context_management: bool = False,
     code_execution: bool = False,
     mcp_client: bool = False,
     files_api: bool = False,
     structured_output: bool = False,
+    mid_conversation_output_config: bool = False,
 ) -> tuple["anthropic.AsyncAnthropic", bool]:
     """
     Build the Anthropic async client with appropriate headers.
@@ -368,11 +919,11 @@ def _build_client(
         structured_output and not is_oauth and anthropic_supports_strict(getattr(model, "id", None))
     ):
         beta_features.append(_BETA_STRUCTURED_OUTPUTS)
-    # 1M context — opt-in via the model id's [1m] suffix. The bare id is
-    # sent in the request body (see _build_params); here we just flip the
-    # beta header on.
-    if _wants_1m(model.id):
-        beta_features.append(_BETA_CONTEXT_1M)
+    # 1M context (via the model id's [1m] suffix) and server-side context edits
+    # (clear_tool_uses_20250919 / clear_thinking_20251015) share the
+    # context-management-2025-06-27 beta header; never duplicate it.
+    if _wants_1m(model.id) or context_management:
+        beta_features.append(_BETA_CONTEXT_MANAGEMENT)
     if fast:
         beta_features.append(_BETA_FAST)
     if tool_search:
@@ -387,6 +938,8 @@ def _build_client(
         beta_features.append(_BETA_MCP_CLIENT)
     if files_api:
         beta_features.append(_BETA_FILES_API)
+    if mid_conversation_output_config:
+        beta_features.append(_BETA_MID_CONVERSATION_OUTPUT_CONFIG)
 
     # The SDK's own retries are off: the credential layer
     # (``models/providers/streaming/credential_failover.py``) and the stream's re-send handle every
@@ -622,6 +1175,7 @@ def _build_messages(
     accepts_image: bool = True,
     accepts_document: bool = True,
     model: Model | None = None,
+    mid_conversation_effort: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Convert Context messages to Anthropic API format.
@@ -636,9 +1190,12 @@ def _build_messages(
         msg = all_msgs[i]
 
         if isinstance(msg, UserMessage):
+            delta_effort = getattr(msg, "effort_delta", None) if mid_conversation_effort else None
             if isinstance(msg.content, str):
                 text = _sanitize_surrogates(msg.content)
                 if text.strip():
+                    if delta_effort:
+                        result.append({"role": "system", "content": [], "output_config": {"effort": delta_effort}})
                     block: dict[str, Any] = {"type": "text", "text": text}
                     result.append({"role": "user", "content": [block]})
             else:
@@ -687,6 +1244,8 @@ def _build_messages(
                         else:
                             content_blocks.append({"type": "text", "text": DOCUMENT_OMITTED})
                 if content_blocks:
+                    if delta_effort:
+                        result.append({"role": "system", "content": [], "output_config": {"effort": delta_effort}})
                     result.append({"role": "user", "content": content_blocks})
 
         elif isinstance(msg, AssistantMessage):
@@ -798,6 +1357,7 @@ def _request_messages(
     cache_control: dict | None,
     references: bool,
     compact: bool,
+    mid_conversation_effort: bool = False,
 ) -> tuple[list[dict[str, Any]], Context]:
     """The request's messages, and ``context`` with the tools as they are sent.
 
@@ -813,12 +1373,13 @@ def _request_messages(
         and "document" in (getattr(model, "input", None) or ["text"])
     )
     form = WireForm(
-        key=("anthropic", model_key(model), is_oauth, references, compact, doc_mode),
+        key=("anthropic", model_key(model), is_oauth, references, compact, doc_mode, mid_conversation_effort),
         transform=lambda messages: _transform_segment(messages, model, _normalize_tool_call_id),
         convert=lambda messages, _before: _build_messages(
             of_messages(messages), is_oauth=is_oauth, references=references, compact=compact,
             accepts_image="image" in (getattr(model, "input", None) or ["text"]),
-            accepts_document=accepts_document, model=model),
+            accepts_document=accepts_document, model=model,
+            mid_conversation_effort=mid_conversation_effort),
         opens=lambda message: message["role"] == "assistant",
         note=_loads_noted if references else None,
     )
@@ -843,13 +1404,25 @@ def _request_messages(
     return messages, context
 
 
+def _is_system_effort_turn(message: dict[str, Any]) -> bool:
+    return (
+        message.get("role") == "system"
+        and not message.get("content")
+        and isinstance(message.get("output_config"), dict)
+    )
+
+
 def _merge_adjacent_user_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One user message for two that follow each other with no reply between.
 
     A reply stopped before it said anything is not sent (``context.session_dag.render``),
     so the person's next message follows the one it answered; the API wants
     the roles to alternate. The blocks keep their order; a message holding
-    tool results is left as it is.
+    tool results is left as it is. When a mid-conversation ``role: "system"``
+    ``output_config`` turn sits between two mergeable user messages, it is
+    hoisted ahead of the merged user message (replacing any earlier system
+    ``output_config`` turn immediately before the first user message) so roles
+    strictly alternate.
     """
     merged: list[dict[str, Any]] = []
     for message in messages:
@@ -857,6 +1430,22 @@ def _merge_adjacent_user_messages(messages: list[dict[str, Any]]) -> list[dict[s
         if (previous is not None and previous.get("role") == "user" and message.get("role") == "user"
                 and not _has_tool_result(previous) and not _has_tool_result(message)):
             merged[-1] = {**previous, "content": [*previous["content"], *message["content"]]}
+            continue
+        if (
+            message.get("role") == "user"
+            and not _has_tool_result(message)
+            and previous is not None
+            and _is_system_effort_turn(previous)
+            and len(merged) >= 2
+            and merged[-2].get("role") == "user"
+            and not _has_tool_result(merged[-2])
+        ):
+            sys_msg = merged.pop()
+            prev_user = merged.pop()
+            if merged and _is_system_effort_turn(merged[-1]):
+                merged.pop()
+            merged.append(sys_msg)
+            merged.append({**prev_user, "content": [*prev_user["content"], *message["content"]]})
             continue
         merged.append(message)
     return merged
@@ -1153,7 +1742,7 @@ async def stream_simple(
     # fast 才透传（Claude 线上形态 = speed:"fast" + fast-mode beta 头）。
     _fast = getattr(opts, "service_tier", None) in ("priority", "fast") and bool(getattr(model, "fast", False))
     _references = _uses_references(model, context)
-    _first_party = (not base_url) or ((urlsplit(str(base_url)).hostname or "").lower() == "api.anthropic.com")
+    _first_party = _is_first_party_anthropic_url(base_url)
     _ptc_on = (not is_oauth) and _first_party and (
         bool(opts.get("programmatic_tool_calling"))
         or any(bool(getattr(t, "allowed_callers", None)) for t in (context.tools or ()))
@@ -1191,142 +1780,213 @@ async def stream_simple(
             or os.environ.get("OPENPROGRAM_ANTHROPIC_SERVER_COMPACT", "").strip().lower() in {"1", "true", "yes", "on"}
         )
     )
-    client, is_oauth = _build_client(
-        model, api_key,
-        interleaved_thinking=True,
-        fast=_fast,
-        tool_search=_references,
-        compact=_compact_on,
-        code_execution=_ptc_on,
-        mcp_client=bool(_mcp_servers),
-        files_api=_files_api_on,
-        structured_output=opts.response_format is not None,
-        options_headers=_merged_headers or None,
-        is_oauth_override=is_oauth,
-        base_url_override=base_url,
-    )
-
-    messages, transformed_context = _request_messages(
-        model, context, is_oauth=is_oauth, cache_control=cache_control,
-        references=_references, compact=_compact_on)
-    if _files_api_on:
-        _attach_anthropic_files(messages, _files_raw)
-    tools = _build_tools(
-        transformed_context, is_oauth=is_oauth, model=model,
-        strict=_anthropic_strict_on(model, is_oauth),
-    )
-    system = _build_system(transformed_context, is_oauth=is_oauth, cache_control=cache_control)
-    _cap_breakpoints(system, tools, messages)
-
-    max_tokens = opts.max_tokens if opts.max_tokens is not None else (model.max_tokens or 4096)
-
-    params: dict[str, Any] = {
-        # Strip the [1m] opt-in suffix — it's our marker, not a real id; the
-        # 1M upgrade rides on the context-1m beta header set in _build_client.
-        "model": _strip_1m(model.id),
-        "messages": messages,
-        "max_tokens": max_tokens,
-        # Note: "stream": True is NOT passed to client.messages.stream() — the method itself streams
-    }
-
-    if _fast:
-        # SDK 不认识 speed 这个字段，走 extra_body 直入请求体。
-        params.setdefault("extra_body", {})["speed"] = "fast"
-
-    if _compact_on:
-        compact_edit: dict[str, Any] = {"type": "compact_20260112"}
-        if opts.get("compact_trigger"):
-            compact_edit["trigger"] = opts.get("compact_trigger")
-        if opts.get("pause_after_compaction") is not None:
-            compact_edit["pause_after_compaction"] = bool(opts.get("pause_after_compaction"))
-        params.setdefault("extra_body", {})["context_management"] = {"edits": [compact_edit]}
-
-    if system:
-        params["system"] = system
-
-    if _ptc_on and not any(t.get("name") == "code_execution" for t in (tools or [])):
-        tools = [*(tools or []), {"type": "code_execution_20250825", "name": "code_execution"}]
-    if _ptc_on and isinstance(opts.get("container_id"), str) and opts.get("container_id", "").strip():
-        params.setdefault("extra_body", {})["container"] = str(opts.get("container_id")).strip()
-    if _mcp_servers:
-        params.setdefault("extra_body", {})["mcp_servers"] = _mcp_servers
-
-    if opts.get("web_search"):
-        tools = [*(tools or []), dict(_WEB_SEARCH_TOOL)]
-
-    if tools:
-        params["tools"] = tools
-        # Caller-set pick policy, mapped to Anthropic's shapes:
-        # "required" → {"type": "any"}; the framework's forced-pick
-        # {"type": "function", "name": X} → {"type": "tool", "name": X};
-        # "auto"/"none" → {"type": <verbatim>}. parallel_tool_calls=False
-        # rides on the tool_choice object as disable_parallel_tool_use.
-        tool_choice = opts.get("tool_choice")
-        anthropic_choice = None
-        if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
-            anthropic_choice = {"type": "tool", "name": tool_choice.get("name")}
-        elif tool_choice == "required":
-            anthropic_choice = {"type": "any"}
-        elif tool_choice in ("auto", "none"):
-            anthropic_choice = {"type": tool_choice}
-        if opts.get("parallel_tool_calls") is False:
-            if anthropic_choice is None:
-                anthropic_choice = {"type": "auto"}
-            if anthropic_choice["type"] != "none":
-                anthropic_choice["disable_parallel_tool_use"] = True
-        if anthropic_choice is not None:
-            params["tool_choice"] = anthropic_choice
-
     reasoning_enabled = is_reasoning_enabled(opts.reasoning)
-    # Temperature is incompatible with extended thinking and newer Claude models
-    if opts.temperature is not None and not reasoning_enabled and not claude_sampling_refused(model.id):
-        params["temperature"] = opts.temperature
-    if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
-        # xAI's Messages API refuses any stop_sequences, as its chat API does
-        params["stop_sequences"] = list(opts.stop)
+    _context_edits_list = _build_context_management_edits(
+        model,
+        context,
+        opts,
+        reasoning_enabled=reasoning_enabled,
+        is_oauth=is_oauth,
+        base_url=base_url,
+    )
+    _requested_adaptive_effort: str | None = None
+    _mid_conv_top_effort: str | None = None
+    _mid_conv_deltas: dict[int, str] = {}
+    if reasoning_enabled and _supports_adaptive_thinking(model.id):
+        from openprogram.models.providers.settings.thinking_spec import translate_reasoning
 
-    # Thinking configuration — reads from thinking.json via thinking_spec
-    if reasoning_enabled:
-        from openprogram.models.providers.settings.thinking_spec import (
-            get_thinking_spec, thinks_on_its_own, translate_reasoning,
+        _requested_adaptive_effort = translate_reasoning(
+            model.provider or "anthropic", model.id, opts.reasoning,
         )
-        if _supports_adaptive_thinking(model.id):
-            effort = translate_reasoning(model.provider or "anthropic", model.id, opts.reasoning)
-            params["thinking"] = {"type": "adaptive"}
-            params["output_config"] = {"effort": effort}
-        elif thinks_on_its_own(model.provider or ""):
-            pass  # MiniMax reasons as it likes: a budget or an effort changes nothing
-        else:
-            from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
-
-            spec = get_thinking_spec(model.provider or "anthropic")
-            budget = (spec.get("budget_map") or {}).get(opts.reasoning, 8192)
-            if hasattr(opts, "thinking_budgets") and opts.thinking_budgets:
-                custom = getattr(opts.thinking_budgets, opts.reasoning, None)
-                if custom is not None:
-                    budget = custom
-            eff_max, eff_budget = fit_thinking_budget_and_max_tokens(
-                max_tokens, model.max_tokens or max_tokens, int(budget or 0)
+        if isinstance(_requested_adaptive_effort, str) and _requested_adaptive_effort:
+            _resolved_top, _resolved_deltas = _resolve_mid_conversation_effort(
+                model, list(context.messages), _requested_adaptive_effort,
             )
-            params["max_tokens"] = eff_max
-            max_tokens = eff_max
-            if eff_budget > 0:
-                params["thinking"] = {"type": "enabled", "budget_tokens": eff_budget}
-    elif (
-        _first_party
-        and (model.provider or "anthropic") == "anthropic"
-        and getattr(model, "reasoning", False)
-        and str(opts.reasoning or "").strip().lower() in ("off", "none")
-    ):
-        off_type = claude_disabled_thinking_type(model.id)
-        if off_type:
-            params["thinking"] = {"type": off_type}
+            if supports_mid_conversation_effort(model, is_oauth=is_oauth, base_url=base_url):
+                _mid_conv_top_effort, _mid_conv_deltas = _resolved_top, _resolved_deltas
+            elif _is_current_turn_effort_switch(list(context.messages), _resolved_deltas):
+                # OAuth, custom base_url, or a model that previously rejected
+                # the beta with HTTP 400: announce effort_switch only on the
+                # initial request of the turn whose effort changed (never on
+                # later tool rounds or unchanged subsequent turns).
+                from openprogram.models.providers.usage_port import expect_break as _expect_break
+                _expect_break(opts.session_id, "effort_switch")
 
-    if opts.response_format is not None:
-        params.setdefault("output_config", {})["format"] = {
-            "type": "json_schema",
-            "schema": opts.response_format.schema,
+    async def _assemble_request(
+        *,
+        use_mid_conv_effort: bool,
+        use_context_edits: bool,
+    ) -> tuple[Any, bool, dict[str, Any]]:
+        mid_conv = bool(use_mid_conv_effort and _mid_conv_deltas)
+        ctx_edits = list(_context_edits_list) if (use_context_edits and _context_edits_list) else []
+        req_context = _with_effort_deltas(context, _mid_conv_deltas) if mid_conv else context
+        req_client, req_is_oauth = _build_client(
+            model, api_key,
+            interleaved_thinking=True,
+            fast=_fast,
+            tool_search=_references,
+            compact=_compact_on,
+            context_management=bool(ctx_edits),
+            code_execution=_ptc_on,
+            mcp_client=bool(_mcp_servers),
+            files_api=_files_api_on,
+            structured_output=opts.response_format is not None,
+            mid_conversation_output_config=mid_conv,
+            options_headers=_merged_headers or None,
+            is_oauth_override=is_oauth,
+            base_url_override=base_url,
+        )
+
+        messages, transformed_context = _request_messages(
+            model, req_context, is_oauth=req_is_oauth, cache_control=cache_control,
+            references=_references, compact=_compact_on,
+            mid_conversation_effort=mid_conv)
+        if _files_api_on:
+            _attach_anthropic_files(messages, _files_raw)
+        tools = _build_tools(
+            transformed_context, is_oauth=req_is_oauth, model=model,
+            strict=_anthropic_strict_on(model, req_is_oauth),
+        )
+        system = _build_system(transformed_context, is_oauth=req_is_oauth, cache_control=cache_control)
+        _cap_breakpoints(system, tools, messages)
+
+        max_tokens = opts.max_tokens if opts.max_tokens is not None else (model.max_tokens or 4096)
+
+        req_params: dict[str, Any] = {
+            # Strip the [1m] opt-in suffix — it's our marker, not a real id; the
+            # 1M upgrade rides on the context-1m beta header set in _build_client.
+            "model": _strip_1m(model.id),
+            "messages": messages,
+            "max_tokens": max_tokens,
+            # Note: "stream": True is NOT passed to client.messages.stream() — the method itself streams
         }
+
+        if _fast:
+            # SDK 不认识 speed 这个字段，走 extra_body 直入请求体。
+            req_params.setdefault("extra_body", {})["speed"] = "fast"
+
+        all_edits: list[dict[str, Any]] = list(ctx_edits)
+        if _compact_on:
+            compact_edit: dict[str, Any] = {"type": "compact_20260112"}
+            if opts.get("compact_trigger"):
+                compact_edit["trigger"] = opts.get("compact_trigger")
+            if opts.get("pause_after_compaction") is not None:
+                compact_edit["pause_after_compaction"] = bool(opts.get("pause_after_compaction"))
+            all_edits.append(compact_edit)
+        if all_edits:
+            req_params.setdefault("extra_body", {})["context_management"] = {"edits": all_edits}
+
+        if system:
+            req_params["system"] = system
+
+        if _ptc_on and not any(t.get("name") == "code_execution" for t in (tools or [])):
+            tools = [*(tools or []), {"type": "code_execution_20250825", "name": "code_execution"}]
+        if _ptc_on and isinstance(opts.get("container_id"), str) and opts.get("container_id", "").strip():
+            req_params.setdefault("extra_body", {})["container"] = str(opts.get("container_id")).strip()
+        if _mcp_servers:
+            req_params.setdefault("extra_body", {})["mcp_servers"] = _mcp_servers
+
+        if opts.get("web_search"):
+            tools = [*(tools or []), dict(_WEB_SEARCH_TOOL)]
+
+        if tools:
+            req_params["tools"] = tools
+            # Caller-set pick policy, mapped to Anthropic's shapes:
+            # "required" → {"type": "any"}; the framework's forced-pick
+            # {"type": "function", "name": X} → {"type": "tool", "name": X};
+            # "auto"/"none" → {"type": <verbatim>}. parallel_tool_calls=False
+            # rides on the tool_choice object as disable_parallel_tool_use.
+            tool_choice = opts.get("tool_choice")
+            anthropic_choice = None
+            if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
+                anthropic_choice = {"type": "tool", "name": tool_choice.get("name")}
+            elif tool_choice == "required":
+                anthropic_choice = {"type": "any"}
+            elif tool_choice in ("auto", "none"):
+                anthropic_choice = {"type": tool_choice}
+            if opts.get("parallel_tool_calls") is False:
+                if anthropic_choice is None:
+                    anthropic_choice = {"type": "auto"}
+                if anthropic_choice["type"] != "none":
+                    anthropic_choice["disable_parallel_tool_use"] = True
+            if anthropic_choice is not None:
+                req_params["tool_choice"] = anthropic_choice
+
+        # Temperature is incompatible with extended thinking and newer Claude models
+        if opts.temperature is not None and not reasoning_enabled and not claude_sampling_refused(model.id):
+            req_params["temperature"] = opts.temperature
+        if opts.get("stop") and "api.x.ai" not in str(model.base_url or ""):
+            # xAI's Messages API refuses any stop_sequences, as its chat API does
+            req_params["stop_sequences"] = list(opts.stop)
+
+        # Thinking configuration — reads from thinking.json via thinking_spec
+        if reasoning_enabled:
+            from openprogram.models.providers.settings.thinking_spec import (
+                get_thinking_spec, thinks_on_its_own,
+            )
+            if _supports_adaptive_thinking(model.id):
+                effort = _mid_conv_top_effort if mid_conv else _requested_adaptive_effort
+                req_params["thinking"] = {"type": "adaptive"}
+                req_params["output_config"] = {"effort": effort}
+            elif thinks_on_its_own(model.provider or ""):
+                pass  # MiniMax reasons as it likes: a budget or an effort changes nothing
+            else:
+                from openprogram.models.providers.shared.simple_options import fit_thinking_budget_and_max_tokens
+
+                spec = get_thinking_spec(model.provider or "anthropic")
+                budget = (spec.get("budget_map") or {}).get(opts.reasoning, 8192)
+                if hasattr(opts, "thinking_budgets") and opts.thinking_budgets:
+                    custom = getattr(opts.thinking_budgets, opts.reasoning, None)
+                    if custom is not None:
+                        budget = custom
+                eff_max, eff_budget = fit_thinking_budget_and_max_tokens(
+                    max_tokens, model.max_tokens or max_tokens, int(budget or 0)
+                )
+                req_params["max_tokens"] = eff_max
+                if eff_budget > 0:
+                    req_params["thinking"] = {"type": "enabled", "budget_tokens": eff_budget}
+        elif (
+            _first_party
+            and (model.provider or "anthropic") == "anthropic"
+            and getattr(model, "reasoning", False)
+            and str(opts.reasoning or "").strip().lower() in ("off", "none")
+        ):
+            off_type = claude_disabled_thinking_type(model.id)
+            if off_type:
+                req_params["thinking"] = {"type": off_type}
+
+        if opts.response_format is not None:
+            req_params.setdefault("output_config", {})["format"] = {
+                "type": "json_schema",
+                "schema": opts.response_format.schema,
+            }
+
+        # Apply on_payload callback (mirrors TS: const nextParams = await options?.onPayload?.(params, model))
+        if opts.get("on_payload"):
+            req_params = await apply_on_payload(opts["on_payload"], req_params, model)
+
+        return req_client, req_is_oauth, req_params
+
+    _mid_conv_active = bool(_mid_conv_deltas)
+    _context_edits_active = bool(_context_edits_list)
+    _tentative_generic: str | None = None
+    _ctx_confirmed_refused = False
+    _mid_confirmed_refused = False
+    _effort_break_announced = False
+    client, is_oauth, params = await _assemble_request(
+        use_mid_conv_effort=_mid_conv_active,
+        use_context_edits=_context_edits_active,
+    )
+
+    def _commit_tentative_refusals() -> None:
+        nonlocal _tentative_generic, _ctx_confirmed_refused, _mid_confirmed_refused
+        if _tentative_generic in ("ctx", "both") and not _ctx_confirmed_refused:
+            _note_context_editing_refused(model, base_url)
+            _ctx_confirmed_refused = True
+        if _tentative_generic in ("mid", "both") and not _mid_confirmed_refused:
+            _note_mid_conversation_effort_refused(model, base_url)
+            _mid_confirmed_refused = True
+        _tentative_generic = None
 
     # Track partial state
     partial = AssistantMessage.empty(model)
@@ -1344,11 +2004,7 @@ async def stream_simple(
         f = getattr(_signal, "is_set", None)
         return bool(_signal is not None and callable(f) and f())
 
-    # Apply on_payload callback (mirrors TS: const nextParams = await options?.onPayload?.(params, model))
-    if opts.get("on_payload"):
-        params = await apply_on_payload(opts["on_payload"], params, model)
-
-    from ...recording.capture import ANTHROPIC, capture_request
+    from ...recording.capture import ANTHROPIC, capture_request, reopen_slot
     capture_request(model, params, wire=ANTHROPIC)
 
     def _resume(next_params: dict[str, Any]) -> bool:
@@ -1361,404 +2017,513 @@ async def stream_simple(
 
     yield EventStart(type="start", partial=partial)
 
-    try:
-        async with _ReplyStream(client, params, _resume) as ant_stream:
-            _observe_api_key_limits(model, ant_stream, is_oauth=is_oauth, base_url=base_url,
-                                    account=_conn.credential_id if _conn else None, api_key=api_key)
-            # <=250ms cancel poll — do not wait for the next token.
-            async for event in iter_until_cancelled(ant_stream, _cancelled):
-                # Dispatch on the SSE protocol field, NOT the Python class
-                # name. SDK 0.91 renamed the high-level stop events
-                # (ContentBlockStopEvent → ParsedContentBlockStopEvent), so a
-                # __name__ match silently skipped content_block_stop — the
-                # tool-arg buffer was never parsed back into ToolCall.arguments
-                # and every streamed tool call arrived with arguments={}.
-                # event.type ("message_start", "content_block_stop", ...) is
-                # the wire-format name and stable across SDK versions; the
-                # SDK's convenience events (TextEvent "text", InputJsonEvent
-                # "input_json", ...) keep distinct types so nothing double-fires.
-                event_type = getattr(event, "type", "") or ""
+    for _attempt in range(4):
+        yielded_content = False
+        try:
+            async with _ReplyStream(client, params, _resume) as ant_stream:
+                _observe_api_key_limits(model, ant_stream, is_oauth=is_oauth, base_url=base_url,
+                                        account=_conn.credential_id if _conn else None, api_key=api_key)
+                # <=250ms cancel poll — do not wait for the next token.
+                async for event in iter_until_cancelled(ant_stream, _cancelled):
+                    # Dispatch on the SSE protocol field, NOT the Python class
+                    # name. SDK 0.91 renamed the high-level stop events
+                    # (ContentBlockStopEvent → ParsedContentBlockStopEvent), so a
+                    # __name__ match silently skipped content_block_stop — the
+                    # tool-arg buffer was never parsed back into ToolCall.arguments
+                    # and every streamed tool call arrived with arguments={}.
+                    # event.type ("message_start", "content_block_stop", ...) is
+                    # the wire-format name and stable across SDK versions; the
+                    # SDK's convenience events (TextEvent "text", InputJsonEvent
+                    # "input_json", ...) keep distinct types so nothing double-fires.
+                    event_type = getattr(event, "type", "") or ""
 
-                if event_type == "message_start":
-                    ended = False
-                    # Capture initial token counts and container metadata from message_start
-                    usage_data = getattr(event, "message", {})
-                    updates: dict[str, Any] = {}
-                    msg_container = getattr(usage_data, "container", None)
-                    if msg_container is None and isinstance(usage_data, dict):
-                        msg_container = usage_data.get("container")
-                    if isinstance(msg_container, dict) and isinstance(msg_container.get("id"), str) and msg_container["id"].strip():
-                        updates["container_id"] = msg_container["id"].strip()
-                    elif getattr(msg_container, "id", None):
-                        cid = str(getattr(msg_container, "id", "") or "").strip()
-                        if cid:
-                            updates["container_id"] = cid
-                    if hasattr(usage_data, "usage"):
-                        u = usage_data.usage
-                        inp = getattr(u, "input_tokens", 0) or 0
-                        out = getattr(u, "output_tokens", 0) or 0
-                        cr = getattr(u, "cache_read_input_tokens", 0) or 0
-                        cw = getattr(u, "cache_creation_input_tokens", 0) or 0
-                        updates["usage"] = Usage(
-                            input=inp,
-                            output=out,
-                            cache_read=cr,
-                            cache_write=cw,
-                            total_tokens=inp + out + cr + cw,
-                            tokens_reported=getattr(u, "input_tokens", None) is not None,
-                        )
-                    if updates:
-                        partial = partial.model_copy(update=updates)
+                    if event_type == "message_start":
+                        ended = False
+                        # Capture initial token counts and container metadata from message_start
+                        usage_data = getattr(event, "message", {})
+                        updates: dict[str, Any] = {}
+                        msg_container = getattr(usage_data, "container", None)
+                        if msg_container is None and isinstance(usage_data, dict):
+                            msg_container = usage_data.get("container")
+                        if isinstance(msg_container, dict) and isinstance(msg_container.get("id"), str) and msg_container["id"].strip():
+                            updates["container_id"] = msg_container["id"].strip()
+                        elif getattr(msg_container, "id", None):
+                            cid = str(getattr(msg_container, "id", "") or "").strip()
+                            if cid:
+                                updates["container_id"] = cid
+                        if hasattr(usage_data, "usage"):
+                            u = usage_data.usage
+                            inp = getattr(u, "input_tokens", 0) or 0
+                            out = getattr(u, "output_tokens", 0) or 0
+                            cr = getattr(u, "cache_read_input_tokens", 0) or 0
+                            cw = getattr(u, "cache_creation_input_tokens", 0) or 0
+                            updates["usage"] = Usage(
+                                input=inp,
+                                output=out,
+                                cache_read=cr,
+                                cache_write=cw,
+                                total_tokens=inp + out + cr + cw,
+                                tokens_reported=getattr(u, "input_tokens", None) is not None,
+                            )
+                        if updates:
+                            partial = partial.model_copy(update=updates)
 
-                elif event_type == "content_block_start":
-                    block = event.content_block
-                    ant_idx = event.index
-                    cb_idx = len(content_blocks)
-                    block_index_map[ant_idx] = cb_idx
+                    elif event_type == "content_block_start":
+                        block = event.content_block
+                        ant_idx = event.index
+                        cb_idx = len(content_blocks)
+                        block_index_map[ant_idx] = cb_idx
 
-                    if block.type == "text":
-                        content_blocks.append(TextContent(type="text", text=""))
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventTextStart(type="text_start", content_index=cb_idx, partial=partial)
-
-                    elif block.type == "compaction":
-                        initial_compact = _sanitize_surrogates(str(getattr(block, "content", "") or ""))
-                        content_blocks.append(CompactionContent(type="compaction", content=initial_compact))
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-
-                    elif block.type == "thinking":
-                        content_blocks.append(ThinkingContent(type="thinking", thinking=""))
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventThinkingStart(type="thinking_start", content_index=cb_idx, partial=partial)
-
-                    elif block.type == "redacted_thinking":
-                        # Opaque encrypted thinking block — preserve signature, no delta events
-                        data = getattr(block, "data", "")
-                        redacted_block = ThinkingContent(
-                            type="thinking",
-                            thinking="[Reasoning redacted]",
-                            thinking_signature=data,
-                            redacted=True,
-                        )
-                        content_blocks.append(redacted_block)
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventThinkingStart(type="thinking_start", content_index=cb_idx, partial=partial)
-                        # Immediately emit end — no delta events for redacted blocks
-                        yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content="[Reasoning redacted]", partial=partial)
-
-                    elif block.type == "tool_use":
-                        tc_name = block.name
-                        raw_caller = getattr(block, "caller", None)
-                        caller_dict = _block_dict(raw_caller) if raw_caller is not None else None
-                        # Empty at Anthropic, whose arguments follow as deltas. A server
-                        # that speaks its protocol may send them whole and no delta.
-                        whole = getattr(block, "input", None)
-                        tc = ToolCall(
-                            type="toolCall",
-                            id=block.id,
-                            name=tc_name,
-                            arguments=whole if isinstance(whole, dict) else {},
-                            caller=caller_dict if isinstance(caller_dict, dict) and caller_dict else None,
-                        )
-                        content_blocks.append(tc)
-                        tool_arg_buffers[cb_idx] = ""
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventToolCallStart(type="toolcall_start", content_index=cb_idx, partial=partial)
-
-                    elif block.type == "server_tool_use":
-                        initial = getattr(block, "input", None)
-                        stu = ServerToolUse(
-                            id=block.id,
-                            name=getattr(block, "name", None) or "web_search",
-                            input=initial if isinstance(initial, dict) else {},
-                            status="searching",
-                        )
-                        content_blocks.append(stu)
-                        server_arg_buffers[cb_idx] = ""
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventServerToolStart(type="servertool_start", content_index=cb_idx, partial=partial)
-
-                    elif block.type == "web_search_tool_result":
-                        # Not a block of its own: it completes the matching
-                        # server_tool_use, which then ends.
-                        block_index_map.pop(ant_idx, None)
-                        raw_result = _block_dict(block)
-                        use_id = raw_result.get("tool_use_id")
-                        target = next(
-                            (i for i, b in enumerate(content_blocks)
-                             if isinstance(b, ServerToolUse) and b.id == use_id),
-                            -1,
-                        )
-                        if target < 0:
-                            content_blocks.append(ServerToolUse(
-                                id=use_id or "", name="web_search", status="searching",
-                            ))
-                            target = len(content_blocks) - 1
+                        if block.type == "text":
+                            content_blocks.append(TextContent(type="text", text=""))
                             partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventServerToolStart(type="servertool_start", content_index=target, partial=partial)
-                        results, status = _web_search_results(raw_result.get("content"))
-                        content_blocks[target] = content_blocks[target].model_copy(update={
-                            "results": results, "status": status, "raw": raw_result,
-                        })
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventServerToolEnd(
-                            type="servertool_end",
-                            content_index=target,
-                            server_tool=content_blocks[target],
-                            partial=partial,
-                        )
+                            yielded_content = True
+                            yield EventTextStart(type="text_start", content_index=cb_idx, partial=partial)
 
-                    elif block.type == "code_execution_tool_result":
-                        block_index_map.pop(ant_idx, None)
-                        raw_result = _block_dict(block)
-                        use_id = raw_result.get("tool_use_id")
-                        target = next(
-                            (i for i, b in enumerate(content_blocks)
-                             if isinstance(b, ServerToolUse) and b.id == use_id),
-                            -1,
-                        )
-                        if target < 0:
-                            content_blocks.append(ServerToolUse(
-                                id=use_id or "", name="code_execution", status="searching",
-                            ))
-                            target = len(content_blocks) - 1
+                        elif block.type == "compaction":
+                            initial_compact = _sanitize_surrogates(str(getattr(block, "content", "") or ""))
+                            content_blocks.append(CompactionContent(type="compaction", content=initial_compact))
                             partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventServerToolStart(type="servertool_start", content_index=target, partial=partial)
-                        content_blocks[target] = content_blocks[target].model_copy(update={
-                            "status": "completed", "raw": raw_result,
-                        })
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventServerToolEnd(
-                            type="servertool_end",
-                            content_index=target,
-                            server_tool=content_blocks[target],
-                            partial=partial,
-                        )
 
-                elif event_type == "content_block_delta":
-                    delta = event.delta
-                    ant_idx = event.index
-                    cb_idx = block_index_map.get(ant_idx, -1)
-                    if cb_idx < 0 or cb_idx >= len(content_blocks):
-                        continue
-
-                    if delta.type == "text_delta":
-                        blk = content_blocks[cb_idx]
-                        if isinstance(blk, TextContent):
-                            text = _sanitize_surrogates(delta.text)
-                            content_blocks[cb_idx] = blk.model_copy(update={"text": blk.text + text})
+                        elif block.type == "thinking":
+                            content_blocks.append(ThinkingContent(type="thinking", thinking=""))
                             partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventTextDelta(type="text_delta", content_index=cb_idx, delta=text, partial=partial)
+                            yielded_content = True
+                            yield EventThinkingStart(type="thinking_start", content_index=cb_idx, partial=partial)
 
-                    elif delta.type == "compaction_delta":
-                        blk = content_blocks[cb_idx]
-                        if isinstance(blk, CompactionContent):
-                            raw_delta = getattr(delta, "content", None) or getattr(delta, "text", None) or ""
-                            text = _sanitize_surrogates(str(raw_delta))
-                            if text:
-                                content_blocks[cb_idx] = blk.model_copy(update={"content": blk.content + text})
+                        elif block.type == "redacted_thinking":
+                            # Opaque encrypted thinking block — preserve signature, no delta events
+                            data = getattr(block, "data", "")
+                            redacted_block = ThinkingContent(
+                                type="thinking",
+                                thinking="[Reasoning redacted]",
+                                thinking_signature=data,
+                                redacted=True,
+                            )
+                            content_blocks.append(redacted_block)
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yielded_content = True
+                            yield EventThinkingStart(type="thinking_start", content_index=cb_idx, partial=partial)
+                            # Immediately emit end — no delta events for redacted blocks
+                            yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content="[Reasoning redacted]", partial=partial)
+
+                        elif block.type == "tool_use":
+                            tc_name = block.name
+                            raw_caller = getattr(block, "caller", None)
+                            caller_dict = _block_dict(raw_caller) if raw_caller is not None else None
+                            # Empty at Anthropic, whose arguments follow as deltas. A server
+                            # that speaks its protocol may send them whole and no delta.
+                            whole = getattr(block, "input", None)
+                            tc = ToolCall(
+                                type="toolCall",
+                                id=block.id,
+                                name=tc_name,
+                                arguments=whole if isinstance(whole, dict) else {},
+                                caller=caller_dict if isinstance(caller_dict, dict) and caller_dict else None,
+                            )
+                            content_blocks.append(tc)
+                            tool_arg_buffers[cb_idx] = ""
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yielded_content = True
+                            yield EventToolCallStart(type="toolcall_start", content_index=cb_idx, partial=partial)
+
+                        elif block.type == "server_tool_use":
+                            initial = getattr(block, "input", None)
+                            stu = ServerToolUse(
+                                id=block.id,
+                                name=getattr(block, "name", None) or "web_search",
+                                input=initial if isinstance(initial, dict) else {},
+                                status="searching",
+                            )
+                            content_blocks.append(stu)
+                            server_arg_buffers[cb_idx] = ""
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yielded_content = True
+                            yield EventServerToolStart(type="servertool_start", content_index=cb_idx, partial=partial)
+
+                        elif block.type == "web_search_tool_result":
+                            # Not a block of its own: it completes the matching
+                            # server_tool_use, which then ends.
+                            block_index_map.pop(ant_idx, None)
+                            raw_result = _block_dict(block)
+                            use_id = raw_result.get("tool_use_id")
+                            target = next(
+                                (i for i, b in enumerate(content_blocks)
+                                 if isinstance(b, ServerToolUse) and b.id == use_id),
+                                -1,
+                            )
+                            if target < 0:
+                                content_blocks.append(ServerToolUse(
+                                    id=use_id or "", name="web_search", status="searching",
+                                ))
+                                target = len(content_blocks) - 1
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
+                                yielded_content = True
+                                yield EventServerToolStart(type="servertool_start", content_index=target, partial=partial)
+                            results, status = _web_search_results(raw_result.get("content"))
+                            content_blocks[target] = content_blocks[target].model_copy(update={
+                                "results": results, "status": status, "raw": raw_result,
+                            })
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yielded_content = True
+                            yield EventServerToolEnd(
+                                type="servertool_end",
+                                content_index=target,
+                                server_tool=content_blocks[target],
+                                partial=partial,
+                            )
+
+                        elif block.type == "code_execution_tool_result":
+                            block_index_map.pop(ant_idx, None)
+                            raw_result = _block_dict(block)
+                            use_id = raw_result.get("tool_use_id")
+                            target = next(
+                                (i for i, b in enumerate(content_blocks)
+                                 if isinstance(b, ServerToolUse) and b.id == use_id),
+                                -1,
+                            )
+                            if target < 0:
+                                content_blocks.append(ServerToolUse(
+                                    id=use_id or "", name="code_execution", status="searching",
+                                ))
+                                target = len(content_blocks) - 1
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
+                                yielded_content = True
+                                yield EventServerToolStart(type="servertool_start", content_index=target, partial=partial)
+                            content_blocks[target] = content_blocks[target].model_copy(update={
+                                "status": "completed", "raw": raw_result,
+                            })
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yielded_content = True
+                            yield EventServerToolEnd(
+                                type="servertool_end",
+                                content_index=target,
+                                server_tool=content_blocks[target],
+                                partial=partial,
+                            )
+
+                    elif event_type == "content_block_delta":
+                        delta = event.delta
+                        ant_idx = event.index
+                        cb_idx = block_index_map.get(ant_idx, -1)
+                        if cb_idx < 0 or cb_idx >= len(content_blocks):
+                            continue
+
+                        if delta.type == "text_delta":
+                            blk = content_blocks[cb_idx]
+                            if isinstance(blk, TextContent):
+                                text = _sanitize_surrogates(delta.text)
+                                content_blocks[cb_idx] = blk.model_copy(update={"text": blk.text + text})
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
+                                yielded_content = True
+                                yield EventTextDelta(type="text_delta", content_index=cb_idx, delta=text, partial=partial)
+
+                        elif delta.type == "compaction_delta":
+                            blk = content_blocks[cb_idx]
+                            if isinstance(blk, CompactionContent):
+                                raw_delta = getattr(delta, "content", None) or getattr(delta, "text", None) or ""
+                                text = _sanitize_surrogates(str(raw_delta))
+                                if text:
+                                    content_blocks[cb_idx] = blk.model_copy(update={"content": blk.content + text})
+                                    partial = partial.model_copy(update={"content": list(content_blocks)})
+
+                        elif delta.type == "thinking_delta":
+                            blk = content_blocks[cb_idx]
+                            if isinstance(blk, ThinkingContent):
+                                content_blocks[cb_idx] = blk.model_copy(
+                                    update={"thinking": blk.thinking + delta.thinking},
+                                )
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
+                                yielded_content = True
+                                yield EventThinkingDelta(type="thinking_delta", content_index=cb_idx, delta=delta.thinking, partial=partial)
+
+                        elif delta.type == "citations_delta":
+                            blk = content_blocks[cb_idx]
+                            cit = _block_dict(getattr(delta, "citation", None) or {})
+                            if isinstance(blk, TextContent) and cit.get("url"):
+                                content_blocks[cb_idx] = blk.model_copy(update={"citations": [
+                                    *(blk.citations or []),
+                                    Citation(url=cit["url"], title=cit.get("title")),
+                                ]})
                                 partial = partial.model_copy(update={"content": list(content_blocks)})
 
-                    elif delta.type == "thinking_delta":
-                        blk = content_blocks[cb_idx]
-                        if isinstance(blk, ThinkingContent):
-                            content_blocks[cb_idx] = blk.model_copy(
-                                update={"thinking": blk.thinking + delta.thinking},
-                            )
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventThinkingDelta(type="thinking_delta", content_index=cb_idx, delta=delta.thinking, partial=partial)
+                        elif delta.type == "input_json_delta" and cb_idx in server_arg_buffers:
+                            server_arg_buffers[cb_idx] += delta.partial_json
 
-                    elif delta.type == "citations_delta":
-                        blk = content_blocks[cb_idx]
-                        cit = _block_dict(getattr(delta, "citation", None) or {})
-                        if isinstance(blk, TextContent) and cit.get("url"):
-                            content_blocks[cb_idx] = blk.model_copy(update={"citations": [
-                                *(blk.citations or []),
-                                Citation(url=cit["url"], title=cit.get("title")),
-                            ]})
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-
-                    elif delta.type == "input_json_delta" and cb_idx in server_arg_buffers:
-                        server_arg_buffers[cb_idx] += delta.partial_json
-
-                    elif delta.type == "input_json_delta":
-                        if cb_idx in tool_arg_buffers:
-                            tool_arg_buffers[cb_idx] += delta.partial_json
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-                            yield EventToolCallDelta(type="toolcall_delta", content_index=cb_idx, delta=delta.partial_json, partial=partial)
-
-                    elif delta.type == "signature_delta":
-                        blk = content_blocks[cb_idx]
-                        if isinstance(blk, ThinkingContent):
-                            sig = getattr(blk, "thinking_signature", "") or ""
-                            content_blocks[cb_idx] = blk.model_copy(
-                                update={"thinking_signature": sig + delta.signature},
-                            )
-                            partial = partial.model_copy(update={"content": list(content_blocks)})
-
-                elif event_type == "content_block_stop":
-                    ant_idx = event.index
-                    cb_idx = block_index_map.get(ant_idx, -1)
-                    if cb_idx < 0 or cb_idx >= len(content_blocks):
-                        continue
-
-                    blk = content_blocks[cb_idx]
-                    if isinstance(blk, ServerToolUse):
-                        raw_input = server_arg_buffers.pop(cb_idx, "")
-                        if raw_input:
-                            parsed_input = parse_streaming_json(raw_input)
-                            if isinstance(parsed_input, dict):
-                                content_blocks[cb_idx] = blk.model_copy(update={"input": parsed_input})
+                        elif delta.type == "input_json_delta":
+                            if cb_idx in tool_arg_buffers:
+                                tool_arg_buffers[cb_idx] += delta.partial_json
                                 partial = partial.model_copy(update={"content": list(content_blocks)})
-                        # servertool_end waits for its web_search_tool_result.
-                    elif isinstance(blk, TextContent):
-                        yield EventTextEnd(type="text_end", content_index=cb_idx, content=blk.text, partial=partial)
-                    elif isinstance(blk, ThinkingContent):
-                        yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content=blk.thinking, partial=partial)
-                    elif isinstance(blk, ToolCall):
-                        raw = tool_arg_buffers.pop(cb_idx, "")
-                        read = read_tool_arguments(raw) if raw else ReadArguments(blk.arguments)
-                        content_blocks[cb_idx] = blk.model_copy(update=read.fields())
-                        partial = partial.model_copy(update={"content": list(content_blocks)})
-                        yield EventToolCallEnd(
-                            type="toolcall_end",
-                            content_index=cb_idx,
-                            tool_call=content_blocks[cb_idx],
-                            partial=partial,
-                        )
+                                yielded_content = True
+                                yield EventToolCallDelta(type="toolcall_delta", content_index=cb_idx, delta=delta.partial_json, partial=partial)
 
-                elif event_type == "message_delta":
-                    delta = getattr(event, "delta", None)
-                    if delta:
-                        stop_reason_raw = getattr(delta, "stop_reason", None)
-                        if stop_reason_raw:
-                            ended = True
-                            stop_reason = _STOP_REASON_MAP.get(stop_reason_raw, "stop")
-                            partial = partial.model_copy(update={"stop_reason": stop_reason})
-                        delta_container = getattr(delta, "container", None)
-                        if delta_container is None and isinstance(delta, dict):
-                            delta_container = delta.get("container")
-                        cid = (
-                            delta_container.get("id")
-                            if isinstance(delta_container, dict)
-                            else getattr(delta_container, "id", None)
-                        )
-                        if isinstance(cid, str) and cid.strip():
-                            partial = partial.model_copy(update={"container_id": cid.strip()})
+                        elif delta.type == "signature_delta":
+                            blk = content_blocks[cb_idx]
+                            if isinstance(blk, ThinkingContent):
+                                sig = getattr(blk, "thinking_signature", "") or ""
+                                content_blocks[cb_idx] = blk.model_copy(
+                                    update={"thinking_signature": sig + delta.signature},
+                                )
+                                partial = partial.model_copy(update={"content": list(content_blocks)})
 
-                    # Update usage if present
-                    usage_update = getattr(event, "usage", None)
-                    if usage_update:
-                        cur = partial.usage
-                        inp = getattr(usage_update, "input_tokens", None)
-                        out = getattr(usage_update, "output_tokens", None)
-                        cr = getattr(usage_update, "cache_read_input_tokens", None)
-                        cw = getattr(usage_update, "cache_creation_input_tokens", None)
-                        new_inp = inp if inp is not None else cur.input
-                        new_out = out if out is not None else cur.output
-                        new_cr = cr if cr is not None else cur.cache_read
-                        new_cw = cw if cw is not None else cur.cache_write
-                        partial = partial.model_copy(update={
-                            "usage": Usage(
-                                input=new_inp,
-                                output=new_out,
-                                cache_read=new_cr,
-                                cache_write=new_cw,
-                                total_tokens=new_inp + new_out + new_cr + new_cw,
-                                tokens_reported=bool(cur.tokens_reported or (inp is not None or out is not None)),
+                    elif event_type == "content_block_stop":
+                        ant_idx = event.index
+                        cb_idx = block_index_map.get(ant_idx, -1)
+                        if cb_idx < 0 or cb_idx >= len(content_blocks):
+                            continue
+
+                        blk = content_blocks[cb_idx]
+                        if isinstance(blk, ServerToolUse):
+                            raw_input = server_arg_buffers.pop(cb_idx, "")
+                            if raw_input:
+                                parsed_input = parse_streaming_json(raw_input)
+                                if isinstance(parsed_input, dict):
+                                    content_blocks[cb_idx] = blk.model_copy(update={"input": parsed_input})
+                                    partial = partial.model_copy(update={"content": list(content_blocks)})
+                            # servertool_end waits for its web_search_tool_result.
+                        elif isinstance(blk, TextContent):
+                            yield EventTextEnd(type="text_end", content_index=cb_idx, content=blk.text, partial=partial)
+                        elif isinstance(blk, ThinkingContent):
+                            yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content=blk.thinking, partial=partial)
+                        elif isinstance(blk, ToolCall):
+                            raw = tool_arg_buffers.pop(cb_idx, "")
+                            read = read_tool_arguments(raw) if raw else ReadArguments(blk.arguments)
+                            content_blocks[cb_idx] = blk.model_copy(update=read.fields())
+                            partial = partial.model_copy(update={"content": list(content_blocks)})
+                            yield EventToolCallEnd(
+                                type="toolcall_end",
+                                content_index=cb_idx,
+                                tool_call=content_blocks[cb_idx],
+                                partial=partial,
                             )
-                        })
 
-                elif event_type == "message_stop":
-                    ended = True
+                    elif event_type == "message_delta":
+                        delta = getattr(event, "delta", None)
+                        if delta:
+                            stop_reason_raw = getattr(delta, "stop_reason", None)
+                            if stop_reason_raw:
+                                ended = True
+                                stop_reason = _STOP_REASON_MAP.get(stop_reason_raw, "stop")
+                                partial = partial.model_copy(update={"stop_reason": stop_reason})
+                            delta_container = getattr(delta, "container", None)
+                            if delta_container is None and isinstance(delta, dict):
+                                delta_container = delta.get("container")
+                            cid = (
+                                delta_container.get("id")
+                                if isinstance(delta_container, dict)
+                                else getattr(delta_container, "id", None)
+                            )
+                            if isinstance(cid, str) and cid.strip():
+                                partial = partial.model_copy(update={"container_id": cid.strip()})
 
-            # Get final message from stream. Skipped when cancelled —
-            # get_final_message() would drain the rest of the stream,
-            # defeating the mid-stream break above.
-            container_id = getattr(partial, "container_id", None)
-            if _cancelled():
-                usage = partial.usage
-                stop_reason = partial.stop_reason
-            else:
-                try:
-                    final_msg = await ant_stream.get_final_message()
-                    u = final_msg.usage
-                    cr = getattr(u, "cache_read_input_tokens", 0) or 0
-                    cw = getattr(u, "cache_creation_input_tokens", 0) or 0
-                    usage = Usage(
-                        input=u.input_tokens,
-                        output=u.output_tokens,
-                        cache_read=cr,
-                        cache_write=cw,
-                        total_tokens=(u.input_tokens or 0) + (u.output_tokens or 0) + cr + cw,
-                        tokens_reported=(
-                            getattr(u, "input_tokens", None) is not None
-                            and getattr(u, "output_tokens", None) is not None
-                        ),
-                    )
-                    ended = ended or bool(final_msg.stop_reason)
-                    stop_reason = _STOP_REASON_MAP.get(final_msg.stop_reason or "end_turn", "stop")
-                    if not container_id:
-                        fc = getattr(final_msg, "container", None)
-                        fc_id = fc.get("id") if isinstance(fc, dict) else getattr(fc, "id", None)
-                        if isinstance(fc_id, str) and fc_id.strip():
-                            container_id = fc_id.strip()
-                except Exception:
-                    _log.debug("anthropic get_final_message fallback to partial", exc_info=True)
+                        # Update usage if present
+                        usage_update = getattr(event, "usage", None)
+                        if usage_update:
+                            cur = partial.usage
+                            inp = getattr(usage_update, "input_tokens", None)
+                            out = getattr(usage_update, "output_tokens", None)
+                            cr = getattr(usage_update, "cache_read_input_tokens", None)
+                            cw = getattr(usage_update, "cache_creation_input_tokens", None)
+                            new_inp = inp if inp is not None else cur.input
+                            new_out = out if out is not None else cur.output
+                            new_cr = cr if cr is not None else cur.cache_read
+                            new_cw = cw if cw is not None else cur.cache_write
+                            partial = partial.model_copy(update={
+                                "usage": Usage(
+                                    input=new_inp,
+                                    output=new_out,
+                                    cache_read=new_cr,
+                                    cache_write=new_cw,
+                                    total_tokens=new_inp + new_out + new_cr + new_cw,
+                                    tokens_reported=bool(cur.tokens_reported or (inp is not None or out is not None)),
+                                )
+                            })
+
+                    elif event_type == "message_stop":
+                        ended = True
+
+                # Get final message from stream. Skipped when cancelled —
+                # get_final_message() would drain the rest of the stream,
+                # defeating the mid-stream break above.
+                container_id = getattr(partial, "container_id", None)
+                if _cancelled():
                     usage = partial.usage
                     stop_reason = partial.stop_reason
+                else:
+                    try:
+                        final_msg = await ant_stream.get_final_message()
+                        u = final_msg.usage
+                        cr = getattr(u, "cache_read_input_tokens", 0) or 0
+                        cw = getattr(u, "cache_creation_input_tokens", 0) or 0
+                        usage = Usage(
+                            input=u.input_tokens,
+                            output=u.output_tokens,
+                            cache_read=cr,
+                            cache_write=cw,
+                            total_tokens=(u.input_tokens or 0) + (u.output_tokens or 0) + cr + cw,
+                            tokens_reported=(
+                                getattr(u, "input_tokens", None) is not None
+                                and getattr(u, "output_tokens", None) is not None
+                            ),
+                        )
+                        ended = ended or bool(final_msg.stop_reason)
+                        stop_reason = _STOP_REASON_MAP.get(final_msg.stop_reason or "end_turn", "stop")
+                        if not container_id:
+                            fc = getattr(final_msg, "container", None)
+                            fc_id = fc.get("id") if isinstance(fc, dict) else getattr(fc, "id", None)
+                            if isinstance(fc_id, str) and fc_id.strip():
+                                container_id = fc_id.strip()
+                        cm_resp = getattr(final_msg, "context_management", None)
+                        applied_edits = (
+                            cm_resp.get("applied_edits")
+                            if isinstance(cm_resp, dict)
+                            else getattr(cm_resp, "applied_edits", None)
+                        )
+                        if applied_edits:
+                            _log.debug(
+                                "Anthropic context_management applied_edits for %s: %s",
+                                model.id,
+                                applied_edits,
+                            )
+                    except Exception:
+                        _log.debug("anthropic get_final_message fallback to partial", exc_info=True)
+                        usage = partial.usage
+                        stop_reason = partial.stop_reason
 
-            # Check cancellation
-            if _cancelled():
-                stop_reason = "aborted"
-            elif not ended:
-                raise StreamTruncated("Anthropic stream ended before message_stop", provider=model.provider)
+                # Check cancellation
+                if _cancelled():
+                    stop_reason = "aborted"
+                elif not ended:
+                    raise StreamTruncated("Anthropic stream ended before message_stop", provider=model.provider)
 
-            usage = ant_stream.with_earlier(usage)
-            from ...catalog.models import calculate_cost
-            usage.requested_service_tier = "priority" if _fast else None
-            calculate_cost(model, usage)
-            final = AssistantMessage(
+                usage = ant_stream.with_earlier(usage)
+                from ...catalog.models import calculate_cost
+                usage.requested_service_tier = "priority" if _fast else None
+                calculate_cost(model, usage)
+                final = AssistantMessage(
+                    role="assistant",
+                    content=content_blocks,
+                    api=model.api,
+                    provider=model.provider,
+                    model=model.id,
+                    usage=usage,
+                    stop_reason=stop_reason,
+                    container_id=container_id,
+                    timestamp=int(time.time() * 1000),
+                )
+
+                # EventDone only accepts "stop", "length", "toolUse"
+                # For "error" or "aborted", emit EventError instead
+                _commit_tentative_refusals()
+                if stop_reason in ("error", "aborted"):
+                    yield EventError(type="error", reason=stop_reason, error=final)
+                else:
+                    yield EventDone(type="done", reason=stop_reason, message=final)
+                return
+
+        except Exception as e:
+            if yielded_content:
+                _commit_tentative_refusals()
+            if not yielded_content and not _cancelled() and (
+                _context_edits_active or _mid_conv_active or _tentative_generic in ("ctx", "mid")
+            ):
+                err_text = _extract_400_text(e, model.provider)
+                if err_text is not None:
+                    ctx_specific = bool(_CONTEXT_EDITS_SPECIFIC_RE.search(err_text))
+                    mid_specific = bool(_MID_CONV_EFFORT_SPECIFIC_RE.search(err_text))
+                    beta_generic = bool(_BETA_GENERIC_400_RE.search(err_text))
+
+                    retry_reason: str | None = None
+                    if ctx_specific and _context_edits_active and not _ctx_confirmed_refused:
+                        _note_context_editing_refused(model, base_url)
+                        _ctx_confirmed_refused = True
+                        _context_edits_active = False
+                        if _tentative_generic == "mid":
+                            _mid_conv_active = bool(_mid_conv_deltas) and not _mid_confirmed_refused
+                        if _tentative_generic in ("ctx", "mid"):
+                            _tentative_generic = None
+                        retry_reason = "context_management edits rejected with HTTP 400"
+                    elif mid_specific and _mid_conv_active and not _mid_confirmed_refused:
+                        _note_mid_conversation_effort_refused(model, base_url)
+                        _mid_confirmed_refused = True
+                        if not _effort_break_announced:
+                            from openprogram.models.providers.usage_port import expect_break as _expect_break
+                            _expect_break(opts.session_id, "effort_switch")
+                            _effort_break_announced = True
+                        _mid_conv_active = False
+                        if _tentative_generic == "ctx":
+                            _context_edits_active = bool(_context_edits_list) and not _ctx_confirmed_refused
+                        if _tentative_generic in ("ctx", "mid"):
+                            _tentative_generic = None
+                        retry_reason = "mid-conversation output_config rejected with HTTP 400"
+                    elif beta_generic and not ctx_specific and not mid_specific:
+                        if _tentative_generic is None:
+                            if _context_edits_active:
+                                _tentative_generic = "ctx"
+                                _context_edits_active = False
+                                retry_reason = "generic beta/schema HTTP 400; retrying without context edits"
+                            elif _mid_conv_active:
+                                _tentative_generic = "mid"
+                                _mid_conv_active = False
+                                if not _effort_break_announced:
+                                    from openprogram.models.providers.usage_port import expect_break as _expect_break
+                                    _expect_break(opts.session_id, "effort_switch")
+                                    _effort_break_announced = True
+                                retry_reason = "generic beta/schema HTTP 400; retrying without mid-conversation effort"
+                        elif _tentative_generic == "ctx" and _mid_conv_active:
+                            # Dropping context edits alone did not resolve the 400:
+                            # restore context edits and probe dropping mid-conversation effort instead.
+                            _tentative_generic = "mid"
+                            _context_edits_active = not _ctx_confirmed_refused
+                            _mid_conv_active = False
+                            if not _effort_break_announced:
+                                from openprogram.models.providers.usage_port import expect_break as _expect_break
+                                _expect_break(opts.session_id, "effort_switch")
+                                _effort_break_announced = True
+                            retry_reason = "generic HTTP 400 persisted without context edits; retrying without mid-conversation effort"
+                        elif _tentative_generic == "mid" and _context_edits_active:
+                            _tentative_generic = "both"
+                            _context_edits_active = False
+                            _mid_conv_active = False
+                            retry_reason = "generic HTTP 400 persisted; retrying without context edits or mid-conversation effort"
+
+                    if retry_reason is not None:
+                        _log.info("Anthropic %s for %s", retry_reason, model.id)
+                        partial = AssistantMessage.empty(model)
+                        content_blocks.clear()
+                        block_index_map.clear()
+                        tool_arg_buffers.clear()
+                        server_arg_buffers.clear()
+                        ended = False
+                        reopen_slot()
+                        client, is_oauth, params = await _assemble_request(
+                            use_mid_conv_effort=_mid_conv_active,
+                            use_context_edits=_context_edits_active,
+                        )
+                        capture_request(model, params, wire=ANTHROPIC)
+                        continue
+            if not _cancelled():
+                # Re-raise so the classification layer (_build_llm_error /
+                # should_failover / retry) sees the real exception. Yielding
+                # EventError here made agent_loop treat the failure as a normal
+                # terminal message — the error was never classified, so
+                # retry/failover could never trigger.
+                failure = _reported_error(e, model.provider)
+                if failure is not e:
+                    raise failure from e
+                raise
+            # User cancel that surfaced as an exception (e.g. the connection
+            # torn down mid-read) — finalize as "aborted", not an error.
+            error_msg = AssistantMessage(
                 role="assistant",
-                content=content_blocks,
+                content=content_blocks or [TextContent(type="text", text="")],
                 api=model.api,
                 provider=model.provider,
                 model=model.id,
-                usage=usage,
-                stop_reason=stop_reason,
-                container_id=container_id,
+                usage=Usage(),
+                stop_reason="aborted",
+                error_message=str(e),
                 timestamp=int(time.time() * 1000),
             )
-
-            # EventDone only accepts "stop", "length", "toolUse"
-            # For "error" or "aborted", emit EventError instead
-            if stop_reason in ("error", "aborted"):
-                yield EventError(type="error", reason=stop_reason, error=final)
-            else:
-                yield EventDone(type="done", reason=stop_reason, message=final)
-
-    except Exception as e:
-        if not _cancelled():
-            # Re-raise so the classification layer (_build_llm_error /
-            # should_failover / retry) sees the real exception. Yielding
-            # EventError here made agent_loop treat the failure as a normal
-            # terminal message — the error was never classified, so
-            # retry/failover could never trigger.
-            failure = _reported_error(e, model.provider)
-            if failure is not e:
-                raise failure from e
-            raise
-        # User cancel that surfaced as an exception (e.g. the connection
-        # torn down mid-read) — finalize as "aborted", not an error.
-        error_msg = AssistantMessage(
-            role="assistant",
-            content=content_blocks or [TextContent(type="text", text="")],
-            api=model.api,
-            provider=model.provider,
-            model=model.id,
-            usage=Usage(),
-            stop_reason="aborted",
-            error_message=str(e),
-            timestamp=int(time.time() * 1000),
-        )
-        yield EventError(type="error", reason="aborted", error=error_msg)
+            yield EventError(type="error", reason="aborted", error=error_msg)
+            return

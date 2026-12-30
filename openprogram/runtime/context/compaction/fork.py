@@ -57,6 +57,29 @@ _MAX_BYTES = 128 * 1024 * 1024
 _MAX_AGE_S = 2 * 60 * 60.0
 #: Output a summary request may think with, beside the summary itself.
 _THINKING_TOKENS = 16_000
+#: Maximum window over which ``conversation/cache_refresh.py`` may keep a short
+#: explicit prompt cache warm while resting (6 refreshes x 5 minutes).
+_CACHE_REFRESH_MAX_WINDOW_S = 30 * 60.0
+#: Wire APIs whose reasoning effort is an effort string (not tied to max_tokens).
+_EFFORT_PARITY_APIS = frozenset({
+    "openai-responses",
+    "openai-codex",
+    "azure-openai-responses",
+})
+#: Wire APIs where tool_choice and parallel_tool_calls are echoed on forked
+#: summaries to preserve cached wire prefix parity. (``service_tier`` is part
+#: of the cached prefix on Anthropic only.)
+_OPTION_PARITY_APIS = frozenset({
+    "anthropic-messages",
+    "openai-responses",
+    "openai-codex",
+    "azure-openai-responses",
+})
+_XAI_PROVIDERS = frozenset({"xai", "xai-subscription"})
+
+
+def _is_xai(model: Any) -> bool:
+    return str(getattr(model, "provider", None) or "").strip().lower() in _XAI_PROVIDERS
 
 
 @dataclass(frozen=True)
@@ -76,6 +99,9 @@ class ForkSource:
     model: Any = None
     sent: Any = None
     sent_at: float = 0.0
+    # Last time ``touch_cache`` recorded a successful cache refresh on this
+    # remembered request (0.0 when no refresh has been recorded).
+    cache_refreshed_at: float = 0.0
 
 
 _lock = threading.Lock()
@@ -137,17 +163,18 @@ def remember_request(
     if not session_id or not anchor_id or context is None:
         return
     from openprogram.models.providers.types import SimpleStreamOptions
+    now = time.time()
     source = ForkSource(
         anchor_id,
         model_key(model),
         context,
         session_id,
-        time.time(),
+        now,
         options=_fork_option_snapshot(options),
         size=_request_bytes(context),
         model=model,
         sent=options.model_copy(update={"signal": None}) if isinstance(options, SimpleStreamOptions) else None,
-        sent_at=time.time(),
+        sent_at=now,
     )
     drop_expired()
     branch = (session_id, branch_id or "")
@@ -181,34 +208,157 @@ def forget(session_id: Optional[str] = None, *, anchor_ids: Optional[Iterable[st
 
 def _thinking_to_repeat(source: ForkSource, model: Any) -> dict[str, Any]:
     """The thinking setting the request was sent with, where a summary request
-    must repeat it: it is part of what Claude caches, and a request without it
-    reads none of the messages from the cache. A model that thinks to a budget
-    is left out, because the budget depends on the output cap, which differs."""
+    must repeat it to reuse the cached wire prefix and preserve reasoning
+    streaming behaviour.
+
+    - Claude adaptive models: effort-based thinking is part of the cached
+      prefix and independent of ``max_tokens``. Budget-thinking Claude models
+      are left out because their budget follows the output cap, which differs.
+    - OpenAI Responses, OpenAI Codex, Azure Responses and xAI reasoning models:
+      effort is an effort string independent of ``max_tokens``; omitting it can
+      break prefix parity and drop ``summary: "auto"`` reasoning deltas.
+    """
     from openprogram.models.providers.shared.simple_options import claude_supports_adaptive_thinking
     from openprogram.models.providers.types import is_reasoning_enabled
 
     reasoning = getattr(source.sent, "reasoning", None)
-    if not is_reasoning_enabled(reasoning) or not claude_supports_adaptive_thinking(model.id):
+    if reasoning is None:
         return {}
-    return {"reasoning": reasoning}
+    if claude_supports_adaptive_thinking(getattr(model, "id", None)):
+        return {"reasoning": reasoning} if is_reasoning_enabled(reasoning) else {}
+    api = getattr(model, "api", None)
+    if getattr(model, "reasoning", False) and (api in _EFFORT_PARITY_APIS or _is_xai(model)):
+        if is_reasoning_enabled(reasoning) or str(reasoning).strip().lower() in ("off", "none"):
+            return {"reasoning": reasoning}
+    return {}
+
+
+def touch_cache(
+    session_id: str,
+    anchor_id: str,
+    *,
+    refreshed_at: Optional[float] = None,
+) -> bool:
+    """Record that the cached prefix of ``(session_id, anchor_id)`` was refreshed.
+
+    Called by ``conversation/cache_refresh.py`` after a successful keep-alive
+    read so :func:`fork_source` knows the cache TTL restarted without mutating
+    ``sent_at``. Returns ``True`` if a remembered request was updated.
+    """
+    stamp = time.time() if refreshed_at is None else float(refreshed_at)
+    updated = False
+    with _lock:
+        for key, source in list(_requests.items()):
+            if key[0] == session_id and key[2] == anchor_id:
+                _requests[key] = replace(
+                    source,
+                    cache_refreshed_at=max(source.cache_refreshed_at, stamp),
+                )
+                updated = True
+    return updated
 
 
 def _options_to_repeat(source: ForkSource, model: Any) -> dict[str, Any]:
     """The other options that are part of the cached prefix: a request without
-    them is another prefix to the provider. The provider's own web search is a
-    tool of the request; the tool choice and the speed belong to what Claude
-    caches. A forced tool call is left out, since the summary is text."""
+    them risks a prefix break.
+
+    ``web_search`` adds the provider's search tool; ``cache_retention`` sets
+    cache lifetime/retention; ``parallel_tool_calls`` and non-forced
+    ``tool_choice`` (``"auto"`` / ``"none"``) are mirrored across Anthropic,
+    OpenAI Responses, OpenAI Codex, Azure Responses and xAI. ``service_tier``
+    is mirrored on Anthropic only (where speed belongs to the cached prefix;
+    OpenAI summaries do not pay priority pricing for no cache benefit). A
+    forced tool call (``"required"`` or a named function) is left out since
+    the summary must be text.
+    """
     sent, repeated = source.sent, {}
     if sent is None:
         return repeated
     if sent.web_search:
         repeated["web_search"] = True
-    if model.api == "anthropic-messages":
+    if getattr(sent, "cache_retention", None) is not None:
+        repeated["cache_retention"] = sent.cache_retention
+    api = getattr(model, "api", None)
+    if api == "anthropic-messages" and sent.service_tier is not None:
         repeated["service_tier"] = sent.service_tier
-        repeated["parallel_tool_calls"] = sent.parallel_tool_calls
+    if api in _OPTION_PARITY_APIS or _is_xai(model):
+        if sent.parallel_tool_calls is not None:
+            repeated["parallel_tool_calls"] = sent.parallel_tool_calls
         if sent.tool_choice in ("auto", "none"):
             repeated["tool_choice"] = sent.tool_choice
     return repeated
+
+
+def _may_be_kept_warm_by_refresh(source: ForkSource, model: Any, provider: str, effective: str) -> bool:
+    """Whether ``conversation/cache_refresh.py`` may be keeping a short explicit
+    cache warm without having explicitly called :func:`touch_cache` yet."""
+    from openprogram.models.providers.settings.cache_spec import cache_mode
+    from openprogram.models.providers.shared.simple_options import claude_supports_adaptive_thinking
+    from openprogram.models.providers.types import is_reasoning_enabled
+
+    if source.cache_refreshed_at > 0 or effective != "short" or cache_mode(provider) != "explicit":
+        return False
+    sent = source.sent
+    if sent is not None:
+        if getattr(sent, "response_format", None) is not None:
+            return False
+        if is_reasoning_enabled(getattr(sent, "reasoning", None)) and not claude_supports_adaptive_thinking(
+            getattr(model, "id", None)
+        ):
+            return False
+    try:
+        from openprogram.state.settings import setting_value
+        return bool(setting_value("models.prompt_cache_refresh"))
+    except Exception:
+        return False
+
+
+def _cache_ttl_seconds(source: ForkSource, model: Any) -> Optional[float]:
+    """Known prompt-cache TTL in seconds for ``(source, model)``, or None when
+    the provider does not declare a fixed short TTL.
+
+    Returns ``0.0`` when the original request explicitly disabled caching
+    (``cache_retention="none"``). When ``models.prompt_cache_refresh`` is on
+    for a short explicit cache and :func:`touch_cache` has not been recorded
+    yet, bounds freshness to :data:`_CACHE_REFRESH_MAX_WINDOW_S` (30 minutes)
+    so resting caches kept warm by ``cache_refresh`` are not falsely expired
+    at 5 minutes.
+    """
+    from openprogram.models.providers.settings.cache_spec import (
+        cache_mode, get_cache_spec, ttl_for_retention, with_lifetime_setting,
+    )
+
+    sent_retention = getattr(source.sent, "cache_retention", None)
+    if sent_retention == "none":
+        return 0.0
+    provider = getattr(model, "provider", None) or ""
+    spec = get_cache_spec(provider)
+    lifetime = spec.get("lifetime_seconds")
+    if not lifetime:
+        return None
+    effective = with_lifetime_setting(sent_retention)
+    if effective == "long" and cache_mode(provider) == "explicit":
+        ttl_label = ttl_for_retention(provider, "long")
+        if ttl_label == "1h":
+            return 3600.0
+        if ttl_label == "24h":
+            return 86400.0
+    ttl = float(lifetime)
+    if _may_be_kept_warm_by_refresh(source, model, provider, effective):
+        return max(ttl, _CACHE_REFRESH_MAX_WINDOW_S)
+    return ttl
+
+
+def _is_cache_fresh(source: ForkSource, model: Any, *, now: Optional[float] = None) -> bool:
+    """Whether ``source`` is still within the provider's declared prompt-cache TTL."""
+    ttl = _cache_ttl_seconds(source, model)
+    if ttl is None:
+        return True
+    if ttl <= 0:
+        return False
+    current = time.time() if now is None else now
+    written_at = max(source.cache_refreshed_at, source.sent_at or source.recorded_at)
+    return (current - written_at) <= ttl
 
 
 def last_request(session_id: str, anchor_id: str) -> Optional[ForkSource]:
@@ -236,7 +386,8 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
         covered_positions = [pos[cid] for cid in covered_ids if cid in pos]
         if covered_positions:
             min_pos = max(covered_positions)
-    drop_expired()
+    now = time.time()
+    drop_expired(now=now)
     with _lock:
         per = [source for key, source in _requests.items() if key[0] == session_id]
     candidates = [
@@ -244,6 +395,7 @@ def fork_source(session_id: str, chain_ids: Iterable[str], model: Any, *,
         if s.anchor_id in chain
         and s.model_key == model_key(model)
         and (min_pos < 0 or pos.get(s.anchor_id, -1) >= min_pos)
+        and _is_cache_fresh(s, model, now=now)
     ]
     if not candidates:
         return None
@@ -276,7 +428,9 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     """
     import asyncio
 
-    from openprogram.models.providers.types import SimpleStreamOptions, TextContent, ToolCall, UserMessage
+    from openprogram.models.providers.types import (
+        SimpleStreamOptions, TextContent, ToolCall, UserMessage, is_reasoning_enabled,
+    )
     from openprogram.models.usage import usage_scope
     from openprogram.runtime.context.compaction.bounded_summary import (
         SummaryIncomplete,
@@ -287,8 +441,10 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
 
     opts_extra = dict(source.options) if isinstance(source.options, dict) else {}
     thinking = _thinking_to_repeat(source, model)
-    # The thinking counts towards the output cap, and the summary keeps its own share.
-    output = min(max_tokens + (_THINKING_TOKENS if thinking else 0), model.max_tokens)
+    # Active thinking counts towards the output cap, so the summary keeps its own share.
+    thinking_active = is_reasoning_enabled(thinking.get("reasoning"))
+    output = min(max_tokens + (_THINKING_TOKENS if thinking_active else 0), model.max_tokens)
+    session_key = getattr(source.sent, "session_id", None) or source.session_id
     asks = [prompt, prompt + "\n\n" + nudge]
     text = ""
     for ask in asks:
@@ -301,7 +457,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
         options = SimpleStreamOptions(
             max_tokens=output,
             signal=cancel_event,
-            session_id=source.session_id,
+            session_id=session_key,
             **{**opts_extra, **thinking, **_options_to_repeat(source, model)},
         )
         with usage_scope(call_kind="summarize"):
@@ -319,4 +475,7 @@ async def summarize_by_fork(source: ForkSource, model: Any, *, prompt: str, nudg
     raise SummaryIncomplete("Summary is missing sections after a reminder")
 
 
-__all__ = ["ForkSource", "remember_request", "forget", "drop_expired", "last_request", "fork_source", "summarize_by_fork", "model_key"]
+__all__ = [
+    "ForkSource", "remember_request", "touch_cache", "forget", "drop_expired",
+    "last_request", "fork_source", "summarize_by_fork", "model_key",
+]

@@ -1,27 +1,20 @@
 /* "跳到最新" 圆形悬浮按钮。
-   对应组件：components/chat/messages/list/message-list.tsx */
+   对应组件：components/chat/messages/list/jump-latest-button.tsx */
 
-/* 钉在 #chatView（列，不滚）上，贴着输入框上方。
-   不要 portal 进 #chatArea：那是滚动层，absolute bottom 会落到
-   整篇内容底，往上翻时按钮正好出屏。 */
+/* 锚定在非滚动窗格容器（#chatView / .peer-session-pane）上，水平居中于当前窗格、
+   贴在输入框上方。不要 portal 进 .chat-area 滚动容器：absolute bottom 会落到
+   滚动内容底部，向上翻阅时按钮会离开视口。 */
 .jump-latest-anchor {
   position: absolute;
   left: 0;
   right: 0;
   bottom: calc(var(--main-composer-height, 0px) + 12px);
-  width: min(var(--chat-column-max), calc(100% - 2 * var(--chat-column-gutter)));
-  margin-inline: auto;
   height: 0;
   z-index: 7;
   pointer-events: none;
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   align-items: flex-end;
-}
-@media (max-width: 760px) {
-  .jump-latest-anchor {
-    width: calc(100% - 24px);
-  }
 }
 /* Effort card opens upward into this chip's slot. Hide it while the
    picker is open so the two don't stack. The pill marks its conversation

@@ -370,6 +370,8 @@ class Stream:
         self.started = False
         self.ended = False
         self._last_status: tuple[str | None, str | None] | None = None
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
 
     def _write(self, kind: str, data: dict[str, Any], execution_id: str | None = None,
                parent: str | None = None) -> None:
@@ -527,11 +529,9 @@ class Stream:
         if self.ended or not isinstance(event, dict):
             return
         etype = event.get("type")
-        if etype == "text":
-            from openprogram.state.messages.reply_text import stream_text
-
-            self.delta(run, "text", stream_text(event))
-        elif etype == "thinking":
+        if piece := self._stream_text.event(event):
+            self.delta(run, "text", piece)
+        if etype == "thinking":
             self.delta(run, "reasoning", str(event.get("text") or ""))
         elif etype == "retry":
             self.retry(run, event)
@@ -546,6 +546,7 @@ class Stream:
         """The stored events (``run`` left out), then ``result``."""
         if self.ended:
             return
+        self.delta(run, "text", self._stream_text.flush())
         self.init(run)
         for event in events:
             if event.get("type") == "run":

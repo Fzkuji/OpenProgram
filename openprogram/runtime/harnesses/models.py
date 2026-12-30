@@ -33,6 +33,8 @@ RETRY_SECONDS = 15.0
 _cache: dict[str, tuple[float, dict]] = {}
 #: When the reading in ``_cache`` was begun.
 _began: dict[str, float] = {}
+#: Whether the cached Antigravity reading came from a live running App/CLI rather than fallback.
+_antigravity_live = False
 _cache_lock = threading.Lock()
 _read_locks: dict[str, threading.Lock] = {}
 
@@ -372,8 +374,9 @@ def read_antigravity() -> dict:
     """What Antigravity on this computer is: its app, its ``agy`` CLI, or both; the version
     and models of the one a new conversation starts in.
 
-    Read without starting either (``agy models`` aside, which starts no conversation);
-    signed in is their own sign-in, which a turn here uses as it is."""
+    Read without starting the app: queries the live running app's model list when open,
+    else ``agy models`` when installed, else any previously discovered catalog or the
+    built-in fallback. Signed in is their own sign-in, which a turn here uses as it is."""
     from openprogram.runtime.harnesses.antigravity import agy, client
 
     binary = agy.binary_path()
@@ -386,16 +389,34 @@ def read_antigravity() -> dict:
     }
     if not entry["installed"]:
         return entry
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="agy-reading") as beside:
-        listed = beside.submit(agy.models, binary) if binary and not app else None
+    app_running = app and client.hub() is not None
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="agy-reading") as beside:
+        app_listed = beside.submit(client.discover_models) if app_running else None
+        cli_listed = beside.submit(agy.models, binary) if binary and not app_running else None
         if binary:
             entry["cli"]["version"] = agy.binary_version(binary)
+    global _antigravity_live
     entry["version"] = client.app_version() if app else entry["cli"]["version"]
     entry["signedIn"] = True
     if app:
-        entry["models"] = [dict(model) for model in client.MODELS]
+        discovered = app_listed.result() if app_listed is not None else []
+        if discovered:
+            _antigravity_live = True
+            entry["models"] = discovered
+        else:
+            from_cli = cli_listed.result() if cli_listed is not None else []
+            if from_cli:
+                _antigravity_live = True
+                entry["models"] = from_cli
+            else:
+                _antigravity_live = False
+                with _cache_lock:
+                    previous = (_cache.get("antigravity") or (0.0, {}))[1].get("models")
+                entry["models"] = client.clone_models(previous) if previous else client.clone_models(client.MODELS)
     else:
-        entry["models"] = listed.result() or [{"id": "default", "label": "Default", "default": True}]
+        cli_models = cli_listed.result() if cli_listed is not None else []
+        _antigravity_live = bool(cli_models)
+        entry["models"] = cli_models or [{"id": "default", "label": "Default", "default": True}]
     return entry
 
 
@@ -574,7 +595,7 @@ def _stamp(harness_id: str) -> Optional[list]:
     if harness_id != "antigravity":
         return None
     from openprogram.runtime.harnesses.antigravity import agy, client
-    return [kept.stamp_of(agy.binary_path()), client.installed(), client.app_version()]
+    return [3, kept.stamp_of(agy.binary_path()), client.installed(), client.app_version()]
 
 
 def _take_up(harness_id: str, stamp: list) -> Optional[dict]:
@@ -690,6 +711,8 @@ def _now_here(harness_id: str, entry: dict, *, start: bool = True) -> dict:
         entry = {**entry, "signedIn": signed_in, "usesSettingsKey": key is not None}
     elif harness_id == "antigravity" and entry.get("installed"):
         from openprogram.runtime.harnesses.antigravity import client
+        if start and not _antigravity_live and client.hub() is not None:
+            _read_behind(harness_id, entry)
         entry = {**entry, "permissionPreset": client.normalize_permission_preset(client.permission_preset())}
     elif entry.get("installed") and "signIn" in entry:
         # What an ACP agent said since: a turn it refused, a sign-in made in a terminal.
@@ -722,8 +745,9 @@ def _look_again(harness_id: str) -> None:
         from openprogram.runtime.harnesses.cursor import client as cursor
         cursor._found = (None, 0.0)
     elif harness_id == "antigravity":
-        from openprogram.runtime.harnesses.antigravity import agy
+        from openprogram.runtime.harnesses.antigravity import agy, client
         agy._found = (None, 0.0)
+        client.clear_models_cache()
     elif agents.find(harness_id) is not None:
         client.forget(harness_id)
 
@@ -845,11 +869,20 @@ def _kept_readings(provider: str, machine: Any = None) -> list[dict]:
 
 def harness_model(provider: str, model_id: Optional[str], machine: Any = None) -> Optional[dict]:
     """The listed model ``model_id`` of the harness behind ``provider`` (cached reading only)."""
+    from openprogram.runtime.harnesses.antigravity.client import split_effort_model
+
+    base, embedded = split_effort_model(str(model_id or ""))
     for entry in _kept_readings(provider, machine):
         models = entry.get("models") or []
         for model in models:
             if model.get("id") == model_id:
                 return model
+            if any(isinstance(v, dict) and v.get("id") == model_id for v in model.get("variants") or []):
+                return model
+        if embedded is not None:
+            for model in models:
+                if model.get("id") == base:
+                    return model
         alias = listed_alias(models, model_id)
         if alias is not None:
             return alias
@@ -918,9 +951,11 @@ def update_harness(harness_id: str) -> dict:
 
 
 def forget() -> None:
+    global _antigravity_live
     from openprogram.runtime.harnesses.claude_code import account
     account.forget()
     kept.forget()
+    _antigravity_live = False
     with _cache_lock:
         _cache.clear()
         _began.clear()

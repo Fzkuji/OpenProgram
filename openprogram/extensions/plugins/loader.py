@@ -221,14 +221,25 @@ def _listed(value: Any) -> list[Any]:
 
 
 def _md_files(plugin: Plugin, value: Any, *, deep: bool) -> list[Path]:
-    """The ``.md`` files the paths of ``value`` name: files, and folders of them."""
+    """The ``.md`` files the paths of ``value`` name: files, and folders of them.
+
+    Any discovered file whose resolved target escapes the plugin root (for example
+    via a symlink inside a subdirectory) is skipped.
+    """
+    base = (Path(plugin.manifest.root) if plugin.manifest.root else Path.cwd()).resolve()
     files: list[Path] = []
     for item in _listed(value):
         if not isinstance(item, str) or "*" in item:
             continue
         path = _rel(plugin, item)
         if path.is_dir():
-            files += sorted(path.rglob("*.md") if deep else path.glob("*.md"))
+            for candidate in sorted(path.rglob("*.md") if deep else path.glob("*.md")):
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if resolved.is_relative_to(base) and resolved.is_file():
+                    files.append(candidate)
         elif path.suffix.lower() == ".md" and path.is_file():
             files.append(path)
     return files
@@ -347,6 +358,42 @@ def _hook_values(plugin: Plugin, value: Any) -> list[Any]:
     return [json.loads(read_text(_rel(plugin, item))) if isinstance(item, str) else item for item in _listed(value)]
 
 
+def _output_styles(plugin: Plugin, value: Any) -> list[tuple[str, str]]:
+    """Output styles from ``.md`` files/folders or inline dict entries, with plugin vars expanded."""
+    from openprogram.state.output_style import BUILTIN_STYLES, DEFAULT_STYLE
+
+    styles: dict[str, str] = {}
+    if isinstance(value, dict):
+        for sname, sdef in value.items():
+            name = str(sname or "").strip()
+            if not name or name == DEFAULT_STYLE or name in BUILTIN_STYLES:
+                continue
+            body = ""
+            if isinstance(sdef, str):
+                body = sdef
+            elif isinstance(sdef, dict):
+                body = str(sdef.get("content") or sdef.get("prompt") or sdef.get("text") or "")
+                if not body and isinstance(sdef.get("source"), str):
+                    raw_text = text_or_none(_rel(plugin, sdef["source"]))
+                    if raw_text is not None:
+                        _, body = _split_frontmatter(raw_text)
+            rendered = paths.with_variables(body.strip(), plugin.name, plugin.manifest.root)
+            if rendered:
+                styles[name] = rendered
+        return list(styles.items())
+
+    for md_file in _md_files(plugin, value, deep=True):
+        text = text_or_none(md_file)
+        if text is None:
+            continue
+        fm, body = _split_frontmatter(text)
+        name = str(fm.get("name") or md_file.stem).strip()
+        rendered = paths.with_variables(body.strip(), plugin.name, plugin.manifest.root)
+        if name and name != DEFAULT_STYLE and name not in BUILTIN_STYLES and rendered:
+            styles[name] = rendered
+    return list(styles.items())
+
+
 def _activate(plugin: Plugin) -> str:
     """Mount the plugin's manifest contents through its context.
 
@@ -386,6 +433,13 @@ def _activate(plugin: Plugin) -> str:
             ctx.lsp_server(lang_id, entry)
         if isinstance(ep.get("providers"), str) and _rel(plugin, ep["providers"]).is_dir():
             ctx.provider_root(ep["providers"])
+        if ep.get("outputStyles"):
+            mounted_styles: list[str] = []
+            for style_name, style_body in _output_styles(plugin, ep.get("outputStyles")):
+                ctx.output_style(style_name, style_body)
+                mounted_styles.append(style_name)
+            if mounted_styles:
+                contrib["outputStyles"] = mounted_styles
         if ep.get("agents"):
             _install_agents(ctx, plugin, ep["agents"])
     except BaseException:

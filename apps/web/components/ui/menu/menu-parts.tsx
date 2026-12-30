@@ -18,7 +18,16 @@ import { ChevronRight } from "lucide-react";
 
 import { SolarIcon } from "@/components/solar-icons";
 import type { SolarIconName } from "@/components/solar-icons/bodies";
-import { CHECK_SLOT_PAD, MENU_KEY, MENU_KEY_PLATE, MENU_KEY_TIP } from "@/components/ui/menu/menu-styles";
+import {
+  CHECK_SLOT_PAD,
+  ITEM_DESC,
+  ITEM_TITLE,
+  MENU_KEY,
+  MENU_KEY_PLATE,
+  MENU_KEY_TIP,
+  MENU_TAG,
+  MENU_TRAILING,
+} from "@/components/ui/menu/menu-styles";
 import { Kbd } from "@/components/ui/kbd";
 import { MenuCheck } from "@/components/ui/menu/menu-check";
 import { isMacPlatform } from "@/lib/shortcut-keys";
@@ -74,12 +83,18 @@ export function MenuIcon({ glyph, className }: { glyph: MenuGlyph; className?: s
 }
 
 /** The inside of a row. `checked` undefined: not checkable; false keeps
- *  the check column so labels stay aligned. */
-export function MenuRow({ glyph, icon, label, trail, keys, checked, submenu, danger, iconClassName }: {
+ *  the check column so labels stay aligned. Optional `description` and `tag`
+ *  render the shared two-line option layout with trailing key/check aligned
+ *  on the title line. */
+export function MenuRow({ glyph, icon, label, description, tag, trail, keys, checked, submenu, danger, iconClassName }: {
   glyph?: MenuGlyph;
   /** A non-Solar leading mark (a favicon, a coloured dot) in the icon slot. */
   icon?: React.ReactNode;
   label: React.ReactNode;
+  /** Optional second-line muted description under `label`. */
+  description?: React.ReactNode;
+  /** Optional inline neutral tag pill beside `label` ("Default", alias…). */
+  tag?: React.ReactNode;
   /** Muted text at the row's end, before its key, check or chevron: a
    *  submenu's current choice ("Auto"), a key's last four characters. */
   trail?: React.ReactNode;
@@ -91,14 +106,44 @@ export function MenuRow({ glyph, icon, label, trail, keys, checked, submenu, dan
   danger?: boolean;
   iconClassName?: string;
 }) {
+  const leading = glyph
+    ? <MenuIcon glyph={glyph} className={cn(danger && "text-[var(--accent-red)]", iconClassName)} />
+    : icon ? <span className="inline-flex size-4 shrink-0 items-center justify-center">{icon}</span> : null;
+  const keyBadge = typeof keys === "string" ? <ActionMenuKey action={keys} /> : keys ? <MenuKey keys={keys} /> : null;
+  const checkSlot = checked === undefined ? null : checked ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} aria-hidden="true" />;
+  const subChevron = submenu ? <ChevronRight className="menu-row-chevron size-4 shrink-0 text-text-muted" aria-hidden="true" /> : null;
+
+  if (description || tag) {
+    return (
+      <>
+        {leading ? <span className="mt-0.5 inline-flex shrink-0">{leading}</span> : null}
+        <span className="min-w-0 flex-1 text-left">
+          <span className="flex items-center gap-2">
+            <span className={description ? ITEM_TITLE : "truncate"}>{label}</span>
+            {tag ? <span className={MENU_TAG}>{tag}</span> : null}
+          </span>
+          {description ? <span className={ITEM_DESC}>{description}</span> : null}
+        </span>
+        {(trail != null || keyBadge || checkSlot || subChevron) ? (
+          <span className={MENU_TRAILING}>
+            {trail != null ? <span className="shrink-0 text-fs-xs text-text-muted" data-slot="menu-row-trail">{trail}</span> : null}
+            {keyBadge}
+            {checkSlot}
+            {subChevron}
+          </span>
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <>
-      {glyph ? <MenuIcon glyph={glyph} className={cn(danger && "text-[var(--accent-red)]", iconClassName)} /> : icon ? <span className="inline-flex size-4 shrink-0 items-center justify-center">{icon}</span> : null}
+      {leading}
       <span className="min-w-0 flex-1 truncate text-left">{label}</span>
       {trail != null ? <span className="ml-3 shrink-0 text-fs-xs text-text-muted" data-slot="menu-row-trail">{trail}</span> : null}
-      {typeof keys === "string" ? <ActionMenuKey action={keys} /> : keys ? <MenuKey keys={keys} /> : null}
-      {checked === undefined ? null : checked ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} aria-hidden="true" />}
-      {submenu ? <ChevronRight className="menu-row-chevron size-4 shrink-0 text-text-muted" aria-hidden="true" /> : null}
+      {keyBadge}
+      {checkSlot}
+      {subChevron}
     </>
   );
 }

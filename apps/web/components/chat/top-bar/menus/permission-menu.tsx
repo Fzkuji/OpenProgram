@@ -1,25 +1,12 @@
 "use client";
 
 /**
- * PermissionBadge — top-bar chip + dropdown for the per-session
- * permission mode. Same chip pattern as <AgentBadge> (runtime-badge span
- * as PopoverTrigger, PopoverContent dropdown, `topbar-close-menus` mutual
- * exclusion, animated iconRef). Lives in the top-bar `.right` region.
- *
- * The dropdown follows the Claude selection-menu grammar: a "Mode"
- * GROUP_LABEL header, then the permission tiers (the default, Bypass,
- * first) as two-line itemCls rows, a muted description under each label —
- * a right-aligned ink Check on the currently-selected tier only (hover
- * tint is the only row background; selection is never a filled row),
- * then the number shortcut hint in muted text. The check / shortcut column is centred on the label line so it
- * lines up with the single-line rows of the other menus.
- * Picking a tier switches to it and closes the menu.
- *
- * State comes from usePermissionMode() (the same per-session store the
- * old composer plus-menu item read/wrote), so switching here is picked
- * up everywhere immediately.
+ * PermissionBadge — top-bar chip + radix-nova DropdownMenu for the per-session
+ * permission mode. Uses shared `DropdownMenu` + `MenuRow` + `MenuKey` for full
+ * roving keyboard focus, ARIA menu semantics, and live `1–5` numeric shortcut
+ * selection while the menu is open.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ShieldAlert } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
@@ -27,10 +14,12 @@ import { useTranslation } from "@/lib/i18n";
 import { type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -40,18 +29,12 @@ import {
   type PermissionMode,
 } from "../../composer/controls/toggles/use-permission-mode";
 import {
-  CHECK_SLOT_PAD,
   GROUP_LABEL,
-  ITEM_DESC,
-  ITEM_TITLE,
   ITEM_TWO_LINE,
+  MENU_ITEM_STATES,
   MENU_PANEL,
-  MENU_TAG,
-  MENU_TRAILING,
-  SHORTCUT,
   itemCls,
 } from "@/components/ui/menu/menu-styles";
-import { MenuCheck } from "@/components/ui/menu/menu-check";
 
 export function PermissionBadge() {
   const { text } = useTranslation();
@@ -85,9 +68,18 @@ export function PermissionBadge() {
     setOpen(false);
   }
 
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent?.isComposing) return;
+    const match = options.find((o) => o.key === event.key);
+    if (!match) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pick(match.value);
+  }
+
   return (
     <>
-      <Popover open={open} onOpenChange={onOpenChange}>
+      <DropdownMenu open={open} onOpenChange={onOpenChange} modal={false}>
         <HoverTip
           label={
             <TipBody
@@ -96,7 +88,7 @@ export function PermissionBadge() {
             />
           }
         >
-          <PopoverTrigger asChild>
+          <DropdownMenuTrigger asChild>
             <button
               type="button"
               id="permissionBadge"
@@ -127,55 +119,41 @@ export function PermissionBadge() {
               )}
               <span className="badge-details" aria-live="polite">{pending ? text("Updating permissions…", "正在更新权限…") : label}</span>
             </button>
-          </PopoverTrigger>
+          </DropdownMenuTrigger>
         </HoverTip>
-        <PopoverContent
+        <DropdownMenuContent
           align="start"
           side="top"
           /* 9 = 10px band gap − 1px：输入框的 ring 画在盒外 1px，弹层
              再下沉 1px 才与可见边缘完全贴合（底部一排弹层统一规则）。 */
           sideOffset={9}
-          onOpenAutoFocus={(e) => e.preventDefault()}
-          className="w-auto border-0 bg-transparent p-0 shadow-none"
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onKeyDown={onMenuKeyDown}
+          className={cn(MENU_PANEL, "text-text-primary")}
         >
-          <div className={MENU_PANEL}>
-            <div className={GROUP_LABEL}>{text("Mode", "模式")}</div>
-            {options.map((o) => (
-              <div
-                key={o.value}
-                // 选中不铺底色（hover 是唯一底色），选中态只靠右侧勾。
-                // 带描述的行是两行行（ITEM_TWO_LINE：2.5px / 4px 竖衬 → 40.5px）。
-                className={itemCls(false) + (o.description ? ` ${ITEM_TWO_LINE}` : "")}
-                onClick={() => pick(o.value)}
-              >
-                <span className="min-w-0 flex-1">
-                  {/* Title line: label, then the "Default" tag on the
-                      session's default mode. */}
-                  <span className="flex items-center gap-[8px]">
-                    <span className={o.description ? ITEM_TITLE : "truncate"}>{o.label}</span>
-                    {o.tag || o.isDefault ? (
-                      <span className={MENU_TAG}>{o.tag ?? text("Default", "默认")}</span>
-                    ) : null}
-                  </span>
-                  {o.description ? (
-                    <span className={ITEM_DESC}>{o.description}</span>
-                  ) : null}
-                </span>
-                {/* Claude 顺序：勾在前、数字快捷键在最右。未选中留同宽
-                    占位保持数字列对齐；整列一行标题高，落在标题行上。 */}
-                <span className={MENU_TRAILING}>
-                  {o.value === mode ? (
-                    <MenuCheck />
-                  ) : (
-                    <span className={CHECK_SLOT_PAD} />
-                  )}
-                  {o.key ? <span className={SHORTCUT}>{o.key}</span> : null}
-                </span>
-              </div>
-            ))}
-          </div>
-        </PopoverContent>
-      </Popover>
+          <div className={GROUP_LABEL}>{text("Mode", "模式")}</div>
+          {options.map((o) => (
+            <DropdownMenuItem
+              key={o.value}
+              disabled={pending}
+              className={cn(
+                itemCls(false),
+                MENU_ITEM_STATES,
+                o.description && ITEM_TWO_LINE,
+              )}
+              onSelect={() => pick(o.value)}
+            >
+              <MenuRow
+                label={o.label}
+                tag={o.tag ?? (o.isDefault ? text("Default", "默认") : undefined)}
+                description={o.description}
+                keys={o.key ? { key: o.key } : undefined}
+                checked={o.value === mode}
+              />
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       {error ? <span role="alert" className="text-fs-xs text-danger">{error}</span> : null}
     </>

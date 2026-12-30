@@ -421,7 +421,8 @@ def test_compaction_keeps_attributed_corrections_even_when_the_recap_omits_them(
     for key in ("u0", "u2", "u4", "u6"):
         assert corrections[key][0] not in state
     assert _text_tokens(state) <= RESTORED_TOKENS
-    assert state in after[0].content[0].text
+    inner_state = state.removeprefix("<restored-state>").removesuffix("</restored-state>").strip()
+    assert inner_state in after[0].content[0].text
 
 
 def test_cut_counts_text_for_all_boundaries_in_a_single_pass():

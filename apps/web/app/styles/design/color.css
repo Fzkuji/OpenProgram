@@ -143,6 +143,7 @@
   /* The short grip on a split's divider and on a sidebar's handle. */
   --pane-divider-hover: light-dark(color-mix(in oklch, var(--text-muted) 32%, var(--pane-divider-hover-mix)), var(--pane-divider-hover-dark));
   --pane-divider-active-ring: 0 0 0 .5px light-dark(var(--pane-divider-ring-near), transparent), 0 1px 3px light-dark(var(--pane-divider-ring-far), transparent);
+  --pane-divider-snap-ring: 0 0 0 2px color-mix(in oklch, var(--accent-blue) 28%, transparent);
 
   /* The scrim behind an enlarged message attachment
      (chat/messages/user-attachments.css). */

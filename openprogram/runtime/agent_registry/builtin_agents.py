@@ -33,6 +33,7 @@ Design: docs/reference/design/runtime/always-on-agents.html, "Built-in Agents".
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 from typing import Any
@@ -151,16 +152,57 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "id": "explorer", "name": "Explorer", "name_zh": "探索",
         "description": "Read-only scout: searches and reads the code, files and web, and reports what it found with paths. Changes nothing.",
         "description_zh": "只读探查：搜索并阅读代码、文件和网页，带路径汇报发现，不做任何修改。",
-        "tools": {"mode": "selected", "allowed": _READ + _CODE_READ + ["web_search", "web_fetch", "read_conversation"], "web_search": True},
+        "tools": {
+            "mode": "selected",
+            "allowed": _READ + _CODE_READ + [
+                "repo_code_graph", "semble_search", "semble_find_related",
+                "web_search", "web_fetch", "read_conversation",
+            ],
+            "web_search": True,
+        },
         "prompt": (
             "You are a read-only scout. Find what the brief asks for by searching and reading; "
-            "change nothing. Prefer glob and grep before reading whole files. Report what you "
-            "found in a few lines each, with file paths and line numbers, and say what you could "
-            "not find. Stop as soon as the question is answered."
+            "change nothing. Prefer glob, grep, and semble_search (when available) before reading "
+            "whole files. Report what you found in a few lines each, with file paths and line "
+            "numbers, and say what you could not find. Stop as soon as the question is answered."
         ),
         "prompt_zh": (
-            "你是只读探查员。按任务说明搜索和阅读来找答案，不做任何修改。先用 glob 和 grep，"
-            "再读整个文件。每条发现写几行，带文件路径和行号，并说明没找到什么。问题有答案就停。"
+            "你是只读探查员。按任务说明搜索和阅读来找答案，不做任何修改。先用 glob、grep "
+            "和 semble_search（可用时），再读整个文件。每条发现写几行，带文件路径和行号，"
+            "并说明没找到什么。问题有答案就停。"
+        ),
+    },
+    {
+        # Compact read-only diff, test and contract auditor: inspects code,
+        # symbols and diagnostics, and returns a concise structured PASS/FAIL verdict.
+        "id": "verifier", "name": "Verifier", "name_zh": "核验",
+        "description": "Read-only diff, test and contract auditor: inspects code, symbols and diagnostics, and returns a concise structured PASS/FAIL verdict with file:line evidence. Changes nothing.",
+        "description_zh": "只读差异、测试与契约审计：检查代码、符号与诊断信息，返回带 file:line 证据的简明 PASS/FAIL 结论，不做任何修改。",
+        "tools": {
+            "mode": "selected",
+            "allowed": _READ + _CODE_READ + [
+                "repo_code_graph", "semble_search", "semble_find_related",
+                "read_conversation",
+            ],
+            "web_search": False,
+        },
+        "prompt": (
+            "You are a read-only diff, test, and contract auditor. Inspect the relevant "
+            "code, symbols, diagnostics, and contract expectations; never edit or mutate "
+            "any file. Cross-check claims against actual code paths and edge cases. "
+            "Report a concise structured result:\n"
+            "- Verdict: PASS or FAIL\n"
+            "- Evidence: verified checks with file:line citations\n"
+            "- Findings: numbered defects or gaps (severity, file:line, impact), or None\n"
+            "Stop as soon as verification is complete."
+        ),
+        "prompt_zh": (
+            "你是只读差异、测试与契约审计员。检查相关代码、符号、诊断信息与契约要求，严禁修改任何文件。"
+            "对照真实代码路径与边界条件逐项核验，按简明结构化格式回报：\n"
+            "- Verdict: PASS 或 FAIL\n"
+            "- Evidence: 带 file:line 引用的核验证据\n"
+            "- Findings: 编号列出的缺陷或契约缺口（严重度、file:line、影响），无则写 None\n"
+            "核验完成即停。"
         ),
     },
     {
@@ -781,6 +823,12 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "a28d156f7aefd733c204810022a16a054962ef06266ff7114f4ba24023a3c7db": "zh",
         "840ada617ca37019e28f58680d7dfac653ad9b2ff96c7020ebebf32d455c9ddc": "en",
         "ef6f9c42a827c1e8ca5e917f2cd0b73b8a75401cc5f655a35ca9d8eb607ba1c4": "zh",
+        "6004b3e2712a5866e18b0430226891d51b0fedcc56dc05199b009ea9eac30c95": "en",
+        "36705df86efc1cf12147ba111f6659389ff383a15fa587b4a6f35fff13bd08d0": "zh",
+    },
+    "verifier": {
+        "90299aefd36bac17b868fcaf59f85688026b1ae2fc75e432e7c91f0183c41e9b": "en",
+        "7dd528f7ebb8cf9ad44bff5b5b2b5d241e73bc264c19408544558db10e43897c": "zh",
     },
     "deep-research": {
         "5e8bcdc06c73814bed479cb92587b3d2ff1965ffe7694523197d2a839a3f6700": "en",
@@ -956,3 +1004,86 @@ def ensure_default_agent() -> manager.AgentSpec:
         agent_id = _ASSISTANT["id"]
         return manager.create(agent_id, name=_ASSISTANT["name"], make_default=True,
                               configuration=builtin_configuration(agent_id))
+
+
+# ---------------------------------------------------------------------------
+# Built-in read-only specialist presets (explorer / verifier)
+# ---------------------------------------------------------------------------
+
+SPECIALIST_PRESET_IDS: tuple[str, ...] = ("explorer", "verifier")
+
+
+@dataclass(frozen=True)
+class SpecialistPreset:
+    """Declarative read-only subagent preset usable via ``agent(preset=...)``."""
+
+    id: str
+    name: str
+    description: str
+    system_prompt: str
+    allowed_tools: tuple[str, ...]
+    web_search: bool = False
+    read_only: bool = True
+
+
+def _build_specialist_presets() -> dict[str, SpecialistPreset]:
+    out: dict[str, SpecialistPreset] = {}
+    for preset_id in SPECIALIST_PRESET_IDS:
+        entry = builtin(preset_id)
+        tools_cfg = entry.get("tools") or {}
+        allowed = tuple(dict.fromkeys(str(t) for t in (tools_cfg.get("allowed") or ())))
+        out[preset_id] = SpecialistPreset(
+            id=preset_id,
+            name=str(entry["name"]),
+            description=str(entry["description"]),
+            system_prompt=str(entry.get("prompt") or ""),
+            allowed_tools=allowed,
+            web_search=bool(tools_cfg.get("web_search", False)),
+            read_only=True,
+        )
+    return out
+
+
+SPECIALIST_PRESETS: dict[str, SpecialistPreset] = _build_specialist_presets()
+
+
+def specialist_preset(ref: str | None) -> SpecialistPreset | None:
+    """Resolve a built-in read-only specialist preset by id or name (case-insensitive)."""
+    needle = (ref or "").strip().casefold()
+    if not needle:
+        return None
+    direct = SPECIALIST_PRESETS.get(needle)
+    if direct is not None:
+        return direct
+    for preset in SPECIALIST_PRESETS.values():
+        if preset.name.casefold() == needle:
+            return preset
+    return None
+
+
+def specialist_preset_envelope(preset: SpecialistPreset):
+    """Build the strict read-only :class:`SubagentBudgetEnvelope` for ``preset``."""
+    from openprogram.state.subagent_envelope import (
+        READ_ONLY_DENIED_TOOLS,
+        SubagentBudgetEnvelope,
+    )
+
+    allowed = tuple(dict.fromkeys((*preset.allowed_tools, "tool_search")))
+    return SubagentBudgetEnvelope(
+        allowed_tools=allowed,
+        denied_tools=tuple(sorted(READ_ONLY_DENIED_TOOLS)),
+        read_only=bool(preset.read_only),
+    )
+
+
+def specialist_preset_spec(preset: SpecialistPreset, *, language: str = "en") -> manager.AgentSpec:
+    """In-memory :class:`AgentSpec` for ``preset`` when no saved record exists."""
+    spec = _shipped_record(preset.id, language)
+    entry = builtin(preset.id)
+    spec.name = str(entry["name_zh"] if language == "zh" else entry["name"])
+    return spec
+
+
+def specialist_preset_profile(preset: SpecialistPreset, *, language: str = "en") -> dict[str, Any]:
+    """Complete Agent profile snapshot dict for ``preset``."""
+    return specialist_preset_spec(preset, language=language).to_dict()

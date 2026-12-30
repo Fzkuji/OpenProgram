@@ -34,8 +34,10 @@ from openprogram.runtime.events import emit_safe, get_event_bus, make_event
 from openprogram.runtime.events.hook_protocol import (
     MAX_HOOK_CONTEXT_CHARS,
     HookDirective,
+    clear_call_hook_directives,
     get_hook_directives,
     merge_hook_directives,
+    set_call_hook_directives,
 )
 from openprogram.runtime.events.tool_gate import decide_tool_gate_detail_async
 from openprogram.runtime.permissions import refusal, tool_profiles
@@ -120,6 +122,7 @@ class GuardedToolCall:
         self.problem: Exception | None = None
         #: The call of the tool this one names, or ``None``.
         self.named: GuardedToolCall | None = None
+        self._named_outer_allows: bool = True
         #: What the ``tool.before`` hooks answered.
         self.denial: str | None = None
         self.denied_by: str | None = None
@@ -142,7 +145,7 @@ class GuardedToolCall:
         self._check(tool_call.arguments if arguments is None else arguments)
 
     def _check(self, arguments: Any) -> None:
-        self.checked, self.problem, self.named = arguments, None, None
+        self.checked, self.problem, self.named, self._named_outer_allows = arguments, None, None, True
         if self.tool is None:
             return
         try:
@@ -164,9 +167,30 @@ class GuardedToolCall:
         other = tool_profiles.named_call(self.tool.name, self.checked)
         if other is None:
             return
+        ancestors: set[str] = {self.tool.name}
+        ancestor = self.parent
+        while ancestor is not None:
+            if ancestor.tool is not None:
+                ancestors.add(ancestor.tool.name)
+            ancestor = ancestor.parent
+        if other.tool.name in ancestors:
+            return
+        self._named_outer_allows = bool(other.outer_allows)
         ready = getattr(self.tool, "_ready_named", None)
+        inner_tool = other.tool if ready is None else ready(other.tool)
+        if (
+            ready is None
+            and not other.outer_allows
+            and getattr(self.tool, "_permission_managed", False)
+            and not getattr(inner_tool, "_unavailable_reason", None)
+        ):
+            while getattr(inner_tool, "_permission_managed", False) and hasattr(inner_tool, "_unwrapped_tool"):
+                unwrapped = getattr(inner_tool, "_unwrapped_tool", None)
+                if unwrapped is None or unwrapped is inner_tool:
+                    break
+                inner_tool = unwrapped
         self.named = GuardedToolCall(
-            other.tool if ready is None else ready(other.tool),
+            inner_tool,
             ToolCall(id=f"{self.tool_call.id}:{other.tool.name}", name=other.tool.name, arguments=other.arguments),
             occurrence_id=self.occurrence_id, tools=self.tools, parent=self, origin="tool",
         )
@@ -203,6 +227,34 @@ class GuardedToolCall:
                 self._take_checked_of_named()
                 await self._ask_again()
                 self._heed_stop()
+        if self._named_in_call is self and self.tool is not None:
+            self._publish_permission_directives()
+
+    def _publish_permission_directives(self) -> None:
+        """Expose ``PreToolUse`` ``ask``/``allow`` directives to permission-managed approval wrappers."""
+        call_id = str(self.tool_call.id)
+        if self.nested or not getattr(self.tool, "_permission_managed", False):
+            clear_call_hook_directives(self.tool, call_id)
+            return
+        collected: dict[str, HookDirective] = {}
+        cursor: GuardedToolCall | None = self
+        while cursor is not None:
+            if (
+                cursor.tool is not None
+                and cursor.directive is not None
+                and cursor.directive.decision in {"ask", "allow"}
+            ):
+                existing = collected.get(cursor.tool.name)
+                collected[cursor.tool.name] = (
+                    cursor.directive
+                    if existing is None
+                    else merge_hook_directives([existing, cursor.directive])
+                )
+            cursor = cursor.named
+        if collected:
+            set_call_hook_directives(self.tool, call_id, collected)
+        else:
+            clear_call_hook_directives(self.tool, call_id)
 
     def _rewrite(self, updated: dict[str, Any]) -> None:
         own = self.tool_call.arguments if isinstance(self.tool_call.arguments, dict) else {}
@@ -264,9 +316,15 @@ class GuardedToolCall:
         ended = self._held_by_hooks()
         if ended is not None:
             return ended
+        chain: list[GuardedToolCall] = []
+        cursor = self.named
+        while cursor is not None:
+            chain.append(cursor)
+            cursor = cursor.named
         limits.hold_to_limits(
             self.tool, self.tool_call, self.checked, checked=self.problem is None,
-            runs=self.named.tool_call.name if self.named is not None else None,
+            runs=tuple(hop.tool_call.name for hop in chain) if chain else None,
+            outer_allows=self._named_outer_allows,
         )
         if not self.tool:
             raise ValueError(f"Tool {self.tool_call.name} not found")
@@ -275,8 +333,8 @@ class GuardedToolCall:
             raise self.problem if self.named is not None else self._with_schema_hint(self.problem)
         self.raise_if_stopped()
         self._admitted = True
-        if self.named is not None:
-            self.named._admitted = True
+        for hop in chain:
+            hop._admitted = True
         return None
 
     def _held_by_hooks(self) -> AgentToolResult | None:
@@ -294,10 +352,14 @@ class GuardedToolCall:
                 is_error=False,
             )
         if directive is not None and directive.decision == "ask":
-            raise refusal.hook(
-                name, args, directive.reason or "hook requested explicit approval (fail-closed)",
-                hook_name=directive.hook_name or self.denied_by,
-            )
+            # Permission-managed top-level calls route "ask" to durable approval waits
+            # (and fail closed inside policy._ask_or_nobody if approval is unavailable).
+            # Unmanaged tools and nested code calls have no approval wait seam, so fail closed here.
+            if self.nested or not getattr(self._named_in_call.tool, "_permission_managed", False):
+                raise refusal.hook(
+                    name, args, directive.reason or "hook requested explicit approval (fail-closed)",
+                    hook_name=directive.hook_name or self.denied_by,
+                )
         return self.named._held_by_hooks() if self.named is not None else None
 
     def _with_schema_hint(self, problem: Exception) -> Exception:
@@ -341,7 +403,7 @@ class GuardedToolCall:
 
     def reserve(self, signal: asyncio.Event | None):
         """Hold a call's file ownership across execution and optional cache publication."""
-        return resources.reserve(self.execution, self.tool, self.checked, signal)
+        return resources.reserve(self._named_in_call.execution, self.tool, self.checked, signal)
 
     async def execute(
         self,
@@ -370,7 +432,10 @@ class GuardedToolCall:
 
         async def invoke() -> Any:
             # Permission-managed tools acquire inside the approval wrapper, after any user wait.
-            managed = getattr(self.tool, "_permission_managed", False)
+            managed = bool(
+                getattr(self.tool, "_permission_managed", False)
+                or getattr(self._named_in_call.tool, "_permission_managed", False)
+            )
             async with contextlib.nullcontext() if managed else self.reserve(cancel_event):
                 self.raise_if_stopped()
                 if not managed and not self._early:
@@ -402,6 +467,8 @@ class GuardedToolCall:
             ) from cancelled
         finally:
             self._ran = (started, time.time())
+            if self._named_in_call is self and self.tool is not None:
+                clear_call_hook_directives(self.tool, str(self.tool_call.id))
 
     def answer(self, result: Any) -> Any:
         """Give this call the result of the same read, which has run already: the tool does not run again."""

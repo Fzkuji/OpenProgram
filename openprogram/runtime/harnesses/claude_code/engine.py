@@ -324,11 +324,10 @@ class ClaudeTurn(HarnessTurn):
         if model and model.startswith(GATEWAY_PREFIX):
             model = model[len(GATEWAY_PREFIX):]
         effort = claude_effort(getattr(self.req, "thinking_effort", None), self._listed_efforts())
+        from openprogram.runtime.permissions.modes import global_default_permission, normalize_permission
         raw_mode = getattr(self.req, "permission_mode", None)
-        if not raw_mode:
-            from openprogram.runtime.permissions.modes import global_default_permission
-            raw_mode = global_default_permission()
-        mode = PERMISSION_MODES.get(str(raw_mode), PERMISSION_MODES["auto"])
+        resolved = normalize_permission(raw_mode) if raw_mode else global_default_permission()
+        mode = PERMISSION_MODES.get(resolved or "", PERMISSION_MODES["auto"])
         return model, effort, mode
 
     def _gateway_ref(self) -> Optional[str]:
@@ -811,7 +810,8 @@ class ClaudeTurn(HarnessTurn):
             return
         if not mode:
             return
-        claude_mode = PERMISSION_MODES.get(mode, "default")
+        from openprogram.runtime.permissions.modes import normalize_permission
+        claude_mode = PERMISSION_MODES.get(normalize_permission(mode) or "", "default")
         try:
             assert self.process is not None
             # Not awaited: its answer arrives on the reader thread while this one drains.

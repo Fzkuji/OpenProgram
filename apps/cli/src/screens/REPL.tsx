@@ -79,6 +79,7 @@ import { choiceLine, filesNote, useCompareModels } from './repl/useCompareModels
 import { useSideQuestions } from './repl/useSideQuestions.js';
 import { isAuto } from '../../../web/lib/models/auto-model.ts';
 import { setExitNotice } from '../utils/exitTasks.js';
+import { backendBase, backendFetch } from '../utils/backend.js';
 import { errorText } from '../utils/workerApi.js';
 import { makeCredentialsClient } from '../utils/providerAccounts.js';
 import { KeybindingsProvider } from '../keybindings/KeybindingsContext.js';
@@ -210,8 +211,12 @@ export const REPL: React.FC<REPLProps> = ({
   // menu. usePermissionSetting keeps it at the Worker's answer; a resumed
   // session restores its saved tier via session_loaded.
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE);
-  // Thinking effort cycle: off → minimal → low → medium → high → xhigh → off.
+  // Thinking effort cycle: off → minimal → low → medium → high → xhigh → max → ultra → persistent.
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>('xhigh');
+  // Fast mode (priority service tier) synced with session settings + fast.py capability.
+  const [fastMode, setFastModeState] = useState<boolean>(false);
+  const fastTouchedRef = useRef<boolean>(false);
+  const pendingLoadNoticeRef = useRef<string | undefined>(undefined);
   const [connState, setConnState] = useState<ConnectionState>(client.getState());
   // Keys from the action table plus <state dir>/keybindings.json, read
   // again whenever the file changes (here, in the Web settings, by hand).
@@ -250,6 +255,11 @@ export const REPL: React.FC<REPLProps> = ({
   const accessWait = useSystemAccessWaits(client, conversationId);
   const questions = useOpenQuestions(client, conversationId, setPickerKind);
   const modelChoice = useModelChoice(client, conversationId);
+  useEffect(() => {
+    if (!fastTouchedRef.current && modelChoice.serviceTier !== undefined) {
+      setFastModeState(modelChoice.serviceTier === 'priority');
+    }
+  }, [modelChoice.serviceTier]);
   const runningCount = useRunningCount(client, conversationId, !!activity);
   const lowDisk = useLowDisk(client, !!activity, panel?.kind === 'storage');
   const queuedRef = useRef(queued);
@@ -370,6 +380,8 @@ export const REPL: React.FC<REPLProps> = ({
     if (value) turn.waitForView();
     leaveSelection();
     selectedId.current = value;
+    fastTouchedRef.current = false;
+    setFastModeState(false);
     privateChat.setDraft(false);
     setActivity(null);
     transcript.leave();
@@ -460,7 +472,13 @@ export const REPL: React.FC<REPLProps> = ({
       if (next === 'disconnected') leaveView();
       setConnState(next);
     },
-    setThinkingEffort, restorePermission,
+    setThinkingEffort,
+    setFastMode: (enabled) => {
+      fastTouchedRef.current = false;
+      setFastModeState(enabled);
+    },
+    pendingLoadNoticeRef,
+    restorePermission,
     learnPrivate: id => {
       if (privateChat.learn(id)) pushSystem(tr('Private chat. It was started elsewhere, so leaving it here does not delete it. /delete does.', '私密对话。它是在其他位置开始的，在这里离开不会删除它；/delete 可删除。'));
     },
@@ -611,6 +629,43 @@ export const REPL: React.FC<REPLProps> = ({
     }
   });
 
+  const setFastMode = useCallback((enabled: boolean) => {
+    fastTouchedRef.current = true;
+    setFastModeState(enabled);
+    if (conversationId && conversationId !== unstoredRef.current && client.getState() === 'connected') {
+      const branchId = queue.expectedBranch();
+      void backendFetch(`${backendBase()}/api/sessions/${encodeURIComponent(conversationId)}/branch_settings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          service_tier: enabled ? 'priority' : '',
+          ...(branchId ? { branch_id: branchId } : {}),
+        }),
+      }).then(async (response) => {
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({})) as { error?: string; message?: string };
+          pushSystem(tr(
+            `Fast mode was not saved: ${data.message ?? data.error ?? `HTTP ${response.status}`}`,
+            `高速模式未保存：${data.message ?? data.error ?? `HTTP ${response.status}`}`,
+          ));
+        }
+      }).catch(() => {
+        /* local preference still rides the next turn's service_tier field */
+      });
+    }
+  }, [client, conversationId, pushSystem, queue]);
+
+  const openConversation = useCallback((id: string, notice?: string) => {
+    if (id === selectedId.current) {
+      if (notice) pushSystem(notice);
+      return;
+    }
+    if (notice) pendingLoadNoticeRef.current = notice;
+    setConversationId(id);
+    transcript.reset();
+    if (notice) pushSystem(notice);
+  }, [pushSystem, setConversationId, transcript]);
+
   const pickModel = (provider: string, picked: string) => {
     client.send({ action: 'switch_model', provider, model: picked, session_id: conversationId });
   };
@@ -686,6 +741,9 @@ export const REPL: React.FC<REPLProps> = ({
         text: outgoing.text,
         attachments: outgoing.attachments.length ? outgoing.attachments : undefined,
         thinking_effort: thinkingEffort,
+        ...(fastMode && modelChoice.fastSupported !== false
+          ? { service_tier: 'priority' }
+          : fastTouchedRef.current ? { service_tier: '' } : {}),
         permission_mode: permissionForSubmit(sessionId),
         ...(privateChat.owns(sessionId) ? { private: true } : {}),
         ...(several ? { compare: several } : {}),
@@ -809,7 +867,12 @@ export const REPL: React.FC<REPLProps> = ({
         openProviderAccounts: openAccountsPanel,
         openClaudeAccounts: () => openAccountsPanel('claude-code'),
         currentThinkingEffort: thinkingEffort,
+        availableThinkingEfforts: modelChoice.thinkingLevels,
         setThinkingEffort,
+        fastMode: fastMode && modelChoice.fastSupported !== false,
+        fastCapability: modelChoice.fastCapability,
+        fastSupported: modelChoice.fastSupported,
+        setFastMode,
         currentPermissionMode: permissionMode,
         switchModel,
         setPermissionMode,
@@ -893,6 +956,8 @@ export const REPL: React.FC<REPLProps> = ({
         currentAgent: agent,
         currentModel: model,
         currentConversation: conversationId,
+        currentBranchId: queue.expectedBranch(),
+        openConversation,
         submitExecutionCommand: (...[operation, payload]) => {
           const executionId = turn.executionId;
           const expectedVersion = turn.version;
@@ -1144,6 +1209,7 @@ export const REPL: React.FC<REPLProps> = ({
           tokens={conversationId ? tokensByConv[conversationId] : undefined}
           permissionMode={permissionMode}
           thinkingEffort={thinkingEffort}
+          fastMode={fastMode && modelChoice.fastSupported !== false}
           connState={connState}
           sessionStatus={sessionStatus}
           contextWindow={conversationId ? windowByConv[conversationId] : undefined}

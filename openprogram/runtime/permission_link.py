@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
-LINKS = frozenset({"rule_fits", "recorded_files", "card_fields", "written_targets"})
+LINKS = frozenset({"rule_fits", "recorded_files", "card_fields", "written_targets", "skill_rules_allow"})
 
 _providers: dict[str, Callable[..., Any]] = {}
 
@@ -55,4 +55,20 @@ def written_targets(tool_name: str, args: Any) -> list[str]:
     return _providers["written_targets"](tool_name, args)
 
 
-__all__ = ["LINKS", "card_fields", "recorded_files", "register", "rule_fits", "written_targets"]
+def skill_rules_allow(allowed_entries: Any, tool_name: str, args: Mapping[str, Any] | None = None) -> bool:
+    """Whether a tool call is covered by active skill ``allowed-tools`` rules."""
+    provider = _providers.get("skill_rules_allow")
+    if provider is None:
+        return tool_name in set(allowed_entries or ())
+    return bool(provider(allowed_entries, tool_name, args))
+
+
+__all__ = [
+    "LINKS",
+    "card_fields",
+    "recorded_files",
+    "register",
+    "rule_fits",
+    "skill_rules_allow",
+    "written_targets",
+]

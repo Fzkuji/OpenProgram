@@ -93,7 +93,7 @@ def _emit(path: str, op: str) -> None:
 
 
 def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int] | None = None,
-         cells: str | None = None) -> Any:
+         cells: str | None = None, *, outline: bool = False) -> Any:
     from . import _office, read as local
     from ._edit_match import line_texts
     from openprogram.models.providers.shared.image_scaling import mime_of
@@ -110,9 +110,12 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
         return f"Error: {path} is a directory, not a file"
     except (OSError, ConnectionError) as exc:
         return f"Error reading {path}: {exc}"
-    mark_seen(fs.machine, path, data)
     host = fs.label
+    if not outline:
+        mark_seen(fs.machine, path, data)
     if path.lower().endswith(".pdf") or data[:5] == b"%PDF-":
+        if outline:
+            return local._outline_unavailable(f"{host}:{path}", "PDF document")
         with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
             tmp.write(data)
         try:
@@ -121,18 +124,26 @@ def read(fs: RemoteFS, file_path: str, offset: int, limit: int, region: list[int
             os.unlink(tmp.name)
         return out.replace(tmp.name, f"{host}:{path}")
     if mime_of(data[:32]):
+        if outline:
+            return local._outline_unavailable(f"{host}:{path}", "binary file")
         return local._read_image(path, len(data), lambda: data, region, shown=f"{host}:{path}")
     if region is not None:
         return local._NO_REGION.format(f"{host}:{path}")
     if _office.is_office(path, data):
+        if outline:
+            return local._outline_unavailable(f"{host}:{path}", "office document")
         return _office.read_office(data, len(data), offset, limit, cells, shown=f"{host}:{path}", path=path)
     if cells:
         return _office.NO_CELLS.format(f"{host}:{path}")
     if posixpath.splitext(path)[1].lower() in local._BINARY_EXTENSIONS or not holds_text(data):
+        if outline:
+            return local._outline_unavailable(f"{host}:{path}", "binary file")
         import mimetypes
         media = mimetypes.guess_type(path)[0] or "application/octet-stream"
         return f"# {host}:{path} (binary, {len(data)} bytes, {media})"
     text, note = _shown_text(data)
+    if outline:
+        return local.format_outline(path, text, offset, limit, shown=f"{host}:{path}", warning=note)
     return local.numbered_page(line_texts(text), offset, limit, shown=f"{host}:{path}", path=path, warning=note)
 
 
@@ -576,7 +587,7 @@ def _mesh_backend(uri: str, *, write: bool = False) -> tuple[MeshExecutionBacken
     return backend, target, canon
 
 
-def mesh_read(uri: str, offset: int, limit: int) -> str:
+def mesh_read(uri: str, offset: int, limit: int, *, outline: bool = False) -> str:
     """Read a file on a paired mesh computer via ``mesh://<node>/<project>/<path>``."""
     from . import read as local
     from ._edit_match import line_texts
@@ -589,10 +600,13 @@ def mesh_read(uri: str, offset: int, limit: int) -> str:
     except (ValueError, PermissionError, FileNotFoundError, ConnectionError, RuntimeError) as exc:
         return f"Error reading {uri}: {exc}"
 
+    warning = f"[This file cannot be changed from here: {missing}]" if missing else None
+    if outline:
+        return local.format_outline(target.rel_path, text.removeprefix("\ufeff"), offset, limit, shown=canon, warning=warning)
     data = text.encode("utf-8", "replace")
     mark_seen(_MeshMachineRef(backend.machine_id), canon, data)
     return local.numbered_page(line_texts(text.removeprefix("\ufeff")), offset, limit, shown=canon, path=target.rel_path,
-                               warning=f"[This file cannot be changed from here: {missing}]" if missing else None)
+                               warning=warning)
 
 
 def _local_mesh_actor_id(backend: MeshExecutionBackend) -> str:

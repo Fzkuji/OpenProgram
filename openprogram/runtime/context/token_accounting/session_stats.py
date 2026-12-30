@@ -425,7 +425,7 @@ def _compute_breakdown(
             branch, audience, has_tool_snapshot, recorded_system, session_id,
         )[0]
 
-    return _classify(
+    bd = _classify(
         session_id=session_id, sess=sess, model_id=model_id,
         latest_system=latest_system, recorded_sections=recorded_sections,
         agent_view=agent_view, msgs=msgs, message_rows=message_rows,
@@ -433,6 +433,10 @@ def _compute_breakdown(
         has_tool_snapshot=has_tool_snapshot,
         recorded_tool_rows=recorded_tool_rows, ctx_window=ctx_window,
     )
+    cache_stats = _cache_stats_from_branch(branch)
+    if cache_stats:
+        bd.update(cache_stats)
+    return bd
 
 
 def _classify_skills(latest_system: str, count_fn: Callable[[str], int], session_id: Optional[str] = None) -> tuple[int | None, list[dict]]:
@@ -662,6 +666,9 @@ def _draft_breakdown(agent_id: str, provider: str, model: str, channel: str) -> 
     )
     bd["basis"] = "estimated"
     bd["draft"] = True
+    clm = clm_telemetry(None, None)
+    if clm is not None:
+        bd["clm"] = clm
     return bd
 
 
@@ -821,6 +828,121 @@ def _memory_files(session_id: Optional[str], block: str, count) -> list[dict]:
          "tokens": count(fence), "text": _preview(_unfence(fence))}
         for i, fence in enumerate(fences)
     ]
+
+
+def clm_telemetry(
+    session_id: Optional[str],
+    head_id: Optional[str] = None,
+    *,
+    db=None,
+    graph=None,
+) -> Optional[dict]:
+    """Current CLM-Epoch compaction telemetry for ``session_id`` (or draft defaults)."""
+    try:
+        from openprogram.state.settings import clm_compaction_settings
+
+        cfg = clm_compaction_settings()
+    except Exception:
+        _log.debug("CLM compaction settings unavailable", exc_info=True)
+        return None
+
+    telemetry: dict = {
+        "mode": str(cfg.compaction_mode),
+        "epoch_seq": 0,
+        "archived_epochs": 0,
+        "working_state_tokens": 0,
+        "working_state_cap": int(cfg.clm_max_working_state_tokens),
+        "pinned_tokens": 0,
+        "pinned_cap": int(cfg.clm_max_pinned_tokens),
+        "pinned_count": 0,
+        "directives_count": 0,
+        "staged_pins": 0,
+        "staged_notes": 0,
+        "staged_prunes": 0,
+        "soft_warn_pct": round(float(cfg.clm_soft_warn_ratio) * 100, 1),
+        "soft_commit_pct": round(float(cfg.clm_soft_commit_ratio) * 100, 1),
+    }
+    if not session_id:
+        return telemetry
+
+    try:
+        if db is None:
+            from openprogram.runtime.context.session_database import default_db
+
+            db = default_db()
+        from openprogram.runtime.context.compaction.epoch import EpochPayload, is_epoch_v2
+        from openprogram.runtime.context.compaction.staging import get_stage
+        from openprogram.runtime.context.token_accounting.tokens import _text_tokens
+        from openprogram.state.store.session.reading.summaries import (
+            active_summary_for_chain,
+        )
+        from openprogram.state.store.session.reading.visibility import (
+            render_spine,
+        )
+        from openprogram.state.store.session.session_node_writer import SessionNodeWriter
+
+        sess = db.get_session(session_id) or {}
+        resolved_head = head_id or sess.get("head_id") or None
+        loaded_graph = graph
+        if loaded_graph is None and resolved_head:
+            try:
+                loaded_graph = SessionNodeWriter(db, session_id).load(frozen=False)
+            except Exception:
+                loaded_graph = None
+        epoch_anchor: Optional[str] = None
+        if loaded_graph is not None and resolved_head and resolved_head in loaded_graph.nodes:
+            spine = render_spine(loaded_graph, resolved_head)
+            active_sum = active_summary_for_chain(loaded_graph, spine)
+            epoch_anchor = active_sum.id if active_sum is not None else "root"
+            if active_sum is not None and is_epoch_v2(active_sum):
+                payload = EpochPayload.from_node(active_sum)
+                telemetry["epoch_seq"] = max(0, int(payload.epoch_seq or 0))
+                telemetry["archived_epochs"] = len(payload.epoch_index)
+                telemetry["working_state_tokens"] = _text_tokens(payload.working_state or "")
+                telemetry["pinned_tokens"] = sum(
+                    _text_tokens(pin.excerpt or "") for pin in payload.pinned_items
+                )
+                telemetry["pinned_count"] = len(payload.pinned_items)
+                telemetry["directives_count"] = len(payload.verified_directives)
+        try:
+            stage = get_stage(
+                session_id,
+                head_id=resolved_head,
+                epoch_anchor=epoch_anchor,
+                graph=loaded_graph,
+                db=db,
+            )
+            telemetry["staged_pins"] = len(stage.pins)
+            telemetry["staged_notes"] = len(stage.notes)
+            telemetry["staged_prunes"] = len(stage.prunes)
+        except Exception:
+            _log.debug("CLM stage unavailable for %s", session_id, exc_info=True)
+    except Exception:
+        _log.debug("CLM telemetry unavailable for %s", session_id, exc_info=True)
+    return telemetry
+
+
+def _cache_stats_from_branch(branch: list) -> dict:
+    """Cumulative prompt-cache read metrics derived from already-loaded branch
+    rows, with zero extra SQLite reads."""
+    if not branch:
+        return {}
+    input_total = 0
+    cache_read_total = 0
+    cache_write_total = 0
+    for m in branch:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        input_total += max(0, int(m.get("input_tokens") or 0))
+        cache_read_total += max(0, int(m.get("cache_read_tokens") or 0))
+        cache_write_total += max(0, int(m.get("cache_write_tokens") or 0))
+    denom = input_total + cache_read_total + cache_write_total
+    if denom <= 0:
+        return {}
+    return {
+        "cache_read_total": cache_read_total,
+        "cache_hit_rate": round(max(0.0, min(1.0, cache_read_total / denom)), 4),
+    }
 
 
 def estimate_total_used(session_id: str, head_id: Optional[str] = None) -> tuple[int, int]:

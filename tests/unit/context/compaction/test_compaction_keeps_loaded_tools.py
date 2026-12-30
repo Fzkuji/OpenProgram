@@ -158,7 +158,7 @@ def test_a_search_that_loaded_nothing_carries_nothing(loads):
     assert carried_tool_names(g.nodes.values(), covered) == []
 
 
-def test_carried_names_are_most_recently_used_first_and_cut_to_the_window():
+def test_carried_names_keep_first_load_order_and_evict_lru_over_window():
     g = Graph()
     u = g.add(Call(role=ROLE_USER, output="go", predecessor=None))
     llm = g.add(Call(role=ROLE_LLM, output="done", predecessor=u.id))
@@ -175,10 +175,95 @@ def test_carried_names_are_most_recently_used_first_and_cut_to_the_window():
     g.add(Call(role=ROLE_CODE, name="tool_search", caller=g.nodes[next(reversed(g.nodes))].id,
                input={}, output="ok", metadata={"tool_call_id": "nested", "details": _loads("delta")}))
     covered = [u.id, llm.id]
-    assert carried_tool_names(g.nodes.values(), covered) == ["alpha", "gamma", "beta"]
+    # Uncut: exact first-load order matches pre-compaction loaded_tools(messages).
+    assert carried_tool_names(g.nodes.values(), covered) == ["alpha", "beta", "gamma"]
+    # Over budget: evicts LRU (beta) while keeping surviving tools in first-load order.
     one = len(json.dumps(_loads("alpha")["loads"][0]["definition"])) // 4 + 1
     window = int((2 * one + 1) / 0.05) + 1  # room for two definitions
     assert carried_tool_names(g.nodes.values(), covered, window) == ["alpha", "gamma"]
+
+    # Even when a later-loaded tool is used most recently, surviving order stays first-load.
+    code("report", model_call={"name": "gamma", "input": "{}", "result": "ok"})
+    code("report", model_call={"name": "beta", "input": "{}", "result": "ok"})
+    assert carried_tool_names(g.nodes.values(), covered) == ["alpha", "beta", "gamma"]
+    assert carried_tool_names(g.nodes.values(), covered, window) == ["beta", "gamma"]
+
+
+def test_compaction_keeps_openai_responses_tools_array_order_and_membership():
+    """On openai-responses (which sends loaded deferred tools in tools[]),
+    compaction must not reorder or drop loaded tools (preventing break_cause=tools:*)."""
+    from openprogram.models.providers.adapters.openai_responses.openai_responses import _build_params
+    from openprogram.models.providers.recording.capture import RESPONSES, CapturedRequest
+    from openprogram.models.providers.types import AgentTool
+    from openprogram.models.usage import prefix_fingerprint
+    from openprogram.programs import split_tools_for_dispatch
+    from openprogram.programs._host.runtime import Tier, set_tier
+
+    responses_model = Model(
+        id="gpt-6.1-terra", name="gpt-6.1-terra", api="openai-responses",
+        provider="openai", base_url="https://example.invalid",
+    )
+    web_fetch = _tool("web_fetch")
+
+    async def _run(*_args):
+        return None
+
+    def _agent_tool(t: Tool, tier: Tier) -> AgentTool:
+        at = AgentTool(**t.model_dump(), label=t.name, execute=_run)
+        set_tier(at, tier)
+        return at
+
+    all_tools = [
+        _agent_tool(READ, Tier.RESIDENT),
+        _agent_tool(SEARCH, Tier.RESIDENT),
+        _agent_tool(web_fetch, Tier.DEFERRED),
+        _agent_tool(SCHEDULER, Tier.DEFERRED),
+    ]
+
+    g = Graph()
+    u1 = g.add(Call(role=ROLE_USER, output="Fetch page and list jobs.", predecessor=None))
+    a1 = g.add(Call(role=ROLE_LLM, output="Done.", predecessor=u1.id))
+    # Load web_fetch first, then scheduler, then call scheduler more recently.
+    g.add(Call(role=ROLE_CODE, name="tool_search", caller=a1.id, input={"select": "web_fetch"},
+               output="loaded", metadata={"expose": "full", "tool_call_id": "call_1",
+                                          "details": _loads("web_fetch")}))
+    g.add(Call(role=ROLE_CODE, name="tool_search", caller=a1.id, input={"select": "scheduler"},
+               output="loaded", metadata={"expose": "full", "tool_call_id": "call_2",
+                                          "details": _loads("scheduler")}))
+    g.add(Call(role=ROLE_CODE, name="scheduler", caller=a1.id, input={"x": "list"},
+               output="ok", metadata={"expose": "full", "tool_call_id": "call_3"}))
+    # Failed load must not pollute carried_tool_names.
+    g.add(Call(role=ROLE_CODE, name="tool_search", caller=a1.id, input={"select": "ghost"},
+               output="err", metadata={"expose": "full", "tool_call_id": "call_err",
+                                       "is_error": True, "details": _loads("ghost")}))
+    u2 = g.add(Call(role=ROLE_USER, output="Follow up.", predecessor=a1.id))
+    a2 = g.add(Call(role=ROLE_LLM, output="Sure.", predecessor=u2.id))
+    covered = [u1.id, a1.id]
+
+    def _wire_body():
+        msgs = _messages(g, responses_model)
+        provider_tools, _ = split_tools_for_dispatch(all_tools, loaded_tools(msgs))
+        ctx = Context(system_prompt="You help.", messages=msgs, tools=provider_tools)
+        return _build_params(responses_model, ctx, {"session_id": "s_resp"})
+
+    before_body = _wire_body()
+    assert [t["name"] for t in before_body["tools"]] == ["read", "tool_search", "web_fetch", "scheduler"]
+
+    carried = carried_tool_names(g.nodes.values(), covered, context_window=200_000)
+    assert carried == ["web_fetch", "scheduler"]
+    _compact(g, covered, carried)
+
+    after_body = _wire_body()
+    assert after_body["tools"] == before_body["tools"]
+
+    fp_before = prefix_fingerprint.fingerprint(
+        CapturedRequest(RESPONSES, responses_model.provider, responses_model.api, responses_model.id, before_body)
+    )
+    fp_after = prefix_fingerprint.fingerprint(
+        CapturedRequest(RESPONSES, responses_model.provider, responses_model.api, responses_model.id, after_body)
+    )
+    _break_at, break_cause = prefix_fingerprint.first_break(fp_before, fp_after)
+    assert break_cause is not None and not break_cause.startswith("tools:")
 
 
 def test_the_compaction_writes_the_carried_names(monkeypatch):

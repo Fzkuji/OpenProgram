@@ -149,13 +149,24 @@ export function MemorySettings() {
 
   const backend = String(draft["memory.backend"] ?? "local");
   const writerModel = String(draft["memory.writer.model"] ?? "");
-  const retrieval = String(draft["memory.retrieval.method"] ?? "bm25");
+  const retrieval = String(draft["memory.retrieval.method"] ?? "auto");
   const embeddingAvailable = memoryStatus?.embedding_available === true;
   /** Checked and not there (before the check answers, nothing is claimed). */
   const embeddingMissing = !!memoryStatus && !embeddingAvailable;
   const writerLabel = writerModel || text("Automatic", "自动");
   const projectMemory = Boolean(draft["memory.layers.project"]);
-  const recallLabel = retrieval === "agent" ? "Agent" : retrieval === "bm25" ? "BM25" : retrieval === "embedding" ? text("Semantic", "语义") : text("Hybrid", "混合");
+  const recallLabel =
+    retrieval === "auto"
+      ? embeddingAvailable
+        ? text("Auto (Hybrid)", "自动（混合）")
+        : text("Auto (BM25)", "自动（BM25）")
+      : retrieval === "agent"
+        ? "Agent"
+        : retrieval === "bm25"
+          ? "BM25"
+          : retrieval === "embedding"
+            ? text("Semantic", "语义")
+            : text("Hybrid", "混合");
   const controlsDisabled = saving || installing;
 
   return (
@@ -208,6 +219,7 @@ export function MemorySettings() {
         <SettingsSection title={text("Retrieval", "检索")}>
           <SettingsRow label={text("Recall method", "检索方法")} description={text("Use ranked automatic recall, or let the Agent inspect Memory only when needed.", "使用自动排序检索，或仅由 Agent 在需要时查看记忆。") }>
             <SimpleSelect aria-label={text("Recall method", "检索方法")} disabled={controlsDisabled} value={retrieval} onValueChange={(value) => update("memory.retrieval.method", value)} options={[
+              { value: "auto", label: text("Auto · Hybrid when available", "自动 · 可用时混合") },
               { value: "agent", label: text("Agent · On demand", "Agent · 按需查看") },
               { value: "bm25", label: text("Keyword · BM25", "关键词 · BM25") },
               { value: "embedding", disabled: !embeddingAvailable, label: text("Semantic · Embeddings", "语义 · 向量") + (embeddingMissing ? text(" (unavailable)", "（不可用）") : "") },
@@ -223,7 +235,7 @@ export function MemorySettings() {
             {memoryStatus && embeddingMissing && <Button variant="elevated" type="button" onClick={installEmbedding} disabled={saving || installing}>{installing ? text("Installing…", "安装中…") : memoryStatus.embedding_size ? text(`Install · ${memoryStatus.embedding_size}`, `安装 · ${memoryStatus.embedding_size_zh || memoryStatus.embedding_size}`) : text("Install", "安装")}</Button>}
           </SettingsRow>
           <SettingsRow label={text("Hybrid weighting", "混合权重")} description={text("How hybrid recall balances keyword and semantic matches. Automatic leans on keywords for dates, quoted phrases and names.", "混合检索中关键词与语义匹配的比重。自动：查询含日期、引号短语或人名时偏向关键词。") }>
-            <SimpleSelect aria-label={text("Hybrid weighting", "混合权重")} disabled={controlsDisabled || retrieval !== "hybrid"} value={String(draft["memory.retrieval.hybrid.weighting"] ?? "auto")} onValueChange={(value) => update("memory.retrieval.hybrid.weighting", value)} options={[
+            <SimpleSelect aria-label={text("Hybrid weighting", "混合权重")} disabled={controlsDisabled || (retrieval !== "hybrid" && retrieval !== "auto")} value={String(draft["memory.retrieval.hybrid.weighting"] ?? "auto")} onValueChange={(value) => update("memory.retrieval.hybrid.weighting", value)} options={[
               { value: "auto", label: text("Automatic", "自动") },
               { value: "keyword", label: text("Keyword first · 70 / 30", "关键词优先 · 70 / 30") },
               { value: "balanced", label: text("Balanced · 50 / 50", "均衡 · 50 / 50") },
@@ -231,7 +243,7 @@ export function MemorySettings() {
             ]} />
           </SettingsRow>
           <SettingsRow label={text("Favour well-matched Topics", "同主题加权")} description={text("In hybrid recall, raise a Topic file that several matches come from.", "混合检索时，多条匹配来自同一个主题文件时提高它的排名。") }>
-            <Switch aria-label={text("Favour well-matched Topics", "同主题加权")} disabled={controlsDisabled || retrieval !== "hybrid"} checked={Boolean(draft["memory.retrieval.hybrid.file_boost"])} onCheckedChange={(value) => update("memory.retrieval.hybrid.file_boost", value)} />
+            <Switch aria-label={text("Favour well-matched Topics", "同主题加权")} disabled={controlsDisabled || (retrieval !== "hybrid" && retrieval !== "auto")} checked={Boolean(draft["memory.retrieval.hybrid.file_boost"])} onCheckedChange={(value) => update("memory.retrieval.hybrid.file_boost", value)} />
           </SettingsRow>
           <SettingsRow label={text("Recall depth", "检索数量")} description={text("Maximum matching records added automatically to a turn.", "每个回合自动加入的最大匹配记录数。") }>
             <SimpleSelect aria-label={text("Recall depth", "检索数量")} disabled={controlsDisabled || retrieval === "agent"} value={String(draft["memory.retrieval.top_k"] ?? 5)} onValueChange={(value) => update("memory.retrieval.top_k", Number(value))} options={[3, 5, 8, 10].map((value) => ({ value: String(value), label: `${value} ${text("records", "条记录")}` }))} />

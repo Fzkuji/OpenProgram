@@ -101,6 +101,39 @@ def test_measured_cold_tools_are_deferred():
             "list", "tool_search"} <= RESIDENT_TOOLS
 
 
+def test_non_universal_defaults_deferred_and_chat_send_stays_resident_across_surfaces():
+    """Non-universal default tools stay deferred (still discoverable via
+    tool_search), while ``chat_send`` stays resident identically on both
+    channel and non-channel sources so bound cross-surface chats keep one
+    append-only tools array per epoch."""
+    from openprogram.programs import DEFAULT_TOOLS, apply_tool_policy, get_agent_tool
+    from openprogram.programs._host.runtime import Tier, tool_tier
+
+    apply_default_deferral()
+    newly_deferred = {"computer_use", "list_agents", "remind", "open_work"}
+    assert newly_deferred <= set(DEFAULT_TOOLS)
+    assert newly_deferred <= DEFERRED_DEFAULT_TOOLS
+    assert not (newly_deferred & RESIDENT_TOOLS)
+
+    # chat_send stays resident identically on both channel and web/CLI surfaces.
+    registered = get_agent_tool("chat_send")
+    assert registered is not None and tool_tier(registered) is Tier.RESIDENT
+    assert "chat_send" in RESIDENT_TOOLS and "chat_send" not in DEFERRED_DEFAULT_TOOLS
+    for source in (None, "web", "cli", "telegram", "discord", "slack", "wechat"):
+        tools = agent_tools(source=source)
+        provider_tools, catalog = split_tools_for_dispatch(tools, loaded=())
+        assert "chat_send" in {t.name for t in provider_tools}
+        assert "chat_send" not in {n for n, _ in catalog}
+        policed = apply_tool_policy([registered], source=source)
+        assert policed and tool_tier(policed[0]) is Tier.RESIDENT
+
+    # Every newly deferred tool loads cleanly via tool_search.
+    full = agent_tools(toolset="full")
+    for name in sorted(newly_deferred):
+        after, _ = _split(full, [_search(name, f"call-{name}")])
+        assert name in {t.name for t in after}, name
+
+
 def test_deferred_defaults_appear_in_catalog_line():
     apply_default_deferral()
     _, catalog = split_tools_for_dispatch(agent_tools(toolset="full"))

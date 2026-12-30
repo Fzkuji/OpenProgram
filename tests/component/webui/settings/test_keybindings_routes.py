@@ -47,8 +47,8 @@ def test_the_terminal_actions_keep_their_ids():
     tui = {a["id"] for a in kb.catalog()["actions"] if "tui" in a["surfaces"]}
     assert {"app.commandPalette", "app.interrupt", "input.submit", "input.newline", "queue.edit", "app.stopOrExit"} <= tui
     shared = {a["id"] for a in kb.catalog()["actions"] if "tui" in a["surfaces"] and "web" in a["surfaces"]}
-    assert shared == {"app.commandPalette", "app.interrupt", "input.submit", "input.newline",
-                      "input.historyPrev", "input.historyNext"}
+    assert shared == {"app.commandPalette", "app.interrupt", "app.permissionCycle", "app.toolsExpand",
+                      "input.submit", "input.newline", "input.historyPrev", "input.historyNext"}
 
 
 def test_key_syntax():

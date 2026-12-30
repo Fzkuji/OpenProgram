@@ -54,6 +54,10 @@ _REPLY_LOCAL_TOOLS = {
 
 def capability_for_tool(tool_name: str, args: Mapping[str, Any] | None = None) -> str:
     name = str(tool_name or "")
+    if args:
+        unwrapped = tool_profiles.unwrap_proxy(name, args)
+        if unwrapped is not None:
+            return capability_for_tool(unwrapped[1], unwrapped[2])
     tool_profile = tool_profiles.profile(name)
     if tool_profile is not None and tool_profile.capability is not None:
         # The tool says which capability its arguments need (``self_update``'s

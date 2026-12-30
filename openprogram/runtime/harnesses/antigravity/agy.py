@@ -184,8 +184,16 @@ _MODEL_ID = re.compile(r"[A-Za-z0-9][\w.\-/:]*")
 
 
 def _parse_models(text: str) -> list[dict]:
-    """``agy models``: one model a line, its id first; a ``*`` or ``(default)`` marks the default."""
-    found: list[dict] = []
+    """``agy models``: one model a line, its id first; a ``*`` or ``(default)`` marks the default.
+
+    When ``agy models`` lists effort-suffixed variants (``gemini-4-neon-low``,
+    ``gemini-4-neon-high``, ``gemini-4-neon-xhigh``), fold them into structured
+    base models with ``efforts`` and brand ``provider`` marks via ``client.group_models``.
+    Plain lists without effort suffixes keep their original order and ids.
+    """
+    from openprogram.runtime.harnesses.antigravity import client
+
+    raw_rows: list[dict] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
         marked = line.startswith("*") or "(default)" in line.lower()
@@ -195,23 +203,36 @@ def _parse_models(text: str) -> list[dict]:
         token = line.split()[0]
         if not _MODEL_ID.fullmatch(token) or not any(c.isdigit() or c in "-_." for c in token):
             continue
-        if any(m["id"] == token for m in found):
+        if any(m["id"] == token for m in raw_rows):
             continue
         rest = line[len(token):].strip(" -–:\t")
         label = re.sub(r"\(default\)", "", rest, flags=re.I).strip() or token
-        found.append({"id": token, "label": label, **({"default": True} if marked else {})})
-    return found
+        raw_rows.append({"id": token, "label": label, **({"default": True} if marked else {})})
+
+    if not raw_rows:
+        return []
+    has_efforts = any(client.split_effort_model(row["id"])[1] is not None for row in raw_rows)
+    if not has_efforts:
+        return raw_rows
+    default_base = next((client.split_effort_model(r["id"])[0] for r in raw_rows if r.get("default")), None)
+    grouped = client.group_models([r["id"] for r in raw_rows], include_orchestrator=False)
+    if default_base and any(m["id"] == default_base for m in grouped):
+        for m in grouped:
+            m["default"] = m["id"] == default_base
+    return grouped
 
 
 def models(binary: Optional[str] = None) -> list[dict]:
     """The models agy offers (``agy models``), read once and kept; [] when it cannot say."""
+    from openprogram.runtime.harnesses.antigravity import client
+
     binary = binary or binary_path()
     if binary is None:
         return []
     with _models_lock:
         kept = _models.get(binary)
     if kept and (kept[1] or time.monotonic() - kept[0] < _MODELS_RETRY_SECONDS):
-        return [dict(m) for m in kept[1]]
+        return client.clone_models(kept[1])
     from openprogram.host._platform.process_ownership import run_with_deadline
     try:
         out = run_with_deadline([*launch.command(binary), "models"], text=True, errors="replace", timeout=30,
@@ -221,32 +242,76 @@ def models(binary: Optional[str] = None) -> list[dict]:
         listed = []
     with _models_lock:
         _models[binary] = (time.monotonic(), listed)
-    return [dict(m) for m in listed]
+    return client.clone_models(listed)
 
 
 def _tokens(text: str) -> set[str]:
     return {t for t in re.split(r"[-_\s.:/]+", text.lower()) if t}
 
 
-def model_arg(model_id: Optional[str], listed: list[dict]) -> Optional[str]:
+def model_arg(model_id: Optional[str], listed: list[dict], *, effort: Optional[str] = None) -> Optional[str]:
     """The ``--model`` for the picked model: one agy lists, or the one it lists that the
     picked name stands for (the app's ``flash`` is agy's ``gemini-…-flash``); None leaves
     agy on its own default."""
+    return model_and_effort(model_id, listed, effort=effort)[0]
+
+
+def model_and_effort(
+    model_id: Optional[str],
+    listed: list[dict],
+    *,
+    effort: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str]]:
+    """Resolve ``(--model, --effort)`` for an ``agy`` run from ``model_id``, ``effort`` and ``listed``."""
+    from openprogram.runtime.harnesses.antigravity import client
+
     model = str(model_id or "").strip()
     if model.lower() in ("", "default", "auto"):
-        return None
+        return None, None
+    norm_effort = str(effort or "").strip().lower()
+    if norm_effort in ("", "off", "none", "auto", "default"):
+        norm_effort = ""
+
+    # Check variants on grouped models (e.g. gemini-pro-orchestrator-neon).
+    for row in listed:
+        for variant in row.get("variants") or []:
+            if variant.get("id") == model:
+                return model, None
+
+    base, embedded = client.split_effort_model(model)
+    for row in listed:
+        rid = str(row.get("id") or "")
+        if not rid:
+            continue
+        if rid == model or (embedded is not None and rid == base):
+            efforts = [str(lv) for lv in row.get("efforts") or [] if lv]
+            if efforts:
+                chosen = client.nearest_effort(norm_effort or embedded, efforts, default=row.get("default_effort"))
+                return (f"{rid}-{chosen}" if chosen else rid), None
+            if norm_effort and "orchestrator" not in rid:
+                return rid, norm_effort
+            return rid, None
+
     ids = [str(m.get("id") or "") for m in listed if m.get("id")]
     if model in ids:
-        return model
+        return model, (norm_effort if norm_effort and "orchestrator" not in model else None)
     wanted = _tokens(model)
     matches = [i for i in ids if wanted and wanted <= _tokens(i)]
-    return min(matches, key=lambda i: (len(_tokens(i)), len(i))) if matches else None
+    if not matches:
+        return None, None
+    best = min(matches, key=lambda i: (len(_tokens(i)), len(i)))
+    row = next((m for m in listed if m.get("id") == best), {})
+    efforts = [str(lv) for lv in row.get("efforts") or [] if lv]
+    if efforts:
+        chosen = client.nearest_effort(norm_effort or embedded, efforts, default=row.get("default_effort"))
+        return (f"{best}-{chosen}" if chosen else best), None
+    return best, (norm_effort if norm_effort and "orchestrator" not in best else None)
 
 
 # -- one run ------------------------------------------------------------------
 
 def turn_args(binary: str, prompt: str, *, conversation_id: Optional[str] = None, model: Optional[str] = None,
-              plan: bool = False, timeout: str = PRINT_TIMEOUT) -> list[str]:
+              effort: Optional[str] = None, plan: bool = False, timeout: str = PRINT_TIMEOUT) -> list[str]:
     argv = launch.command(binary)
     # A prompt that starts with a dash is not an option.
     argv += [f"--prompt={prompt}"] if prompt.startswith("-") else ["-p", prompt]
@@ -255,6 +320,8 @@ def turn_args(binary: str, prompt: str, *, conversation_id: Optional[str] = None
         argv += ["-r", conversation_id]
     if model:
         argv += ["--model", model]
+    if effort:
+        argv += ["--effort", effort]
     if plan:
         argv += ["--mode", "plan"]
     return argv

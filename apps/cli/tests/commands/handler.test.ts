@@ -230,10 +230,156 @@ describe('handleSlash', () => {
     expect(setThinkingEffort).toHaveBeenCalledWith('minimal');
   });
 
+  it('/effort accepts max, ultra, persistent and validates against active model thinking_levels', () => {
+    const setThinkingEffort = vi.fn();
+    const fullCtx = makeCtx({
+      setThinkingEffort,
+      availableThinkingEfforts: ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+    });
+    expect(handleSlash('/effort max', fullCtx)).toBe(true);
+    expect(handleSlash('/effort ultra', fullCtx)).toBe(true);
+    expect(handleSlash('/effort persistent', fullCtx)).toBe(true);
+    expect(handleSlash('/effort persist', fullCtx)).toBe(true);
+    expect(setThinkingEffort.mock.calls.map(([v]) => v)).toEqual(['max', 'ultra', 'persistent', 'persistent']);
+
+    const limitedSet = vi.fn();
+    const limitedCtx = makeCtx({
+      setThinkingEffort: limitedSet,
+      availableThinkingEfforts: ['off', 'low', 'medium', 'high'],
+    });
+    expect(handleSlash('/effort ultra', limitedCtx)).toBe(true);
+    expect(limitedSet).not.toHaveBeenCalled();
+    expect(limitedCtx.pushSystem).toHaveBeenCalledWith(expect.stringContaining('not supported by the active model'));
+  });
+
   it('/effort with no arg opens effort picker', () => {
     const ctx = makeCtx({ currentThinkingEffort: 'high', setThinkingEffort: vi.fn() });
     handleSlash('/effort', ctx);
     expect(ctx.openPicker).toHaveBeenCalledWith('effort');
+  });
+
+  it('/fast toggles priority tier and honors fast_capability gating', () => {
+    const setFastMode = vi.fn();
+    const supportedCtx = makeCtx({
+      fastMode: false,
+      fastSupported: true,
+      fastCapability: { status: 'supported', source: 'xai-api' },
+      setFastMode,
+    });
+    expect(handleSlash('/fast', supportedCtx)).toBe(true);
+    expect(setFastMode).toHaveBeenCalledWith(true);
+    expect(handleSlash('/fast off', supportedCtx)).toBe(true);
+    expect(setFastMode).toHaveBeenCalledWith(false);
+    expect(handleSlash('/fast status', supportedCtx)).toBe(true);
+    expect(supportedCtx.pushSystem).toHaveBeenCalledWith(expect.stringContaining('supported (xai-api)'));
+
+    const unsupportedSet = vi.fn();
+    const unsupportedCtx = makeCtx({
+      fastMode: false,
+      fastSupported: false,
+      fastCapability: { status: 'unsupported', source: 'configuration' },
+      setFastMode: unsupportedSet,
+    });
+    expect(handleSlash('/fast on', unsupportedCtx)).toBe(true);
+    expect(unsupportedSet).not.toHaveBeenCalled();
+    expect(unsupportedCtx.pushSystem).toHaveBeenCalledWith(expect.stringContaining('disabled for this model/route (configuration)'));
+    // Turning off is always permitted even if unsupported.
+    expect(handleSlash('/fast off', unsupportedCtx)).toBe(true);
+    expect(unsupportedSet).toHaveBeenCalledWith(false);
+  });
+
+  it('/fork with 0 args or a name forks the conversation via /api/chat/branch_session', async () => {
+    vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, new_session_id: 'local_forked_1', title: 'alt-approach' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const openConversation = vi.fn();
+    const ctx = makeCtx({
+      currentConversation: 'local_src_1',
+      currentBranchId: 'branch-a',
+      openConversation,
+    });
+
+    expect(handleSlash('/fork alt-approach', ctx)).toBe(true);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://backend.test/api/chat/branch_session',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: 'local_src_1',
+            title: 'alt-approach',
+            branch_id: 'branch-a',
+          }),
+        }),
+      );
+      expect(openConversation).toHaveBeenCalledWith(
+        'local_forked_1',
+        expect.stringContaining('local_forked_1 (alt-approach)'),
+      );
+    });
+
+    fetchMock.mockClear();
+    expect(handleSlash('/fork', ctx)).toBe(true);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        'http://backend.test/api/chat/branch_session',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: 'local_src_1',
+            branch_id: 'branch-a',
+          }),
+        }),
+      );
+    });
+  });
+
+  it('/fork execution delegates to execution fork command', () => {
+    const submitExecutionCommand = vi.fn(() => true);
+    const ctx = makeCtx({ submitExecutionCommand, currentConversation: 'local_src_1' });
+    expect(handleSlash('/fork execution ckpt-1 man-1 proof-1', ctx)).toBe(true);
+    expect(submitExecutionCommand).toHaveBeenCalledWith('fork', {
+      checkpoint_id: 'ckpt-1',
+      manifest_id: 'man-1',
+      proof_hash: 'proof-1',
+    });
+  });
+
+  it('/diff splits multi-argument git flags and resolves active worktree cwd', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { execFileSync } = await import('node:child_process');
+
+    const repoDir = mkdtempSync(join(tmpdir(), 'op-cli-diff-wt-'));
+    try {
+      execFileSync('git', ['init'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+      writeFileSync(join(repoDir, 'hello.txt'), 'line1\n', 'utf8');
+      execFileSync('git', ['add', 'hello.txt'], { cwd: repoDir });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+      writeFileSync(join(repoDir, 'hello.txt'), 'line1\nline2\n', 'utf8');
+
+      vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ folder: repoDir, worktree: true }),
+      }));
+      const ctx = makeCtx({ currentConversation: 'local_wt_sess' });
+
+      // Multi-arg flags (`--stat` + `HEAD`) would fail if joined into a single arg.
+      expect(handleSlash('/diff --stat HEAD', ctx)).toBe(true);
+      await vi.waitFor(() => {
+        expect(ctx.pushSystem).toHaveBeenCalledWith(expect.stringContaining('hello.txt'));
+        expect(ctx.pushSystem).toHaveBeenCalledWith(expect.stringContaining('1 file changed'));
+      });
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 
   it('/attach without args prints usage', () => {

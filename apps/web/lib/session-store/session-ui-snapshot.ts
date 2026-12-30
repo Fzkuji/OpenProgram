@@ -238,6 +238,17 @@ export function writeCachedLocalHarnesses(harnesses: Harness[]): void {
             default: m.default,
             efforts: Array.isArray(m.efforts) ? m.efforts : [],
             ...(m.default_effort !== undefined ? { default_effort: m.default_effort } : {}),
+            ...(m.provider ? { provider: m.provider } : {}),
+            ...(Array.isArray(m.variants) && m.variants.length
+              ? {
+                  variants: m.variants.map((v) => ({
+                    id: v.id,
+                    label: v.label,
+                    ...(v.default !== undefined ? { default: v.default } : {}),
+                    ...(v.provider ? { provider: v.provider } : {}),
+                  })),
+                }
+              : {}),
           }))
         : [],
       agents: Array.isArray(h.agents)

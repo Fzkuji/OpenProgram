@@ -169,6 +169,8 @@ class ProjectionOperations:
         clear_resume = getattr(self._governor, "clear_resume_parent_msg_id", None)
         if clear_resume is not None:
             clear_resume(execution.execution_id)
+        if not self._local_owner_will_project_completed(execution.execution_id):
+            self._notify_job_waiters(execution.execution_id)
 
 
     def _prepare_canonical_terminal(

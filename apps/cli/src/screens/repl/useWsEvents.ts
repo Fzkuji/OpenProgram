@@ -46,6 +46,7 @@ import type {
   SessionAliasRow,
   ThinkingEffort,
 } from './types.js';
+import { isThinkingEffort } from './types.js';
 import { refreshConversations } from '../../commands/handler.js';
 import { formatJobResourceMessage } from '../../commands/jobResource.js';
 import { tr } from '../../i18n.js';
@@ -94,6 +95,9 @@ export interface WsEventsCtx {
   setConversationTitle: React.Dispatch<React.SetStateAction<string | undefined>>;
   setConnState: React.Dispatch<React.SetStateAction<ConnectionState>>;
   setThinkingEffort: React.Dispatch<React.SetStateAction<ThinkingEffort>>;
+  setFastMode?: (enabled: boolean) => void;
+  /** Optional one-shot notice shown once the next session load completes. */
+  pendingLoadNoticeRef?: React.MutableRefObject<string | undefined>;
   /** The conversation shown is a private chat. */
   learnPrivate: (sessionId: string) => void;
   restorePermission: (data: Extract<WsEnvelope, { type: 'session_loaded' }>['data']) => void;
@@ -139,6 +143,7 @@ interface LoadedSession extends TranscriptPage {
   summary?: { private?: boolean };
   settings?: {
     thinking_effort?: ThinkingEffort | null;
+    service_tier?: string | null;
     permission_mode?: PermissionMode | null;
   };
   active_branch_id?: string | null;
@@ -934,15 +939,11 @@ export function useWsEvents(ctx: WsEventsCtx) {
         }
         if (data.provider_info?.model) c.setModel(stripProviderPrefix(data.provider_info.model));
         const effort = data.settings?.thinking_effort;
-        if (
-          effort === 'off'
-          || effort === 'minimal'
-          || effort === 'low'
-          || effort === 'medium'
-          || effort === 'high'
-          || effort === 'xhigh'
-        ) {
+        if (isThinkingEffort(effort)) {
           c.setThinkingEffort(effort);
+        }
+        if (data.settings && 'service_tier' in data.settings) {
+          c.setFastMode?.(data.settings.service_tier === 'priority');
         }
 
         restoreTranscript(c, { ...data, ...whole }, asked);
@@ -963,14 +964,7 @@ export function useWsEvents(ctx: WsEventsCtx) {
           const m = renderModel(def.model);
           if (m) c.setModel(m);
           const effort = def.thinking_effort;
-          if (
-            effort === 'off'
-            || effort === 'minimal'
-            || effort === 'low'
-            || effort === 'medium'
-            || effort === 'high'
-            || effort === 'xhigh'
-          ) {
+          if (isThinkingEffort(effort)) {
             c.setThinkingEffort(effort);
           }
         }
@@ -1032,7 +1026,11 @@ export function useWsEvents(ctx: WsEventsCtx) {
   // Selection changes are committed before a synchronous Worker reply can
   // be observed. A locally minted chat has no read to wait for.
   useEffect(() => {
-    if (ctx.conversationId && ctx.turn.waitingForView && !ctx.holdRef.current) reads.current.reload();
+    if (ctx.conversationId && ctx.turn.waitingForView && !ctx.holdRef.current) {
+      const notice = ctx.pendingLoadNoticeRef?.current;
+      if (ctx.pendingLoadNoticeRef) ctx.pendingLoadNoticeRef.current = undefined;
+      reads.current.reload(notice);
+    }
   }, [ctx.conversationId, ctx.turn]);
   // The Worker sends the changes of a conversation until it is told not to.
   useEffect(() => {

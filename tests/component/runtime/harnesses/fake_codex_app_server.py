@@ -29,6 +29,7 @@ SCENARIO = os.environ.get("FAKE_CODEX_SCENARIO")
 STATE = os.environ.get("FAKE_CODEX_STATE")
 _pending_requests = iter(range(1000, 10_000))
 _threads = 0
+_resume_attempts = 0
 _active_turn = None
 _thread = None
 
@@ -71,7 +72,7 @@ def fill(value, turn_id: str, thread_id: str):
 
 def answer_simple(message: dict) -> bool:
     """Answer a request that needs no turn; False for one that does."""
-    global _threads, _active_turn
+    global _threads, _resume_attempts, _active_turn
     method, request_id, params = message.get("method"), message.get("id"), message.get("params") or {}
     if request_id is None:
         return True
@@ -94,11 +95,25 @@ def answer_simple(message: dict) -> bool:
                                                         "email": "someone@example.com"}}})
     elif method == "account/rateLimits/read" and os.environ.get("FAKE_CODEX_LIMITS"):
         send({"id": request_id, "result": {"rateLimits": json.loads(os.environ["FAKE_CODEX_LIMITS"])}})
-    elif method in ("thread/start", "thread/fork"):
+    elif method == "thread/start":
         _threads += 1
         send({"id": request_id, "result": {"thread": {"id": f"thread-{os.getpid()}-{_threads}"}}})
+    elif method == "thread/fork":
+        fork_error = os.environ.get("FAKE_CODEX_FORK_ERROR")
+        if fork_error:
+            err = json.loads(fork_error) if fork_error.startswith("{") else {"code": -32600, "message": fork_error}
+            send({"id": request_id, "error": err})
+        else:
+            _threads += 1
+            send({"id": request_id, "result": {"thread": {"id": f"thread-{os.getpid()}-{_threads}"}}})
     elif method == "thread/resume":
-        if os.environ.get("FAKE_CODEX_RESUME_FAILS"):
+        _resume_attempts += 1
+        fail_count = int(os.environ.get("FAKE_CODEX_RESUME_FAIL_COUNT") or 0)
+        custom_error = os.environ.get("FAKE_CODEX_RESUME_ERROR")
+        if custom_error and (fail_count <= 0 or _resume_attempts <= fail_count):
+            err = json.loads(custom_error) if custom_error.startswith("{") else {"code": -32600, "message": custom_error}
+            send({"id": request_id, "error": err})
+        elif os.environ.get("FAKE_CODEX_RESUME_FAILS"):
             send({"id": request_id, "error": {"code": -32600, "message": "no rollout found"}})
         else:
             send({"id": request_id, "result": {"thread": {"id": params.get("threadId")}}})

@@ -510,10 +510,13 @@ def _build_base(agent: Any) -> str:
 
 def product_docs_dir() -> Optional[Path]:
     """The documentation site this install ships, as the server's ``/docs``
-    serves it; None when the build has none."""
-    from openprogram.host._platform.served_version import package_dir
-    site = package_dir() / "interfaces" / "server" / "_frontend" / "docs"
-    return site if (site / "index.html.md").is_file() else None
+    serves it; None when the build has none.
+
+    In versioned runtime installs, returns a version-invariant path (such as
+    ``<runtime>/docs`` or a ``current`` symlink path) that resolves to the
+    live served version's docs so deploys do not invalidate prompt caches."""
+    from openprogram.host._platform.served_version import docs_dir
+    return docs_dir()
 
 
 def _build_product_docs(agent: Any) -> str:
@@ -964,16 +967,98 @@ _CODING_TOOL_NAMES = frozenset({
 })
 
 
-_REPO_MAP_TTL_S = 300.0
-_REPO_MAP_MAX_ENTRIES = 32
+_REPO_MAP_MAX_ENTRIES = 64
 _REPO_MAP_CACHE_LOCK = threading.Lock()
-_REPO_MAP_CACHE: OrderedDict[tuple[str, tuple[str, ...]], tuple[float, str]] = OrderedDict()
+_REPO_MAP_CACHE: OrderedDict[tuple[Any, ...], str] = OrderedDict()
+
+
+def _current_repo_map_epoch_scope(agent: Any) -> tuple[str, str]:
+    """Return ``(session_id, epoch_anchor)`` to freeze ``<repo-map>`` per CLM epoch.
+
+    Within an active conversation epoch, ``<repo-map>`` is pinned byte-for-byte
+    until the session starts a new CLM compaction epoch (or a new session begins),
+    avoiding mid-epoch L1 KV-cache drift.
+    """
+    sid = str(_attr(agent, "session_id", "") or "").strip()
+    explicit_epoch = str(
+        _attr(agent, "epoch_anchor", "") or _attr(agent, "clm_epoch_id", "") or ""
+    ).strip()
+    head_id: str | None = None
+
+    if not sid:
+        try:
+            from openprogram.runtime.context.model import Context
+
+            ctx = Context.current()
+            if ctx is not None:
+                if ctx.session_id:
+                    sid = str(ctx.session_id).strip()
+                if ctx.head_id:
+                    head_id = str(ctx.head_id).strip()
+        except Exception:
+            _log.debug("failed reading session from Context.current()", exc_info=True)
+    if not sid:
+        try:
+            from openprogram.state.facts.execution import current_session_id
+
+            raw_sid = current_session_id()
+            if raw_sid:
+                sid = str(raw_sid).strip()
+        except Exception:
+            _log.debug("failed reading current_session_id for repo_map", exc_info=True)
+
+    if explicit_epoch:
+        return sid, explicit_epoch
+    if not sid:
+        return "", "root"
+
+    try:
+        from openprogram.runtime.context import session_database
+        from openprogram.runtime.context.prompt_assembly.system_prompt_node import _active_head_id
+        from openprogram.state.store.session.reading.one_look import one_reading
+        from openprogram.state.store.session.reading.summaries import active_summary_for_chain
+
+        with one_reading():
+            store = session_database.turn_store(sid)
+            if store is None:
+                return sid, "root"
+            graph = store.graph(sid)
+            if not graph.summaries():
+                return sid, "root"
+            selected = head_id or _active_head_id(store, sid)
+            if not selected:
+                return sid, "root"
+            conv = getattr(graph, "conversation", None)
+            if conv is not None and hasattr(conv, "chain_numbers"):
+                chain_ids = [nid for nid, _n in conv.chain_numbers(selected)]
+            else:
+                from openprogram.state.store.session.reading.visibility import render_spine
+
+                chain_ids = render_spine(graph, selected)
+            active = active_summary_for_chain(graph, chain_ids)
+            return sid, active.id if active is not None else "root"
+    except Exception:
+        _log.debug("failed resolving CLM epoch anchor for %s", sid, exc_info=True)
+    return sid, "root"
+
+
+def _store_repo_map_cache(cache_key: tuple[Any, ...], block: str) -> None:
+    with _REPO_MAP_CACHE_LOCK:
+        _REPO_MAP_CACHE[cache_key] = block
+        _REPO_MAP_CACHE.move_to_end(cache_key)
+        while len(_REPO_MAP_CACHE) > _REPO_MAP_MAX_ENTRIES:
+            _REPO_MAP_CACHE.popitem(last=False)
 
 
 def _build_repo_map(agent: Any) -> str:
-    """Cache-stable PageRank repository symbol summary in L1 when coding tools + workdir are active."""
+    """Cache-stable PageRank repository symbol summary in L1 when coding tools + workdir are active.
+
+    Never performs a synchronous index refresh on the prompt-assembly critical
+    path: cold or warming repositories schedule non-blocking background warmup
+    and return ``""``. Once rendered for a session's CLM epoch, the block stays
+    frozen for the entire epoch so L1 prompt KV caches never drift mid-epoch.
+    """
     import os
-    import time as _time
 
     flag = os.environ.get("OPENPROGRAM_AUTO_REPO_MAP", "").strip().lower()
     if flag in {"0", "false", "off"}:
@@ -1010,6 +1095,13 @@ def _build_repo_map(agent: Any) -> str:
         return ""
 
     root_resolved = root.resolve()
+    try:
+        max_toks = max(200, min(2400, int(os.environ.get("OPENPROGRAM_REPO_MAP_MAX_TOKENS", "900"))))
+    except (TypeError, ValueError):
+        max_toks = 900
+
+    session_id, epoch_anchor = _current_repo_map_epoch_scope(agent)
+
     raw_focus = _attr(agent, "focus_paths", None) or _attr(agent, "recent_files", None) or ()
     focus_set: set[str] = set()
     if isinstance(raw_focus, (list, tuple, set)):
@@ -1023,32 +1115,62 @@ def _build_repo_map(agent: Any) -> str:
             if rel and rel != ".":
                 focus_set.add(rel)
     focus_tuple = tuple(sorted(focus_set)[:12])
-    cache_key = (str(root_resolved), focus_tuple)
-    now = _time.monotonic()
+
+    # Inside an active session, freeze per (root, session_id, epoch_anchor) so
+    # mid-epoch focus changes or timer ticks never bust the L1 KV prefix cache.
+    if session_id:
+        cache_key: tuple[Any, ...] = (str(root_resolved), session_id, epoch_anchor, max_toks)
+    else:
+        cache_key = (str(root_resolved), "", epoch_anchor, focus_tuple, max_toks)
+
     with _REPO_MAP_CACHE_LOCK:
         cached = _REPO_MAP_CACHE.get(cache_key)
-        if cached is not None and (now - cached[0]) < _REPO_MAP_TTL_S:
+        if cached is not None:
             _REPO_MAP_CACHE.move_to_end(cache_key)
-            return cached[1]
+            return cached
+
+    from openprogram.state.code_index_warmup import (
+        is_repo_index_warm,
+        is_repo_index_warming,
+        schedule_repo_index_warmup,
+    )
+    from openprogram.state.relational import configured_relational_dialect
+
+    if is_repo_index_warming(root_resolved):
+        if session_id:
+            _store_repo_map_cache(cache_key, "")
+        return ""
+
+    is_pg = configured_relational_dialect() == "postgres"
+    if not is_pg and not is_repo_index_warm(root_resolved):
+        try:
+            schedule_repo_index_warmup(root_resolved)
+        except Exception:
+            _log.debug("repo_map background warmup schedule failed for %s", root_resolved, exc_info=True)
+        if session_id:
+            _store_repo_map_cache(cache_key, "")
+        return ""
 
     from openprogram.state.code_index import get_pooled_repo_index
 
     try:
-        try:
-            max_toks = max(200, min(2400, int(os.environ.get("OPENPROGRAM_REPO_MAP_MAX_TOKENS", "900"))))
-        except (TypeError, ValueError):
-            max_toks = 900
-        idx = get_pooled_repo_index(root, refresh=True, min_interval_s=120.0, max_files=500)
+        idx = get_pooled_repo_index(root_resolved, refresh=False)
+        if is_pg and not idx.is_warmup_complete():
+            try:
+                schedule_repo_index_warmup(root_resolved)
+            except Exception:
+                _log.debug("repo_map background warmup schedule failed for %s", root_resolved, exc_info=True)
+            if session_id:
+                _store_repo_map_cache(cache_key, "")
+            return ""
         rendered = idx.render_repo_map(max_tokens=max_toks, focus_paths=focus_tuple)
     except Exception:
         _log.debug("repo_map L1 build failed for %s", root, exc_info=True)
         return ""
+
     block = f"<repo-map>\n{rendered}\n</repo-map>" if rendered.strip() else ""
-    with _REPO_MAP_CACHE_LOCK:
-        _REPO_MAP_CACHE[cache_key] = (now, block)
-        _REPO_MAP_CACHE.move_to_end(cache_key)
-        while len(_REPO_MAP_CACHE) > _REPO_MAP_MAX_ENTRIES:
-            _REPO_MAP_CACHE.popitem(last=False)
+    if block or session_id:
+        _store_repo_map_cache(cache_key, block)
     return block
 
 

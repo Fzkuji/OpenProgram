@@ -449,88 +449,114 @@ def _page_scope(
     }
 
 
-def _history_eligibility(session_id: str, turn_id: str) -> dict:
-    opened = _open_session(session_id)
-    if opened is None:
-        return {"status": "error", "action": None, "error": "unknown session"}
-    _store, _session_log, index, session_dir = opened
-    node = index.nodes_by_id.get(turn_id)
-    if node is None:
-        return {"status": "error", "action": None, "error": "unknown turn"}
+def _active_branch_newest_first(index, turn_id: str):
+    """Return an iterator of active-branch nodes newest-first if ``turn_id`` is on the active branch, else None."""
+    head_id = getattr(index, "head_id", None)
+    if not head_id:
+        return None
+    if hasattr(index, "chain_numbers"):
+        chain_ids = [cid for cid, _n in index.chain_numbers(head_id)]
+        if turn_id not in chain_ids:
+            return None
+
+        def _iter_chain():
+            for cid in reversed(chain_ids):
+                cand = index.nodes_by_id.get(cid)
+                if cand is not None:
+                    yield cand
+
+        return _iter_chain()
     active = _active_nodes(index)
     if not any(candidate.id == turn_id for candidate in active):
-        return {"status": "blocked", "action": None, "reason": "inactive_branch",
-                "error": "turn is not on active branch"}
-    file_turn_ids = []
-    for candidate in active:
-        if candidate.role != "llm":
-            continue
-        summary = (candidate.metadata or {}).get("turn_files") or {}
-        if summary.get("file_count") or _manifest_mutations(session_dir, candidate.id):
-            file_turn_ids.append(candidate.id)
-    latest_file_turn = file_turn_ids[0] if file_turn_ids else None
-    reverted = bool((node.metadata or {}).get("reverted"))
-    direction = "reapply" if reverted else "revert"
-    from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+        return None
+    return iter(active)
 
-    journal = CheckpointStore(session_dir)
-    ownership = {"status": "ready", "owned_turn_ids": [], "blockers": [], "linked": []}
-    from openprogram.runtime.conversation.rewinds.history_ownership import (
-        owned_change_set_closure,
-        unattributed_records,
-    )
 
-    ownership = owned_change_set_closure(session_id, [turn_id])
-    if ownership["status"] != "ready":
-        return {
-            "status": "blocked",
-            "action": None,
-            "reverted": reverted,
-            "latest_file_turn_id": latest_file_turn,
-            "blockers": ownership["blockers"],
-            "linked_impacts": ownership["linked"],
-            "reason": "agent_running",
-            "error": "owned_actor_running",
-        }
-    journal.unattributed = unattributed_records(index, journal, ownership["owned_turn_ids"] + [turn_id])
-    plan = (
-        journal.plan_rewind_operation(
-            ownership["owned_turn_ids"] + [turn_id], direction=direction,
+def _history_eligibility(session_id: str, turn_id: str) -> dict:
+    from openprogram.state.store.session.reading.one_look import one_reading
+
+    with one_reading():
+        opened = _open_session(session_id)
+        if opened is None:
+            return {"status": "error", "action": None, "error": "unknown session"}
+        _store, _session_log, index, session_dir = opened
+        node = index.nodes_by_id.get(turn_id)
+        if node is None:
+            return {"status": "error", "action": None, "error": "unknown turn"}
+        active = _active_branch_newest_first(index, turn_id)
+        if active is None:
+            return {"status": "blocked", "action": None, "reason": "inactive_branch",
+                    "error": "turn is not on active branch"}
+        latest_file_turn: str | None = None
+        for candidate in active:
+            if candidate.role != "llm":
+                continue
+            summary = (candidate.metadata or {}).get("turn_files") or {}
+            if summary.get("file_count") or _manifest_mutations(session_dir, candidate.id):
+                latest_file_turn = candidate.id
+                break
+        reverted = bool((node.metadata or {}).get("reverted"))
+        direction = "reapply" if reverted else "revert"
+        from openprogram.state.store.snapshot.checkpoint import CheckpointStore
+
+        journal = CheckpointStore(session_dir)
+        ownership = {"status": "ready", "owned_turn_ids": [], "blockers": [], "linked": []}
+        from openprogram.runtime.conversation.rewinds.history_ownership import (
+            owned_change_set_closure,
+            unattributed_records,
         )
-        if ownership["owned_turn_ids"]
-        else journal.plan_history_operation(turn_id, direction)
-    )
-    if plan.get("status") != "ready":
+
+        ownership = owned_change_set_closure(session_id, [turn_id])
+        if ownership["status"] != "ready":
+            return {
+                "status": "blocked",
+                "action": None,
+                "reverted": reverted,
+                "latest_file_turn_id": latest_file_turn,
+                "blockers": ownership["blockers"],
+                "linked_impacts": ownership["linked"],
+                "reason": "agent_running",
+                "error": "owned_actor_running",
+            }
+        journal.unattributed = unattributed_records(index, journal, ownership["owned_turn_ids"] + [turn_id])
+        plan = (
+            journal.plan_rewind_operation(
+                ownership["owned_turn_ids"] + [turn_id], direction=direction,
+            )
+            if ownership["owned_turn_ids"]
+            else journal.plan_history_operation(turn_id, direction)
+        )
+        if plan.get("status") != "ready":
+            return {
+                "status": plan.get("status", "unavailable"),
+                "action": None,
+                "reverted": reverted,
+                "latest_file_turn_id": latest_file_turn,
+                "conflicts": plan.get("conflicts", []),
+                "unavailable": plan.get("unavailable", []),
+                # What the user is told; ``error`` keeps the engine's wording.
+                # Files a command changed are kept, and Rewind offers them one by one.
+                "reason": "changed_by_command" if plan.get("observed") else {
+                    "blocked": "files_changed", "unavailable": "not_recoverable",
+                }.get(plan.get("status", "unavailable"), ""),
+                "error": plan.get("error"),
+                "linked_impacts": ownership["linked"],
+            }
         return {
-            "status": plan.get("status", "unavailable"),
-            "action": None,
+            "status": "ready",
+            "action": (
+                "redo" if reverted and turn_id == latest_file_turn
+                else "reapply" if reverted
+                else "undo" if turn_id == latest_file_turn
+                else "revert"
+            ),
             "reverted": reverted,
             "latest_file_turn_id": latest_file_turn,
-            "conflicts": plan.get("conflicts", []),
-            "unavailable": plan.get("unavailable", []),
-            # What the user is told; ``error`` keeps the engine's wording.
-            # Files a command changed are kept, and Rewind offers them one by one.
-            "reason": "changed_by_command" if plan.get("observed") else {
-                "blocked": "files_changed", "unavailable": "not_recoverable",
-            }.get(plan.get("status", "unavailable"), ""),
-            "error": plan.get("error"),
+            "conflicts": [],
+            "unavailable": [],
+            "owned_turn_ids": ownership["owned_turn_ids"],
             "linked_impacts": ownership["linked"],
         }
-    return {
-        "status": "ready",
-        "action": (
-            "redo" if reverted and turn_id == latest_file_turn
-            else "reapply" if reverted
-            else "undo" if turn_id == latest_file_turn
-            else "revert"
-        ),
-        "reverted": reverted,
-        "latest_file_turn_id": latest_file_turn,
-        "conflicts": [],
-        "unavailable": [],
-        "owned_turn_ids": ownership["owned_turn_ids"],
-        "linked_impacts": ownership["linked"],
-    }
 
 
 def _turn_scope(

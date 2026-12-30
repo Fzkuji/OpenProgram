@@ -86,7 +86,17 @@ import { MenuRow } from "@/components/ui/menu/menu-parts";
 import { AUTO, autoDetail, autoLabel, isAuto, matchesAuto } from "@/lib/models/auto-model";
 import { ProviderKeys } from "./provider-keys";
 import { QuotaRing, QuotaRows, StateWord } from "./provider-quota";
-import { agentName, gatewayRef, listedModel, type Harness } from "@/lib/models/harnesses";
+import {
+  activeHarnessEffort,
+  agentName,
+  antigravityEffortLabel,
+  gatewayRef,
+  listedModel,
+  listedModelVariant,
+  type Harness,
+  type HarnessModel,
+} from "@/lib/models/harnesses";
+import { useSessionStore } from "@/lib/session-store";
 import { useProjectMachine } from "../use-project-machine";
 import { cachedFetch } from "@/lib/prefs/settings-cache";
 import { PROVIDER_STATUS_URL } from "@/lib/settings/settings-urls";
@@ -162,7 +172,7 @@ export function useModelPicker({
     ? pickModel(harness.provider, gatewayRef(provider, model))
     : pickModel(provider, model);
 
-  async function pickModel(provider: string, model: string) {
+  async function pickModel(provider: string, model: string, thinkingEffort?: string) {
     onClose();
     if (onPick) {
       onPick(provider, model);
@@ -184,8 +194,8 @@ export function useModelPicker({
         if (!sid) return;
         newSession(sid);
       }
-      if (await updatePendingAgentModel(sid, { provider, id: model })) return;
-      await pickBranchModel(sid, provider, model);
+      if (await updatePendingAgentModel(sid, { provider, id: model }, thinkingEffort)) return;
+      await pickBranchModel(sid, provider, model, thinkingEffort);
     } catch (e) {
       showToast(t("agent.switch_failed") + String(e), { tone: "error" });
     }
@@ -230,6 +240,9 @@ export function AgentSelector({
   const {
     models, states, status, statusFailed, limitsOf, providerName, gateway, pick, pickModel, byProvider, isActive, currentSessionId,
   } = useModelPicker({ currentProvider, currentModel, onClose, onPick, harness });
+  const { chatKey } = useBoundChat();
+  const thinkingKey = currentSessionId || (chatKey && chatKey !== "__new__" ? chatKey : "");
+  const currentThinking = useSessionStore((s) => (thinkingKey ? s.composerSettingsBySession?.[thinkingKey]?.thinking : "") || "");
   const [search, setSearch] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [hasMoreBelow, setHasMoreBelow] = useState(false);
@@ -284,6 +297,7 @@ export function AgentSelector({
     ? harnessModels.filter((m) =>
         m.label.toLowerCase().includes(trimmedSearch)
         || m.id.toLowerCase().includes(trimmedSearch)
+        || (m.variants?.some((v) => v.label.toLowerCase().includes(trimmedSearch) || v.id.toLowerCase().includes(trimmedSearch)) ?? false)
         || (harness?.entry?.label ?? "").toLowerCase().includes(trimmedSearch),
       )
     : harnessModels;
@@ -367,13 +381,16 @@ export function AgentSelector({
           <>
             <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
             {filteredHarnessModels.map((m) => (
-              <DropdownMenuItem
+              <HarnessModelRow
                 key={m.id}
-                onSelect={() => void pickModel(harness.provider, m.id)}
-                className={cn(itemCls(false), MENU_ITEM_STATES)}
-              >
-                <MenuRow icon={<ModelMark provider={harness.provider} />} label={m.label} checked={currentProvider === harness.provider && listedModel(harness.entry, currentModel)?.id === m.id} />
-              </DropdownMenuItem>
+                harness={harness}
+                model={m}
+                currentProvider={currentProvider}
+                currentModel={currentModel}
+                currentThinking={currentThinking}
+                pickModel={pickModel}
+                text={text}
+              />
             ))}
           </>
         ) : null}
@@ -406,13 +423,16 @@ export function AgentSelector({
           {/* The harness's own models, then OpenProgram's run through it. */}
           <div className={GROUP_LABEL}>{harness.entry?.label ?? agentName(harness.id) ?? harness.id}</div>
           {harnessModels.map((m) => (
-            <DropdownMenuItem
+            <HarnessModelRow
               key={m.id}
-              onSelect={() => void pickModel(harness.provider, m.id)}
-              className={cn(itemCls(false), MENU_ITEM_STATES)}
-            >
-              <MenuRow icon={<ModelMark provider={harness.provider} />} label={m.label} checked={currentProvider === harness.provider && listedModel(harness.entry, currentModel)?.id === m.id} />
-            </DropdownMenuItem>
+              harness={harness}
+              model={m}
+              currentProvider={currentProvider}
+              currentModel={currentModel}
+              currentThinking={currentThinking}
+              pickModel={pickModel}
+              text={text}
+            />
           ))}
           {harness.entry ? <HarnessUpdateRows harness={harness.entry} /> : null}
           {gateway ? (
@@ -494,6 +514,126 @@ export function AgentSelector({
         </>
       ) : null}
     </>
+  );
+}
+
+/** One harness model row: opens a DropdownMenuSub for models with submenu
+ *  variants (such as Antigravity's Orchestrator) or Antigravity thinking-effort
+ *  levels, and renders a direct row otherwise. */
+function HarnessModelRow({
+  harness,
+  model: m,
+  currentProvider,
+  currentModel,
+  currentThinking,
+  pickModel,
+  text,
+}: {
+  harness: { id: string; provider: string; entry?: Harness };
+  model: HarnessModel;
+  currentProvider?: string;
+  currentModel?: string;
+  currentThinking: string;
+  pickModel: (provider: string, model: string, thinkingEffort?: string) => Promise<void>;
+  text: Text;
+}) {
+  const active = currentProvider === harness.provider && listedModel(harness.entry, currentModel)?.id === m.id;
+  const mark = m.provider ?? harness.provider;
+
+  if (m.variants && m.variants.length > 0) {
+    const activeVariant = active ? listedModelVariant(m, currentModel) : undefined;
+    const defaultVariant = m.variants.find((v) => !v.default) ?? m.variants[0];
+    const variantLabel = (v: NonNullable<HarnessModel["variants"]>[number]) =>
+      v.default && v.id === "gemini-pro-orchestrator" ? text("App default", "沿用 App 设置") : v.label;
+    const shownVariant = activeVariant ?? defaultVariant;
+    const trail = shownVariant ? variantLabel(shownVariant) : undefined;
+    const isAntigravityOrchestrator = harness.id === "antigravity" && m.id === "gemini-pro-orchestrator";
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger className={cn(itemCls(false), MENU_ITEM_STATES)} data-harness-model={m.id}>
+          <MenuRow
+            icon={<ModelMark provider={activeVariant?.provider ?? mark} />}
+            label={m.label}
+            trail={trail}
+            checked={active}
+            submenu
+          />
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className={cn(MENU_PANEL, "max-w-[260px] text-text-primary")}>
+          {m.variants.map((variant) => {
+            const picked = active && (currentModel === variant.id || (Boolean(variant.default) && currentModel === m.id));
+            return (
+              <DropdownMenuItem
+                key={variant.id}
+                onSelect={() => void pickModel(harness.provider, variant.id)}
+                className={cn(itemCls(false), MENU_ITEM_STATES)}
+                data-harness-variant={variant.id}
+              >
+                <MenuRow
+                  icon={variant.provider ? <ModelMark provider={variant.provider} /> : undefined}
+                  label={variantLabel(variant)}
+                  checked={picked}
+                />
+              </DropdownMenuItem>
+            );
+          })}
+          {isAntigravityOrchestrator ? (
+            <>
+              <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              <div className={MENU_NOTE}>
+                {text(
+                  "Other planners (Carbon, Claude Opus 5.5) and planner effort follow Antigravity → Settings → Models.",
+                  "Carbon、Claude Opus 5.5 及规划力度沿用 Antigravity「设置 → 模型」中的配置。",
+                )}
+              </div>
+            </>
+          ) : null}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    );
+  }
+
+  const efforts = (m.efforts ?? []).filter((lv) => lv && lv !== "off" && lv !== "none");
+  if (harness.id === "antigravity" && efforts.length > 1) {
+    const activeEffort = activeHarnessEffort(m, currentModel, currentThinking, active);
+    return (
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger className={cn(itemCls(false), MENU_ITEM_STATES)} data-harness-model={m.id}>
+          <MenuRow
+            icon={<ModelMark provider={mark} />}
+            label={m.label}
+            trail={antigravityEffortLabel(activeEffort)}
+            checked={active}
+            submenu
+          />
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className={cn(MENU_PANEL, "text-text-primary")}>
+          {efforts.map((level) => (
+            <DropdownMenuItem
+              key={level}
+              onSelect={() => void pickModel(harness.provider, m.id, level)}
+              className={cn(itemCls(false), MENU_ITEM_STATES)}
+              data-harness-effort={level}
+            >
+              <MenuRow
+                label={antigravityEffortLabel(level)}
+                checked={active && activeEffort === level}
+              />
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+    );
+  }
+
+  return (
+    <DropdownMenuItem
+      onSelect={() => void pickModel(harness.provider, m.id)}
+      className={cn(itemCls(false), MENU_ITEM_STATES)}
+      data-harness-model={m.id}
+    >
+      <MenuRow icon={<ModelMark provider={mark} />} label={m.label} checked={active} />
+    </DropdownMenuItem>
   );
 }
 

@@ -29,6 +29,8 @@ Forms:
 """
 from __future__ import annotations
 
+import contextvars
+import os
 from functools import lru_cache
 from typing import Any
 
@@ -36,6 +38,16 @@ from openprogram.models.providers.settings.thinking_spec import provider_json_bl
 
 #: The forms an adapter knows how to render.
 FORMS = frozenset({"responses", "anthropic-reference"})
+
+#: Environment override for non-native deferred-tool proxy mode ("auto" | "on" | "off").
+DEFERRED_TOOL_PROXY_ENV = "OPENPROGRAM_DEFERRED_TOOL_PROXY"
+
+#: Whether the active tool-execution round runs on a model using the cache-safe
+#: deferred tool proxy (None = outside a bound model execution round).
+_active_proxy_mode: contextvars.ContextVar[bool | None] = contextvars.ContextVar(
+    "_tool_search_proxy_mode",
+    default=None,
+)
 
 
 @lru_cache(maxsize=None)
@@ -83,3 +95,50 @@ def model_tool_search_form(model: Any) -> str | None:
     if model is None:
         return None
     return tool_search_form(getattr(model, "provider", None), getattr(model, "api", None), model)
+
+
+def deferred_tool_proxy_setting() -> str:
+    """Normalized ``OPENPROGRAM_DEFERRED_TOOL_PROXY`` mode: ``"auto"``, ``"on"``, or ``"off"``."""
+    raw = os.environ.get(DEFERRED_TOOL_PROXY_ENV, "").strip().lower()
+    if raw in {"0", "false", "off", "no", "append"}:
+        return "off"
+    if raw in {"1", "true", "on", "yes", "proxy"}:
+        return "on"
+    return "auto"
+
+
+def uses_deferred_tool_proxy(model: Any) -> bool:
+    """Whether ``model`` should keep ``tools[]`` fixed by proxying deferred tools via ``tool_search``.
+
+    Native tool-search providers (``anthropic-reference``, ``responses``) already
+    preserve the cached prefix natively and never use proxy-only discovery.
+    Non-native providers (DeepSeek, Gemini, OpenAI-compatible, Haiku, Bedrock, etc.)
+    use proxy-only discovery by default so ``tool_search`` returns inline schemas
+    without appending to ``tools[]`` and breaking unit 0 prompt cache.
+    """
+    setting = deferred_tool_proxy_setting()
+    if setting == "off":
+        return False
+    if model_tool_search_form(model) is not None:
+        return False
+    if setting == "on":
+        return True
+    return model is not None
+
+
+def bind_tool_search_model(model: Any) -> contextvars.Token[bool | None]:
+    """Bind the active execution round's proxy-mode decision for ``tool_search``."""
+    return _active_proxy_mode.set(uses_deferred_tool_proxy(model))
+
+
+def reset_tool_search_model(token: contextvars.Token[bool | None]) -> None:
+    """Restore the previous ``tool_search`` proxy-mode binding."""
+    _active_proxy_mode.reset(token)
+
+
+def active_deferred_tool_proxy() -> bool:
+    """Whether the current execution context uses cache-safe deferred proxy discovery."""
+    bound = _active_proxy_mode.get()
+    if bound is not None:
+        return bound
+    return deferred_tool_proxy_setting() == "on"

@@ -115,6 +115,19 @@ export function resolveThemeColor(value, tokens, seedHex = "#3d475c", seen = new
     const [, C, h] = srgbToOklch(hexToRgb(seedHex));
     return oklchToSrgb(Number(oklchMatch[1]), C * Number(oklchMatch[2]), h);
   }
+  const oklchMinMatch = clean.match(/^oklch\(from var\((--[a-z0-9-]+)\)\s+([\d.]+)\s+min\(c \* ([\d.]+),\s*([\d.]+)\)\s+h\)$/);
+  if (oklchMinMatch) {
+    const srcRgb = resolveThemeColor(`var(${oklchMinMatch[1]})`, tokens, seedHex, seen);
+    const [, C, h] = srgbToOklch(srcRgb);
+    const clampedC = Math.min(C * Number(oklchMinMatch[3]), Number(oklchMinMatch[4]));
+    return oklchToSrgb(Number(oklchMinMatch[2]), clampedC, h);
+  }
+  const mixMatch = clean.match(/^color-mix\(in oklch,\s*var\((--[a-z0-9-]+)\)\s+([\d.]+)%,\s*var\((--[a-z0-9-]+)\)\)$/);
+  if (mixMatch) {
+    const fg = resolveThemeColor(`var(${mixMatch[1]})`, tokens, seedHex, seen);
+    const bg = resolveThemeColor(`var(${mixMatch[3]})`, tokens, seedHex, seen);
+    return mixOklab(bg, fg, Number(mixMatch[2]) / 100);
+  }
   throw new Error(`Unsupported colour expression in theme token: ${value}`);
 }
 
@@ -134,6 +147,7 @@ export function evaluateThemeContrast({ id, mode, tokens, seeds = ["#3d475c"] })
     const bgSecondary = resolveThemeColor(tokens["--bg-secondary"], tokens, seed);
     const bgTertiary = resolveThemeColor(tokens["--bg-tertiary"], tokens, seed);
     const bgInput = resolveThemeColor(tokens["--bg-input"], tokens, seed);
+    const userMsgBg = resolveThemeColor(tokens["--user-msg-bg"], tokens, seed);
     const popover = mode === "dark" ? mixOklab(bgInput, [255, 255, 255], 0.04) : bgInput;
 
     const allSurfaces = [
@@ -151,6 +165,8 @@ export function evaluateThemeContrast({ id, mode, tokens, seeds = ["#3d475c"] })
 
     const fgBright = resolveThemeColor(tokens["--text-bright"], tokens, seed);
     const fgPrimary = resolveThemeColor(tokens["--text-primary"], tokens, seed);
+    check(contrastRatio(fgBright, userMsgBg), 4.5, `${tag} --text-bright on --user-msg-bg`);
+    check(contrastRatio(fgPrimary, userMsgBg), 4.5, `${tag} --text-primary on --user-msg-bg`);
     const fgSecondary = resolveThemeColor(tokens["--text-secondary"], tokens, seed);
     const fgMuted = resolveThemeColor(tokens["--text-muted"], tokens, seed);
     const fgRed = resolveThemeColor(tokens["--accent-red"], tokens, seed);
@@ -404,15 +420,19 @@ export function runThemeContractCheck(baseDir = root) {
   assert.match(composer, /backdrop-filter:\s*var\(--composer-backdrop-filter\)/);
   assert.match(composer, /box-shadow:\s*var\(--composer-shadow\)/);
   assert.match(composer, /box-shadow:\s*var\(--composer-shadow-focus\)/);
-  // The sent user bubble is the composer's raised surface in every theme:
-  // --user-msg-bg resolves to the theme's --bg-input, and the bubble carries
-  // the resting --composer-shadow without a hover change.
+  // The sent user bubble carries a chroma-calibrated soft theme-accent tint
+  // raised by --composer-shadow with no border, preserving visible hue across
+  // low-chroma vivid presets while capping saturation on vivid accents.
+  const lightThemeNames = new Set(["light", "beige-light", "aurora-light", "vivid-light", "custom-light"]);
   for (const [name, source] of [
     ...builtins.map((id) => [id, read(`app/styles/themes/${id}.css`, baseDir)]),
     ["custom-light", customLight],
     [":root", base],
   ]) {
-    assert.equal(tokenValue(source, "--user-msg-bg"), "var(--bg-input)", `${name} --user-msg-bg must be the input surface`);
+    const expected = lightThemeNames.has(name)
+      ? "oklch(from var(--theme-accent) 0.935 min(c * 0.6, 0.036) h)"
+      : "oklch(from var(--theme-accent) 0.365 min(c * 0.7, 0.042) h)";
+    assert.equal(tokenValue(source, "--user-msg-bg"), expected, `${name} --user-msg-bg must use the soft theme-accent tint`);
   }
   const bubbles = read("app/styles/chat/messages/bubbles.css", baseDir);
   assert.match(

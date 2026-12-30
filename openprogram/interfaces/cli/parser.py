@@ -6,6 +6,7 @@ mixing its structure with dispatch logic.
 """
 
 import argparse
+from collections.abc import Sequence
 
 from openprogram.host._platform.language import current
 
@@ -66,6 +67,25 @@ def _add_headless_options(parser, *, suppress: bool) -> None:
         default=default(False),
         help="Run this --print turn without any web tool (search, fetch) and "
              "without the provider's own web search")
+    parser.add_argument("--max-turns", dest="max_turns", metavar="N", type=int,
+        default=default(None),
+        help="Limit this --print run to at most N agent rounds")
+    parser.add_argument("--max-budget-usd", dest="max_budget_usd", metavar="USD", type=float,
+        default=default(None),
+        help="Stop this --print run once its model spend reaches USD")
+    parser.add_argument("--fallback-model", dest="fallback_models", metavar="PROVIDER/MODEL",
+        action="append", default=default(None),
+        help="Fallback model for this --print turn if the primary fails "
+             "(PROVIDER/MODEL; repeatable or comma-separated)")
+    parser.add_argument("--allowed-tools", dest="allowed_tools", metavar="TOOLS",
+        action="append", default=default(None),
+        help="Restrict this --print turn to these tools (comma-separated or repeatable)")
+    parser.add_argument("--disallowed-tools", dest="disallowed_tools", metavar="TOOLS",
+        action="append", default=default(None),
+        help="Exclude these tools from this --print turn (comma-separated or repeatable)")
+    parser.add_argument("--append-system-prompt", dest="append_system_prompt", metavar="TEXT",
+        default=default(None),
+        help="Append extra instructions to the system prompt for this --print turn only")
 
 
 _BRANCH_SUBVERBS = frozenset({"list", "checkout", "rename", "delete", "fork"})
@@ -2225,34 +2245,8 @@ def _add_trace_command(sub):
     return p_trace
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """The full ``openprogram`` argument parser.
-
-    Separate from ``main()`` so tools (docs reference generator, tests)
-    can walk the command tree without running the CLI.
-    """
-    parser = _create_root_parser()
-
-    # help=SUPPRESS hides argparse's default flat, add-order subcommand dump
-    # (rescue/logs/completion first, daily commands scattered mid-list). The
-    # grouped, curated list in ``epilog`` replaces it. Each sub-parser keeps
-    # its own ``help=`` so ``openprogram <verb> -h`` still works.
-    sub = parser.add_subparsers(dest="command", metavar="<command>",
-                                help=argparse.SUPPRESS)
-
-    p_logs = _add_maintenance_commands(sub)
-    _add_chat_command(sub)
-    p_programs = _add_programs_command(sub)
-    p_skills, p_plugins = _add_skills_and_plugins_commands(sub)
-    _add_diagnostic_commands(sub)
-    p_trash, p_backup = _add_trash_and_backup_commands(sub)
-    _add_storage_commands(sub)
-    _add_import_command(sub)
-    _add_redaction_command(sub)
-    _add_gitlab_command(sub)
-    _add_features_command(sub)
-    p_sessions, p_ss_branches = _add_sessions_command(sub)
-    p_execution, p_jobs = _add_execution_and_jobs_commands(sub)
+def _add_evals_command(sub):
+    """Add the ``evals`` group."""
     p_evals = sub.add_parser("evals", help="Manage and run trajectory/counterfactual eval suites")
     evals_sub = p_evals.add_subparsers(dest="evals_verb", metavar="verb")
     p_evals_list = evals_sub.add_parser("list", help="List registered eval suites")
@@ -2267,38 +2261,164 @@ def build_parser() -> argparse.ArgumentParser:
     p_evals_matrix.add_argument("suite_id", help="Eval suite id")
     p_evals_matrix.add_argument("--variants", required=True, help="JSON list of variant configs")
     p_evals_matrix.add_argument("--version", type=int, default=None, help="Eval suite version")
-    p_subagent = _add_subagent_command(sub)
-    p_config, p_recordings = _add_web_and_settings_commands(sub)
-    p_memory = _add_memory_command(sub)
-    p_worker, p_upgrade = _add_service_commands(sub)
-    _add_machines_command(sub)
-    _add_computers_command(sub)
-    p_channels, p_chacct, p_chaccess, p_chb = _add_channels_command(sub)
-    p_mcp = _add_mcp_command(sub)
-    p_agents = _add_agents_command(sub)
-    p_providers = _add_scheduler_and_providers_commands(sub)
-    _add_setup_command(sub)
-    _add_transcript_command(sub)
-    p_trace = _add_trace_command(sub)
-    from openprogram.interfaces.cli.parser_domains import (
-        add_core_domain_commands,
-        add_observability_domain_commands,
-    )
-    domain_parsers = (
-        *add_core_domain_commands(sub),
-        *add_observability_domain_commands(sub),
-    )
+    return p_evals
+
+
+def _add_core_domain_commands(sub):
+    from openprogram.interfaces.cli.parser_domains import add_core_domain_commands
+
+    return add_core_domain_commands(sub)
+
+
+def _add_observability_domain_commands(sub):
+    from openprogram.interfaces.cli.parser_domains import add_observability_domain_commands
+
+    return add_observability_domain_commands(sub)
+
+
+# Ordered subcommand groups and their top-level verb names (including aliases).
+# Keeping exact insertion order preserves full ``build_parser()`` output for
+# shell completions, reference docs, and tests while letting argv-aware builds
+# instantiate only the single group needed for the invoked command.
+_SUBCOMMAND_GROUPS: tuple[tuple[frozenset[str], object], ...] = (
+    (frozenset({"completion", "dev", "logs", "rescue", "self-update", "versions"}), _add_maintenance_commands),
+    (frozenset({"chat", "tui"}), _add_chat_command),
+    (frozenset({"programs"}), _add_programs_command),
+    (frozenset({"chat-link", "knowledge", "plugins", "references", "routines", "skills"}), _add_skills_and_plugins_commands),
+    (frozenset({"acp", "diagnostics", "doctor", "performance", "permissions", "profiles", "terminal-setup"}), _add_diagnostic_commands),
+    (frozenset({"backup", "trash"}), _add_trash_and_backup_commands),
+    (frozenset({"storage", "uninstall"}), _add_storage_commands),
+    (frozenset({"import"}), _add_import_command),
+    (frozenset({"redaction"}), _add_redaction_command),
+    (frozenset({"gitlab", "language"}), _add_gitlab_command),
+    (frozenset({"features"}), _add_features_command),
+    (frozenset({"sessions"}), _add_sessions_command),
+    (frozenset({"execution", "jobs"}), _add_execution_and_jobs_commands),
+    (frozenset({"evals"}), _add_evals_command),
+    (frozenset({"subagent"}), _add_subagent_command),
+    (frozenset({"config", "ports", "recordings", "web"}), _add_web_and_settings_commands),
+    (frozenset({"memory"}), _add_memory_command),
+    (frozenset({"restart", "status", "stop", "upgrade", "worker"}), _add_service_commands),
+    (frozenset({"machines"}), _add_machines_command),
+    (frozenset({"computers"}), _add_computers_command),
+    (frozenset({"channels"}), _add_channels_command),
+    (frozenset({"mcp"}), _add_mcp_command),
+    (frozenset({"agents"}), _add_agents_command),
+    (frozenset({"cron-worker", "providers", "scheduler-worker", "secrets"}), _add_scheduler_and_providers_commands),
+    (frozenset({"setup"}), _add_setup_command),
+    (frozenset({"transcript"}), _add_transcript_command),
+    (frozenset({"trace"}), _add_trace_command),
+    (frozenset({"conversations", "harnesses", "mesh", "models", "projects", "scheduler"}), _add_core_domain_commands),
+    (frozenset({
+        "analytics", "approvals", "board", "compare", "compliance", "gateway",
+        "goals", "live-control", "policies", "quotas", "remote-access",
+        "research", "routing", "share", "translate", "usage", "voice", "worktrees",
+    }), _add_observability_domain_commands),
+)
+
+_COMMAND_BUILDERS: dict[str, object] = {
+    name: builder
+    for names, builder in _SUBCOMMAND_GROUPS
+    for name in names
+}
+
+_ROOT_BOOL_FLAGS = frozenset({
+    "-h", "--help", "--version",
+    "--standalone", "--include-partial-messages", "--continue", "-c",
+    "--no-project-binding", "--no-web", "--no-alt-screen", "--screen-reader", "--private",
+})
+_ROOT_VALUE_FLAGS = frozenset({
+    "--output-format", "--permission-mode", "--session-id", "--at",
+    "--json-schema", "--model", "--effort", "--usage-file", "--transcript-file",
+    "--profile", "--resume",
+    "--max-turns", "--max-budget-usd", "--fallback-model",
+    "--allowed-tools", "--disallowed-tools", "--append-system-prompt",
+})
+_ROOT_OPTIONAL_VALUE_FLAGS = frozenset({"--print", "-p"})
+
+
+def _detect_lazy_builder(argv: Sequence[str]) -> tuple[bool, object | None]:
+    """Identify the single subcommand group builder needed for ``argv``.
+
+    Returns ``(True, None)`` when only the root parser is needed (bare chat,
+    ``--print``, ``--help``, ``--version``), ``(True, builder)`` when one
+    known top-level verb is invoked, or ``(False, None)`` when ambiguous or
+    unknown tokens require the full parser (e.g. typo suggestions).
+    """
+    idx = 0
+    total = len(argv)
+    while idx < total:
+        tok = argv[idx]
+        if tok == "--":
+            return False, None
+        if tok in ("-h", "--help", "--version"):
+            return True, None
+        if tok in _ROOT_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok in _ROOT_OPTIONAL_VALUE_FLAGS:
+            if idx + 1 < total and not argv[idx + 1].startswith("-"):
+                idx += 2
+            else:
+                idx += 1
+            continue
+        if tok in _ROOT_BOOL_FLAGS:
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            opt, sep, _ = tok.partition("=")
+            if sep and (opt in _ROOT_VALUE_FLAGS or opt in _ROOT_OPTIONAL_VALUE_FLAGS):
+                idx += 1
+                continue
+            return False, None
+        builder = _COMMAND_BUILDERS.get(tok)
+        if builder is not None:
+            return True, builder
+        return False, None
+    return True, None
+
+
+def _attach_cmd_parser_defaults(created) -> None:
+    if created is None:
+        return
+    if isinstance(created, argparse.ArgumentParser):
+        created.set_defaults(_cmd_parser=created)
+        return
+    for item in created:
+        if isinstance(item, argparse.ArgumentParser):
+            item.set_defaults(_cmd_parser=item)
+
+
+def build_parser(argv: Sequence[str] | None = None) -> argparse.ArgumentParser:
+    """The ``openprogram`` argument parser.
+
+    Separate from ``main()`` so tools (docs reference generator, shell
+    completions, tests) can walk the full command tree when called with no
+    arguments. When ``argv`` is passed by the CLI entrypoint, only the
+    invoked subcommand group's parser is constructed (avoiding ~70–80 ms of
+    unused subparser instantiation on ``--help``, ``--print``, and single-verb
+    commands).
+    """
+    parser = _create_root_parser()
+
+    # help=SUPPRESS hides argparse's default flat, add-order subcommand dump
+    # (rescue/logs/completion first, daily commands scattered mid-list). The
+    # grouped, curated list in ``epilog`` replaces it. Each sub-parser keeps
+    # its own ``help=`` so ``openprogram <verb> -h`` still works.
+    sub = parser.add_subparsers(dest="command", metavar="<command>",
+                                help=argparse.SUPPRESS)
+
+    if argv is not None:
+        can_lazy, builder = _detect_lazy_builder(argv)
+        if can_lazy:
+            if builder is not None:
+                _attach_cmd_parser_defaults(builder(sub))
+            return parser
 
     # main() 的 dispatch 需要这些子 parser(缺 verb 时打印对应 help),
     # 但它们是本函数局部变量 — 经 set_defaults 盖进 args,嵌套子命令
     # 由更深一层覆盖,args._cmd_parser 恒为选中路径上最深的一个。
-    for _p in (p_logs, p_programs, p_skills, p_plugins, p_trash, p_backup,
-               p_sessions, p_ss_branches,
-               p_execution, p_jobs, p_evals,
-               p_subagent, p_memory, p_worker, p_channels, p_chacct,
-               p_chaccess, p_chb, p_mcp, p_agents,
-               p_config, p_recordings, p_upgrade, p_providers, p_trace,
-               *domain_parsers):
-        _p.set_defaults(_cmd_parser=_p)
+    for _, group_builder in _SUBCOMMAND_GROUPS:
+        _attach_cmd_parser_defaults(group_builder(sub))
 
     return parser

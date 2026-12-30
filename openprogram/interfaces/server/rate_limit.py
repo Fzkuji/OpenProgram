@@ -54,6 +54,40 @@ class _TenantBucketState:
     token_events: deque[tuple[float, int]] = field(default_factory=deque)
 
 
+def _running_event_loop() -> Any:
+    import asyncio
+
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _consume_future_exc(fut: Any) -> None:
+    try:
+        fut.result()
+    except Exception:
+        _log.debug("background quota sync failed", exc_info=True)
+
+
+def _quota_file_signature(db_path: Any) -> tuple[int, int, int, int] | None:
+    if db_path is None:
+        return None
+    raw = str(db_path)
+    if not raw or raw == ":memory:" or raw.startswith("file::memory:"):
+        return None
+    try:
+        st = os.stat(raw)
+    except OSError:
+        return None
+    try:
+        wal = os.stat(f"{raw}-wal")
+        wal_mtime, wal_size = wal.st_mtime_ns, wal.st_size
+    except OSError:
+        wal_mtime, wal_size = 0, 0
+    return (st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
+
+
 class TenantRateLimiter:
     """Thread-safe RPM token bucket, concurrent slot tracker, and TPM quota enforcer."""
 
@@ -72,10 +106,17 @@ class TenantRateLimiter:
         self._max_tenants = max(1, int(max_tenants))
         self._counter_adapter = counter_adapter
         self._lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        self._bg_sync_lock = threading.Lock()
+        self._bg_sync_inflight: bool = False
         self._states: dict[str, _TenantBucketState] = {}
         self._managed_tenants: set[str] = set()
         self._quota_version: str = ""
         self._quota_checked_at: float = 0.0
+        self._quota_file_sig: tuple[int, int, int, int] | None = None
+        self._quota_store_id: int | None = None
+        self._mutation_seq: int = 0
+        self._manual_policy_seq: dict[str, int] = {}
         self._worker_tag: str = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self._slot_owners: dict[str, deque[str]] = {}
 
@@ -125,6 +166,8 @@ class TenantRateLimiter:
         with self._lock:
             self._policies[tenant_id] = policy
             self._managed_tenants.discard(tenant_id)
+            self._mutation_seq += 1
+            self._manual_policy_seq[tenant_id] = self._mutation_seq
             state = self._states.get(tenant_id)
             if state is not None:
                 state.tokens = min(float(policy.burst), state.tokens)
@@ -134,11 +177,13 @@ class TenantRateLimiter:
             existed = tenant_id in self._policies
             self._policies.pop(tenant_id, None)
             self._managed_tenants.discard(tenant_id)
+            self._mutation_seq += 1
+            self._manual_policy_seq[tenant_id] = self._mutation_seq
             return existed
 
     def snapshot_policies(self) -> dict[str, dict[str, Any]]:
+        self._maybe_sync_quotas(force=False)
         with self._lock:
-            self._maybe_sync_quotas_locked(force=False)
             return {
                 tid: {
                     "rpm": p.rpm,
@@ -149,55 +194,157 @@ class TenantRateLimiter:
                 for tid, p in self._policies.items()
             }
 
-    def sync_from_quota_store(self, *, force: bool = False) -> int:
-        with self._lock:
-            return self._maybe_sync_quotas_locked(force=force)
+    def _run_background_sync(self) -> None:
+        try:
+            self.sync_from_quota_store(force=False)
+        finally:
+            with self._bg_sync_lock:
+                self._bg_sync_inflight = False
 
-    def _maybe_sync_quotas_locked(self, *, force: bool = False) -> int:
+    def _maybe_schedule_quota_sync(self, loop: Any = None) -> bool:
+        if (time.monotonic() - self._quota_checked_at) < 2.0:
+            return False
+        if loop is None:
+            loop = _running_event_loop()
+            if loop is None:
+                return False
+        with self._bg_sync_lock:
+            if self._bg_sync_inflight:
+                return False
+            self._bg_sync_inflight = True
+        try:
+            fut = loop.run_in_executor(None, self._run_background_sync)
+            fut.add_done_callback(_consume_future_exc)
+            return True
+        except Exception:
+            with self._bg_sync_lock:
+                self._bg_sync_inflight = False
+            return False
+
+    def _maybe_sync_quotas(self, *, force: bool = False) -> int:
         now_m = time.monotonic()
         if not force and (now_m - self._quota_checked_at) < 2.0:
             return 0
-        self._quota_checked_at = now_m
-        try:
-            from openprogram.state import tenant_quotas
-            from openprogram.state.paths import get_state_dir
-            from openprogram.state.relational import configured_relational_dialect
+        if not force:
+            loop = _running_event_loop()
+            if loop is not None:
+                self._maybe_schedule_quota_sync(loop)
+                return 0
+        return self.sync_from_quota_store(force=force)
 
-            if (
-                not force
-                and tenant_quotas._DEFAULT_QUOTA_STORE is None
-                and configured_relational_dialect() != "postgres"
-                and not (get_state_dir() / "identity" / "tenant_quotas.sqlite").exists()
-            ):
+    def sync_from_quota_store(self, *, force: bool = False) -> int:
+        """Refresh managed tenant quotas without holding ``self._lock`` across I/O."""
+        with self._sync_lock:
+            now_m = time.monotonic()
+            if not force and (now_m - self._quota_checked_at) < 2.0:
                 return 0
-            store = tenant_quotas.get_tenant_quota_store()
-            ver = store.current_version()
-            if not force and ver == self._quota_version and self._quota_version:
-                return 0
-            rows = store.list_quotas()
-            new_managed: set[str] = set()
-            for r in rows:
-                tid = str(r.get("tenant_id") or "").strip()
-                if not tid:
-                    continue
-                new_managed.add(tid)
-                pol = TenantQuotaPolicy(
-                    rpm=max(1, int(r.get("rpm") or 120)),
-                    burst=max(1, int(r.get("burst") or 30)),
-                    max_concurrent=max(1, int(r.get("max_concurrent") or 16)),
-                    tpm=max(0, int(r.get("tpm") or 0)),
+            with self._lock:
+                start_seq = self._mutation_seq
+                prev_version = self._quota_version
+                prev_sig = self._quota_file_sig
+                prev_store_id = self._quota_store_id
+            try:
+                from openprogram.state import tenant_quotas
+                from openprogram.state.backend_adapter import distributed_coordination_enabled
+                from openprogram.state.paths import get_state_dir
+                from openprogram.state.relational import configured_relational_dialect
+
+                is_remote_backend = (
+                    configured_relational_dialect() == "postgres"
+                    or distributed_coordination_enabled()
                 )
-                self._policies[tid] = pol
-                st = self._states.get(tid)
-                if st is not None:
-                    st.tokens = min(float(pol.burst), st.tokens)
-            for stale_tid in self._managed_tenants - new_managed:
-                self._policies.pop(stale_tid, None)
-            self._managed_tenants = new_managed
-            self._quota_version = ver
-            return len(new_managed)
-        except Exception:
-            return 0
+                existing_store = tenant_quotas._DEFAULT_QUOTA_STORE
+                default_db_path = (
+                    getattr(existing_store, "db_path", None)
+                    if existing_store is not None
+                    else (get_state_dir() / "identity" / "tenant_quotas.sqlite")
+                )
+                file_sig = None if is_remote_backend else _quota_file_signature(default_db_path)
+
+                if not force and not is_remote_backend:
+                    if existing_store is None and file_sig is None:
+                        self._quota_checked_at = time.monotonic()
+                        return 0
+                    if (
+                        prev_version
+                        and file_sig is not None
+                        and file_sig == prev_sig
+                        and (
+                            existing_store is None
+                            or (
+                                id(existing_store) == prev_store_id
+                                and getattr(existing_store, "_loaded", False)
+                                and getattr(existing_store, "_local_version", "") == prev_version
+                            )
+                        )
+                    ):
+                        self._quota_checked_at = time.monotonic()
+                        return 0
+
+                store = tenant_quotas.get_tenant_quota_store()
+                store_id = id(store)
+                if not is_remote_backend:
+                    file_sig = _quota_file_signature(getattr(store, "db_path", None))
+                file_changed = (
+                    not is_remote_backend
+                    and prev_sig is not None
+                    and file_sig != prev_sig
+                )
+                if file_changed:
+                    inv = getattr(store, "invalidate_cache", None)
+                    if callable(inv):
+                        inv()
+                ver = store.current_version()
+                if (
+                    not force
+                    and not file_changed
+                    and ver == prev_version
+                    and prev_version
+                    and store_id == prev_store_id
+                ):
+                    with self._lock:
+                        self._quota_file_sig = file_sig
+                        self._quota_store_id = store_id
+                        self._quota_checked_at = time.monotonic()
+                    return 0
+                rows = store.list_quotas()
+                new_managed: set[str] = set()
+                new_policies: dict[str, TenantQuotaPolicy] = {}
+                for r in rows:
+                    tid = str(r.get("tenant_id") or "").strip()
+                    if not tid:
+                        continue
+                    new_managed.add(tid)
+                    new_policies[tid] = TenantQuotaPolicy(
+                        rpm=max(1, int(r.get("rpm") or 120)),
+                        burst=max(1, int(r.get("burst") or 30)),
+                        max_concurrent=max(1, int(r.get("max_concurrent") or 16)),
+                        tpm=max(0, int(r.get("tpm") or 0)),
+                    )
+                with self._lock:
+                    for tid, pol in new_policies.items():
+                        if self._manual_policy_seq.get(tid, 0) > start_seq:
+                            continue
+                        self._policies[tid] = pol
+                        st = self._states.get(tid)
+                        if st is not None:
+                            st.tokens = min(float(pol.burst), st.tokens)
+                    for stale_tid in self._managed_tenants - new_managed:
+                        if self._manual_policy_seq.get(stale_tid, 0) > start_seq:
+                            continue
+                        self._policies.pop(stale_tid, None)
+                    self._managed_tenants = {
+                        tid for tid in new_managed
+                        if self._manual_policy_seq.get(tid, 0) <= start_seq
+                    }
+                    self._quota_version = ver
+                    self._quota_file_sig = file_sig
+                    self._quota_store_id = store_id
+                    self._quota_checked_at = time.monotonic()
+                return len(new_managed)
+            except Exception:
+                self._quota_checked_at = time.monotonic()
+                return 0
 
     def _resolve_bucket_key(self, tenant_id: str) -> str:
         if tenant_id in self._policies:
@@ -210,7 +357,6 @@ class TenantRateLimiter:
         return tenant_id
 
     def _policy_for(self, tenant_id: str) -> TenantQuotaPolicy:
-        self._maybe_sync_quotas_locked(force=False)
         resolved = self._resolve_bucket_key(tenant_id)
         return self._policies.get(resolved, self._default_policy)
 
@@ -247,6 +393,7 @@ class TenantRateLimiter:
 
     def acquire(self, tenant_id: str = "default") -> RateLimitResult:
         """Consume one request token and reserve one concurrent in-flight slot."""
+        self._maybe_sync_quotas(force=False)
         now = self._clock()
         with self._lock:
             policy = self._policy_for(tenant_id)
@@ -458,6 +605,7 @@ class TenantRateLimiter:
 
     def consume_tokens(self, tenant_id: str, tokens: int, *, force_record: bool = False) -> RateLimitResult:
         """Charge ``tokens`` against the rolling 60-second TPM quota when configured."""
+        self._maybe_sync_quotas(force=False)
         charge = max(0, int(tokens))
         now = self._clock()
         with self._lock:
@@ -526,6 +674,7 @@ class TenantRateLimiter:
 
     def reserve_tpm_budget(self, tenant_id: str, estimated_tokens: int) -> RateLimitResult:
         """Atomically pre-reserve ``estimated_tokens`` from rolling TPM quota across workers."""
+        self._maybe_sync_quotas(force=False)
         est = max(0, int(estimated_tokens))
         now = self._clock()
         with self._lock:
@@ -563,6 +712,7 @@ class TenantRateLimiter:
 
     def settle_tpm_budget(self, tenant_id: str, reserved_tokens: int, actual_tokens: int) -> int:
         """Reconcile a prior ``reserve_tpm_budget`` reservation with actual billed tokens."""
+        self._maybe_sync_quotas(force=False)
         res_toks = max(0, int(reserved_tokens))
         act_toks = max(0, int(actual_tokens))
         delta = act_toks - res_toks
@@ -598,6 +748,7 @@ class TenantRateLimiter:
             return max(0, sum(cnt for _ts, cnt in state.token_events))
 
     def snapshot(self, tenant_id: str = "default") -> dict[str, Any]:
+        self._maybe_sync_quotas(force=False)
         now = self._clock()
         with self._lock:
             policy = self._policy_for(tenant_id)
@@ -686,10 +837,14 @@ class RateLimitMiddleware:
 
             verdict = await asyncio.to_thread(self.limiter.acquire, tenant)
         else:
-            if (time.monotonic() - getattr(self.limiter, "_quota_checked_at", 0.0)) >= 2.0:
+            if getattr(self.limiter, "_quota_checked_at", 0.0) == 0.0:
                 import asyncio
 
                 await asyncio.to_thread(self.limiter.sync_from_quota_store, force=False)
+            else:
+                schedule = getattr(self.limiter, "_maybe_schedule_quota_sync", None)
+                if callable(schedule):
+                    schedule()
             verdict = self.limiter.acquire(tenant)
         if not verdict.allowed:
             if scope_type == "websocket":

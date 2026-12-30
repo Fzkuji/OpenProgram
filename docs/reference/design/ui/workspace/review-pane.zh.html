@@ -31,7 +31,7 @@
   <text class="t-big" x="372" y="280">发送给 agent</text>
 </svg>
 <ol class="flow fig-narrow">
-  <li><strong>顶部</strong><small>范围菜单带增删行数；… 菜单里有让 agent 审阅和文件类型</small></li>
+  <li><strong>顶部</strong><small>范围菜单带增删行数；… 菜单里有让 agent 审阅、文件类型和排序方式</small></li>
   <li><strong>块头</strong><small>撤销、暂存（已暂存范围里是取消暂存）</small></li>
   <li><strong>你的评论</strong><small>在所评论的行下面，该行末尾有圆点；编辑、删除</small></li>
   <li><strong>Agent 审阅意见</strong><small>在对应的行下面；忽略、修复</small></li>
@@ -43,7 +43,8 @@
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">范围菜单</th><td>就是顶部的标题：范围名和它的 +/− 行数。菜单依次列出本轮，未暂存和已暂存，分支，最后一行是来源和文件数。</td></tr>
-<tr><th scope="row">… 菜单</th><td>让 agent 审阅（审阅进行中是停止审阅）和文件类型：全部、代码、测试、文档、大文件</td></tr>
+<tr><th scope="row">… 菜单</th><td>让 agent 审阅（审阅进行中是停止审阅）、文件类型（全部、代码、测试、文档、大文件）和排序方式（路径、最近修改、文件分类）</td></tr>
+<tr><th scope="row">文件栏筛选</th><td>文件列表顶部的 <code translate="no">SearchInput</code> 通过 <code translate="no">review_scope</code> 协议按路径筛选文件（输入时防抖；按 Enter 立即生效，按 Escape 清空）</td></tr>
 <tr><th scope="row">审阅进行中</th><td>✦ 审阅中、已用时间和停止按钮，在范围菜单和 … 菜单之间，只在运行时出现</td></tr>
 <tr><th scope="row">文件头</th><td>暂存（或取消暂存）和预览是图标，鼠标悬停或聚焦文件头时才出现；n / N 文件切换保留</td></tr>
 </tbody>
@@ -122,7 +123,8 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">项目</th><th scope="col">行为</th></tr></thead>
 <tbody>
-<tr><th scope="row">按钮</th><td>只有悬停或获得焦点的行才有：文件、代码编辑器（桌面 App 中找到编辑器时）、评论。触屏上点一行就显示。在有焦点的行上可按 F、E、Enter 或 C</td></tr>
+<tr><th scope="row">按钮</th><td>通过纯 CSS <code translate="no">:hover</code> / <code translate="no">:focus-within</code> 在悬停或获得焦点的行上显示（指针移动不触发 React 重渲染）：文件、代码编辑器（桌面 App 中找到编辑器时）、评论。触屏上点一行聚焦即显示。在有焦点的行上可按 F、E、Enter 或 C</td></tr>
+<tr><th scope="row">高亮</th><td>按文件扩展名延迟加载 <code translate="no">highlight.js</code> 语法高亮（与 <code translate="no">UnifiedDiff</code> 共享，不进入首屏包体），并对配对的删除/新增行提供有界行内词级差异高亮（超过 500 字符的行及超大差异直接回退为普通行级差异）</td></tr>
 <tr><th scope="row">文件</th><td>在差异的位置显示整个工作文件，重新读取，定位并标出这一行。点<strong>返回改动</strong>或按 Escape 回到差异的同一位置；差异一直挂载，正在写的评论保留。另一台机器上的项目文件通过项目读取，不提供本机的编辑器（<code translate="no">review-file-place.ts</code>）。在已暂存范围，顶部一行说明文件可能与已暂存的内容不同。</td></tr>
 <tr><th scope="row">行号</th><td>工作文件中的行：被删除的行按它后面的那一行算（<code translate="no">workingLine</code>）</td></tr>
 <tr><th scope="row">不提供</th><td>已删除的文件，以及另一台电脑上不在项目文件夹里的文件</td></tr>

@@ -311,7 +311,10 @@ class AntigravityTurn(HarnessTurn):
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
             row = db.get_session(self.req.session_id) or {}
-            cid = client.create(title=str(row.get("title") or "") or None, model=_starting_model(self.model_id))
+            cid = client.create(
+                title=str(row.get("title") or "") or None,
+                model=_starting_model(self.model_id, getattr(self.req, "thinking_effort", None)),
+            )
             self.first = self._text(handoff.handoff_text(missed) if missed else None, has_pictures=bool(pictures))
             turn_files.ready(None)
             client.send(cid, self.first, pictures)
@@ -528,12 +531,17 @@ class AntigravityTurn(HarnessTurn):
             missed = plan.missed
         else:
             missed = list(self.history) if plan.action == "fork" else plan.missed
-        plan_mode = str(getattr(self.req, "permission_mode", None) or "") == "plan"
-        model = agy.model_arg(self.model_id, agy.models(binary))
+        from openprogram.runtime.harnesses.permissions import effective_mode
+        plan_mode = effective_mode(self.req) == "plan"
+        model, effort = agy.model_and_effort(
+            self.model_id,
+            agy.models(binary),
+            effort=getattr(self.req, "thinking_effort", None),
+        )
 
         def argv_of(text: str) -> list[str]:
             return agy.turn_args(binary, text, conversation_id=str(plan.thread_id) if resume else self.cid,
-                                 plan=plan_mode, model=model)
+                                 plan=plan_mode, model=model, effort=effort)
 
         def fitted(missed: list[dict], text_of: Callable[[Optional[str]], str]) -> str:
             try:
@@ -756,14 +764,54 @@ def _denied_note(lines: list[str]) -> str:
             f"do not allow them, and a headless run cannot ask.\n\n{listed}")
 
 
-def _starting_model(model_id: Optional[str]) -> Optional[str]:
-    """The model a new conversation starts on: one the app offers, or the one it offers
-    that a synced conversation's own model stands for (its database names the Gemini model,
-    ``gemini-3.1-flash-lite`` for the app's ``flash_lite``); None starts on the app's default."""
-    if any(model["id"] == model_id for model in client.MODELS):
-        return model_id
-    named = agy._tokens(str(model_id or ""))
-    matches = [m["id"] for m in client.MODELS if agy._tokens(m["id"]) <= named]
+def _starting_model(
+    model_id: Optional[str],
+    effort: Optional[str] = None,
+    *,
+    catalog: Optional[list[dict[str, Any]]] = None,
+) -> Optional[str]:
+    """The concrete ``CreateConversation`` model argument for ``model_id`` and ``effort``.
+
+    Supports concrete catalog models (combining base model + thinking effort such as
+    ``gemini-4-neon`` + ``xhigh`` -> ``gemini-4-neon-xhigh``), Orchestrator variants,
+    already effort-qualified IDs, legacy tier aliases (``flash``, ``pro``, ``flash_lite``),
+    and synced database model names mapped onto a supported tier when not in the catalog;
+    ``None`` leaves the App on its default.
+    """
+    raw = str(model_id or "").strip()
+    if not raw or raw.lower() in ("default", "auto"):
+        return None
+    if raw in client.TIER_ALIASES:
+        return raw
+
+    entries = list(catalog) if catalog is not None else (client.discover_models() or list(client.MODELS))
+
+    # Direct match on a variant (e.g. gemini-pro-orchestrator-neon) — variants have fixed effort.
+    for entry in entries:
+        for variant in entry.get("variants") or []:
+            if variant.get("id") == raw:
+                return raw
+
+    base, embedded_effort = client.split_effort_model(raw)
+    matched = next((e for e in entries if e.get("id") == raw), None)
+    if matched is None and embedded_effort is not None:
+        matched = next((e for e in entries if e.get("id") == base), None)
+
+    if matched is not None:
+        efforts = [str(lv) for lv in matched.get("efforts") or [] if lv]
+        if not efforts:
+            return str(matched["id"])
+        chosen = client.nearest_effort(
+            effort or embedded_effort,
+            efforts,
+            default=matched.get("default_effort"),
+        )
+        return f"{matched['id']}-{chosen}" if chosen else str(matched["id"])
+
+    # Synced conversation model outside the active catalog (e.g. gemini-3.1-flash-lite-preview):
+    # map to a tier alias when its tokens match, otherwise let the App use its default.
+    named = agy._tokens(raw)
+    matches = [alias for alias in client.TIER_ALIASES if agy._tokens(alias) <= named]
     return max(matches, key=lambda i: len(agy._tokens(i))) if matches else None
 
 

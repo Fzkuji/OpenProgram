@@ -52,7 +52,7 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>OpenProgram does not track your location in the background.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Send a location in a chat.</string>
+	<string>OpenProgram does not access your location.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Dictate messages by voice, and record voice messages and videos with sound.</string>
 	<key>NSMotionUsageDescription</key>

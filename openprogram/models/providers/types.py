@@ -139,10 +139,12 @@ class StreamOptions(BaseModel):
     # Read via ``opts.get("web_search")``.
     web_search: bool | None = None
     response_format: JsonSchemaOutput | None = None
-    # Provider-native server compaction & Anthropic Programmatic Tool Calling (PTC)
+    # Provider-native server compaction, context editing & Anthropic PTC
     server_compaction: bool | None = None
     compact_trigger: dict[str, Any] | None = None
     pause_after_compaction: bool | None = None
+    context_edits: Any | None = None
+    responses_compact: bool | None = None
     programmatic_tool_calling: bool | None = None
     container_id: str | None = None
     # Sequences the reply stops at, before writing them: Chat Completions'
@@ -163,6 +165,11 @@ class StreamOptions(BaseModel):
     # way of the company along its keys (``streaming/routing.py``); ``None``
     # for any of the provider's.
     only_credentials: Any | None = Field(default=None, exclude=True)
+    # Internal hint set by ``failures/failover.py`` when another candidate
+    # model is ready to take over on a pre-content failure. Lets
+    # ``credential_failover`` cap single-provider recovery waits so model
+    # failover is not stalled behind a 60 s cooldown sleep.
+    has_fallback_candidates: bool = Field(default=False, exclude=True)
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -383,6 +390,13 @@ class UserMessage(BaseModel):
     # the loop (steering). The host knows its own message by it when the loop
     # announces one. Never stored or sent.
     recorded_as: str | None = Field(default=None, exclude=True)
+    # Resolved reasoning effort for this turn (for mid-conversation effort
+    # deltas on providers that support them without mutating top-level
+    # request settings). Never stored or sent directly.
+    effort: str | None = Field(default=None, exclude=True)
+    # Internal per-request effort delta emitted right before this user message
+    # by adapters that support mid-conversation output_config. Never stored.
+    effort_delta: str | None = Field(default=None, exclude=True)
     timestamp: int  # Unix ms
 
 

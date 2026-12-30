@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 # 除 ``tool_profiles.READ_ONLY_TOOLS`` 之外明显安全的工具——任何模式都不需要判定。
 SAFE_AUTO_ALLOWLIST = frozenset({
-    "web_search", "web_fetch", "tool_search", "help",
+    "web_search", "web_fetch", "help",
     "task_start", "task_step", "task_list", "open_work",
     "ask_user_question", "request_secure_input", "send_message", "chat_send",
     # Attaching a file to this conversation is part of the reply; the
@@ -36,7 +36,7 @@ def safe_call(name: str, args, shell: str | None = None) -> bool:
     if name in READ_ONLY_TOOLS or name in SAFE_AUTO_ALLOWLIST:
         return True
     if name == "bash" and isinstance(args, dict):
-        # Not the profile's ``reads_only``: calls that have it run side by side, and ``cd`` must not.
+        # Forward ``shell`` so outside-agent commands are checked in their own shell grammar.
         from openprogram.runtime.permissions.rule import command_only_reads
         return command_only_reads(args, shell)
     # A tool whose arguments decide whether it only reads says so in its

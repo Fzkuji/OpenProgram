@@ -583,3 +583,137 @@ def test_a_server_error_keeps_polling(monkeypatch) -> None:
     calls = _poll_with(monkeypatch, 502, stop)
     _adapter().run(stop)
     assert len([u for u in calls if u.endswith("/getUpdates")]) == 2
+
+
+# --- Hardening: persistent client, atomic offset.json, 429 retry_after & backoff ---
+
+
+def test_telegram_reuses_persistent_client_and_recreates_on_transport_error(monkeypatch) -> None:
+    created: list[object] = []
+    closed: list[object] = []
+    stop = _Stop()
+    script: list[object] = [
+        (200, {"ok": True, "result": []}),
+        (200, {"ok": True, "result": []}),
+        httpx.ConnectError("reset"),
+        (200, {"ok": True, "result": []}),
+    ]
+
+    class _TrackedClient:
+        def __init__(self) -> None:
+            created.append(self)
+
+        def get(self, url: str, **_kw):
+            if url.endswith("/getMe"):
+                return httpx.Response(
+                    200, json={"ok": True, "result": {"id": 1, "username": "bot"}},
+                    request=httpx.Request("GET", url),
+                )
+            if not script:
+                stop.set()
+                return httpx.Response(
+                    200, json={"ok": True, "result": []},
+                    request=httpx.Request("GET", url),
+                )
+            nxt = script.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            status, body = nxt
+            return httpx.Response(status, json=body, request=httpx.Request("GET", url))
+
+        def close(self) -> None:
+            closed.append(self)
+
+    monkeypatch.setattr(
+        "openprogram.host.security.safe_http.safe_client",
+        lambda *_a, **_k: _TrackedClient(),
+    )
+    monkeypatch.setattr(telegram_module.random, "uniform", lambda _a, _b: 1.0)
+
+    _adapter().run(stop)
+
+    # First client handled getMe + 2 healthy polls + failed 3rd poll -> closed & recreated once.
+    assert len(created) == 2
+    assert closed == created
+    assert stop.waits == [telegram_module._POLL_BACKOFF_BASE]
+
+
+def test_telegram_offset_persists_atomically_via_replace_file_and_survives_restart(monkeypatch) -> None:
+    replace_calls: list[tuple[str, str]] = []
+    from openprogram.host._platform import filesystem as fs_mod
+
+    orig_replace = fs_mod.replace_file
+
+    def _spy_replace(src, dst, **kwargs):
+        replace_calls.append((str(src), str(dst)))
+        return orig_replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(fs_mod, "replace_file", _spy_replace)
+
+    ch = _adapter()
+    assert ch.offset == 0
+    stop = _Stop()
+    upd = _update("hi there", chat_type="private")
+    upd["update_id"] = 41
+    seen_offsets: list[int] = []
+
+    class _OffsetClient:
+        def __init__(self) -> None:
+            self.sent = False
+
+        def get(self, url: str, **kw):
+            if url.endswith("/getMe"):
+                return httpx.Response(200, json={"ok": True, "result": {"id": 1}}, request=httpx.Request("GET", url))
+            seen_offsets.append(kw["params"]["offset"])
+            if not self.sent:
+                self.sent = True
+                return httpx.Response(200, json={"ok": True, "result": [upd]}, request=httpx.Request("GET", url))
+            stop.set()
+            return httpx.Response(200, json={"ok": True, "result": [{"update_id": 99}]}, request=httpx.Request("GET", url))
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("openprogram.host.security.safe_http.safe_client", lambda *_a, **_k: _OffsetClient())
+    handled: list = []
+    monkeypatch.setattr(ch, "handle_inbound", handled.append)
+    ch.run(stop)
+
+    assert seen_offsets == [0, 42]
+    assert len(handled) == 1
+    assert ch.offset == 42
+    assert len(replace_calls) == 1
+    assert replace_calls[0][1].endswith("offset.json")
+
+    # Restarted adapter resumes at persisted offset 42.
+    restarted = TelegramChannel(account_id="a1")
+    assert restarted.offset == 42
+
+    # Simulated disk failure preserves the previously committed offset.
+    monkeypatch.setattr(os, "fsync", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
+    telegram_module._save_offset_for_account("a1", 99)
+    assert telegram_module._load_offset_for_account("a1") == 42
+
+
+def test_telegram_honors_429_retry_after_and_jittered_exponential_backoff(monkeypatch) -> None:
+    monkeypatch.setattr(telegram_module.random, "uniform", lambda _a, _b: 1.0)
+    responses = [
+        # Telegram 429 with parameters.retry_after in non-2xx JSON body
+        (429, {"ok": False, "error_code": 429, "parameters": {"retry_after": 17}}),
+        # 429 without parameters.retry_after falls back to exponential backoff (attempt 2 -> 4.0s)
+        (429, {"ok": False, "error_code": 429}),
+        # Healthy poll resets consecutive error count
+        (200, {"ok": True, "result": []}),
+        # 503 after healthy poll starts back at base backoff (2.0s)
+        (503, {"ok": False}),
+    ]
+    client, sleeps = _run_telegram(monkeypatch, responses)
+    assert client.polls == 4
+    assert sleeps == [17.0, 4.0, 2.0]
+
+
+def test_telegram_poll_backoff_applies_jitter_and_caps() -> None:
+    samples = [telegram_module._poll_backoff(1) for _ in range(20)]
+    assert all(1.6 <= s <= 2.4 for s in samples)
+    high = telegram_module._poll_backoff(20)
+    assert 48.0 <= high <= 72.0

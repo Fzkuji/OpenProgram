@@ -9,6 +9,7 @@ import { useCurrentProject } from "@/lib/files/files-shared";
 import { besideLine, noSnapshotLine } from "@/lib/files/project-snapshots";
 import { OpenInEditorButton, useOpenInEditor } from "@/components/files/open-in-editor";
 import { Button } from "@/components/ui/button";
+import { SearchInput } from "@/components/ui/search-input";
 import { HoverTip } from "@/components/ui/tooltip";
 
 import {
@@ -77,6 +78,8 @@ type ReviewMemory = {
   scope: ReviewScope;
   selectedPath: string;
   category: ReviewCategory;
+  query: string;
+  sort: ReviewSort;
   view: "changes" | "preview";
   scopeState: ScopeState;
   diffState: DiffState;
@@ -90,6 +93,14 @@ const CATEGORY_GLYPHS: Record<"All" | "Code" | "Tests" | "Docs" | "Large", MenuG
   Docs: "document-text",
   Large: "database",
 };
+const SORT_OPTIONS = ["path", "recent", "category"] as const;
+type ReviewSortOption = (typeof SORT_OPTIONS)[number];
+const SORT_GLYPHS: Record<ReviewSortOption, MenuGlyph> = {
+  path: "folder",
+  recent: "clock-circle",
+  category: "layers",
+};
+const QUERY_DEBOUNCE_MS = 150;
 
 const MEMORY_LIMIT = 16;
 const remembered = new Map<string, ReviewMemory>();
@@ -149,10 +160,11 @@ export function ReviewTabPane({
   const [fileLine, setFileLine] = useState<{ path: string; line: number } | null>(null);
   const diffBody = useRef<HTMLDivElement>(null);
   const diffScroll = useRef(0);
-  // The protocol supports query/sort, but this pane currently keeps the
-  // default values without adding controls to the existing toolbar layout.
-  const query = "";
-  const sort: ReviewSort = "path";
+  const [queryInput, setQueryInput] = useState(memory?.query ?? "");
+  const [query, setQuery] = useState(memory?.query ?? "");
+  const [sort, setSort] = useState<ReviewSort>(memory?.sort ?? "path");
+  const queryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastQueryRef = useRef(memory?.query ?? "");
   const staleRecoveryRef = useRef<string | null>(null);
   const diffCursorRecoveryRef = useRef<string | null>(null);
   const [scopeState, setScopeState] = useState<ScopeState>(() => memory?.scopeState ?? {
@@ -167,10 +179,13 @@ export function ReviewTabPane({
   const [diffState, setDiffState] = useState<DiffState>(() => memory?.diffState ?? { loading: false });
   const diffShown = useRef(diffState);
   diffShown.current = diffState;
+  useEffect(() => () => {
+    if (queryTimerRef.current !== null) clearTimeout(queryTimerRef.current);
+  }, []);
   useEffect(() => {
     if (scopeState.loading || diffState.loading) return;
-    remember(source, { opening, scope, selectedPath, category, view, scopeState, diffState });
-  }, [source, opening, scope, selectedPath, category, view, scopeState, diffState]);
+    remember(source, { opening, scope, selectedPath, category, query, sort, view, scopeState, diffState });
+  }, [source, opening, scope, selectedPath, category, query, sort, view, scopeState, diffState]);
 
   const clearReviewForStale = useCallback(() => {
     setSelectedPath("");
@@ -207,11 +222,18 @@ export function ReviewTabPane({
 
   useEffect(() => {
     if (quiet.current.reset) { quiet.current.reset = false; return; }
+    if (queryTimerRef.current !== null) {
+      clearTimeout(queryTimerRef.current);
+      queryTimerRef.current = null;
+    }
+    lastQueryRef.current = "";
     staleRecoveryRef.current = null;
     diffCursorRecoveryRef.current = null;
     setScope(initialScope);
     setWorkingFolder(initialFolder);
     setSelectedPath(initialPath ?? "");
+    setQueryInput("");
+    setQuery("");
     listAgain();
   }, [initialScope, initialPath, initialFolder, opened, sessionId, assistantMsgId, listAgain]);
 
@@ -494,6 +516,12 @@ const data = await requestReviewScope({
     Docs: text("Docs", "文档"),
     Large: text("Large", "大文件"),
   };
+  const sortLabels: Record<ReviewSort, string> = {
+    path: text("Path", "路径"),
+    alpha: text("Path", "路径"),
+    recent: text("Recent", "最近修改"),
+    category: text("Category", "文件分类"),
+  };
 
   const chooseScope = (value: ReviewScope) => {
     setScope(value);
@@ -506,6 +534,41 @@ const data = await requestReviewScope({
     setSelectedPath("");
     listAgain();
   };
+  const chooseSort = (value: ReviewSort) => {
+    setSort(value);
+    staleRecoveryRef.current = null;
+    listAgain();
+  };
+  const commitQuery = useCallback((nextRaw: string) => {
+    if (queryTimerRef.current !== null) {
+      clearTimeout(queryTimerRef.current);
+      queryTimerRef.current = null;
+    }
+    const next = nextRaw.trim();
+    if (next === lastQueryRef.current) return;
+    lastQueryRef.current = next;
+    staleRecoveryRef.current = null;
+    setQuery(next);
+    setFileCursor(null);
+    setDiffCursor(null);
+    setDiffHistory([]);
+    setScopeState((current) => ({ ...current, snapshot_id: undefined }));
+  }, []);
+  const handleQueryChange = useCallback((nextRaw: string) => {
+    setQueryInput(nextRaw);
+    if (queryTimerRef.current !== null) {
+      clearTimeout(queryTimerRef.current);
+      queryTimerRef.current = null;
+    }
+    if (!nextRaw.trim()) {
+      commitQuery("");
+      return;
+    }
+    queryTimerRef.current = setTimeout(() => {
+      queryTimerRef.current = null;
+      commitQuery(nextRaw);
+    }, QUERY_DEBOUNCE_MS);
+  }, [commitQuery]);
   const chooseFile = (path: string) => {
     diffScroll.current = 0;
     setFileLine(null);
@@ -527,7 +590,16 @@ const data = await requestReviewScope({
   };
   // What stands where the files or the diff would: that there are none, or
   // why the server could not list them. Nothing while they are read.
-  const notice = reviewScopeIsEmpty(scopeState) ? text("No changes in this scope", "此范围没有修改")
+  const filtered = Boolean(query || category !== "All");
+  const showFileFilter = scopeState.files.length > 0
+    || scopeState.file_count > 0
+    || queryInput.length > 0
+    || query.length > 0
+    || (scopeState.loading && scopeState.status === "ready");
+  const notice = reviewScopeIsEmpty(scopeState)
+    ? (filtered
+      ? text("No files match this filter", "没有匹配筛选条件的文件")
+      : text("No changes in this scope", "此范围没有修改"))
     : !scopeState.loading && scopeState.status === "unavailable" ? unlisted[scopeState.reason ?? ""] : undefined;
   // Only the lists of what the agent changed say it; Git answers the others.
   const facts = scopeState.loading ? [] : [noSnapshotLine(scopeState, text), besideLine(scopeState.beside, text)].filter(Boolean);
@@ -797,6 +869,26 @@ const data = await requestReviewScope({
                 ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger className={cn(itemCls(false), MENU_ITEM_STATES)}>
+                <MenuRow glyph="sort-vertical" label={text("Sort by", "排序方式")} trail={sortLabels[sort]} submenu />
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className={cn(MENU_PANEL, "text-text-primary")}>
+                {SORT_OPTIONS.map((value) => (
+                  <DropdownMenuItem
+                    key={value}
+                    className={cn(itemCls(false), MENU_ITEM_STATES)}
+                    onSelect={() => chooseSort(value)}
+                  >
+                    <MenuRow
+                      glyph={SORT_GLYPHS[value]}
+                      label={sortLabels[value]}
+                      checked={sort === value || (value === "path" && sort === "alpha")}
+                    />
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
@@ -806,6 +898,25 @@ const data = await requestReviewScope({
 
       <div className={`${styles.body} grid grid-cols-[minmax(0,1fr)] flex-1 min-h-0`}>
         <aside className={styles.files} aria-label={text("Changed files", "修改的文件")}>
+          {showFileFilter ? (
+            <SearchInput
+              value={queryInput}
+              onChange={handleQueryChange}
+              placeholder={text("Filter files…", "筛选文件…")}
+              aria-label={text("Filter files", "筛选文件")}
+              className="mb-2"
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitQuery(queryInput);
+                } else if (event.key === "Escape" && queryInput) {
+                  event.preventDefault();
+                  handleQueryChange("");
+                }
+              }}
+            />
+          ) : null}
           {/* Files already read stay while they are read again; with none,
               the list is blank until they arrive. A failed read says nothing. */}
           {scopeState.files.length === 0 ? (
@@ -1032,6 +1143,7 @@ const data = await requestReviewScope({
               // It stays mounted behind the file, with a comment that is being written.
               <div className={fileShown ? "hidden" : undefined}><ReviewDiff
                 diff={diffState.diff!}
+                filePath={selected.rel || selected.path}
                 continued={diffState.continued}
                 op={selected?.op}
                 // Revert writes the working file on this computer, so not the

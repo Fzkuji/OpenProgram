@@ -366,12 +366,27 @@ def _default_title(req: TurnRequest) -> str:
     return _title_from_text(req.user_text or "") or "New chat"
 
 
+def _is_externally_titled(row: Optional[dict]) -> bool:
+    """True when a conversation was synced/imported from an external app and already has a title."""
+    if not isinstance(row, dict):
+        return False
+    extra = row.get("extra_meta") or {}
+    imported = row.get("imported_from") or extra.get("imported_from")
+    return (
+        isinstance(imported, dict)
+        and bool(imported.get("agent"))
+        and bool(str(row.get("title") or "").strip())
+    )
+
+
 def _maybe_auto_title(db, session_id: str, session: dict,
                       user_text: str, assistant_text: str = "") -> None:
     """Auto-title a session, potentially multiple times as conversation
     grows.
 
-    Skipped when the user typed the session's title (``_user_titled``).
+    Skipped when the user typed the session's title (``_user_titled``),
+    or when the session is synced from an external app and already carries
+    a title (the external app owns its title unless renamed here).
     Otherwise triggers at turn thresholds defined in
     ``_RETITLE_AT_TURNS`` — the first turn gets an immediate truncated
     title plus a background LLM call; subsequent thresholds only do the
@@ -387,7 +402,7 @@ def _maybe_auto_title(db, session_id: str, session: dict,
     except Exception:
         stored = session
     extra = (stored.get("extra_meta") or {})
-    if extra.get("_user_titled"):
+    if extra.get("_user_titled") or _is_externally_titled(stored):
         return
     stripped = (user_text or "").strip()
     if not stripped:
@@ -449,7 +464,7 @@ def _maybe_auto_title(db, session_id: str, session: dict,
             cur = db.get_session(session_id)
             if cur is None:
                 return
-            if (cur.get("extra_meta") or {}).get("_user_titled"):
+            if (cur.get("extra_meta") or {}).get("_user_titled") or _is_externally_titled(cur):
                 return
             if cur.get("title", "") != expected_title:
                 return

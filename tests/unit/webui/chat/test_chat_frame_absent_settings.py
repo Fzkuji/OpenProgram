@@ -68,7 +68,12 @@ _SENT = {"thinking_effort": "high", "web_search": False, "permission_mode": "ask
          "sandbox_enabled": True, "additional_working_dirs": ["/tmp"],
          "service_tier": "priority", "surface": {"kind": "browser"},
          "turn_model": "anthropic/claude-x", "turn_effort": "high",
-         "turn_permission_mode": "ask", "turn_no_web": True, "knowledge": ["k1"]}
+         "turn_permission_mode": "ask", "turn_no_web": True,
+         "turn_max_turns": 3, "turn_max_budget_usd": 0.25,
+         "turn_fallback_models": ["openai/gpt-5-mini"],
+         "turn_allowed_tools": ["read"], "turn_disallowed_tools": ["bash"],
+         "turn_append_system_prompt": "Be concise.",
+         "knowledge": ["k1"]}
 
 
 def test_every_override_has_a_sample_and_says_whether_it_sticks():

@@ -236,6 +236,7 @@ def _refresh(rest: _Rest) -> Optional[_Rest]:
         return None
     from openprogram.models.listing import auto_model
     auto_model.cache_read(rest.session_id, rest.branch_id, source.model)
+    fork.touch_cache(rest.session_id, rest.anchor_id, refreshed_at=now)
     return replace(rest, refreshed_at=now, sent=rest.sent + 1)
 
 

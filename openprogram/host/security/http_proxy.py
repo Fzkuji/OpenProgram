@@ -48,6 +48,30 @@ PROXY_ENV_KEYS = (
 _LOOPBACK_NO_PROXY = ("localhost", "127.0.0.1", "::1")
 
 
+def _normalize_proxy_url(url: str, *, socks_slot: bool = False) -> str:
+    """Normalize proxy URLs so ``httpx.Proxy`` accepts them (e.g. ``socks://`` -> ``socks5://``).
+
+    macOS ``_scproxy`` populates its ``socks`` slot with an ``http://`` prefix (or bare
+    ``host:port``); when ``socks_slot=True`` normalize those to ``socks5://``.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        scheme = "socks5" if socks_slot else "http"
+        return f"{scheme}://{raw}"
+    scheme, _, rest = raw.partition("://")
+    low = scheme.lower()
+    if low == "socks" or (socks_slot and low == "http"):
+        return f"socks5://{rest}"
+    return f"{low}://{rest}"
+
+
+def has_explicit_override() -> bool:
+    """Return True when ``OPENPROGRAM_PROXY_URL`` is explicitly set in the environment."""
+    return bool((os.environ.get("OPENPROGRAM_PROXY_URL") or "").strip())
+
+
 def _system_proxies() -> dict[str, str]:
     """Read macOS/Windows OS proxy settings directly without urllib's NO_PROXY bug."""
     system_reader = getattr(urllib.request, "getproxies_macosx_sysconf", None)
@@ -59,7 +83,22 @@ def _system_proxies() -> dict[str, str]:
         raw = system_reader()
     except Exception:  # noqa: BLE001 - unreadable OS settings behave as no proxy
         return {}
-    return {str(k).lower(): str(v) for k, v in raw.items() if isinstance(v, str) and v}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(v, str) or not v:
+            continue
+        key = str(k).lower()
+        if key == "no":
+            out[key] = v
+        elif key == "socks":
+            normalized = _normalize_proxy_url(v, socks_slot=True)
+            if normalized:
+                out[key] = normalized
+        else:
+            normalized = _normalize_proxy_url(v)
+            if normalized:
+                out[key] = normalized
+    return out
 
 
 def _merge_no_proxy(existing: str, extra: tuple[str, ...]) -> str:
@@ -85,7 +124,7 @@ def subprocess_proxy_env(base: Mapping[str, str] | None = None) -> dict[str, str
             env.pop(key, None)
         return env
 
-    override = (env.get("OPENPROGRAM_PROXY_URL") or "").strip()
+    override = _normalize_proxy_url(env.get("OPENPROGRAM_PROXY_URL") or "")
     if override:
         for key in _PROXY_ROUTE_KEYS:
             env.pop(key, None)
@@ -98,17 +137,21 @@ def subprocess_proxy_env(base: Mapping[str, str] | None = None) -> dict[str, str
         return env
 
     if any(env.get(key) for key in _PROXY_ROUTE_KEYS):
+        for key in _PROXY_ROUTE_KEYS:
+            if env.get(key):
+                env[key] = _normalize_proxy_url(env[key])
         return env
 
     proxies = _system_proxies()
     if proxies.get("https"):
-        env["HTTPS_PROXY"] = proxies["https"]
+        env["HTTPS_PROXY"] = _normalize_proxy_url(proxies["https"])
     if proxies.get("http"):
-        env["HTTP_PROXY"] = proxies["http"]
+        env["HTTP_PROXY"] = _normalize_proxy_url(proxies["http"])
     if not (proxies.get("https") or proxies.get("http")):
-        fallback = proxies.get("all") or proxies.get("socks")
-        if fallback:
-            env["ALL_PROXY"] = fallback
+        if proxies.get("all"):
+            env["ALL_PROXY"] = _normalize_proxy_url(proxies["all"])
+        elif proxies.get("socks"):
+            env["ALL_PROXY"] = _normalize_proxy_url(proxies["socks"], socks_slot=True)
     if proxies.get("no") and not (env.get("NO_PROXY") or env.get("no_proxy")):
         env["NO_PROXY"] = proxies["no"]
     return env
@@ -130,22 +173,25 @@ def get_proxy_mounts() -> dict[str, str | None] | None:
     bypasses = urllib.request.getproxies_environment().get("no", "")
     if "*" in (value.strip() for value in bypasses.split(",")):
         return None
-    env_map: dict[str, str | None] = dict(get_environment_proxies())
+    env_map: dict[str, str | None] = {
+        pattern: (_normalize_proxy_url(url) if isinstance(url, str) else None)
+        for pattern, url in get_environment_proxies().items()
+    }
     # urllib's getproxies() suppresses system fallback even when the only
     # environment entry is NO_PROXY. Worker launchers commonly set that entry
     # to protect localhost, so merge the system routes in this one case.
     if not any(value is not None for value in env_map.values()):
         system = _system_proxies()
         system_map = {
-            f"{scheme}://": value
+            f"{scheme}://": _normalize_proxy_url(value)
             for scheme, value in system.items()
             if scheme in {"http", "https", "all"}
         }
         if not system_map and system.get("socks"):
-            system_map["all://"] = system["socks"]
+            system_map["all://"] = _normalize_proxy_url(system["socks"], socks_slot=True)
         env_map = {**system_map, **env_map}
 
-    override = os.environ.get("OPENPROGRAM_PROXY_URL", "").strip()
+    override = _normalize_proxy_url(os.environ.get("OPENPROGRAM_PROXY_URL", ""))
     if override:
         # Keep the NO_PROXY bypass entries (value None), replace the rest.
         mounts: dict[str, str | None] = {

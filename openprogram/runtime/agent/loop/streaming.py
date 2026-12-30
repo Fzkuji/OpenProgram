@@ -1,17 +1,21 @@
 """One provider response: stream the assistant message, steer preemption and provider failover."""
 from __future__ import annotations
 
-import contextlib
-
 import asyncio
+from collections.abc import Callable, Mapping
+import contextlib
+from dataclasses import dataclass, replace
 import inspect
+import json
+import re
 import time
-from dataclasses import replace
 from typing import Any
 
 from openprogram.models.providers.types import (
     AssistantMessage,
     Context,
+    TextContent,
+    ThinkingContent,
     Tool,
 )
 from openprogram.models.providers.failures.errors import ExecInterrupt, ExecCancelled
@@ -27,6 +31,7 @@ from openprogram.runtime.agent.loop.types import (
     AgentEventMessageEnd,
     AgentEventMessageStart,
     AgentEventMessageUpdate,
+    AgentEventToolPreparing,
     AgentLoopConfig,
     AgentMessage,
     StreamFn,
@@ -723,6 +728,28 @@ async def _poll_steerable_event(
     return False, event, next_steer_check, reader_left
 
 
+def _has_steered_partial(message: AssistantMessage) -> bool:
+    """Whether a steer-cut partial holds any content worth keeping in context."""
+    for block in message.content:
+        if isinstance(block, TextContent):
+            if block.text:
+                return True
+        elif isinstance(block, ThinkingContent):
+            if block.thinking:
+                return True
+        elif isinstance(block, dict):
+            kind = block.get("type")
+            if kind == "text" and block.get("text"):
+                return True
+            if kind == "thinking" and block.get("thinking"):
+                return True
+            if kind not in ("text", "thinking"):
+                return True
+        else:
+            return True
+    return False
+
+
 def _handle_steer_interrupt(
     context: AgentContext,
     config: AgentLoopConfig,
@@ -742,11 +769,17 @@ def _handle_steer_interrupt(
         )
     )
     message.stop_reason = "aborted"
-    if added_partial:
-        context.messages[-1] = message
+    if _has_steered_partial(message):
+        if added_partial:
+            context.messages[-1] = message
+        else:
+            context.messages.append(message)
+            ev_stream.push(AgentEventMessageStart(message=message))
     else:
-        context.messages.append(message)
-        ev_stream.push(AgentEventMessageStart(message=message))
+        if added_partial:
+            context.messages.pop()
+        else:
+            ev_stream.push(AgentEventMessageStart(message=message))
     ev_stream.push(AgentEventMessageEnd(message=message))
     response.status = "completed"
     return _SteeredResponse(message)
@@ -817,6 +850,529 @@ def _handle_terminal_event(
     return final_message
 
 
+_WRITER_PREPARING_TOOLS = frozenset({"write", "edit", "apply_patch"})
+_HIDDEN_PREPARING_TOOLS = frozenset({
+    "task_start",
+    "task_step",
+    "task_list",
+    "__openprogram_submit_json",
+})
+_TOOL_PREPARING_DELTA_INTERVAL_S = 0.28
+_TOOL_PREPARING_HEAD_CAP = 2048
+_COMPACT_INPUT_KEYS = frozenset({
+    "path", "file_path", "filename", "file", "notebook_path",
+    "command", "cmd", "pattern", "query", "regex", "glob", "symbol",
+    "url", "q", "action", "select", "call", "channel", "to", "app",
+    "name", "program", "skill", "label", "section", "target", "epoch_id",
+    "description", "ids", "wait_all", "reason", "question", "prompt",
+    "title", "task",
+})
+_TARGET_HINT_KEYS = (
+    "file_path", "path", "filename", "file", "notebook_path",
+    "command", "cmd", "pattern", "query", "regex", "glob", "symbol",
+    "url", "q", "select", "label", "section", "target", "channel",
+    "to", "app", "name", "program", "skill", "description", "title", "task",
+)
+_PARTIAL_CALL_RE = re.compile(r'"call"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_PARTIAL_TARGET_RE = re.compile(
+    r'"(?P<key>file_path|path|filename|file|notebook_path|command|cmd|pattern|query|regex|glob|symbol|url|select|label|section|target|channel|to|app|name|program|skill|description|title|task)"\s*:\s*"(?P<val>(?:[^"\\]|\\.)*)"'
+)
+_PATCH_FILE_RE = re.compile(r"\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+([^\r\n\\\"]+)")
+
+
+def _field(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _decode_json_fragment(raw: str) -> str:
+    try:
+        decoded = json.loads(f'"{raw}"')
+        if isinstance(decoded, str):
+            return decoded
+    except ValueError:
+        pass
+    return raw
+
+
+def _first_line_bounded(value: str, limit: int = 200) -> str:
+    text = value.strip()
+    if not text:
+        return ""
+    first = text.splitlines()[0].strip() if "\n" in text else text
+    return first[:limit] if len(first) > limit else first
+
+
+def _compact_args_dict(args: Mapping[str, Any], *, depth: int = 0) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in args.items():
+        if key == "arguments" and depth == 0 and isinstance(val, Mapping):
+            nested = _compact_args_dict(val, depth=1)
+            if nested:
+                out[key] = nested
+            continue
+        if key not in _COMPACT_INPUT_KEYS:
+            continue
+        if isinstance(val, str):
+            trimmed = _first_line_bounded(val, 200)
+            if trimmed:
+                out[key] = trimmed
+        elif isinstance(val, (int, float, bool)):
+            out[key] = val
+        elif isinstance(val, list):
+            items = [
+                _first_line_bounded(str(item), 60)
+                for item in val[:8]
+                if isinstance(item, (str, int, float)) and str(item).strip()
+            ]
+            if items:
+                out[key] = items
+    return out
+
+
+def _extract_target_hint(tool_name: str, args: Any) -> str | None:
+    if not isinstance(args, Mapping):
+        return None
+    if tool_name == "tool_search" and isinstance(args.get("call"), str) and args["call"].strip():
+        nested = args.get("arguments")
+        if isinstance(nested, Mapping):
+            nested_hint = _extract_target_hint(args["call"].strip(), nested)
+            if nested_hint:
+                return nested_hint
+    if tool_name == "apply_patch":
+        patch = args.get("patch") or args.get("input")
+        if isinstance(patch, str):
+            match = _PATCH_FILE_RE.search(patch)
+            if match:
+                return _first_line_bounded(match.group(1), 200) or None
+    for key in _TARGET_HINT_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            return _first_line_bounded(val, 200) or None
+    return None
+
+
+def _compact_preparing_input(tool_name: str, args: Any) -> str | None:
+    if not isinstance(args, Mapping) or not args:
+        return None
+    compact = _compact_args_dict(args)
+    if tool_name == "apply_patch" and "path" not in compact:
+        hint = _extract_target_hint(tool_name, args)
+        if hint:
+            compact["path"] = hint
+    if not compact:
+        return None
+    try:
+        return json.dumps(compact, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _effective_tool_name(tool_name: str, args: Any) -> str:
+    if tool_name == "tool_search" and isinstance(args, Mapping):
+        call = args.get("call")
+        if isinstance(call, str) and call.strip():
+            return call.strip()
+    return tool_name
+
+
+def _writer_metrics(tool_name: str, args: Any) -> tuple[int | None, int | None]:
+    eff = _effective_tool_name(tool_name, args)
+    if eff not in _WRITER_PREPARING_TOOLS or not isinstance(args, Mapping):
+        return None, None
+    target_args = args.get("arguments") if tool_name == "tool_search" and isinstance(args.get("arguments"), Mapping) else args
+    if not isinstance(target_args, Mapping):
+        return None, None
+    body: str | None = None
+    if eff == "write" and isinstance(target_args.get("content"), str):
+        body = target_args["content"]
+    elif eff == "edit" and isinstance(target_args.get("new_string"), str):
+        body = target_args["new_string"]
+    elif eff == "apply_patch":
+        raw = target_args.get("patch") or target_args.get("input")
+        if isinstance(raw, str):
+            body = raw
+    if not body:
+        return None, None
+    byte_count = len(body.encode("utf-8"))
+    line_count = body.count("\n") + (0 if body.endswith("\n") else 1)
+    return byte_count, line_count
+
+
+def _tool_block_at(inner: Any) -> Any:
+    tool_call = getattr(inner, "tool_call", None)
+    if tool_call is not None:
+        return tool_call
+    partial = getattr(inner, "partial", None)
+    content = getattr(partial, "content", None)
+    idx = getattr(inner, "content_index", None)
+    if isinstance(idx, int) and isinstance(content, list) and 0 <= idx < len(content):
+        return content[idx]
+    return None
+
+
+def _message_has_tool_calls(message: Any) -> bool:
+    for block in getattr(message, "content", None) or ():
+        if _field(block, "type") in ("toolCall", "tool_use"):
+            return True
+    return False
+
+
+@dataclass
+class _PreparingEntry:
+    call_id: str
+    content_index: int
+    tool_name: str
+    proxied_tool: str | None = None
+    phase: str = "preparing"
+    bytes: int = 0
+    lines: int = 0
+    target_key: str | None = None
+    target_hint: str | None = None
+    head_buf: str = ""
+    last_emit: float = 0.0
+    last_emitted_bytes: int = 0
+    last_emitted_target: str | None = None
+    last_emitted_proxied: str | None = None
+
+
+class ToolPreparingTracker:
+    """Track mid-generation tool-call deltas and emit throttled ephemeral ``tool_preparing`` dicts.
+
+    Never writes to SQLite or mutates durable blocks; reconciles on
+    ``tool_execution_start`` and clears cleanly on retry, abort, or turn end.
+    """
+
+    def __init__(
+        self,
+        *,
+        throttle_s: float = _TOOL_PREPARING_DELTA_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+        hidden_tools: frozenset[str] = frozenset(),
+    ) -> None:
+        self._throttle_s = max(0.0, float(throttle_s))
+        self._clock = clock
+        self._hidden_tools = hidden_tools
+        self._by_index: dict[int, _PreparingEntry] = {}
+        self._by_id: dict[str, _PreparingEntry] = {}
+        self._suppressed_ids: set[str] = set()
+
+    @property
+    def active_ids(self) -> tuple[str, ...]:
+        return tuple(self._by_id.keys())
+
+    def _is_hidden(self, tool_name: str, proxied: str | None = None) -> bool:
+        if not tool_name or tool_name in _HIDDEN_PREPARING_TOOLS or tool_name in self._hidden_tools:
+            return True
+        return bool(proxied and (proxied in _HIDDEN_PREPARING_TOOLS or proxied in self._hidden_tools))
+
+    def _partial_input_json(self, entry: _PreparingEntry) -> str | None:
+        if entry.tool_name == "tool_search" and entry.proxied_tool:
+            nested: dict[str, Any] = {}
+            if entry.target_hint:
+                key = entry.target_key or "path"
+                nested[key] = entry.target_hint
+            payload: dict[str, Any] = {"call": entry.proxied_tool}
+            if nested:
+                payload["arguments"] = nested
+            return json.dumps(payload, ensure_ascii=False)
+        if entry.target_hint:
+            key = entry.target_key or "path"
+            return json.dumps({key: entry.target_hint}, ensure_ascii=False)
+        return None
+
+    def _build_event(
+        self,
+        entry: _PreparingEntry,
+        *,
+        input_json: str | None = None,
+        byte_count: int | None = None,
+        line_count: int | None = None,
+    ) -> dict[str, Any]:
+        event: dict[str, Any] = {
+            "type": "tool_preparing",
+            "tool_call_id": entry.call_id,
+            "tool": entry.tool_name,
+            "phase": entry.phase,
+        }
+        if entry.target_hint:
+            event["target_hint"] = entry.target_hint
+        effective_input = input_json if input_json is not None else self._partial_input_json(entry)
+        if effective_input:
+            event["input"] = effective_input
+        eff_tool = entry.proxied_tool or entry.tool_name
+        if eff_tool in _WRITER_PREPARING_TOOLS:
+            out_bytes = byte_count if byte_count is not None else entry.bytes
+            out_lines = line_count if line_count is not None else entry.lines
+            if out_bytes > 0:
+                event["bytes"] = out_bytes
+            if out_lines > 0:
+                event["lines"] = out_lines
+        return event
+
+    def _start_entry(self, inner: Any) -> _PreparingEntry | None:
+        block = _tool_block_at(inner)
+        if block is None:
+            return None
+        tool_name = str(_field(block, "name") or "").strip()
+        if not tool_name:
+            return None
+        idx = getattr(inner, "content_index", -1)
+        idx = idx if isinstance(idx, int) else -1
+        call_id = str(_field(block, "id") or "").strip() or (f"idx:{idx}" if idx >= 0 else "")
+        if not call_id or call_id in self._suppressed_ids:
+            return None
+        args = _field(block, "arguments")
+        proxied = _effective_tool_name(tool_name, args)
+        proxied_tool = proxied if proxied != tool_name else None
+        if self._is_hidden(tool_name, proxied_tool):
+            self._suppressed_ids.add(call_id)
+            return None
+        entry = self._by_id.get(call_id)
+        if entry is None:
+            entry = _PreparingEntry(
+                call_id=call_id,
+                content_index=idx,
+                tool_name=tool_name,
+                proxied_tool=proxied_tool,
+            )
+            self._by_id[call_id] = entry
+        else:
+            entry.tool_name = tool_name
+            if proxied_tool:
+                entry.proxied_tool = proxied_tool
+            if idx >= 0:
+                entry.content_index = idx
+        if idx >= 0:
+            self._by_index[idx] = entry
+        hint = _extract_target_hint(tool_name, args)
+        if hint:
+            entry.target_hint = hint
+        return entry
+
+    def _scan_partial_head(self, entry: _PreparingEntry) -> None:
+        buf = entry.head_buf
+        if not buf:
+            return
+        if entry.tool_name == "tool_search" and not entry.proxied_tool:
+            match_call = _PARTIAL_CALL_RE.search(buf)
+            if match_call:
+                decoded = _decode_json_fragment(match_call.group(1)).strip()
+                if decoded and decoded != "tool_search":
+                    entry.proxied_tool = decoded
+        if not entry.target_hint:
+            eff = entry.proxied_tool or entry.tool_name
+            if eff == "apply_patch":
+                patch_match = _PATCH_FILE_RE.search(buf)
+                if patch_match:
+                    entry.target_key = "path"
+                    entry.target_hint = _first_line_bounded(_decode_json_fragment(patch_match.group(1)), 200) or None
+            if not entry.target_hint:
+                match_target = _PARTIAL_TARGET_RE.search(buf)
+                if match_target:
+                    decoded_val = _first_line_bounded(_decode_json_fragment(match_target.group("val")), 200)
+                    if decoded_val:
+                        entry.target_key = match_target.group("key")
+                        entry.target_hint = decoded_val
+
+    def on_message_update(self, inner: Any) -> dict[str, Any] | None:
+        inner_type = getattr(inner, "type", None)
+        if inner_type == "toolcall_start":
+            entry = self._start_entry(inner)
+            if entry is None:
+                return None
+            block = _tool_block_at(inner)
+            args = _field(block, "arguments")
+            compact_input = _compact_preparing_input(entry.tool_name, args)
+            entry.phase = "preparing"
+            entry.last_emit = self._clock()
+            entry.last_emitted_target = entry.target_hint
+            entry.last_emitted_proxied = entry.proxied_tool
+            return self._build_event(entry, input_json=compact_input)
+
+        if inner_type == "toolcall_delta":
+            idx = getattr(inner, "content_index", None)
+            entry = self._by_index.get(idx) if isinstance(idx, int) else None
+            if entry is None:
+                entry = self._start_entry(inner)
+            if entry is None:
+                return None
+            delta = getattr(inner, "delta", "") or ""
+            if not isinstance(delta, str) or not delta:
+                return None
+            entry.bytes += len(delta.encode("utf-8"))
+            entry.lines += delta.count("\\n") + delta.count("\n")
+            if len(entry.head_buf) < _TOOL_PREPARING_HEAD_CAP:
+                remaining = _TOOL_PREPARING_HEAD_CAP - len(entry.head_buf)
+                entry.head_buf += delta[:remaining]
+                self._scan_partial_head(entry)
+            if self._is_hidden(entry.tool_name, entry.proxied_tool):
+                self._suppressed_ids.add(entry.call_id)
+                return self._clear_call(entry.call_id)
+            eff = entry.proxied_tool or entry.tool_name
+            now = self._clock()
+            target_changed = bool(entry.target_hint and entry.target_hint != entry.last_emitted_target)
+            proxied_changed = bool(entry.proxied_tool and entry.proxied_tool != entry.last_emitted_proxied)
+            writer_due = (
+                eff in _WRITER_PREPARING_TOOLS
+                and entry.bytes > entry.last_emitted_bytes
+                and (now - entry.last_emit) >= self._throttle_s
+            )
+            if not (target_changed or proxied_changed or writer_due):
+                return None
+            entry.last_emit = now
+            entry.last_emitted_bytes = entry.bytes
+            entry.last_emitted_target = entry.target_hint
+            entry.last_emitted_proxied = entry.proxied_tool
+            return self._build_event(entry)
+
+        if inner_type == "toolcall_end":
+            block = _tool_block_at(inner)
+            if block is None:
+                return None
+            tool_name = str(_field(block, "name") or "").strip()
+            idx = getattr(inner, "content_index", -1)
+            idx = idx if isinstance(idx, int) else -1
+            call_id = str(_field(block, "id") or "").strip() or (f"idx:{idx}" if idx >= 0 else "")
+            args = _field(block, "arguments")
+            proxied = _effective_tool_name(tool_name, args)
+            proxied_tool = proxied if proxied != tool_name else None
+            if self._is_hidden(tool_name, proxied_tool):
+                if call_id:
+                    self._suppressed_ids.add(call_id)
+                    return self._clear_call(call_id)
+                return None
+            entry = self._start_entry(inner)
+            if entry is None:
+                return None
+            entry.phase = "ready"
+            hint = _extract_target_hint(entry.tool_name, args)
+            if hint:
+                entry.target_hint = hint
+            compact_input = _compact_preparing_input(entry.tool_name, args)
+            byte_count, line_count = _writer_metrics(entry.tool_name, args)
+            entry.last_emit = self._clock()
+            entry.last_emitted_target = entry.target_hint
+            entry.last_emitted_proxied = entry.proxied_tool
+            if byte_count is not None:
+                entry.last_emitted_bytes = byte_count
+            return self._build_event(
+                entry,
+                input_json=compact_input,
+                byte_count=byte_count,
+                line_count=line_count,
+            )
+
+        if (inner_type == "retry" and getattr(inner, "restart", False)) or inner_type in ("structured_output_retry", "error"):
+            return self.clear()
+
+        if inner_type == "done":
+            return self.on_message_end(getattr(inner, "message", None))
+
+        return None
+
+    def on_tool_preparing_event(self, ev: Any) -> dict[str, Any] | None:
+        phase = str(getattr(ev, "phase", "") or "preparing")
+        call_id = str(getattr(ev, "tool_call_id", "") or "").strip()
+        if phase == "clear":
+            if call_id:
+                return self._clear_call(call_id)
+            return self.clear()
+        tool_name = str(getattr(ev, "tool_name", "") or "").strip()
+        args = getattr(ev, "args", None)
+        proxied = _effective_tool_name(tool_name, args)
+        proxied_tool = proxied if proxied != tool_name else None
+        if not call_id:
+            return None
+        if call_id in self._suppressed_ids or self._is_hidden(tool_name, proxied_tool):
+            self._suppressed_ids.add(call_id)
+            return self._clear_call(call_id)
+        entry = self._by_id.get(call_id)
+        if entry is None:
+            entry = _PreparingEntry(
+                call_id=call_id,
+                content_index=-1,
+                tool_name=tool_name,
+                proxied_tool=proxied_tool,
+            )
+            self._by_id[call_id] = entry
+        else:
+            entry.tool_name = tool_name
+            if proxied_tool:
+                entry.proxied_tool = proxied_tool
+        entry.phase = phase
+        hint = getattr(ev, "target_hint", None) or _extract_target_hint(tool_name, args)
+        if hint:
+            entry.target_hint = hint
+        compact_input = _compact_preparing_input(tool_name, args)
+        entry.last_emit = self._clock()
+        return self._build_event(
+            entry,
+            input_json=compact_input,
+            byte_count=getattr(ev, "bytes", None),
+            line_count=getattr(ev, "lines", None),
+        )
+
+    def _clear_call(self, call_id: str) -> dict[str, Any] | None:
+        if not call_id or not self.on_tool_execution_start(call_id):
+            return None
+        return {
+            "type": "tool_preparing",
+            "tool_call_id": call_id,
+            "tool": "",
+            "phase": "clear",
+        }
+
+    def on_tool_execution_start(self, call_id: str) -> bool:
+        if not call_id:
+            return False
+        entry = self._by_id.pop(call_id, None)
+        if entry is not None and entry.content_index >= 0:
+            if self._by_index.get(entry.content_index) is entry:
+                self._by_index.pop(entry.content_index, None)
+        return entry is not None
+
+    def on_message_end(self, message: Any) -> dict[str, Any] | None:
+        if not self._by_id:
+            return None
+        stop_reason = getattr(message, "stop_reason", None)
+        if stop_reason in ("aborted", "error", "length") or not _message_has_tool_calls(message):
+            return self.clear()
+        return None
+
+    def clear(self) -> dict[str, Any] | None:
+        had_active = bool(self._by_id or self._by_index)
+        self._by_id.clear()
+        self._by_index.clear()
+        self._suppressed_ids.clear()
+        if not had_active:
+            return None
+        return {
+            "type": "tool_preparing",
+            "tool_call_id": "",
+            "tool": "",
+            "phase": "clear",
+        }
+
+
+def tool_preparing_event_from_update(inner: Any) -> dict[str, Any] | None:
+    """Stateless conversion for ``toolcall_start`` / ``toolcall_end`` when no tracker is supplied."""
+    inner_type = getattr(inner, "type", None)
+    if inner_type not in ("toolcall_start", "toolcall_end"):
+        return None
+    return ToolPreparingTracker().on_message_update(inner)
+
+
+def tool_preparing_event(ev: Any) -> dict[str, Any] | None:
+    """Stateless conversion for ``AgentEventToolPreparing`` when no tracker is supplied."""
+    phase = str(getattr(ev, "phase", "") or "preparing")
+    call_id = str(getattr(ev, "tool_call_id", "") or "").strip()
+    if phase == "clear":
+        return {"type": "tool_preparing", "tool_call_id": call_id, "tool": "", "phase": "clear"}
+    return ToolPreparingTracker().on_tool_preparing_event(ev)
+
+
 _REPETITION_RESET_EVENTS = frozenset({
     "text_start",
     "thinking_start",
@@ -857,11 +1413,20 @@ async def _stream_in_conversation(
         from openprogram.runtime.agent.loop.tool_dispatch import SpeculativeReadPool
 
         if SpeculativeReadPool.is_enabled():
+            def _on_speculative_start(call_id: str, tool_name: str, args: Any) -> None:
+                ev_stream.push(AgentEventToolPreparing(
+                    tool_call_id=call_id,
+                    tool_name=tool_name,
+                    phase="speculative_running",
+                    args=args,
+                ))
+
             speculative_pool = SpeculativeReadPool(
                 context.tools, cancel_event=cancel_event, raise_if_stopped=config.raise_if_stopped,
                 context_window=getattr(config.model, "context_window", None),
                 tool_output_weight=getattr(config.model, "tool_output_weight", None),
-                history=context.messages)
+                history=context.messages,
+                on_speculative_start=_on_speculative_start)
     llm_context = _build_request_context(context, config, structured_plan, llm_messages, sys_prompt)
     _bandit_dec = None
     if stream_fn is None:

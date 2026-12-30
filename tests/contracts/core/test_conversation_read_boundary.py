@@ -69,7 +69,7 @@ METADATA = {
 
 #: Methods that read the messages.
 CONTENT = frozenset({
-    "branch_holding", "branch_tail", "changes", "conversation_facts", "get_branch", "get_branch_ids", "get_branch_outline",
+    "branch_holding", "branch_tail", "changes", "conversation_facts", "count_branch_user_turns", "get_branch", "get_branch_ids", "get_branch_outline",
     "get_branch_since", "get_branch_token_stats", "get_deepest_leaf", "get_descendants", "get_messages", "get_messages_by_id",
     "get_node", "get_nodes", "get_tool_call_messages", "graph",
     "has_nodes",  # of a conversation that has one; a draft is recognised without

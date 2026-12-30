@@ -72,9 +72,8 @@ class CursorTurn(HarnessTurn):
     def __init__(self, *, req, history, on_event, cancel_event, assistant_msg_id, ordered_blocks_out) -> None:
         super().__init__(req=req, history=history, on_event=on_event, cancel_event=cancel_event,
                          assistant_msg_id=assistant_msg_id, ordered_blocks_out=ordered_blocks_out)
-        from openprogram.runtime.harnesses.permissions import has_deny_rules
-        from openprogram.runtime.permissions.modes import global_default_permission
-        self.permission_mode = str(getattr(req, "permission_mode", None) or global_default_permission())
+        from openprogram.runtime.harnesses.permissions import effective_mode, has_deny_rules
+        self.permission_mode = effective_mode(req)
         self.force = self.permission_mode == "bypass" and not has_deny_rules(req)
         self.chat_id: Optional[str] = None
         self.cwd: Optional[str] = None

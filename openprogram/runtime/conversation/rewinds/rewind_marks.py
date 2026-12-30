@@ -10,7 +10,9 @@ carries it, and later requests render it from there.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 import logging
+import os
 import time
 import uuid
 from typing import Any
@@ -60,6 +62,35 @@ def forget_read_baselines(session_id: str) -> None:
     from openprogram.state.store.snapshot import read_tracking
 
     read_tracking.forget_session(session_id)
+
+
+def sync_restored_workspace_files(restored_paths: Iterable[str]) -> None:
+    """Propagate restored or deleted local files to warm LSP buffers and pooled ``RepoCodeIndex``."""
+    local_paths: list[str] = []
+    seen: set[str] = set()
+    for raw in restored_paths or ():
+        path = str(raw or "").strip()
+        if not path or path.startswith(("mesh://", "machine://")):
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        local_paths.append(path)
+    if not local_paths:
+        return
+    try:
+        from openprogram.host.lsp import sync_warm_file
+
+        for path in local_paths:
+            sync_warm_file(path, deleted=not os.path.isfile(path))
+    except Exception:
+        _log.debug("post-rewind warm LSP sync skipped", exc_info=True)
+    try:
+        from openprogram.state.code_index import notify_repo_files_changed
+
+        notify_repo_files_changed(local_paths)
+    except Exception:
+        _log.debug("post-rewind repo index sync skipped", exc_info=True)
 
 
 # Notes that still warn the model about files on disk.

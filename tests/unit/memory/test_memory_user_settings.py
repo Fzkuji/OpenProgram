@@ -17,16 +17,24 @@ def test_memory_settings_are_declared_and_validated(monkeypatch):
     rows = {row["key"]: row for row in get_settings()}
 
     assert rows["memory.writer.enabled"]["value"] is True
+    assert rows["memory.writer.trigger"]["value"] == "auto"
+    assert rows["memory.writer.trigger"]["choices"] == ["auto", "compaction", "tokens"]
     assert rows["memory.writer.trigger_tokens"]["value"] == 16_000
+    assert rows["memory.writer.trigger_turns"]["value"] == 12
+    assert rows["memory.writer.idle_minutes"]["value"] == 20
+    assert rows["memory.retrieval.method"]["value"] == "auto"
     assert rows["memory.retrieval.method"]["choices"] == [
-        "agent", "bm25", "embedding", "hybrid",
+        "auto", "agent", "bm25", "embedding", "hybrid",
     ]
+    assert rows["memory.retrieval.embedding_model"]["value"] == ""
     assert rows["memory.retrieval.top_k"]["value"] == 5
     assert "memory.retrieval.include_sources" not in rows
     assert rows["memory.core.inject"]["value"] is True
     assert rows["memory.recent.limit"]["value"] == 50
 
     assert "error" in set_setting("memory.writer.trigger_tokens", 12_345)
+    assert "error" in set_setting("memory.writer.trigger_turns", 2)
+    assert "error" in set_setting("memory.writer.trigger_turns", True)
     assert "error" in set_setting("memory.retrieval.top_k", 11)
     assert "error" in set_setting("memory.recent.limit", 0)
     for invalid in (True, 8.9, "8.9"):

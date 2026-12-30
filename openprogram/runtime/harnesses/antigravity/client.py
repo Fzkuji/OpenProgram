@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import threading
@@ -31,7 +32,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from openprogram.runtime.harnesses.failure import not_installed, not_started
 
@@ -361,10 +362,279 @@ def cancel(cid: str) -> None:
     call(LANGUAGE_SERVER, "CancelCascadeInvocation", {"cascadeId": cid}, timeout=20)
 
 
-#: The models a new conversation can start on (``CreateConversation``'s ``model``); one
-#: synced from the app goes on with the model it has.
-MODELS = (
-    {"id": "flash", "label": "Gemini Flash", "default": True},
-    {"id": "pro", "label": "Gemini Pro"},
-    {"id": "flash_lite", "label": "Gemini Flash Lite"},
-)
+#: Legacy tier aliases accepted by ``CreateConversation`` alongside concrete model IDs.
+TIER_ALIASES = ("flash", "pro", "flash_lite")
+
+_EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_RANK = {level: idx for idx, level in enumerate(_EFFORT_ORDER)}
+_EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>minimal|low|medium|high|xhigh|max)$")
+_AVAILABLE_MODELS_RE = re.compile(r"available models:\s*(.+?)(?:\s*\(error ID:[^)]*\))?\s*$", re.IGNORECASE)
+_CATALOG_PROBE_MODEL = "__openprogram_model_catalog_probe__"
+_PLANNER_BASES = frozenset({"gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"})
+
+#: Known Antigravity model display metadata: ``base_id -> (order, label, provider_mark, default_effort)``.
+_KNOWN_MODELS: dict[str, tuple[int, str, str, Optional[str]]] = {
+    "gemini-4-neon": (10, "Gemini Neon", "google", "high"),
+    "gemini-4-carbon": (20, "Gemini Carbon", "google", "medium"),
+    "gemini-helium": (30, "Gemini Helium", "google", "high"),
+    "gemini-4-hydrogen": (40, "Gemini Hydrogen", "google", "medium"),
+    "gemini-pro-orchestrator": (50, "Orchestrator", "antigravity-color", None),
+    "gemini-4-argon": (55, "Gemini Argon", "google", "high"),
+    "gemini-3.8-flash": (60, "Gemini 3.8 Flash", "google", None),
+    "gemini-3.7-flash": (61, "Gemini 3.7 Flash", "google", None),
+    "gemini-3.6-flash": (62, "Gemini 3.6 Flash", "google", None),
+    "gemini-3.1-pro": (63, "Gemini 3.1 Pro", "google", None),
+    "claude-opus-5-5": (70, "Claude Opus 5.5", "anthropic", "medium"),
+    "claude-sonnet-5-5": (80, "Claude Sonnet 5.5", "anthropic", "medium"),
+    "gemini-3.5-flash-lite": (95, "Gemini 3.5 Flash Lite", "google", None),
+}
+
+_INTERNAL_SUBAGENT_BASES = frozenset({"gemini-3.5-flash-lite"})
+
+
+def split_effort_model(model_id: str) -> tuple[str, Optional[str]]:
+    """Split a trailing effort suffix from an Antigravity model id, e.g.
+    ``gemini-4-neon-xhigh`` -> ``("gemini-4-neon", "xhigh")``."""
+    cleaned = str(model_id or "").strip()
+    match = _EFFORT_SUFFIX_RE.match(cleaned)
+    if not match:
+        return cleaned, None
+    return match.group("base"), match.group("effort")
+
+
+def _provider_mark_for(base_id: str) -> str:
+    known = _KNOWN_MODELS.get(base_id)
+    if known is not None:
+        return known[2]
+    low = base_id.lower()
+    if low.startswith("claude-"):
+        return "anthropic"
+    if "orchestrator" in low:
+        return "antigravity-color"
+    return "google"
+
+
+def _label_for(base_id: str) -> str:
+    known = _KNOWN_MODELS.get(base_id)
+    if known is not None:
+        return known[1]
+    parts = [p for p in base_id.split("-") if p]
+    if not parts:
+        return base_id
+    # Collapse adjacent numeric version segments (e.g. claude-opus-5-6 -> Claude Opus 5.6).
+    merged: list[str] = []
+    for part in parts:
+        if part.isdigit() and merged and merged[-1].replace(".", "").isdigit():
+            merged[-1] = f"{merged[-1]}.{part}"
+        else:
+            merged.append(part.capitalize() if not part[0].isdigit() else part)
+    return " ".join(merged)
+
+
+def _default_effort_for(base_id: str, efforts: list[str]) -> Optional[str]:
+    if not efforts:
+        return None
+    known = _KNOWN_MODELS.get(base_id)
+    preferred = known[3] if known is not None else None
+    if preferred and preferred in efforts:
+        return preferred
+    if "medium" in efforts:
+        return "medium"
+    return efforts[len(efforts) // 2]
+
+
+def _orchestrator_entry(*, has_neon: bool, extra_variants: Iterable[str] = ()) -> dict[str, Any]:
+    variants: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if has_neon:
+        variants.append({"id": "gemini-pro-orchestrator-neon", "label": "Gemini Neon", "provider": "google"})
+        seen.add("gemini-pro-orchestrator-neon")
+    variants.append({"id": "gemini-pro-orchestrator", "label": "App default", "default": True, "provider": "antigravity-color"})
+    seen.add("gemini-pro-orchestrator")
+    for raw in extra_variants:
+        if raw in seen:
+            continue
+        seen.add(raw)
+        suffix = raw.removeprefix("gemini-pro-orchestrator-")
+        label = _label_for(f"gemini-4-{suffix}") if suffix in ("neon", "carbon", "argon") else _label_for(suffix)
+        variants.append({"id": raw, "label": label, "provider": _provider_mark_for(suffix)})
+    return {
+        "id": "gemini-pro-orchestrator",
+        "label": "Orchestrator",
+        "default": False,
+        "efforts": [],
+        "default_effort": None,
+        "provider": "antigravity-color",
+        "variants": variants,
+    }
+
+
+def group_models(raw_ids: Iterable[str], *, include_orchestrator: bool = True) -> list[dict[str, Any]]:
+    """Group concrete Antigravity model ids (e.g. ``gemini-4-neon-{low,medium,high,xhigh}``)
+    into structured HarnessModel rows with sorted ``efforts``, brand ``provider`` marks,
+    and Orchestrator submenu ``variants``."""
+    cleaned = [str(item).strip() for item in raw_ids if str(item or "").strip()]
+    if not cleaned:
+        return []
+    non_tiered = [item for item in cleaned if "-tiered" not in item]
+    candidates = non_tiered or cleaned
+
+    grouped: dict[str, list[str]] = {}
+    bare_seen: set[str] = set()
+    orchestrator_variants: list[str] = []
+    for raw in candidates:
+        if raw == "gemini-pro-orchestrator" or raw.startswith("gemini-pro-orchestrator-"):
+            grouped.setdefault("gemini-pro-orchestrator", [])
+            bare_seen.add("gemini-pro-orchestrator")
+            if raw != "gemini-pro-orchestrator" and raw not in orchestrator_variants:
+                orchestrator_variants.append(raw)
+            continue
+        base, effort = split_effort_model(raw)
+        if not base:
+            continue
+        if effort is not None:
+            levels = grouped.setdefault(base, [])
+            if effort not in levels:
+                levels.append(effort)
+        else:
+            grouped.setdefault(base, [])
+            bare_seen.add(base)
+
+    # Hide internal lightweight subagent models when primary interactive models exist.
+    primary_bases = [b for b in grouped if b not in _INTERNAL_SUBAGENT_BASES]
+    selected_bases = primary_bases if primary_bases else list(grouped)
+
+    entries: list[dict[str, Any]] = []
+    for base in selected_bases:
+        efforts = sorted(grouped[base], key=lambda lv: _EFFORT_RANK.get(lv, len(_EFFORT_ORDER)))
+        entry: dict[str, Any] = {
+            "id": base,
+            "label": _label_for(base),
+            "default": False,
+            "efforts": efforts,
+            "default_effort": _default_effort_for(base, efforts),
+            "provider": _provider_mark_for(base),
+        }
+        if base == "gemini-pro-orchestrator":
+            entry = _orchestrator_entry(
+                has_neon="gemini-4-neon" in grouped or "gemini-pro-orchestrator-neon" in orchestrator_variants,
+                extra_variants=orchestrator_variants,
+            )
+        elif not efforts and base in bare_seen:
+            entry["efforts"] = []
+        entries.append(entry)
+
+    if include_orchestrator and "gemini-pro-orchestrator" not in grouped and any(b in _PLANNER_BASES for b in grouped):
+        entries.append(_orchestrator_entry(has_neon="gemini-4-neon" in grouped))
+
+    entries.sort(key=lambda row: (_KNOWN_MODELS.get(row["id"], (90, "", "", None))[0], row["label"].lower()))
+    if entries and not any(row.get("default") for row in entries):
+        entries[0]["default"] = True
+    return entries
+
+
+def clone_models(models: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Shallow-safe copy of structured Antigravity model dicts (including nested lists/variants)."""
+    out: list[dict[str, Any]] = []
+    for row in models:
+        copied = dict(row)
+        if "efforts" in copied and isinstance(copied["efforts"], list):
+            copied["efforts"] = list(copied["efforts"])
+        if "variants" in copied and isinstance(copied["variants"], list):
+            copied["variants"] = [dict(v) for v in copied["variants"]]
+        out.append(copied)
+    return out
+
+
+def nearest_effort(requested: Optional[str], supported: list[str], default: Optional[str] = None) -> Optional[str]:
+    """Clamp ``requested`` to the nearest level in ``supported`` (or ``default`` when unset)."""
+    if not supported:
+        return None
+    norm = str(requested or "").strip().lower()
+    if not norm or norm in ("off", "none", "auto", "default"):
+        if default and default in supported:
+            return default
+        return supported[len(supported) // 2]
+    if norm in supported:
+        return norm
+    target_rank = _EFFORT_RANK.get(norm)
+    if target_rank is None:
+        return default if default in supported else supported[len(supported) // 2]
+    return min(supported, key=lambda lv: (abs(_EFFORT_RANK.get(lv, 99) - target_rank), _EFFORT_RANK.get(lv, 99)))
+
+
+def parse_available_models_error(message: str) -> list[str]:
+    """Extract the comma-separated model IDs from CreateConversation's ``available models: ...`` error."""
+    match = _AVAILABLE_MODELS_RE.search(str(message or ""))
+    if not match:
+        return []
+    return [token.strip() for token in match.group(1).split(",") if token.strip()]
+
+
+MODELS_CACHE_SECONDS = 300.0
+_models_lock = threading.Lock()
+_models_cache: dict[tuple[str, int, str], tuple[float, list[str]]] = {}
+
+
+def clear_models_cache() -> None:
+    """Drop cached live Antigravity App model discoveries."""
+    with _models_lock:
+        _models_cache.clear()
+
+
+def available_models(*, app_home: Optional[Path] = None, timeout: float = 5.0, refresh: bool = False) -> list[str]:
+    """The concrete model IDs accepted by the running Antigravity App's ``CreateConversation``.
+
+    Never launches the App when it is closed. Returns ``[]`` when closed or unreadable.
+    """
+    target = Path(app_home) if app_home is not None else home()
+    known = hub(target)
+    home_key = str(target)
+    if known is None:
+        with _models_lock:
+            for k in [k for k in _models_cache if k[0] == home_key]:
+                _models_cache.pop(k, None)
+        return []
+    port, token = known
+    cache_key = (home_key, port, token)
+    if not refresh:
+        with _models_lock:
+            cached = _models_cache.get(cache_key)
+            if cached is not None and time.monotonic() - cached[0] < MODELS_CACHE_SECONDS:
+                return list(cached[1])
+    listed: list[str] = []
+    try:
+        answer = _post(port, token, CONVERSATIONS, "CreateConversation",
+                       {"model": _CATALOG_PROBE_MODEL}, timeout=timeout)
+    except AntigravityError as exc:
+        listed = parse_available_models_error(str(exc))
+    else:
+        # Defensive cleanup if an unexpected build ever accepted the probe sentinel.
+        conversation = answer.get("conversation") if isinstance(answer.get("conversation"), dict) else {}
+        cid = str(conversation.get("id") or "")
+        if cid:
+            try:
+                _post(port, token, CONVERSATIONS, "DeleteConversation", {"conversationId": cid}, timeout=timeout)
+            except AntigravityError:
+                pass
+    if listed:
+        with _models_lock:
+            _models_cache[cache_key] = (time.monotonic(), list(listed))
+    return listed
+
+
+def discover_models(*, app_home: Optional[Path] = None, timeout: float = 5.0, refresh: bool = False) -> list[dict[str, Any]]:
+    """Structured model list discovered from the running Antigravity App, or ``[]`` when unavailable."""
+    raw = available_models(app_home=app_home, timeout=timeout, refresh=refresh)
+    return group_models(raw) if raw else []
+
+
+#: Fallback models when Antigravity App is installed but closed and no live catalog has been cached yet.
+MODELS: tuple[dict[str, Any], ...] = tuple(group_models([
+    "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+    "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
+    "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high",
+    "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
+    "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high",
+]))

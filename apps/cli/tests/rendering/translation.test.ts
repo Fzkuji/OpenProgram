@@ -34,7 +34,7 @@ const KEPT: Record<string, string[]> = {
   // A property looked for, a reason sent to the Worker, and values as they are typed.
   'screens/repl/panels/PreviewPanel.tsx': ['start'],
   'screens/repl/panels/BoardPanel.tsx': ['… · /board limit'],
-  'screens/repl/pickerRouter.tsx': ['cancel.user', 'off … xhigh', 'bypass … plan', '(HEAD)'],
+  'screens/repl/pickerRouter.tsx': ['cancel.user', 'off … persistent', 'bypass … plan', '(HEAD)'],
   // Kept in English where they are compared; `activityText` shows them in Chinese.
   'screens/repl/sentMessage.ts': ['Waiting for the Worker', 'no answer to this message yet', 'Compacting context'],
   'screens/repl/wsHandlers/handleChatResponse.ts': ['Compacting context'],

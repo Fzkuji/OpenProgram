@@ -794,10 +794,10 @@ def _run_turn_core(
     # ---- progress streaming state ---------------------------------------
     # 仅在 progress_stream=True 且占位发送成功后激活. progress_handle 为
     # None 时所有 streaming-edit 逻辑跳过, 保持旧行为.
+    from openprogram.runtime.conversation.bound_reply import flattens_tables
+    flatten = flattens_tables(session_key)
     progress_handle = None
-    progress_lines: list[str] = []
     state_words = WORDS[current()]
-    last_edit_ts: list[float] = [0.0]
 
     if progress_stream:
         try:
@@ -817,28 +817,10 @@ def _run_turn_core(
         except Exception:
             progress_handle = None
 
-    def _maybe_edit(text: str, *, force: bool = False):
-        """节流的 progress edit. 至少 1 秒间隔, force=True 跳过节流.
-        返回 patch 的 SendResult; 被节流或没有占位时返回 None. 最终回复
-        和错误回复走 :func:`_finish_placeholder` (edit 失败会改成新发)."""
-        if progress_handle is None:
-            return None
-        now = time.time()
-        if not force and now - last_edit_ts[0] < 1.0:
-            return None
-        last_edit_ts[0] = now
-        from openprogram.interfaces.channels.delivery import _transport
-        try:
-            return _transport.patch_message(
-                progress_handle.platform, progress_handle.account_id,
-                progress_handle.target, progress_handle.message_id, text,
-            )
-        except Exception as e:  # noqa: BLE001
-            return _transport.SendResult.fail(
-                "unknown", f"{type(e).__name__}: {e}")
-
-    from openprogram.runtime.conversation.bound_reply import flattens_tables
-    flatten = flattens_tables(session_key)
+    draft_controller = (
+        _LiveDraftController(progress_handle, flatten=flatten)
+        if progress_handle is not None else None
+    )
     streamer = (
         _BlockStreamer(channel, account_id, str(peer_id), thread_id=thread_id, flatten=flatten)
         if block_stream and progress_handle is None else None
@@ -873,39 +855,41 @@ def _run_turn_core(
         data = env.get("data") or {}
         ev = data.get("event") or {}
         ev_type = ev.get("type")
-        if (streamer is not None and env.get("type") == "chat_response"
-                and data.get("type") == "stream_event"
-                and data.get("session_id") in (None, session_key)
-                and _own_turn(data.get("msg_id"))):
+        is_own_stream = (
+            env.get("type") == "chat_response"
+            and data.get("type") == "stream_event"
+            and data.get("session_id") in (None, session_key)
+            and _own_turn(data.get("msg_id"))
+        )
+        if streamer is not None and is_own_stream:
             if ev_type == "text":
-                from openprogram.state.messages.reply_text import stream_text
-                streamer.feed(stream_text(ev))
+                streamer.feed(streamer._stream_text.event(ev))
             elif ev_type == "tool_use":
                 streamer.flush(response_ended=not ev.get("provider_executed"))
             elif ev_type == "retry" and ev.get("restart"):
                 streamer.restart()
 
-        # Progress streaming: 按 tool 边界 edit 占位消息.
-        if progress_handle is None:
+        # Progress & live draft streaming on editable placeholders.
+        if draft_controller is None:
             return
-        if (env.get("type") == "chat_response" and data.get("type") == "stream_event"
-                and data.get("session_id") in (None, session_key)
-                and _own_turn(data.get("msg_id"))):
+        if is_own_stream:
             written.observe(ev)
+            if ev_type == "text":
+                draft_controller.on_text_delta(written.preview())
+                return
+            if ev_type == "retry" and ev.get("restart"):
+                draft_controller.on_retry_restart()
+                return
         if ev_type == "tool_use":
             tool_name = ev.get("tool") or "?"
-            progress_lines.append(f"⚙ {tool_name}")
-            _maybe_edit("\n".join(progress_lines))
+            draft_controller.on_tool_use(tool_name, written.preview())
         elif ev_type == "tool_result":
             tool_name = ev.get("tool") or "?"
             state = state_of_call("done", ev.get("outcome"), bool(ev.get("is_error")))["state"]
-            line = {"done": f"✓ {tool_name}", "failed": f"✗ {tool_name}"}.get(state, f"– {tool_name} ({state_words[state]})")
-            # 把最近一个 "⚙ {tool_name}" 改成 "✓/✗ {tool_name}"; 其他结束状态写在名称后面
-            for i in range(len(progress_lines) - 1, -1, -1):
-                if progress_lines[i] == f"⚙ {tool_name}":
-                    progress_lines[i] = line
-                    break
-            _maybe_edit("\n".join(progress_lines))
+            line = {"done": f"✓ {tool_name}", "failed": f"✗ {tool_name}"}.get(
+                state, f"– {tool_name} ({state_words[state]})",
+            )
+            draft_controller.on_tool_result(tool_name, line, written.preview())
 
     _authority = _channel_authority(
         channel, account_id, speaker_id or "",
@@ -1132,29 +1116,260 @@ def _origin_to_keep(session: Optional[dict], *, channel: str, account_id: str,
     return {"account_id": account_id, "thread_id": thread_id or "", "ambient": ambient}
 
 
+#: Minimum interval between live tool-progress placeholder edits (seconds).
+TOOL_EDIT_INTERVAL_SECONDS = 1.0
+#: Minimum interval between live text-draft placeholder edits (seconds).
+DRAFT_EDIT_INTERVAL_SECONDS = 1.5
+#: Minimum streamed characters before the first live text-draft edit fires.
+DRAFT_MIN_CHARS = 16
+_DRAFT_TRUNCATION_SUFFIX = "\n…"
+_DRAFT_FENCE_HEADROOM = 16
+_OPEN_FENCE_LINE_RE = None
+
+
+def _close_open_code_fence(text: str) -> str:
+    """Close an unfinished fenced code block so partial markdown stays valid.
+
+    Matches both backtick (```` ``` ````) and tilde (``~~~``) fences. When an
+    opening fence line has no body after it yet, drops that incomplete opener
+    line instead of emitting an empty code block.
+    """
+    global _OPEN_FENCE_LINE_RE
+    if _OPEN_FENCE_LINE_RE is None:
+        import re
+        _OPEN_FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+    lines = text.splitlines(keepends=True)
+    fence = ""
+    fence_start_idx = -1
+    has_body = False
+    for idx, line in enumerate(lines):
+        match = _OPEN_FENCE_LINE_RE.match(line)
+        if fence:
+            if (
+                match
+                and match.group(1)[0] == fence[0]
+                and len(match.group(1)) >= len(fence)
+                and not line.strip().strip(fence[0])
+            ):
+                fence = ""
+                fence_start_idx = -1
+                has_body = False
+            else:
+                has_body = True
+        elif match:
+            fence = match.group(1)
+            fence_start_idx = idx
+            has_body = False
+    if not fence:
+        return text
+    if not has_body:
+        return "".join(lines[:fence_start_idx]).rstrip()
+    closer = fence[0] * len(fence)
+    sep = "" if text.endswith("\n") else "\n"
+    return f"{text}{sep}{closer}"
+
+
+def _format_live_draft(platform: str, text: str, *, flatten: bool = False) -> str:
+    """Render a live placeholder draft bounded to platform limits with closed fences."""
+    from openprogram.interfaces.channels.delivery import _transport
+
+    body = _format.drop_visuals(text).strip()
+    if not body:
+        return ""
+    if flatten:
+        body = _format.flatten_tables(body)
+    max_chars = _transport.MAX_CHARS.get(platform, 1800)
+    hard_cap = _transport.HARD_CAPS.get(platform)
+    budget = max(1, max_chars - len(_DRAFT_TRUNCATION_SUFFIX) - _DRAFT_FENCE_HEADROOM)
+
+    def _fit(raw: str, limit: int) -> str:
+        truncated = len(raw) > limit
+        piece = raw
+        if truncated:
+            cut = raw.rfind("\n", 0, limit)
+            if cut <= max(0, limit // 2):
+                cut = _transport._hard_cut(raw, limit)
+            piece = raw[:cut].rstrip()
+        closed = _close_open_code_fence(piece).rstrip()
+        if not closed:
+            return ""
+        return f"{closed}{_DRAFT_TRUNCATION_SUFFIX}" if truncated else closed
+
+    candidate = _fit(body, budget)
+    if hard_cap is None or not candidate:
+        return candidate
+    while budget > 16 and len(_format.render(platform, candidate)) > hard_cap:
+        budget = int(budget * 0.8)
+        candidate = _fit(body, budget)
+        if not candidate:
+            return ""
+    return candidate
+
+
+class _LiveDraftController:
+    """Throttled live draft & tool-progress editor for an editable placeholder.
+
+    Rate-limit safe: ``rate_limit``, ``auth``, ``bad_target``, or ``not_supported``
+    failures silently disable further intermediate draft edits so the final
+    :func:`_finish_placeholder` delivery keeps full headroom.
+    """
+
+    def __init__(
+        self,
+        handle,
+        *,
+        flatten: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+        tool_interval_s: float = TOOL_EDIT_INTERVAL_SECONDS,
+        draft_interval_s: float = DRAFT_EDIT_INTERVAL_SECONDS,
+        min_draft_chars: int = DRAFT_MIN_CHARS,
+    ) -> None:
+        self.handle = handle
+        self.flatten = flatten
+        self._clock = clock
+        self._tool_interval_s = tool_interval_s
+        self._draft_interval_s = draft_interval_s
+        self._min_draft_chars = min_draft_chars
+        self.progress_lines: list[str] = []
+        self._last_edit_ts: float = 0.0
+        self._has_edited: bool = False
+        self._has_draft_edited: bool = False
+        self._last_sent_text: str = ""
+        self.draft_disabled: bool = False
+        self._transient_failures: int = 0
+
+    def _patch(self, text: str, *, interval_s: float, disable_on_error: bool) -> object:
+        if not text or text == self._last_sent_text:
+            return None
+        now = self._clock()
+        if self._has_edited and (now - self._last_edit_ts) < interval_s:
+            return None
+        self._last_edit_ts = now
+        self._has_edited = True
+        from openprogram.interfaces.channels.delivery import _transport
+        try:
+            try:
+                result = _transport.patch_message(
+                    self.handle.platform,
+                    self.handle.account_id,
+                    self.handle.target,
+                    self.handle.message_id,
+                    text,
+                    retry=False,
+                )
+            except TypeError as exc:
+                # Legacy test stubs may monkeypatch _transport.patch_message with a
+                # 5-positional-arg callable that does not accept ``retry``.
+                if "retry" not in str(exc):
+                    raise
+                result = _transport.patch_message(
+                    self.handle.platform,
+                    self.handle.account_id,
+                    self.handle.target,
+                    self.handle.message_id,
+                    text,
+                )
+        except Exception as e:  # noqa: BLE001
+            result = _transport.SendResult.fail("unknown", f"{type(e).__name__}: {e}")
+        if result.ok:
+            self._last_sent_text = text
+            self._transient_failures = 0
+        elif result.error_kind in ("rate_limit", "auth", "bad_target", "not_supported"):
+            self.draft_disabled = True
+            _log.debug(
+                "[%s:%s] pausing live draft edits after %s",
+                self.handle.platform, self.handle.account_id, result.error_kind,
+            )
+        elif disable_on_error:
+            self._transient_failures += 1
+            if self._transient_failures >= 2:
+                self.draft_disabled = True
+        return result
+
+    def _compose_tool_view(self, preview: str) -> str:
+        status = "\n".join(self.progress_lines)
+        if not preview:
+            return status
+        combined = f"{preview}\n\n{status}" if status else preview
+        return _format_live_draft(self.handle.platform, combined, flatten=self.flatten)
+
+    def on_tool_use(self, tool_name: str, preview: str = "") -> None:
+        self.progress_lines.append(f"⚙ {tool_name}")
+        if self.draft_disabled:
+            return
+        self._patch(
+            self._compose_tool_view(preview),
+            interval_s=self._tool_interval_s,
+            disable_on_error=False,
+        )
+
+    def on_tool_result(self, tool_name: str, line: str, preview: str = "") -> None:
+        for i in range(len(self.progress_lines) - 1, -1, -1):
+            if self.progress_lines[i] == f"⚙ {tool_name}":
+                self.progress_lines[i] = line
+                break
+        if self.draft_disabled:
+            return
+        self._patch(
+            self._compose_tool_view(preview),
+            interval_s=self._tool_interval_s,
+            disable_on_error=False,
+        )
+
+    def on_text_delta(self, preview: str) -> None:
+        if self.draft_disabled or not preview:
+            return
+        if not self._has_draft_edited and len(preview) < self._min_draft_chars:
+            return
+        draft = _format_live_draft(self.handle.platform, preview, flatten=self.flatten)
+        if not draft:
+            return
+        result = self._patch(
+            draft,
+            interval_s=self._draft_interval_s,
+            disable_on_error=True,
+        )
+        if result is not None and getattr(result, "ok", False):
+            self._has_draft_edited = True
+
+    def on_retry_restart(self) -> None:
+        self._last_sent_text = ""
+
+
 class _WrittenText:
     """这一轮到目前为止写给用户的文字, 停在安全点时放进占位.
 
     模型响应传输失败后会整个重发, 那次响应写的文字作废."""
 
     def __init__(self) -> None:
+        from openprogram.state.messages.reply_text import StreamText
         self._text = ""
         self._response_from = 0
+        self._stream_text = StreamText()
 
     def observe(self, event: dict) -> None:
         kind = event.get("type")
-        if kind == "text":
-            from openprogram.state.messages.reply_text import stream_text
-            self._text += stream_text(event)
-        elif kind == "tool_use" and not event.get("provider_executed"):
+        if piece := self._stream_text.event(event):
+            self._text += piece
+        if kind == "tool_use" and not event.get("provider_executed"):
             self._response_from = len(self._text)
         elif kind == "retry" and event.get("restart"):
             self._text = self._text[:self._response_from]
 
+    def preview(self) -> str:
+        """Non-mutating snapshot for live placeholder edits; strips complete and trailing partial attachment markers."""
+        from openprogram.state.messages.attachment_markers import strip_markers
+
+        cleaned = strip_markers(self._text)
+        idx = cleaned.rfind("[attach")
+        if idx != -1 and "]" not in cleaned[idx:]:
+            cleaned = cleaned[:idx]
+        return cleaned.strip()
+
     def text(self) -> str:
         """附件标记不在这里发: 结束这一轮的那次执行统一上传."""
         from openprogram.state.messages.attachment_markers import strip_markers
-        return strip_markers(self._text).strip()
+        return strip_markers(self._text + self._stream_text.flush()).strip()
 
 
 class _BlockStreamer:
@@ -1202,6 +1417,8 @@ class _BlockStreamer:
         # 发失败的 SendResult, 按发生顺序; 绑定会话的回复投递据此告诉网页.
         self.failures: list = []
         self._closed = False
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
         self._queue: "queue.Queue[Optional[str]]" = queue.Queue()
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
@@ -1227,6 +1444,8 @@ class _BlockStreamer:
     def flush(self, *, response_ended: bool = True) -> None:
         """工具调用开始: 缓冲全发. ``response_ended`` 为假表示这次响应还在继续
         (模型服务商自己执行的工具)."""
+        if tail := self._stream_text.flush():
+            self.feed(tail)
         pending = self.streamed[self.sent_upto:]
         if pending.strip() and pending.count("```") % 2 == 0:
             self._emit(len(pending))
@@ -1236,6 +1455,7 @@ class _BlockStreamer:
 
     def restart(self) -> None:
         """当前这次响应作废, 从头重发: 没发的文字丢掉, 已发的记下来等着跳过."""
+        self._stream_text.reset()
         start = min(self._response_from, len(self.streamed))
         kept = max(start, self.sent_upto)
         self._repeats = self.streamed[start:kept]

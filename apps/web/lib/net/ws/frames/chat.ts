@@ -1,5 +1,12 @@
 import { noteOpened } from "@/lib/runtime-bridge/session/opened-conversation";
 import { expireBranchList } from "@/lib/chat/branch-lists";
+import {
+  clearToolPreparingForRow,
+  clearToolPreparingForSession,
+  noteToolPreparing,
+  reconcileToolPreparing,
+  type ToolPreparingEvent,
+} from "@/lib/chat/tool-preparing";
 import { followShownChannel } from "@/lib/channels/channel-health";
 import { canProjectForegroundTask } from "@/lib/chat/decisions/running-task-clear";
 import { handleAppActivity } from "@/lib/chat/run/app-activity";
@@ -341,7 +348,38 @@ function receiveAdmission(data: Record<string, unknown> | undefined): boolean {
 interface ChatResponseData {
   type?: string;
   session_id?: string;
+  row_id?: string;
+  event?: { type?: string; tool_call_id?: string | null; restart?: boolean; [k: string]: unknown };
   [k: string]: unknown;
+}
+
+/** Route ephemeral `tool_preparing` frames (or `stream_event` wrappers) into
+ *  the live preparing store and reconcile/clear on `tool_use` or retry restart. */
+export function handleToolPreparingFrame(data: ChatResponseData, sidOverride?: string | null): boolean {
+  const sid = sidOverride ?? responseSessionId(data, useSessionStore.getState().currentSessionId);
+  if (!sid) return false;
+  const rowId = typeof data.row_id === "string" ? data.row_id : undefined;
+  if (data.type === "tool_preparing") {
+    noteToolPreparing(sid, rowId, data as unknown as ToolPreparingEvent);
+    return true;
+  }
+  if (data.type === "stream_event" && data.event && typeof data.event === "object") {
+    const ev = data.event;
+    if (ev.type === "tool_preparing") {
+      noteToolPreparing(sid, rowId, ev as unknown as ToolPreparingEvent);
+      return true;
+    }
+    if (ev.type === "tool_use" && typeof ev.tool_call_id === "string" && ev.tool_call_id) {
+      reconcileToolPreparing(sid, rowId, [ev.tool_call_id]);
+      return true;
+    }
+    if ((ev.type === "retry" && ev.restart === true) || ev.type === "structured_output_retry") {
+      if (rowId) clearToolPreparingForRow(sid, rowId);
+      else clearToolPreparingForSession(sid);
+      return true;
+    }
+  }
+  return false;
 }
 
 function frameOffSelection(data: ChatResponseData): boolean {
@@ -395,6 +433,11 @@ export function wsHandleChatResponse(data: ChatResponseData): void {
   // Cancelled envelope without a msg_id is the force-stop signal.
   if (data && data.type === "cancelled") {
     const sid = responseSessionId(data, useSessionStore.getState().currentSessionId);
+    if (sid) {
+      const rowId = typeof data.row_id === "string" ? data.row_id : undefined;
+      if (rowId) clearToolPreparingForRow(sid, rowId);
+      else clearToolPreparingForSession(sid);
+    }
     const honored = handleRunningTaskClear(sid ?? undefined, {
       execution_id: typeof data.execution_id === "string" ? data.execution_id : undefined,
       msg_id: typeof data.msg_id === "string" ? data.msg_id : undefined,
@@ -539,7 +582,12 @@ export function handleChatResponse(data: ChatResponseData): void {
     }
     return;
   }
+  if (type === "tool_preparing") {
+    handleToolPreparingFrame(data, sid);
+    return;
+  }
   if (type === "stream_event" || type === "user_message" || type === "status") {
+    if (type === "stream_event") handleToolPreparingFrame(data, sid);
     return;
   }
 
@@ -574,6 +622,11 @@ export function handleChatResponse(data: ChatResponseData): void {
     && !!runningTask?.msg_id
     && !!data.msg_id
     && data.msg_id !== runningTask.msg_id;
+  if (sid && !nestedRuntimeResult) {
+    const rowId = typeof data.row_id === "string" ? data.row_id : undefined;
+    if (rowId) clearToolPreparingForRow(sid, rowId);
+    else clearToolPreparingForSession(sid);
+  }
   if (!nestedRuntimeResult && data.turn_continues !== true) {
     handleRunningTaskClear(sid ?? undefined, {
       execution_id: typeof data.execution_id === "string" ? data.execution_id : undefined,
@@ -666,9 +719,12 @@ export const chatFrames: FrameHandlers = {
     // High-frequency token/nested-stream deltas are pure transcript/stream
     // frames batched onto rAF by text-frames.ts; skip redundant legacy
     // bookkeeping scans on every token.
-    if (responseType !== "stream_event" && responseType !== "execution_stream") {
+    if (responseType !== "stream_event" && responseType !== "execution_stream" && responseType !== "tool_preparing") {
       wsHandleChatResponse((d ?? {}) as never);
     }
+  },
+  tool_preparing: ({ data: d }) => {
+    handleToolPreparingFrame({ ...(d ?? {}), type: "tool_preparing" } as ChatResponseData);
   },
   app_activity: ({ data: d }) => {
     handleAppActivity(d);

@@ -30,6 +30,8 @@ from openprogram.host._platform.environment import (
 
 _TUI_READY_ENV = "_OPENPROGRAM_TUI_READY_FILE"
 _TUI_READY_MARKER = "OpenProgram Ink TUI first frame ready\n"
+_SKIP_STALE_CHECK_ENV = "OPENPROGRAM_SKIP_TUI_STALE_CHECK"
+_STALE_CHECK_SKIP_DIRS = frozenset({"node_modules", ".git", "__pycache__"})
 
 
 def _wait_until_listening(port: int, timeout: float = 5.0) -> bool:
@@ -172,11 +174,49 @@ def _resolve_cli_entry() -> Path:
 
 
 def _bundle_is_stale(cli_dir: Path, bundle: Path) -> bool:
-    built = bundle.stat().st_mtime
-    return any(
-        (Path(folder) / name).stat().st_mtime > built
-        for folder, _dirs, names in os.walk(cli_dir / "src") for name in names
-    )
+    """Fast ``os.scandir`` mtime check for a source checkout's Ink bundle.
+
+    Honors ``OPENPROGRAM_SKIP_TUI_STALE_CHECK``, checks top-level config files
+    (``package.json``, ``tsconfig.json``), and walks ``apps/cli/src`` via
+    ``os.scandir`` (skipping ``node_modules`` / ``.git`` / ``__pycache__``),
+    checking every file's and subdirectory's ``st_mtime`` so in-place edits at
+    any nesting depth reliably trigger a rebuild without ``os.walk`` overhead.
+    """
+    if os.environ.get(_SKIP_STALE_CHECK_ENV, "").strip().lower() in ("1", "true", "yes"):
+        return False
+    try:
+        built = bundle.stat().st_mtime
+    except OSError:
+        return True
+    for candidate in (cli_dir / "package.json", cli_dir / "tsconfig.json"):
+        try:
+            if candidate.stat().st_mtime > built:
+                return True
+        except OSError:
+            continue
+    src_dir = cli_dir / "src"
+    if not src_dir.is_dir():
+        return False
+    stack = [os.fspath(src_dir)]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name in _STALE_CHECK_SKIP_DIRS:
+                                continue
+                            if entry.stat(follow_symlinks=False).st_mtime > built:
+                                return True
+                            stack.append(entry.path)
+                        elif entry.stat(follow_symlinks=False).st_mtime > built:
+                            return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return False
 
 
 def _refresh_ink_bundle(cli_dir: Path) -> None:

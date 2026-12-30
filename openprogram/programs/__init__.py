@@ -43,27 +43,79 @@ from openprogram.programs._host.tool_search import (
     tool_search,
 )
 from ._host.lower_layers import register as _register_lower_layer_ports
+from openprogram.state.memory.tool_names import MEMORY_TOOL_NAMES
+import logging
+import threading
+
+_log = logging.getLogger(__name__)
 
 # Models and state sit below Programs; they reach what only a Program has
 # (web-search backends, Agent tool names, the Goal tool, the browser's
 # argument form) through these ports rather than importing Programs.
 _register_lower_layer_ports()
 
-# Side-effect imports — importing ``tools`` registers every
-# @function-decorated tool; ``load_program_modules`` then registers the
-# ``PROGRAM_ENTRIES`` of the tool packages that carry them, the built-in
-# applications under ``applications/``, the user workflows and the
-# installed harnesses, each through its own ProgramContext. Every shipped
-# function lands in the shared ``_registry`` by the time this package
-# finishes loading.
-from . import tools as _tools_self_register  # noqa: F401
-from openprogram.state.memory.tool_names import MEMORY_TOOL_NAMES
-from ._host.registry import load_program_modules as _load_program_modules
-import logging
+# Built-in tools (``tools/``), ``_load_program_modules()``, and
+# ``apply_default_deferral()`` load lazily on the first registry lookup via
+# ``_host.runtime.before_lookup`` (or explicit ``ensure_programs_loaded()``),
+# avoiding ~500 ms of eager tool/app/harness imports when callers only read
+# constants or import this package before executing a turn.
+_programs_load_lock = threading.RLock()
+_programs_loaded = False
+_programs_loading_thread: int | None = None
+_VERIFIER_READ_IMPLEMENTATIONS: tuple[tuple[str, AgentTool, object], ...] = ()
 
-_log = logging.getLogger(__name__)
 
-_load_program_modules()
+def _pin_verifier_read_implementations() -> None:
+    global _VERIFIER_READ_IMPLEMENTATIONS
+    from ._host import runtime as _runtime
+
+    with _runtime._registry_lock:
+        _VERIFIER_READ_IMPLEMENTATIONS = tuple(
+            (name, tool, tool.execute)
+            for name in ("read", "glob", "grep", "list", "self_update_observe")
+            for tool in (_runtime._registry.get(name),)
+            if tool is not None
+        )
+
+
+def ensure_programs_loaded() -> None:
+    """Register shipped tools, program modules, and default exposure tiers once.
+
+    Idempotent and reentrancy-safe. Installed on ``_host.runtime.before_lookup``
+    so any registry lookup transparently triggers loading; callers that read
+    application contexts or services directly (``openprogram._load_programs``,
+    ``program_rows``) also invoke this directly.
+    """
+    global _programs_loaded, _programs_loading_thread
+    if _programs_loaded or _programs_loading_thread == threading.get_ident():
+        return
+    from ._host import runtime as _runtime
+
+    with _programs_load_lock:
+        if _programs_loaded or _programs_loading_thread == threading.get_ident():
+            return
+        _programs_loading_thread = threading.get_ident()
+        try:
+            # Clear our hook BEFORE loading so lookups inside tool/app init do
+            # not re-enter and ``load_program_modules()`` can install
+            # ``ensure_owner_programs`` for standalone runs without being clobbered.
+            if _runtime.before_lookup_pending(ensure_programs_loaded):
+                _runtime.before_lookup(None)
+            import importlib
+
+            importlib.import_module("openprogram.programs.tools")
+            _pin_verifier_read_implementations()
+            from ._host.registry import load_program_modules as _load_program_modules
+
+            _load_program_modules()
+            apply_default_deferral()
+            _programs_loaded = True
+        except BaseException:
+            if not _programs_loaded and _runtime.before_lookup_pending(None):
+                _runtime.before_lookup(ensure_programs_loaded)
+            raise
+        finally:
+            _programs_loading_thread = None
 
 # Layer 2 — exposure is registration-driven: ``exposed_names()`` (see
 # ``_host/runtime.py``) is every registered tool minus the ones registered
@@ -90,9 +142,13 @@ DEFAULT_TOOLS: list[str] = [
     # Branch-to-branch communication — an agent can see other agents
     # (sessions/branches) and message them
     # (docs/reference/design/runtime/collaboration/agent-collaboration.html).
+    # Deferred below: multi-branch/cross-session collaboration loads on demand.
     "send_message",
     "list_agents",
     "manage_session",
+    # Event-driven barrier over background agent executions (deferred below so
+    # resident prefix tokens stay unchanged).
+    "wait_agents",
     # Outbound attachments — the agent hands a real file back to the
     # user (chip in web chat, native upload on a chat platform).
     # Hidden by ``unsafe_in`` wherever there is no attachment channel.
@@ -101,12 +157,15 @@ DEFAULT_TOOLS: list[str] = [
     # a command, unseen by the agent. Deferred below: a sign-in is rare.
     "request_secure_input",
     # Speaking in a chat channel on the agent's own initiative: the only
-    # voice of an ambient room event, hidden outside channel sources.
+    # voice of an ambient room event. Stays resident (with a compact schema)
+    # so channel chats opened from the Web/Desktop App keep one identical
+    # tools array per epoch; non-channel turns refuse calls via turn_availability.
     "chat_send",
     # A task and its steps; ``task_list`` (read-only) is loaded on demand.
     "task_start",
     "task_step",
-    # What the Agent still owes the user, across its conversations.
+    # What the Agent still owes the user, across its conversations. Deferred
+    # below; when open work exists, `<open_work>` in the prompt names it.
     "open_work",
     # A Goal persists over turns. Deferred below: the /goal form starts most
     # Goals, and the Goal note names ``update_goal`` and how to load it.
@@ -122,8 +181,9 @@ DEFAULT_TOOLS: list[str] = [
     "help",
     # One entry for every screen of every machine: application windows,
     # whole displays, built-in browser Pages, the user's own browsers.
-    # Resident: its description lists the targets by machine, and each
-    # family's guide and each target's note arrive with the first call to it.
+    # Deferred below: `<devices>` still lists available targets beside each
+    # turn so the model loads `computer_use` on demand without paying its
+    # schema on pure coding/chat turns.
     "computer_use",
     # Offered only in a turn whose selector says Plan (see ``loop_runner``).
     # Plan comes from the selector alone, so no enter tool is offered.
@@ -139,9 +199,8 @@ DEFAULT_TOOLS: list[str] = [
     # only loads the full contracts when it needs to inspect or edit memory.
     *MEMORY_TOOL_NAMES,
     "scheduler",
-    # Resident: a reminder is asked for in passing ("remind me at 5"), so
-    # the model must see it without searching. The full scheduler stays
-    # deferred for listing and cancelling.
+    # Reminders and scheduled wake-ups. Deferred below alongside `scheduler`;
+    # listed in `<deferred-tools>` for immediate same-turn loading.
     "remind",
     # "Do this every Monday": turns the work just done into a Skill and,
     # optionally, a waking reminder. Deferred below; asked for rarely.
@@ -151,6 +210,10 @@ DEFAULT_TOOLS: list[str] = [
     "project_preview",
     # A whole document in another language, in parts. Deferred below; asked for rarely.
     "translate_document",
+    # CLM-Epoch curation, mid-epoch staging, epoch commits, and lossless archive zoom-in.
+    # Deferred below: zero prefix-token overhead on short conversations; loaded via
+    # tool_search when context grows or archive recall is needed, then carried stably.
+    "context_manage",
     # The loader of the deferred tools above: a set that names them without
     # it would list tools nothing can load.
     "tool_search",
@@ -172,7 +235,17 @@ DEFERRED_DEFAULT_TOOLS: set = {
     "exit_plan_mode",
     # 378 tok。跨 session/branch 通信，多分支协作场景才用得上。
     "send_message",
+    "list_agents",
     "manage_session",
+    "wait_agents",
+    # Surface-conditional / non-universal default tools:
+    # - ``computer_use``: large GUI/browser schema; ``<devices>`` still lists
+    #   available targets beside each turn and the model loads it on demand.
+    # - ``remind``: infrequent relative to coding/chat turns; loads on demand.
+    # - ``open_work``: ``<open_work>`` in the prompt names it whenever items exist.
+    "computer_use",
+    "remind",
+    "open_work",
     # 技能加载动词。<available_skills> 每轮已经列了名字和描述，模型要用
     # 才需要这个 schema；不用的会话不该为它付费。catalog 一行即可。
     "skill",
@@ -198,6 +271,7 @@ DEFERRED_DEFAULT_TOOLS: set = {
     "create_goal",
     "get_goal",
     "update_goal",
+    "context_manage",
 }
 
 # 常驻工具：schema 一直带在请求里（不 defer）。= DEFAULT_TOOLS 减去上面的冷门大块
@@ -418,15 +492,8 @@ def _resolve_folder_toolset(folder_name: str) -> list[str] | None:
 
 # ---------------------------------------------------------------------------
 
-_VERIFIER_READ_IMPLEMENTATIONS = tuple(
-    (name, tool, tool.execute)
-    for name in ("read", "glob", "grep", "list", "self_update_observe")
-    for tool in (_get_agent_tool(name),)
-    if tool is not None
-)
-
-
 def _is_verifier_read_tool(tool: AgentTool) -> bool:
+    ensure_programs_loaded()
     # Pin the callable too: the public registry's AgentTool objects are mutable.
     return any(
         tool.name == name and tool is registered and tool.execute is execute
@@ -633,6 +700,7 @@ __all__ = [
     "ToolReturn",
     "agent_tools",
     "apply_tool_policy",
+    "ensure_programs_loaded",
     "function",
     "resolve_function_module",
     "get_agent_tool",
@@ -681,8 +749,8 @@ def default_tier(tool) -> "Tier":
 def apply_default_deferral() -> None:
     """Give every registered entry its default tier. Idempotent.
 
-    Runs once at the end of this module's import, when every shipped entry
-    is registered; entries registered later (installed applications, MCP
+    Runs automatically during :func:`ensure_programs_loaded` when shipped
+    entries first load; entries registered later (installed applications, MCP
     tools, reloaded packages) get theirs at registration.
     """
     from openprogram.programs._host.runtime import set_tier
@@ -699,4 +767,7 @@ def apply_default_deferral() -> None:
             _log.warning("default tier not applied to tool %s", t.name, exc_info=True)
 
 
-apply_default_deferral()
+from ._host import runtime as _host_runtime
+
+if _host_runtime.before_lookup_pending(None):
+    _host_runtime.before_lookup(ensure_programs_loaded)

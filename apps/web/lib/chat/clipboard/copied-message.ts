@@ -13,6 +13,7 @@
  * is kept in this window's memory only, and pastes with its files only here.
  */
 import { extractAttachmentMentions } from "../send/attachment-marker.ts";
+import { stripProviderMarkers } from "../markdown/provider-markers.ts";
 import { isAbsolutePath } from "../../files/prose-file-paths.ts";
 import { readLocal, removeLocal, writeLocal } from "../../storage/local-storage.ts";
 import { isPrivateChat } from "../private-chats.ts";
@@ -59,7 +60,7 @@ export function copiedParts(content: string): { text: string; files: CopiedFile[
     files.push({ filename, source });
   };
   for (const mention of extracted.mentions) add(mention.filename, mention.previewPath || mention.path);
-  const text = extracted.text.replace(/\n{3,}/g, "\n\n").trim();
+  const text = stripProviderMarkers(extracted.text).replace(/\n{3,}/g, "\n\n").trim();
   for (const pattern of [MARKDOWN_IMAGE, HTML_IMAGE]) {
     for (const found of text.matchAll(pattern)) {
       const source = found[1];

@@ -58,7 +58,6 @@ export function useThinkingEffort(): ThinkingEffortHook {
   const storedRaw = settings.thinking;
   const invocation = settings.agentInvocation;
   const setComposerSettings = useBoundSetComposerSettings();
-  const stored: ThinkingEffort = storedRaw || DEFAULT_THINKING;
   // This conversation's model levels; the focused one's answer until they
   // arrive.
   const chat = useSessionAgentSettings().chat;
@@ -79,6 +78,7 @@ export function useThinkingEffort(): ThinkingEffortHook {
   // drawn from it are not redrawn by every composer render.
   const levels = config?.options?.length ? config.options : FALLBACK_OPTIONS;
   const backendDefault = config?.default;
+  const stored: ThinkingEffort = storedRaw || (outside && backendDefault ? backendDefault : DEFAULT_THINKING);
   const options = useMemo(
     () => invocation
       ? markRecommended(

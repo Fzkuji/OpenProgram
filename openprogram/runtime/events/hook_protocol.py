@@ -15,11 +15,14 @@ response bodies (HTTP hooks):
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import logging
 import threading
-from typing import Any, Literal, Sequence
+from typing import Any, Iterator, Literal, Mapping, Sequence
 
 _log = logging.getLogger(__name__)
 
@@ -28,6 +31,13 @@ MAX_HOOK_CONTEXT_CHARS = 16_000
 
 _DIRECTIVE_LOCK = threading.Lock()
 _METADATA_KEY = "_hook_directives"
+_MAX_CALL_DIRECTIVES = 512
+_CALL_DIRECTIVES_LOCK = threading.Lock()
+_CALL_DIRECTIVES: OrderedDict[tuple[int, str], dict[str, "HookDirective"]] = OrderedDict()
+_ACTIVE_CALL_DIRECTIVES: ContextVar[dict[str, "HookDirective"] | None] = ContextVar(
+    "openprogram_active_call_hook_directives",
+    default=None,
+)
 
 _DECISION_PRECEDENCE: dict[str, int] = {
     "continue": 0,
@@ -252,12 +262,95 @@ def merge_hook_directives(directives: Sequence[HookDirective]) -> HookDirective:
     )
 
 
+def base_tool_identity(tool: Any) -> Any:
+    """Unwrap permission wrapper chains (``_unwrapped_tool``) to the canonical underlying tool."""
+    cur = tool
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        inner = getattr(cur, "_unwrapped_tool", None)
+        if inner is None or inner is cur:
+            break
+        cur = inner
+    return cur
+
+
+def set_call_hook_directives(
+    tool: Any,
+    call_id: str,
+    directives: Mapping[str, HookDirective],
+) -> None:
+    """Store per-call ``PreToolUse`` hook permission directives keyed by ``(tool, call_id)``."""
+    base = base_tool_identity(tool)
+    ckey = str(call_id or "")
+    if base is None or not ckey:
+        return
+    clean = {str(k): v for k, v in directives.items() if k and isinstance(v, HookDirective)}
+    key = (id(base), ckey)
+    with _CALL_DIRECTIVES_LOCK:
+        if not clean:
+            _CALL_DIRECTIVES.pop(key, None)
+            return
+        _CALL_DIRECTIVES[key] = clean
+        _CALL_DIRECTIVES.move_to_end(key)
+        while len(_CALL_DIRECTIVES) > _MAX_CALL_DIRECTIVES:
+            _CALL_DIRECTIVES.popitem(last=False)
+
+
+def get_call_hook_directives(tool: Any, call_id: str) -> dict[str, HookDirective] | None:
+    """Fetch stored per-call ``PreToolUse`` hook directives for ``(tool, call_id)``."""
+    base = base_tool_identity(tool)
+    ckey = str(call_id or "")
+    if base is None or not ckey:
+        return None
+    with _CALL_DIRECTIVES_LOCK:
+        found = _CALL_DIRECTIVES.get((id(base), ckey))
+        return dict(found) if found is not None else None
+
+
+def clear_call_hook_directives(tool: Any, call_id: str) -> None:
+    """Remove stored per-call ``PreToolUse`` hook directives for ``(tool, call_id)``."""
+    base = base_tool_identity(tool)
+    ckey = str(call_id or "")
+    if base is None or not ckey:
+        return
+    with _CALL_DIRECTIVES_LOCK:
+        _CALL_DIRECTIVES.pop((id(base), ckey), None)
+
+
+@contextlib.contextmanager
+def bind_call_hook_directives(tool: Any, call_id: str) -> Iterator[dict[str, HookDirective] | None]:
+    """Bind stored ``PreToolUse`` hook directives for ``(tool, call_id)`` into ContextVar scope."""
+    found = get_call_hook_directives(tool, call_id)
+    token = _ACTIVE_CALL_DIRECTIVES.set(found)
+    try:
+        yield found
+    finally:
+        _ACTIVE_CALL_DIRECTIVES.reset(token)
+
+
+def active_hook_directive(tool_name: str | None = None) -> HookDirective | None:
+    """Return the active ``PreToolUse`` hook directive for *tool_name* (or merged across hops)."""
+    mapping = _ACTIVE_CALL_DIRECTIVES.get()
+    if not mapping:
+        return None
+    if tool_name is not None:
+        return mapping.get(str(tool_name))
+    return merge_hook_directives(list(mapping.values()))
+
+
 __all__ = [
     "HookDirective",
     "MAX_HOOK_CONTEXT_CHARS",
     "MAX_UPDATED_INPUT_BYTES",
+    "active_hook_directive",
+    "base_tool_identity",
+    "bind_call_hook_directives",
+    "clear_call_hook_directives",
+    "get_call_hook_directives",
     "get_hook_directives",
     "merge_hook_directives",
     "parse_hook_json_output",
     "record_hook_directive",
+    "set_call_hook_directives",
 ]

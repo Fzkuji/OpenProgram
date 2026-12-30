@@ -367,13 +367,13 @@ def test_hold_durations_are_bounded():
 
 # ----------------------------------------------------------------- the tool
 
-def test_tool_is_a_resident_default_offered_to_chat_channels():
+def test_tool_is_a_deferred_default_offered_to_chat_channels():
     from openprogram.programs import DEFAULT_TOOLS, DEFERRED_DEFAULT_TOOLS, RESIDENT_TOOLS, _unsafe_in_for
     from openprogram.programs._host.runtime import get
     registered = get("computer_use")
-    assert registered is not None and not registered._defer
-    assert "computer_use" in DEFAULT_TOOLS and "computer_use" not in DEFERRED_DEFAULT_TOOLS
-    assert "computer_use" in RESIDENT_TOOLS
+    assert registered is not None and registered._defer
+    assert "computer_use" in DEFAULT_TOOLS and "computer_use" in DEFERRED_DEFAULT_TOOLS
+    assert "computer_use" not in RESIDENT_TOOLS
     assert set(_unsafe_in_for("computer_use")) == {"plan"}
     # The registration is fixed: the types, never the targets set up now, which <devices> lists.
     assert registered.parameters["properties"]["type"]["enum"] == ["window", "screen", "browser"]

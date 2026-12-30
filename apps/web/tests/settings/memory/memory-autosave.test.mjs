@@ -419,3 +419,57 @@ test("an unanswered writer-model list does not block the form", async () => {
   assert.equal(posts.length, 1);
   await view.unmount();
 });
+
+test("auto recall method is selectable, reflects embedding availability, and enables hybrid tuning", async () => {
+  globalThis.memoryModels = async () => [];
+  const autoSettings = {
+    settings: [
+      { key: "memory.backend", value: "local", apply: "next_start" },
+      { key: "memory.writer.enabled", value: true, apply: "live" },
+      { key: "memory.retrieval.method", value: "auto", apply: "live" },
+      { key: "memory.retrieval.hybrid.weighting", value: "auto", apply: "live" },
+      { key: "memory.retrieval.hybrid.file_boost", value: true, apply: "live" },
+    ],
+  };
+
+  // 1. Embeddings installed -> Auto (Hybrid), hybrid controls enabled.
+  const posts = [];
+  globalThis.fetch = async (url, init = {}) => {
+    if (url.startsWith("/api/memory/status")) return ok({ embedding_available: true });
+    if (url === "/api/settings" && init.method === "POST") {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      return ok({ value: body.value });
+    }
+    if (url === "/api/settings") return ok(autoSettings);
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  let view = await renderSettings();
+  const recall = control(view, "Recall method");
+  assert.equal(recall.value, "auto");
+  assert.deepEqual([...recall.querySelectorAll("option")].map((o) => o.value), ["auto", "agent", "bm25", "embedding", "hybrid"]);
+  assert.match(view.container.textContent, /Auto \(Hybrid\)/);
+  assert.equal(control(view, "Hybrid weighting").disabled, false);
+  assert.equal(control(view, "Favour well-matched Topics").disabled, false);
+  await view.unmount();
+
+  // 2. Embeddings absent + missing method setting -> falls back to auto, shows Auto (BM25), keeps hybrid tuning unlocked.
+  invalidateAllSettings();
+  getQueryClient().clear();
+  globalThis.fetch = async (url, init = {}) => {
+    if (url.startsWith("/api/memory/status")) return ok({ embedding_available: false });
+    if (url === "/api/settings" && init.method === "POST") {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      return ok({ value: body.value });
+    }
+    if (url === "/api/settings") return ok({ settings: [{ key: "memory.backend", value: "local", apply: "next_start" }] });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  view = await renderSettings();
+  assert.equal(control(view, "Recall method").value, "auto");
+  assert.match(view.container.textContent, /Auto \(BM25\)/);
+  assert.equal(control(view, "Hybrid weighting").disabled, false);
+  assert.equal(control(view, "Favour well-matched Topics").disabled, false);
+  await view.unmount();
+});

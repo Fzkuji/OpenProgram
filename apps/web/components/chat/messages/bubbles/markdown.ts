@@ -27,6 +27,7 @@ import {
   selectCarouselSlide,
 } from "@/lib/chat/markdown/carousel";
 import { extractDirectives, withDirectives } from "@/lib/chat/markdown/directives";
+import { stripProviderMarkers } from "@/lib/chat/markdown/provider-markers";
 import { markOpenVisualFence, withVisuals } from "@/lib/chat/markdown/visual";
 import { fileName, imageSrcPath, localPathHref, mediaKindForPath } from "@/lib/files/prose-file-paths";
 
@@ -36,11 +37,12 @@ export function renderMarkdown(
   src: string,
   { cache = true, deferLocalImages = false }: { cache?: boolean; deferLocalImages?: boolean } = {},
 ): string {
-  if (typeof window === "undefined") return escapeHtml(src);
+  const cleaned = stripProviderMarkers(src);
+  if (typeof window === "undefined") return escapeHtml(cleaned);
   try {
-    return renderMarkdownPipeline(src, cache, deferLocalImages, 0);
+    return renderMarkdownPipeline(cleaned, cache, deferLocalImages, 0);
   } catch {
-    return escapeHtml(src);
+    return escapeHtml(cleaned);
   }
 }
 

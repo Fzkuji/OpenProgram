@@ -30,17 +30,8 @@ from openprogram.state.files.text_encoding import (
 
 
 _DESCRIPTION = (
-    "Search file contents for a regular expression or fixed string. Uses ripgrep when "
-    "available, falls back to a pruned Python regex walker otherwise.\n"
-    "\n"
-    "- Pattern is a standard regex (or literal substring with `fixed_strings=true`).\n"
-    "- `path` defaults to cwd; absolute paths recommended.\n"
-    "- Searches the files `glob` lists, without ignored ones unless `include_ignored=true` "
-    "or `path` names the file.\n"
-    "- Output modes: `files_with_matches` (default), `content`, `count`.\n"
-    "- Supports `file_type`, `context_lines`/`before_context`/`after_context`, "
-    "`multiline`, `head_limit`, and `offset` pagination.\n"
-    "- Use `glob` for pure filename matching."
+    "Search file contents via ripgrep (Python fallback). Skips ignored files unless `include_ignored=true` "
+    "or `path` is a file. Use `glob` for filenames."
 )
 
 _MAX_FALLBACK_FILE_BYTES = 2 * 1024 * 1024
@@ -634,20 +625,20 @@ def grep(
     """Search file contents for a regex or literal string.
 
     Args:
-        pattern: Regex pattern (or literal text when fixed_strings=true).
-        path: Directory or file to search. Defaults to cwd.
-        glob: Optional glob filter (e.g. "*.py").
-        output_mode: Output format: "files_with_matches", "content", or "count".
-        case_insensitive: Case-insensitive match. Default false.
-        file_type: Ripgrep file type filter (e.g. "py", "ts", "rust").
-        context_lines: Lines of context before and after each match (content mode).
-        before_context: Lines of context before each match (content mode).
-        after_context: Lines of context after each match (content mode).
-        multiline: Enable cross-line regex matching (`.` matches newlines).
-        fixed_strings: Treat `pattern` as a literal string rather than regex.
-        head_limit: Maximum result lines to return (default 500).
-        offset: Number of leading result lines to skip before head_limit.
-        include_ignored: Also search ignored files, installed packages and caches. Default false.
+        pattern: Regex (or literal if fixed_strings).
+        path: Dir or file (default cwd).
+        glob: Glob filter (e.g. "*.py").
+        output_mode: files_with_matches (default) | content | count.
+        case_insensitive: Ignore case.
+        file_type: File type (e.g. py, ts).
+        context_lines: Context lines before & after.
+        before_context: Lines before match.
+        after_context: Lines after match.
+        multiline: Match across newlines.
+        fixed_strings: Literal match.
+        head_limit: Max lines (default 500).
+        offset: Skip N lines.
+        include_ignored: Include ignored files.
     """
     from ._remote import is_mesh_uri, mesh_grep, remote_target
     _remote_fs = remote_target()

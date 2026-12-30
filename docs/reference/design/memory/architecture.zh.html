@@ -6,14 +6,14 @@
 <table class="stack">
 <thead><tr><th scope="col">入口</th><th scope="col">触发</th><th scope="col">调用</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">回复保存后</th><td><code translate="no">runtime/conversation/turn_runtime</code> 提交后台任务</td><td><code translate="no">write(session_id=…)</code></td><td>每轮最多处理一批。<code translate="no">memory.writer.trigger</code> 默认为 <code translate="no">compaction</code>。上下文压缩后，每轮处理一批，直到没有待写消息。</td></tr>
-<tr><th scope="row">会话空闲</th><td><code translate="no">state/memory/session_watcher</code> 按 <code translate="no">memory.writer.idle_minutes</code> 判断空闲，默认 360 分钟。按空闲和重试到期时间扫描，两次最多间隔 5 分钟。</td><td><code translate="no">write(…, force=True)</code></td><td>首个符合条件的分支写完最后一批，哪怕不足阈值。其余活跃分支需达到批次阈值。存下的计数显示没有要写的，就不读这个会话。</td></tr>
+<tr><th scope="row">回复保存后</th><td><code translate="no">runtime/conversation/turn_runtime</code> 提交后台任务</td><td><code translate="no">write(session_id=…)</code></td><td>每轮最多处理一批。<code translate="no">memory.writer.trigger</code> 默认为 <code translate="no">auto</code>：上下文压缩、累积 <code translate="no">memory.writer.trigger_turns</code>（默认 12，约 6 轮问答）条实质未写入消息，或达到 <code translate="no">memory.writer.trigger_tokens</code> 时写入。设为 <code translate="no">compaction</code> 则只等压缩后写入。</td></tr>
+<tr><th scope="row">会话空闲</th><td><code translate="no">state/memory/session_watcher</code> 按 <code translate="no">memory.writer.idle_minutes</code> 判断空闲，默认 20 分钟。按空闲和重试到期时间扫描，两次最多间隔 5 分钟。</td><td><code translate="no">write(…, force=True)</code></td><td>首个符合条件的分支写完最后一批（自动跳过单轮寒暄不调用模型）。其余活跃分支需达到批次阈值。存下的计数显示没有要写的，就不读这个会话。</td></tr>
 <tr><th scope="row">每次空闲扫描之后</th><td><code translate="no">state/memory/session_watcher</code></td><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆，只看上次整理以来改动的 Topic；不增加内容</td></tr>
 <tr><th scope="row">每天 03:00</th><td><code translate="no">state/memory/scheduler</code>；手动 <code translate="no">openprogram memory sleep</code></td><td><code translate="no">reorganize(model=…)</code></td><td>归档笔记、拆分超限 Topic、整理改动过的内容；不增加内容</td></tr>
 </tbody>
 </table>
 <p>写入器等待模型响应时，用户可以继续发消息。同一会话的写入任务按顺序执行。队列已满或 Worker 重启时，空闲监视器可从会话存储中找回待处理消息。</p>
-<p>默认批次目标为 32,000 token。在 <code translate="no">tokens</code> 模式下，<code translate="no">memory.writer.trigger_tokens</code> 可设为 8,000、16,000（默认）或 32,000。此模式下，若检查时批次中最新的消息已满一小时，未达到阈值也可处理。</p>
+<p>默认批次目标为 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000 或 32,000），上下文压缩后的积压按 32,000 token 分批。在 <code translate="no">auto</code> 和 <code translate="no">tokens</code> 模式下，若检查时非寒暄批次的最新消息已闲置满 <code translate="no">memory.writer.idle_minutes</code>（默认 20 分钟），未达到阈值也可处理。</p>
 <p class="note">写入器通过 <code translate="no">get_branch</code> 读取符合条件的用户消息和助手回复，跳过空消息、工具调用与结果、自动触发的轮次，包括使用所有者权限的提醒。写入导入的消息需要开启 <code translate="no">memory.writer.imported_sessions</code>，默认关闭。</p>
 
 <h2 id="steps">写入五步</h2>
@@ -204,7 +204,7 @@
 <tr><th scope="row"><code translate="no">name</code></th><td>标识后端</td><td>作为属性读取</td></tr>
 <tr><th scope="row"><code translate="no">is_available()</code></th><td>这个后端能否启用</td><td>就绪检查和渠道 provider 路由</td></tr>
 <tr><th scope="row"><code translate="no">system_prompt(tier=…)</code></th><td>会话开始：把 <code translate="no">MEMORY.md</code> 包进 <code translate="no">memory-context</code> 注入，与用户输入区分</td><td>已接入</td></tr>
-<tr><th scope="row"><code translate="no">search(query)</code></th><td>每轮之前；默认 BM25，取前 5，时间预算紧</td><td>已接入</td></tr>
+<tr><th scope="row"><code translate="no">search(query)</code></th><td>每轮之前；默认 <code translate="no">auto</code>（本机 ONNX 嵌入可用时混合检索，否则回退 BM25 + 中日韩分词），取前 5，时间预算紧；记录隐私保护的召回计数用于整理</td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">write(…)</code></th><td>回复后的后台任务，或空闲扫描时传入 <code translate="no">force=True</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">reorganize()</code></th><td>每天 03:00 和 <code translate="no">openprogram memory sleep</code></td><td>已接入</td></tr>
 <tr><th scope="row"><code translate="no">initialize(…)</code></th><td>会话开始时一次</td><td>只有策略包装层转发，运行时不调用</td></tr>

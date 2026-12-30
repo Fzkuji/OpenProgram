@@ -162,11 +162,16 @@ async def handle_rename_session(ws, cmd: dict):
                 return
             title = title.strip()
         if generated:
-            # An automatic title made on request: it marks the session
-            # titled (no phase-1 re-truncation) but leaves later retitles
-            # free to improve it.
+            # An automatic title made on request: for native sessions it marks
+            # the session titled (no phase-1 re-truncation) while leaving later
+            # retitles free to improve it. For externally synced sessions, the
+            # user explicitly requested replacing the external app's title, so
+            # lock it against external sync reverting it.
             gen_count = int((current.get("extra_meta") or {}).get("_title_gen_count") or 0)
-            fields = {"made_from": made_from, "_user_titled": False, "_auto_titled": True,
+            imported = current.get("imported_from") or (current.get("extra_meta") or {}).get("imported_from")
+            external_override = isinstance(imported, dict) and bool(imported.get("agent"))
+            fields = {"made_from": made_from, "_user_titled": external_override,
+                      "_auto_titled": not external_override,
                       "_title_gen_count": max(1, gen_count)}
         else:
             # A typed title is the user's choice; background titling

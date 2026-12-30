@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,6 +121,15 @@ class PrintRun:
     output_format: str = "text"
     # ``--no-web``: the turn had no web tool and no provider-side search.
     no_web: bool = False
+    # Per-turn headless/CI controls (``--max-turns``, ``--max-budget-usd``,
+    # ``--fallback-model``, ``--allowed-tools``, ``--disallowed-tools``,
+    # ``--append-system-prompt``).
+    max_turns: int | None = None
+    max_budget_usd: float | None = None
+    fallback_models: list[str] | None = None
+    allowed_tools: list[str] | None = None
+    disallowed_tools: list[str] | None = None
+    append_system_prompt: str | None = None
     # ``--private``: the conversation is deleted once the output is written.
     private: bool = False
     # What a person at a terminal sees of the run (``print_progress.Progress``).
@@ -133,13 +144,106 @@ class PrintRun:
         self.error_kind = "execution_unconfirmed" if self.left_running or unconfirmed else "wait_timeout"
 
 
-def parse_model(value: str) -> tuple[str, str]:
+#: Maximum length accepted for ``--append-system-prompt``.
+MAX_APPEND_SYSTEM_PROMPT_CHARS = 64_000
+
+
+def parse_model(value: str, *, flag: str = "--model") -> tuple[str, str]:
     """Split ``provider/id``; raises ``ValueError`` for any other shape."""
     provider, sep, model_id = (value or "").strip().partition("/")
     if not sep or not provider.strip() or not model_id.strip():
-        raise ValueError(Both("--model takes PROVIDER/MODEL_ID, e.g. anthropic/claude-sonnet-4-6",
-                              "--model 的格式是 PROVIDER/MODEL_ID，例如 anthropic/claude-sonnet-4-6"))
+        raise ValueError(Both(f"{flag} takes PROVIDER/MODEL_ID, e.g. anthropic/claude-sonnet-4-6",
+                              f"{flag} 的格式是 PROVIDER/MODEL_ID，例如 anthropic/claude-sonnet-4-6"))
     return provider.strip(), model_id.strip()
+
+
+def validate_max_turns(value: int | None) -> int | None:
+    """Validate ``--max-turns`` (must be a positive integer)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(Both("--max-turns must be a positive integer",
+                              "--max-turns 必须是正整数"))
+    return value
+
+
+def validate_max_budget_usd(value: float | None) -> float | None:
+    """Validate ``--max-budget-usd`` (must be a positive finite number)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(Both("--max-budget-usd must be a positive number",
+                              "--max-budget-usd 必须是正数"))
+    num = float(value)
+    if not math.isfinite(num) or num <= 0.0:
+        raise ValueError(Both("--max-budget-usd must be a positive number",
+                              "--max-budget-usd 必须是正数"))
+    return num
+
+
+def parse_fallback_models(raw: Sequence[str] | str | None) -> list[str]:
+    """Parse repeatable / comma-separated ``--fallback-model`` specs into ``provider/id`` strings."""
+    if raw is None:
+        return []
+    items = [raw] if isinstance(raw, str) else list(raw)
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, str):
+            raise ValueError(Both("--fallback-model takes PROVIDER/MODEL_ID, e.g. anthropic/claude-sonnet-4-6",
+                                  "--fallback-model 的格式是 PROVIDER/MODEL_ID，例如 anthropic/claude-sonnet-4-6"))
+        for part in entry.split(","):
+            piece = part.strip()
+            if not piece:
+                continue
+            provider, model_id = parse_model(piece, flag="--fallback-model")
+            canonical = f"{provider}/{model_id}"
+            if canonical not in seen:
+                seen.add(canonical)
+                out.append(canonical)
+    if not out:
+        raise ValueError(Both("--fallback-model requires at least one PROVIDER/MODEL_ID",
+                              "--fallback-model 至少需要一个 PROVIDER/MODEL_ID"))
+    return out
+
+
+def parse_tool_list(raw: Sequence[str] | str | None, *, flag: str) -> list[str]:
+    """Parse repeatable / comma-separated tool names for ``--allowed-tools`` / ``--disallowed-tools``."""
+    if raw is None:
+        return []
+    items = [raw] if isinstance(raw, str) else list(raw)
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, str):
+            raise ValueError(Both(f"{flag} requires at least one tool name",
+                                  f"{flag} 至少需要一个工具名称"))
+        for part in entry.split(","):
+            name = part.strip()
+            if not name:
+                continue
+            if name not in seen:
+                seen.add(name)
+                out.append(name)
+    if not out:
+        raise ValueError(Both(f"{flag} requires at least one tool name",
+                              f"{flag} 至少需要一个工具名称"))
+    return out
+
+
+def validate_append_system_prompt(value: str | None) -> str | None:
+    """Validate ``--append-system-prompt`` (must be non-empty text within the size limit)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(Both("--append-system-prompt must not be empty",
+                              "--append-system-prompt 不能为空"))
+    if len(value) > MAX_APPEND_SYSTEM_PROMPT_CHARS:
+        raise ValueError(Both(
+            f"--append-system-prompt exceeds the {MAX_APPEND_SYSTEM_PROMPT_CHARS:,} character limit",
+            f"--append-system-prompt 超出了 {MAX_APPEND_SYSTEM_PROMPT_CHARS:,} 个字符的限制",
+        ))
+    return value
 
 
 class ModelUnavailableError(PrintTurnError):
@@ -299,6 +403,12 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                    target: Any = None,
                    project_binding: bool = True,
                    no_web: bool = False,
+                   max_turns: int | None = None,
+                   max_budget_usd: float | None = None,
+                   fallback_models: Sequence[str] | str | None = None,
+                   allowed_tools: Sequence[str] | str | None = None,
+                   disallowed_tools: Sequence[str] | str | None = None,
+                   append_system_prompt: str | None = None,
                    on_event: Any = None,
                    on_admitted: Any = None,
                    on_stop: Any = None,
@@ -328,6 +438,18 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     run.model = model or run.model
     run.effort = effort or run.effort
     run.no_web = no_web or run.no_web
+    if max_turns is not None:
+        run.max_turns = validate_max_turns(max_turns)
+    if max_budget_usd is not None:
+        run.max_budget_usd = validate_max_budget_usd(max_budget_usd)
+    if fallback_models is not None:
+        run.fallback_models = parse_fallback_models(fallback_models)
+    if allowed_tools is not None:
+        run.allowed_tools = parse_tool_list(allowed_tools, flag="--allowed-tools")
+    if disallowed_tools is not None:
+        run.disallowed_tools = parse_tool_list(disallowed_tools, flag="--disallowed-tools")
+    if append_system_prompt is not None:
+        run.append_system_prompt = validate_append_system_prompt(append_system_prompt)
     cwd = cwd or os.getcwd()
     try:
         _prepare_session(session_id, agent_id, cwd=cwd, project_binding=project_binding,
@@ -348,6 +470,12 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         **({"thinking_effort": run.effort} if run.effort else {}),
         **({"permission_mode": permission_mode} if permission_mode else {}),
         **no_web_fields(run.no_web),
+        **({"max_turns": run.max_turns} if run.max_turns is not None else {}),
+        **({"max_budget_usd": run.max_budget_usd} if run.max_budget_usd is not None else {}),
+        **({"fallback_models": list(run.fallback_models)} if run.fallback_models else {}),
+        **({"allowed_tools": list(run.allowed_tools)} if run.allowed_tools is not None else {}),
+        **({"disallowed_tools": list(run.disallowed_tools)} if run.disallowed_tools is not None else {}),
+        **({"append_system_prompt": run.append_system_prompt} if run.append_system_prompt else {}),
         **slash_request_fields(text),
         **target_fields(target),
         **({"starts_goal": True} if starts_goal else {}),
@@ -880,6 +1008,12 @@ def run_from_state(session_id: str | None = None) -> PrintRun:
     run.permission_mode = request.get("permission_mode") or None
     run.no_web = isinstance(request.get("tools_override"), dict) and (
         request["tools_override"].get("web") is False)
+    run.max_turns = request.get("max_turns")
+    run.max_budget_usd = request.get("max_budget_usd")
+    run.fallback_models = list(request["fallback_models"]) if isinstance(request.get("fallback_models"), list) else None
+    run.allowed_tools = list(request["allowed_tools"]) if isinstance(request.get("allowed_tools"), list) else None
+    run.disallowed_tools = list(request["disallowed_tools"]) if isinstance(request.get("disallowed_tools"), list) else None
+    run.append_system_prompt = request.get("append_system_prompt") or None
     run.transport = TRANSPORT_IN_PROCESS if request.get("source") == SOURCE else TRANSPORT_WORKER
     if run.model is None:
         run.model = usage_summary(run).get("model")
@@ -1112,13 +1246,17 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ENDED_CANCELLED", "ENDED_COMPLETED", "ENDED_FAILED",
-    "ENDED_NOT_STARTED", "ModelUnavailableError", "PrintRun", "PrintTurnError",
+    "ENDED_NOT_STARTED", "MAX_APPEND_SYSTEM_PROMPT_CHARS",
+    "ModelUnavailableError", "PrintRun", "PrintTurnError",
     "RUN_NOTE", "chosen_model", "use_model", "hold_signals",
     "interrupt_on_terminate", "leave", "leave_stopped",
     "non_interactive_owner", "signals_noted", "stop_commands", "stopping",
-    "no_web_fields", "parse_model", "run_executions", "run_in_process", "run_outcome",
+    "no_web_fields", "parse_fallback_models", "parse_model", "parse_tool_list",
+    "run_executions", "run_in_process", "run_outcome",
     "transcript_from_state", "transcript_records",
     "TRANSPORT_IN_PROCESS", "TRANSPORT_WORKER",
-    "usage_summary", "EFFORTS", "recording_requests", "run_header", "wire_effort", "wire_facts",
+    "usage_summary", "EFFORTS", "recording_requests", "run_header",
+    "validate_append_system_prompt", "validate_max_budget_usd", "validate_max_turns",
+    "wire_effort", "wire_facts",
     "write_transcript_file", "write_usage_file",
 ]

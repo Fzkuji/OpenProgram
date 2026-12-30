@@ -1041,9 +1041,7 @@
     "import openprogram.runtime.context.token_accounting.tokens": 1
   },
   "openprogram/runtime/context/engine.py": {
-    "import openprogram.runtime.context.compaction.fork": 1,
     "import openprogram.runtime.context.compaction.hold": 1,
-    "import openprogram.runtime.context.compaction.prompts": 1,
     "import openprogram.runtime.context.compaction.view": 1
   },
   "openprogram/runtime/conversation/peer_agents/swarm_orchestrator.py": {

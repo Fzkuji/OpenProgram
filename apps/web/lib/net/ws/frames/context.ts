@@ -9,10 +9,18 @@ import { useSessionStore } from "@/lib/session-store";
 
 /** What a conversation's context holds: occupancy and compaction. */
 interface ContextStatsData {
-  chat?: { input_tokens?: number; output_tokens?: number; cache_read?: number; cache_write?: number; context_tokens?: number };
+  chat?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read?: number;
+    cache_create?: number;
+    cache_write?: number;
+    context_tokens?: number;
+  };
   input_tokens?: number;
   output_tokens?: number;
   cache_read?: number;
+  cache_create?: number;
   cache_write_tokens?: number;
   context_window?: number | null;
   /** Server-computed occupancy — the single number the ring AND the
@@ -40,16 +48,21 @@ interface ContextStatsData {
   };
 }
 
+function validRate(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1, value));
+}
+
 export function handleContextStats(data: ContextStatsData, sid: string | null): void {
   let chat = data.chat || {};
-  if (!data.chat && (data.input_tokens || data.output_tokens)) {
+  if (!data.chat && (data.input_tokens || data.output_tokens || data.cache_read)) {
     chat = {
       input_tokens: data.input_tokens || 0,
       output_tokens: data.output_tokens || 0,
       cache_read: data.cache_read || 0,
     };
   }
-  const cacheWrite = chat.cache_write || data.cache_write_tokens || 0;
+  const cacheWrite = chat.cache_create || chat.cache_write || data.cache_create || data.cache_write_tokens || 0;
 
   if (sid) {
     // A graph-change refresh (compaction / model switch / branch move)
@@ -57,14 +70,31 @@ export function handleContextStats(data: ContextStatsData, sid: string | null): 
     // Keep the previous per-call numbers in that case instead of zeroing
     // them, and always take total_used/basis from the server.
     const prev = useSessionStore.getState().tokens[sid];
-    const hasCall = !!data.chat || !!data.input_tokens || !!data.output_tokens;
+    const hasCall = !!data.chat || !!data.input_tokens || !!data.output_tokens || !!data.cache_read;
+    const inputTokens = hasCall ? chat.input_tokens || 0 : prev?.input;
+    const cacheRead = hasCall ? chat.cache_read || 0 : prev?.cache_read;
+    const cacheCreate = hasCall ? cacheWrite : prev?.cache_create;
+    const denom = (inputTokens || 0) + (cacheRead || 0) + (cacheCreate || 0);
+    const derivedRate = hasCall && denom > 0 ? (cacheRead || 0) / denom : null;
+    const lastTurnHitRate = validRate(data.last_turn_hit_rate)
+      ?? derivedRate
+      ?? (prev?.last_turn_hit_rate ?? null);
+    const cacheHitRate = validRate(data.cache_hit_rate)
+      ?? lastTurnHitRate
+      ?? (prev?.cache_hit_rate ?? null);
+    const cacheReadTotal = typeof data.cache_read_total === "number" && Number.isFinite(data.cache_read_total)
+      ? Math.max(0, data.cache_read_total)
+      : (prev?.cache_read_total ?? (hasCall ? cacheRead : undefined));
     useSessionStore.getState().setContextStats(
       sid,
       {
-        input: hasCall ? chat.input_tokens || 0 : prev?.input,
+        input: inputTokens,
         output: hasCall ? chat.output_tokens || 0 : prev?.output,
-        cache_read: hasCall ? chat.cache_read || 0 : prev?.cache_read,
-        cache_create: hasCall ? cacheWrite : prev?.cache_create,
+        cache_read: cacheRead,
+        cache_create: cacheCreate,
+        cache_read_total: cacheReadTotal,
+        cache_hit_rate: cacheHitRate,
+        last_turn_hit_rate: lastTurnHitRate,
         context: hasCall ? chat.context_tokens || 0 : prev?.context,
         total_used: data.total_used,
         basis: data.basis || null,

@@ -54,7 +54,7 @@
 <tr><th scope="row">两种写法</th><td>标记、颜色、单元格宽度和实时行都在 <code translate="no">openprogram/interfaces/cli/terminal.py</code>。终端里使用它们；管道保持脚本读取的纯文本行和原样的 stdout。</td></tr>
 <tr><th scope="row">短编号</th><td>取编号自身部分的开头，至少四个字符，在所有已存会话中唯一（<code translate="no">commands/conversations/targets.py</code>）。会改动内容的命令接受编号、短编号或完整标题；只读命令还接受标题的一部分。</td></tr>
 <tr><th scope="row">有界管道读取</th><td><code translate="no">openprogram/interfaces/cli/print_mode/print_input.py</code> 在 <code translate="no">-p -</code> 或带管道裸 <code translate="no">-p</code> 时读取完整 stdin；在带管道 <code translate="no">-p TEXT</code> 时只收取 0.2 秒内到达的数据拼入 <code translate="no">&lt;stdin&gt;</code> 块（空闲打开的描述符绝不挂死进程）；空指令（含 <code translate="no">-p ""</code>）退出 <code translate="no">2</code>；单条提示上限为 1,048,576 字符（<code translate="no">AGENT_USER_TEXT_MAX_CHARS</code>）。</td></tr>
-<tr><th scope="row">单轮临时覆盖</th><td><code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--permission-mode</code>、<code translate="no">--no-web</code> 与 <code translate="no">--no-project-binding</code> 严格作用于当前准入轮次，绝不改写会话持久化设置或 <code translate="no">config.json</code>。</td></tr>
+<tr><th scope="row">单轮临时覆盖</th><td><code translate="no">--model</code>、<code translate="no">--effort</code>、<code translate="no">--permission-mode</code>、<code translate="no">--no-web</code>、<code translate="no">--max-turns</code>、<code translate="no">--max-budget-usd</code>、<code translate="no">--fallback-model</code>、<code translate="no">--allowed-tools</code>、<code translate="no">--disallowed-tools</code>、<code translate="no">--append-system-prompt</code> 与 <code translate="no">--no-project-binding</code> 严格作用于当前准入轮次，绝不改写会话持久化设置或 <code translate="no">config.json</code>。</td></tr>
 </tbody>
 </table>
 

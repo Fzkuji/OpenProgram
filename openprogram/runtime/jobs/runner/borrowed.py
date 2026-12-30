@@ -190,3 +190,4 @@ class BorrowedOperations:
                 self._jobs.pop(job_id, None)
                 self._done_events.pop(job_id, None)
         done.set()
+        self._notify_job_waiters(job_id)

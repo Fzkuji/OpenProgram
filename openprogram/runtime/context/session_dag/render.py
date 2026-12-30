@@ -93,12 +93,96 @@ def prune_abandoned_turns(graph: Graph, read_ids: list[str]) -> list[str]:
     return [nid for nid in read_ids if not _is_abandoned(nid)]
 
 
+#: Active-epoch user-media retention bounds. Inline user media stays pinned
+#: within the active uncompacted epoch so multi-image turns do not rewrite
+#: earlier user messages and wipe the KV prefix cache. Once the active epoch
+#: exceeds ``ACTIVE_EPOCH_MEDIA_TRIGGER`` media items, the oldest media turns
+#: age out to path references down to ``ACTIVE_EPOCH_MEDIA_TARGET`` in one
+#: chunked step (matching ``media_budget.py`` hysteresis) and announce
+#: ``expect_break("media_aged")``.
+ACTIVE_EPOCH_MEDIA_TRIGGER = 12
+ACTIVE_EPOCH_MEDIA_TARGET = 6
+
+
 def latest_media_id(graph: Graph, read_ids: list[str]) -> "str | None":
     """The last user message in ``read_ids`` that carries media: the only
     one whose media is attached; earlier ones name their files."""
     return next((nid for nid in reversed(list(read_ids))
                  if (n := graph.nodes.get(nid)) is not None and n.is_user()
-                 and (n.metadata or {}).get("media")), None)
+                 and (n.metadata or {}).get("media")
+                 and not refused_text(n.metadata)), None)
+
+
+def _aged_media_cut(counts: list[int], trigger: int, target: int) -> int:
+    """Oldest-first hysteresis cut index over per-node media counts.
+
+    Always keeps at least the newest media node so the latest attachment stays
+    inline even if a single message carries more than ``trigger`` items.
+    """
+    kept = 0
+    cut = 0
+    for idx, count in enumerate(counts):
+        kept += count
+        if kept > trigger:
+            while cut < idx and kept > target:
+                kept -= counts[cut]
+                cut += 1
+    return cut
+
+
+def active_epoch_media_ids(
+    graph: Graph,
+    read_ids: list[str],
+    *,
+    trigger: int | None = None,
+    target: int | None = None,
+) -> tuple[list[str], bool]:
+    """Return ``(pinned_ids, aged_now)`` for user media in the active uncompacted epoch.
+
+    ``pinned_ids`` are the user node IDs after the latest compaction summary
+    whose inline media should remain attached so multi-image conversations
+    preserve prompt-cache prefixes. ``aged_now`` is True only on the turn
+    where newly persisted media pushed the active epoch past ``trigger`` and
+    aged older media out to references (so the caller announces
+    ``expect_break("media_aged")`` once without excusing unrelated breaks).
+    """
+    eff_trigger = ACTIVE_EPOCH_MEDIA_TRIGGER if trigger is None else trigger
+    eff_target = ACTIVE_EPOCH_MEDIA_TARGET if target is None else target
+    start = 0
+    for idx, nid in enumerate(read_ids):
+        node = graph.nodes.get(nid)
+        if node is not None and node.is_llm() and is_summary(node):
+            start = idx + 1
+    epoch_ids = read_ids[start:]
+
+    media_nodes: list[tuple[str, int, int]] = []
+    last_turn_user_pos = -1
+    for pos, nid in enumerate(epoch_ids):
+        node = graph.nodes.get(nid)
+        if node is None or not node.is_user() or node.id == "ROOT":
+            continue
+        md = node.metadata or {}
+        if not md.get("steering"):
+            last_turn_user_pos = pos
+        records = md.get("media")
+        if isinstance(records, list) and records and not refused_text(md):
+            media_nodes.append((nid, len(records), pos))
+
+    if not media_nodes:
+        return [], False
+
+    counts = [count for _nid, count, _pos in media_nodes]
+    cut = _aged_media_cut(counts, eff_trigger, eff_target)
+    pinned = [nid for nid, _count, _pos in media_nodes[cut:]]
+    if cut == 0:
+        return pinned, False
+
+    if last_turn_user_pos >= 0:
+        prior_counts = [count for _nid, count, pos in media_nodes if pos < last_turn_user_pos]
+    else:
+        prior_counts = counts[:-1]
+    prior_cut = _aged_media_cut(prior_counts, eff_trigger, eff_target)
+    return pinned, cut > prior_cut
 
 
 _WHOLE_READ = object()
@@ -220,6 +304,24 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
     # response that made them; a node sent that way is not sent again.
     calls_by_reply = _model_calls_by_reply(graph, read_ids)
     sent_in_round: set[str] = set()
+    read_id_set = set(read_ids)
+    rounds_by_reply: dict[str, list[list[Part]]] = {}
+    owned_steers: set[str] = set()
+    for nid in read_ids:
+        node = graph.nodes.get(nid)
+        if (node is None or not node.is_llm()
+                or (node.metadata or {}).get("function") == "attach"
+                or is_summary(node)):
+            continue
+        rounds = _reply_rounds(node)
+        if rounds is not None:
+            rounds_by_reply[nid] = rounds
+            for parts in rounds:
+                for part in parts:
+                    if part.type == "steer":
+                        mid = part.attrs.get("message_id")
+                        if isinstance(mid, str) and mid in read_id_set:
+                            owned_steers.add(mid)
 
     messages: list = []
     # The reply being rendered: its text and any imported calls wait here
@@ -239,12 +341,70 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         last_assistant = None
         reply_identity = None
 
-    # Only the latest message with media attaches it; earlier ones name
-    # their files (``media.as_references``). A caller rendering one part of
-    # a chain names the chain's latest (``latest_media_id``).
+    # Only the latest message with media attaches it unless pinned; earlier
+    # ones name their files (``media.as_references``). A caller rendering one
+    # part of a chain names the chain's latest (``latest_media_id``).
     if latest_media is _WHOLE_READ:
         latest_media = latest_media_id(graph, read_ids)
     pinned_set = frozenset(pinned_media_ids) if pinned_media_ids else frozenset()
+
+    def _render_user_node(user_node: Call) -> "UserMessage | None":
+        user_md = user_node.metadata or {}
+        user_media = user_md.get("media")
+        if user_media and refused_text(user_md):
+            user_media = None
+        model_input = user_md.get("model_input")
+        if user_node.id == "ROOT" or (
+            not _text(user_node.output).strip()
+            and not _text(model_input).strip()
+            and not user_media
+        ):
+            return None
+        # ``model_input`` is what the model read for this turn when it
+        # differs from the visible message (a ``/skill`` expansion).
+        raw_text = _text(model_input or user_node.output)
+        text = render_model_input_from(user_md, _elide(raw_text, user_node))
+        text = with_turn_block(text, _stored_turn_block(user_node, audience))
+        from openprogram.runtime.context.session_dag.media_content import as_references, with_media
+        # A turn with no text and no turn block sent its pictures alone.
+        text_blocks = ([] if user_media and not text.strip()
+                       else [TextContent(type="text", text=text)])
+        content = (with_media(text_blocks, user_media, session_directory)
+                   if user_node.id == latest_media or user_node.id in pinned_set
+                   else as_references(text_blocks, user_media, session_directory))
+        if not content:
+            return None
+        turn_effort = user_md.get("turn_effort")
+        return UserMessage(
+            role="user",
+            # The images the person sent go back where the turn put them.
+            content=content,
+            effort=turn_effort if isinstance(turn_effort, str) and turn_effort else None,
+            timestamp=int((user_node.created_at or 0) * 1000),
+        )
+
+    def _render_steer_part(part: Part, fallback_ts: int) -> "UserMessage | None":
+        mid = part.attrs.get("message_id")
+        if isinstance(mid, str) and mid:
+            if mid in sent_in_round:
+                return None
+            if mid in read_id_set:
+                steer_node = graph.nodes.get(mid)
+                if steer_node is not None and steer_node.is_user():
+                    sent_in_round.add(mid)
+                    return _render_user_node(steer_node)
+            if mid in graph.nodes:
+                # Present in the graph but excluded from this slice (e.g.
+                # single-row token counting in compaction/view.py): do not
+                # duplicate it here.
+                return None
+        if isinstance(part.text, str) and part.text:
+            return UserMessage(
+                role="user",
+                content=[TextContent(type="text", text=part.text)],
+                timestamp=fallback_ts,
+            )
+        return None
 
     for idx, nid in enumerate(read_ids):
         if idx and (idx & 63) == 0:
@@ -255,40 +415,13 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
         ts_ms = int((node.created_at or 0) * 1000)
 
         if node.is_user():
-            # ROOT is structural, not a user turn. Historical empty rows must
-            # not become empty user messages (or authority-only messages).
-            # A message of pictures alone is a turn too.
-            user_media = (node.metadata or {}).get("media")
-            if user_media and refused_text(node.metadata):
-                user_media = None
-            model_input = (node.metadata or {}).get("model_input")
-            if node.id == "ROOT" or (
-                not _text(node.output).strip()
-                and not _text(model_input).strip()
-                and not user_media
-            ):
+            if node.id in owned_steers or node.id in sent_in_round:
+                continue
+            rendered_user = _render_user_node(node)
+            if rendered_user is None:
                 continue
             _flush_reply()
-            # ``model_input`` is what the model read for this turn when it
-            # differs from the visible message (a ``/skill`` expansion).
-            raw_text = _text(model_input or node.output)
-            text = render_model_input_from(node.metadata or {}, _elide(raw_text, node))
-            text = with_turn_block(text, _stored_turn_block(node, audience))
-            from openprogram.runtime.context.session_dag.media_content import as_references, with_media
-            # A turn with no text and no turn block sent its pictures alone.
-            text_blocks = ([] if user_media and not text.strip()
-                           else [TextContent(type="text", text=text)])
-            content = (with_media(text_blocks, user_media, session_directory)
-                       if node.id == latest_media or node.id in pinned_set
-                       else as_references(text_blocks, user_media, session_directory))
-            if not content:
-                continue
-            messages.append(UserMessage(
-                role="user",
-                # The images the person sent go back where the turn put them.
-                content=content,
-                timestamp=ts_ms,
-            ))
+            messages.append(rendered_user)
 
         elif node.is_llm() and (node.metadata or {}).get("function") == "attach":
             # A sub-agent's report, stored on the caller's line. It is not
@@ -310,21 +443,32 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
             # assistant message it was. Either carries the tools its turns
             # loaded, so the request still loads them (``shared.tool_loads``),
             # and the working state the compaction restored after its text.
+            # Schema v2 CLM-Epoch nodes render deterministically through the
+            # 6-zone partitioned renderer while legacy v1 summaries stay
+            # byte-identical.
             _flush_reply()
             from openprogram.runtime.context.compaction.carried_tools import carried_tools
             carried = carried_tools(graph, node) or None
-            text = _elide(_text(node.output), node)
-            restored = (node.metadata or {}).get("restored_state")
-            if isinstance(restored, str) and restored.strip():
-                text = f"{text}\n\n{restored}"
-            if (node.metadata or {}).get("render_role") == "user":
+            md = node.metadata or {}
+            if md.get("schema_version") == 2:
+                from openprogram.runtime.context.compaction.epoch import render_epoch_v2
+                text = render_epoch_v2(node)
                 messages.append(UserMessage(
                     role="user", content=[TextContent(type="text", text=text)],
                     carried_tools=carried, timestamp=ts_ms))
             else:
-                last_assistant = _assistant(text, ts_ms, model=node.name or "",
-                                            identity=_reply_identity(node))
-                last_assistant.carried_tools = carried
+                text = _elide(_text(node.output), node)
+                restored = md.get("restored_state")
+                if isinstance(restored, str) and restored.strip():
+                    text = f"{text}\n\n{restored}"
+                if md.get("render_role") == "user":
+                    messages.append(UserMessage(
+                        role="user", content=[TextContent(type="text", text=text)],
+                        carried_tools=carried, timestamp=ts_ms))
+                else:
+                    last_assistant = _assistant(text, ts_ms, model=node.name or "",
+                                                identity=_reply_identity(node))
+                    last_assistant.carried_tools = carried
 
         elif node.is_llm():
             _flush_reply()
@@ -333,13 +477,30 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                 messages.append(UserMessage.model_validate(request_content))
             reply_identity = _reply_identity(node)
             own_reasoning = reply_identity is not None and reply_identity == reasoning_identity
-            rounds = _reply_rounds(node)
+            rounds = rounds_by_reply.get(node.id)
             if rounds is not None:
                 calls = calls_by_reply.get(node.id, {})
                 for parts in rounds:
+                    for part in parts:
+                        if part.type == "note" and part.text:
+                            messages.append(UserMessage(
+                                role="user",
+                                content=part.text,
+                                synthetic_note=True,
+                                timestamp=ts_ms,
+                            ))
+                        elif part.type == "steer":
+                            steer_msg = _render_steer_part(part, ts_ms)
+                            if steer_msg is not None:
+                                messages.append(steer_msg)
                     response = _assistant(None, ts_ms, identity=reply_identity)
+                    aborted_round = False
                     called: list[Call] = []
                     for part in parts:
+                        if part.type in ("note", "steer"):
+                            continue
+                        if part.attrs.get("aborted"):
+                            aborted_round = True
                         if part.type == "text":
                             response.content.append(TextContent(
                                 type="text", text=part.text, text_signature=part.attrs.get("signature")))
@@ -359,6 +520,8 @@ def render_dag_messages(graph: Graph, read_ids: list[str],
                         response.content.append(_tool_call(code))
                         called.append(code)
                         sent_in_round.add(code.id)
+                    if aborted_round:
+                        response.stop_reason = "aborted"
                     if any(not isinstance(item, ThinkingContent) for item in response.content):
                         # Reasoning alone answers nothing; its response
                         # left nothing else to send.
@@ -516,11 +679,15 @@ def _reply_rounds(node: Call) -> "list[list[Part]] | None":
     """
     if (node.metadata or {}).get("spilled"):
         return None
-    responses = responses_of(node)
+    responses = responses_of(node, include_notes=True)
     return None if responses is None else [[part for part in response if _sent_back(part)] for response in responses]
 
 
 def _sent_back(part: Part) -> bool:
+    if part.type == "note":
+        return isinstance(part.text, str) and bool(part.text)
+    if part.type == "steer":
+        return bool(part.attrs.get("message_id")) or (isinstance(part.text, str) and bool(part.text))
     if part.type == "call":
         return not part.attrs.get("provider_executed")
     has_text = isinstance(part.text, str) and bool(part.text)
@@ -661,4 +828,12 @@ def _format_result(value: Any) -> str:
         return repr(value)
 
 
-__all__ = ["prune_abandoned_turns", "render_dag_messages", "resolve_session_directory"]
+__all__ = [
+    "ACTIVE_EPOCH_MEDIA_TARGET",
+    "ACTIVE_EPOCH_MEDIA_TRIGGER",
+    "active_epoch_media_ids",
+    "latest_media_id",
+    "prune_abandoned_turns",
+    "render_dag_messages",
+    "resolve_session_directory",
+]

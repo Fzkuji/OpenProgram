@@ -1,5 +1,22 @@
 import { onChanged, onMissedEverything } from "../net/ws/change-bus.ts";
 
+export interface ClmContextTelemetry {
+  mode: string;
+  epoch_seq: number;
+  archived_epochs: number;
+  working_state_tokens: number;
+  working_state_cap: number;
+  pinned_tokens: number;
+  pinned_cap: number;
+  pinned_count?: number;
+  directives_count?: number;
+  staged_pins: number;
+  staged_notes: number;
+  staged_prunes: number;
+  soft_warn_pct: number;
+  soft_commit_pct: number;
+}
+
 export interface ContextBreakdown {
   messages?: number;
   system_prompt?: number;
@@ -18,6 +35,12 @@ export interface ContextBreakdown {
   /** ``null`` when the model's window is not known. */
   window?: number | null;
   basis?: string;
+  cache_read?: number;
+  cache_create?: number;
+  cache_read_total?: number;
+  cache_hit_rate?: number | null;
+  last_turn_hit_rate?: number | null;
+  clm?: ClmContextTelemetry;
   tools?: Array<{ name: string; tokens: number; deferred: boolean; description?: string }>;
   skills_detail?: Array<{ name: string; source: string; tokens: number }>;
   /** Each layer's MEMORY.md, with the text injected. */

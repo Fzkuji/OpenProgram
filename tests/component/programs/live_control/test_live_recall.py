@@ -13,7 +13,7 @@ from openprogram.state.memory.runtime import memory_guide
 from tests.support.transcript.live_server import SESSION_ID, live_chat
 
 LIVE = "lc_0123456789abcdef"
-PICTURE = b"\xff\xd8screen\xff\xd9"
+PICTURE = b"\xff\xd8\xff\xe0screen\xff\xd9"
 
 
 @pytest.fixture

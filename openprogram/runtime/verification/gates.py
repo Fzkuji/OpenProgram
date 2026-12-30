@@ -4,6 +4,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import concurrent.futures
+import contextlib
+from contextvars import ContextVar
 import inspect
 import json
 import logging
@@ -16,6 +18,7 @@ import threading
 import time
 import tomllib
 from collections import OrderedDict
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Sequence
@@ -25,8 +28,35 @@ from openprogram.host._platform.terminal import node_tool_cmd
 
 _log = logging.getLogger(__name__)
 _BUILTIN_MAX_BYTES = 2 * 1024 * 1024
+_MAX_STRUCTURAL_SYNTAX_BYTES = 512 * 1024
 _EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
 _MAX_ISSUES_PER_REPORT = 12
+_DEFAULT_POST_EDIT_LSP_WAIT_S = 1.0
+_MAX_LSP_WAIT_S = 1.5
+_BRACE_CODE_EXTS = frozenset({
+    ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
+    ".go", ".rs", ".java", ".c", ".h", ".cc", ".cpp", ".hpp",
+})
+_STRUCTURAL_SYNTAX_EXTS = frozenset({".py", ".pyi", ".json", ".toml", ".yaml", ".yml"}) | _BRACE_CODE_EXTS
+_DEFER_INLINE_POST_EDIT_DIAGNOSTICS: ContextVar[bool] = ContextVar(
+    "openprogram_defer_inline_post_edit_diagnostics",
+    default=False,
+)
+
+
+@contextlib.contextmanager
+def defer_inline_post_edit_diagnostics(enabled: bool = True) -> Iterator[None]:
+    """Suppress redundant inline text diagnostics while ``tool_dispatch`` owns post-edit verification."""
+    token = _DEFER_INLINE_POST_EDIT_DIAGNOSTICS.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _DEFER_INLINE_POST_EDIT_DIAGNOSTICS.reset(token)
+
+
+def inline_post_edit_diagnostics_deferred() -> bool:
+    """Whether inline post-edit text diagnostics are deferred to ``run_post_edit_verifiers``."""
+    return _DEFER_INLINE_POST_EDIT_DIAGNOSTICS.get()
 
 
 @dataclass(frozen=True)
@@ -62,18 +92,183 @@ class VerificationReport:
         return "\n".join(lines)
 
 
-def _read_bounded_text(path: str) -> str | None:
+def _read_bounded_text(path: str, *, max_bytes: int = _BUILTIN_MAX_BYTES) -> str | None:
     p = Path(path)
     try:
         st = p.stat()
     except OSError:
         return None
-    if not p.is_file() or st.st_size > _BUILTIN_MAX_BYTES:
+    if not p.is_file() or st.st_size > max_bytes:
         return None
     try:
-        return p.read_text(encoding="utf-8")
+        return p.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _check_balanced_delimiters(
+    src: str, *, source_name: str = "syntax", ext: str = "",
+) -> list[tuple[int, int, int, str, str]]:
+    """Fast string/comment-aware brace/paren/bracket balance validation for C-like languages."""
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    closing = {v: k for k, v in pairs.items()}
+    stack: list[tuple[str, int, int]] = []
+    line = 1
+    col = 0
+    i = 0
+    n = len(src)
+    quote = ""
+    in_line_comment = False
+    in_block_comment = False
+    is_rust = ext == ".rs"
+    is_go = ext == ".go"
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "\n":
+            line += 1
+            col = 0
+            in_line_comment = False
+            if quote == "'":
+                quote = ""
+            i += 1
+            continue
+        col += 1
+        if in_line_comment:
+            i += 1
+            continue
+        if in_block_comment:
+            if ch == "*" and nxt == "/":
+                in_block_comment = False
+                col += 1
+                i += 2
+                continue
+            i += 1
+            continue
+        if quote:
+            if ch == "\\" and not (is_go and quote == "`"):
+                if i + 1 < n and src[i + 1] == "\n":
+                    line += 1
+                    col = 0
+                else:
+                    col += 1
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            col += 1
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            col += 1
+            i += 2
+            continue
+        if ch == "'":
+            if is_rust or (nxt != "" and (nxt.isalpha() or nxt == "_") and (i + 2 >= n or src[i + 2] != "'")):
+                if is_rust and nxt == "\\" and i + 2 < n:
+                    eol = src.find("\n", i + 2)
+                    close_idx = src.find("'", i + 2, eol if eol != -1 else n)
+                    if close_idx != -1 and close_idx - i <= 12:
+                        col += close_idx - i
+                        i = close_idx + 1
+                        continue
+                elif i + 2 < n and src[i + 2] == "'":
+                    col += 2
+                    i += 3
+                    continue
+                else:
+                    i += 1
+                    continue
+            quote = ch
+            i += 1
+            continue
+        if ch in {'"', "`"}:
+            quote = ch
+            i += 1
+            continue
+        if ch in pairs:
+            stack.append((ch, line, col))
+        elif ch in closing:
+            expected_open = closing[ch]
+            if not stack:
+                return [(1, line, col, source_name, f"unmatched closing {ch!r}")]
+            top_ch, _tl, _tc = stack[-1]
+            if top_ch != expected_open:
+                return [(1, line, col, source_name, f"mismatched delimiter: expected {pairs[top_ch]!r}, got {ch!r}")]
+            stack.pop()
+        i += 1
+    if in_block_comment:
+        return [(1, line, max(1, col), source_name, "unterminated /* block comment")]
+    if quote and quote != "'":
+        return [(1, line, max(1, col), source_name, f"unterminated {quote} string literal")]
+    if stack:
+        top_ch, tl, tc = stack[-1]
+        return [(1, tl, tc, source_name, f"unclosed {top_ch!r}")]
+    return []
+
+
+def check_structural_syntax(
+    file_path: str,
+    content: str | None = None,
+) -> list[tuple[int, int, int, str, str]]:
+    """Run zero-latency structural syntax checks across Python, JSON, TOML, YAML, and C-like sources."""
+    ext = Path(file_path).suffix.lower()
+    if ext not in _STRUCTURAL_SYNTAX_EXTS:
+        return []
+    if isinstance(content, str):
+        if len(content.encode("utf-8", errors="ignore")) > _MAX_STRUCTURAL_SYNTAX_BYTES:
+            return []
+        src: str | None = content.removeprefix("\ufeff")
+    else:
+        src = _read_bounded_text(file_path, max_bytes=_MAX_STRUCTURAL_SYNTAX_BYTES)
+    if src is None:
+        return []
+    if ext in {".py", ".pyi"}:
+        try:
+            ast.parse(src, filename=str(file_path))
+        except SyntaxError as exc:
+            return [(1, max(1, int(exc.lineno or 1)), max(1, int(exc.offset or 1)), "syntax", str(exc.msg or exc))]
+        return []
+    if ext == ".json":
+        try:
+            json.loads(src)
+        except json.JSONDecodeError as exc:
+            return [(1, max(1, int(exc.lineno or 1)), max(1, int(exc.colno or 1)), "json", str(exc.msg))]
+        return []
+    if ext == ".toml":
+        try:
+            tomllib.loads(src)
+        except tomllib.TOMLDecodeError as exc:
+            return [(1, 1, 1, "toml", str(exc))]
+        return []
+    if ext in {".yaml", ".yml"}:
+        try:
+            import yaml
+
+            list(yaml.safe_load_all(src))
+        except ImportError:
+            return []
+        except Exception as exc:
+            mark = getattr(exc, "problem_mark", None)
+            ln = int(getattr(mark, "line", 0)) + 1 if mark is not None else 1
+            col = int(getattr(mark, "column", 0)) + 1 if mark is not None else 1
+            return [(1, max(1, ln), max(1, col), "yaml", str(exc))]
+        return []
+
+    try:
+        from openprogram.state.code_index import check_tree_sitter_syntax
+
+        used_ts, ts_issues = check_tree_sitter_syntax(file_path, src)
+        if used_ts:
+            return ts_issues
+    except Exception:
+        _log.debug("tree-sitter syntax check skipped for %s", file_path, exc_info=True)
+    return _check_balanced_delimiters(src, source_name=ext.lstrip(".") or "syntax", ext=ext)
 
 
 def check_python_syntax(path: str) -> VerificationReport:
@@ -156,13 +351,26 @@ def _run_builtin_syntax(paths: list[str]) -> VerificationReport:
         ext = os.path.splitext(path)[1].lower()
         if ext == ".py":
             rep = check_python_syntax(path)
+            issues.extend(rep.issues)
         elif ext == ".json":
             rep = check_json_syntax(path)
+            issues.extend(rep.issues)
         elif ext == ".toml":
             rep = check_toml_syntax(path)
+            issues.extend(rep.issues)
+        elif ext in _STRUCTURAL_SYNTAX_EXTS:
+            for sev, line, _col, source, msg in check_structural_syntax(path):
+                issues.append(
+                    VerificationIssue(
+                        file_path=path,
+                        line=line,
+                        severity="error" if sev == 1 else "warning",
+                        checker=source,
+                        message=msg,
+                    )
+                )
         else:
             continue
-        issues.extend(rep.issues)
     return VerificationReport(
         passed=not issues,
         issues=tuple(issues),
@@ -384,14 +592,14 @@ class PostEditVerifierRegistry:
             self.register(
                 "syntax",
                 _run_builtin_syntax,
-                extensions={".py", ".json", ".toml"},
+                extensions=_STRUCTURAL_SYNTAX_EXTS,
                 timeout_s=2.0,
                 priority=10,
             )
             self.register(
                 "lsp",
                 _run_builtin_warm_lsp,
-                timeout_s=1.0,
+                timeout_s=2.0,
                 priority=20,
             )
 
@@ -558,15 +766,22 @@ async def run_post_edit_verifiers(
     arguments: Any,
     result: Any = None,
     *,
+    extra_edits: Sequence[tuple[str, Any, Any]] | None = None,
     session_id: str | None = None,
     registry: PostEditVerifierRegistry | None = None,
     dirty_files: SessionDirtyFiles | None = None,
     timeout_s: float = 3.0,
 ) -> list[VerificationReport]:
     """Run registered mechanical verifiers on newly edited local and ``mesh://`` files."""
-    if getattr(result, "is_error", False):
-        return []
-    raw_paths = extract_edited_paths(tool_name, arguments, result)
+    raw_paths: list[str] = []
+    if extra_edits:
+        for edit_name, edit_args, edit_result in extra_edits:
+            if getattr(edit_result, "is_error", False):
+                continue
+            raw_paths.extend(extract_edited_paths(edit_name, edit_args, edit_result))
+    if not getattr(result, "is_error", False):
+        raw_paths.extend(extract_edited_paths(tool_name, arguments, result))
+    raw_paths = list(dict.fromkeys(raw_paths))
     if not raw_paths:
         return []
     local_paths, mesh_uris = await asyncio.to_thread(_partition_local_and_mesh_paths, raw_paths)
@@ -786,6 +1001,163 @@ def _run_checker(cmd: list[str], *, capture_output: bool = True, **options: Any)
     return run_with_deadline(cmd, **options)
 
 
+def _main_checkout_from_gitfile(git_file: Path) -> Path | None:
+    """Resolve the main repository root from a linked worktree's ``.git`` file."""
+    if not git_file.is_file():
+        return None
+    try:
+        first_line = git_file.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    prefix = "gitdir:"
+    if not first_line.lower().startswith(prefix):
+        return None
+    raw_dir = first_line[len(prefix):].strip()
+    if not raw_dir:
+        return None
+    git_dir = Path(raw_dir)
+    if not git_dir.is_absolute():
+        git_dir = (git_file.parent / git_dir).resolve()
+    else:
+        git_dir = git_dir.resolve()
+    # Linked worktrees have gitdir ``<main>/.git/worktrees/<name>``.
+    if git_dir.parent.name == "worktrees" and git_dir.parent.parent.name == ".git":
+        main_root = git_dir.parent.parent.parent
+        if main_root.is_dir():
+            return main_root
+    return None
+
+
+def _iter_project_venvs(paths: Sequence[str], *, max_depth: int = 12) -> Iterator[Path]:
+    """Yield target repo virtualenvs (``.venv``, ``venv``) upward from ``paths`` (including linked worktree roots)."""
+    seen: set[Path] = set()
+    main_roots: list[Path] = []
+    for raw in paths:
+        try:
+            cur = Path(raw).resolve()
+        except OSError:
+            continue
+        if cur.is_file():
+            cur = cur.parent
+        for _ in range(max_depth):
+            for venv_name in (".venv", "venv"):
+                cand = cur / venv_name
+                if cand not in seen and cand.is_dir():
+                    seen.add(cand)
+                    yield cand
+            git_marker = cur / ".git"
+            if git_marker.exists():
+                main_root = _main_checkout_from_gitfile(git_marker)
+                if main_root is not None and main_root not in main_roots:
+                    main_roots.append(main_root)
+                break
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    for main_root in main_roots:
+        for venv_name in (".venv", "venv"):
+            cand = main_root / venv_name
+            if cand not in seen and cand.is_dir():
+                seen.add(cand)
+                yield cand
+
+
+def _venv_tool_binary(venv_dir: Path, tool_name: str) -> Path | None:
+    """Return ``<venv>/bin/<tool>`` (or Windows ``Scripts/<tool>.exe|.cmd``) if present."""
+    if os.name == "nt":
+        scripts = venv_dir / "Scripts"
+        for suffix in (".exe", ".cmd", ".bat", ""):
+            cand = scripts / f"{tool_name}{suffix}"
+            if cand.is_file():
+                return cand
+        return None
+    bin_dir = venv_dir / "bin"
+    cand = bin_dir / tool_name
+    if cand.is_file():
+        return cand
+    if tool_name == "python":
+        cand3 = bin_dir / "python3"
+        if cand3.is_file():
+            return cand3
+    return None
+
+
+def _env_venv_dir() -> Path | None:
+    raw = os.environ.get("VIRTUAL_ENV", "").strip()
+    if not raw:
+        return None
+    cand = Path(raw)
+    return cand if cand.is_dir() else None
+
+
+def _find_python_project_root(paths: Sequence[str], *, max_depth: int = 12) -> Path | None:
+    markers = ("pyproject.toml", "ruff.toml", ".ruff.toml", "pytest.ini", "setup.cfg", ".git")
+    for raw in paths:
+        try:
+            cur = Path(raw).resolve().parent
+        except OSError:
+            continue
+        for _ in range(max_depth):
+            if any((cur / marker).exists() for marker in markers):
+                return cur
+            parent = cur.parent
+            if parent == cur:
+                break
+            cur = parent
+    return None
+
+
+def _resolve_ruff_cmd(py_paths: Sequence[str]) -> list[str]:
+    """Resolve ``ruff`` from target repo ``.venv``, ``VIRTUAL_ENV``, PATH, or fallback Python."""
+    project_venvs = list(_iter_project_venvs(py_paths))
+    for venv_dir in project_venvs:
+        ruff_bin = _venv_tool_binary(venv_dir, "ruff")
+        if ruff_bin is not None:
+            return [str(ruff_bin)]
+    env_venv = _env_venv_dir()
+    if env_venv is not None:
+        ruff_bin = _venv_tool_binary(env_venv, "ruff")
+        if ruff_bin is not None:
+            return [str(ruff_bin)]
+    which_ruff = shutil.which("ruff")
+    if which_ruff:
+        return [which_ruff]
+    for venv_dir in project_venvs:
+        py_bin = _venv_tool_binary(venv_dir, "python")
+        if py_bin is not None:
+            return [str(py_bin), "-m", "ruff"]
+    if env_venv is not None:
+        py_bin = _venv_tool_binary(env_venv, "python")
+        if py_bin is not None:
+            return [str(py_bin), "-m", "ruff"]
+    return [sys.executable, "-m", "ruff"]
+
+
+def _resolve_pytest_cmd(test_paths: Sequence[str]) -> tuple[list[str], bool]:
+    """Resolve ``pytest`` from target repo ``.venv`` or ``VIRTUAL_ENV`` before ``sys.executable``.
+
+    Returns ``(command_prefix, direct_binary)`` where ``direct_binary`` indicates a standalone
+    ``pytest`` entry script (needing ``PYTHONUTF8=1`` in env for UTF-8 mode on Windows).
+    """
+    for venv_dir in _iter_project_venvs(test_paths):
+        pytest_bin = _venv_tool_binary(venv_dir, "pytest")
+        if pytest_bin is not None:
+            return [str(pytest_bin)], True
+        py_bin = _venv_tool_binary(venv_dir, "python")
+        if py_bin is not None:
+            return [str(py_bin), "-X", "utf8", "-m", "pytest"], False
+    env_venv = _env_venv_dir()
+    if env_venv is not None:
+        pytest_bin = _venv_tool_binary(env_venv, "pytest")
+        if pytest_bin is not None:
+            return [str(pytest_bin)], True
+        py_bin = _venv_tool_binary(env_venv, "python")
+        if py_bin is not None:
+            return [str(py_bin), "-X", "utf8", "-m", "pytest"], False
+    return [sys.executable, "-X", "utf8", "-m", "pytest"], False
+
+
 def ruff_check_verifier(
     paths: list[str],
     *,
@@ -794,20 +1166,23 @@ def ruff_check_verifier(
 ) -> VerificationReport:
     """Run bounded ``ruff check`` over modified Python files."""
     started = time.monotonic()
-    py_paths = [p for p in paths if str(p).endswith(".py") and Path(p).is_file()]
+    py_paths = [p for p in paths if str(p).lower().endswith((".py", ".pyi")) and Path(p).is_file()]
     if not py_paths:
         return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
     run_cmd = runner or _run_checker
-    cmd = [sys.executable, "-m", "ruff", "check", "--output-format", "json", "--", *py_paths]
+    cmd = [*_resolve_ruff_cmd(py_paths), "check", "--output-format", "json", "--", *py_paths]
+    root = _find_python_project_root(py_paths)
+    eff_cwd = str(root) if root is not None else str(Path(py_paths[0]).resolve().parent)
+    run_kwargs: dict[str, Any] = {
+        "cwd": eff_cwd,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": max(0.2, float(timeout_s)),
+    }
     try:
-        proc = run_cmd(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(0.2, float(timeout_s)),
-        )
+        proc = run_cmd(cmd, **run_kwargs)
     except FileNotFoundError:
         return VerificationReport(passed=True, checker="ruff", elapsed_ms=(time.monotonic() - started) * 1000)
     except Exception as exc:
@@ -845,7 +1220,7 @@ def ruff_check_verifier(
                     message=f"{entry.get('code', 'RUFF')}: {entry.get('message', '')}".strip(),
                 ))
     except ValueError:
-        pass
+        _log.debug("ruff JSON output parse failed; falling back to stderr/stdout snippet", exc_info=True)
     if not issues:
         raw_err = (getattr(proc, "stderr", "") or getattr(proc, "stdout", "") or "ruff check failed").strip()
         issues.append(VerificationIssue(
@@ -879,16 +1254,24 @@ def targeted_pytest_verifier(
     run_cmd = runner or _run_checker
     # UTF-8 mode, as the shell tool gives Python: the report is read as UTF-8.
     # No summary of warnings: it comes after the failures and would take their place in the end that is kept.
-    cmd = [sys.executable, "-X", "utf8", "-m", "pytest", "-q", "--tb=short", "--disable-warnings", "--", *existing]
+    cmd_prefix, direct_bin = _resolve_pytest_cmd(existing)
+    cmd = [*cmd_prefix, "-q", "--tb=short", "--disable-warnings", "--", *existing]
+    root = _find_python_project_root(existing)
+    eff_cwd = str(root) if root is not None else str(Path(existing[0]).resolve().parent)
+    run_kwargs: dict[str, Any] = {
+        "cwd": eff_cwd,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": max(0.2, float(timeout_s)),
+    }
+    if direct_bin:
+        run_kwargs["env"] = {**os.environ, "PYTHONUTF8": "1"}
     try:
-        proc = run_cmd(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(0.2, float(timeout_s)),
-        )
+        proc = run_cmd(cmd, **run_kwargs)
+    except FileNotFoundError:
+        return VerificationReport(passed=True, checker="pytest", elapsed_ms=(time.monotonic() - started) * 1000)
     except Exception as exc:
         return VerificationReport(
             passed=False,
@@ -904,7 +1287,11 @@ def targeted_pytest_verifier(
         )
     if getattr(proc, "returncode", 0) == 0:
         return VerificationReport(passed=True, checker="pytest", elapsed_ms=(time.monotonic() - started) * 1000)
-    snippet = (getattr(proc, "stdout", "") or getattr(proc, "stderr", "") or "pytest failed").strip()
+    raw_stderr = str(getattr(proc, "stderr", "") or "")
+    raw_stdout = str(getattr(proc, "stdout", "") or "")
+    if not raw_stdout.strip() and "no module named pytest" in raw_stderr.lower():
+        return VerificationReport(passed=True, checker="pytest", elapsed_ms=(time.monotonic() - started) * 1000)
+    snippet = (raw_stdout or raw_stderr or "pytest failed").strip()
     return VerificationReport(
         passed=False,
         issues=(VerificationIssue(
@@ -1022,11 +1409,44 @@ def selective_pytest_verifier(
     )
 
 
+def _format_related_info_suffix(item: dict[str, Any]) -> str:
+    related = item.get("relatedInformation")
+    if not isinstance(related, list) or not related:
+        return ""
+    first = related[0]
+    if not isinstance(first, dict):
+        return ""
+    rel_msg = " ".join(str(first.get("message") or "").split()).strip()
+    loc = first.get("location") if isinstance(first.get("location"), dict) else {}
+    rel_uri = str(loc.get("uri") or "")
+    rel_rng = loc.get("range") if isinstance(loc.get("range"), dict) else {}
+    rel_start = rel_rng.get("start") if isinstance(rel_rng.get("start"), dict) else {}
+    rel_line = (int(rel_start["line"]) + 1) if isinstance(rel_start.get("line"), int) else None
+    rel_name = os.path.basename(rel_uri.rstrip("/")) if rel_uri else ""
+    where = f"{rel_name}:{rel_line}" if rel_name and rel_line is not None else rel_name
+    if where and rel_msg:
+        return f" (related {where}: {rel_msg})"
+    if rel_msg:
+        return f" (related: {rel_msg})"
+    return ""
+
+
+def _post_edit_lsp_wait_s() -> float:
+    raw = os.environ.get("OPENPROGRAM_POST_EDIT_LSP_WAIT_S", "")
+    if not raw.strip():
+        return _DEFAULT_POST_EDIT_LSP_WAIT_S
+    try:
+        return min(_MAX_LSP_WAIT_S, max(0.0, float(raw)))
+    except ValueError:
+        return _DEFAULT_POST_EDIT_LSP_WAIT_S
+
+
 def lsp_diagnostics_verifier(
     paths: list[str],
     *,
     diagnostics_fn: Callable[[str], list[dict[str, Any]]] | None = None,
     wait_s: float = 0.0,
+    wait_for_warming: bool = True,
 ) -> VerificationReport:
     """Collect active LSP error diagnostics over modified paths when a provider/server is warm."""
     started = time.monotonic()
@@ -1034,16 +1454,17 @@ def lsp_diagnostics_verifier(
     if lookup_fn is None:
         from openprogram.host.lsp import get_warm_diagnostics, wait_for_warming_server
 
-        budget = min(1.5, max(0.0, float(wait_s)))
+        budget = min(_MAX_LSP_WAIT_S, max(0.0, float(wait_s)))
         deadline = started + budget
 
         def _lookup_with_wait(path: str) -> list[dict[str, Any]]:
             if budget > 0.0:
-                rem = deadline - time.monotonic()
-                if rem > 0.0:
-                    wait_for_warming_server(path, wait_s=min(0.5, rem))
+                if wait_for_warming:
+                    rem = deadline - time.monotonic()
+                    if rem > 0.0:
+                        wait_for_warming_server(path, wait_s=min(0.5, rem))
                 rem2 = max(0.0, deadline - time.monotonic())
-                return get_warm_diagnostics(path, wait_s=min(0.5, rem2))
+                return get_warm_diagnostics(path, wait_s=rem2)
             return get_warm_diagnostics(path)
 
         lookup_fn = _lookup_with_wait
@@ -1053,17 +1474,21 @@ def lsp_diagnostics_verifier(
         if not diags:
             continue
         for item in diags:
+            if not isinstance(item, dict):
+                continue
             sev = item.get("severity")
             if sev in (1, "error", None):
                 rng = item.get("range") if isinstance(item.get("range"), dict) else {}
                 start = rng.get("start") if isinstance(rng.get("start"), dict) else {}
                 line = (int(start["line"]) + 1) if isinstance(start.get("line"), int) else item.get("line")
+                base_msg = " ".join(str(item.get("message") or "LSP diagnostic error").split())
+                msg = f"{base_msg}{_format_related_info_suffix(item)}"
                 issues.append(VerificationIssue(
                     file_path=raw_path,
                     line=line,
                     severity="error",
                     checker="lsp",
-                    message=str(item.get("message") or "LSP diagnostic error")[:300],
+                    message=msg[:300],
                 ))
     return VerificationReport(
         passed=not issues,
@@ -1074,9 +1499,12 @@ def lsp_diagnostics_verifier(
 
 
 def _run_builtin_warm_lsp(paths: list[str]) -> VerificationReport:
-    if os.environ.get("OPENPROGRAM_AUTO_VERIFY", "1").strip() == "0":
+    if (
+        os.environ.get("OPENPROGRAM_AUTO_VERIFY", "1").strip() == "0"
+        or os.environ.get("OPENPROGRAM_POST_EDIT_DIAGNOSTICS", "1").strip() == "0"
+    ):
         return VerificationReport(passed=True, checker="lsp")
-    return lsp_diagnostics_verifier(paths)
+    return lsp_diagnostics_verifier(paths, wait_s=_post_edit_lsp_wait_s(), wait_for_warming=False)
 
 
 _DEFAULT_REGISTRY = PostEditVerifierRegistry(register_builtin=True)
@@ -1616,7 +2044,8 @@ def _run_verifiers_in_parallel(
                     checker=checker_name,
                 )
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        all_done = all(fut.done() for _idx, _fn, fut in futures)
+        pool.shutdown(wait=all_done, cancel_futures=not all_done)
     return [rep for rep in ordered if rep is not None]
 
 
@@ -1629,7 +2058,7 @@ def default_pre_finish_verifier(paths: list[str]) -> list[VerificationReport]:
     reports: list[VerificationReport] = []
     static_specs: list[tuple[float, Callable[..., VerificationReport], list[str]]] = []
     if local_paths:
-        reports.append(lsp_diagnostics_verifier(local_paths, wait_s=1.0))
+        reports.append(lsp_diagnostics_verifier(local_paths, wait_s=_MAX_LSP_WAIT_S))
         static_specs.extend([
             (5.0, ruff_check_verifier, local_paths),
             (6.0, tsc_check_verifier, local_paths),
@@ -1676,8 +2105,21 @@ def compose_verifiers(*verifiers: Callable[[list[str]], Any]) -> Callable[[list[
     return _run_all
 
 
-def _collect_git_py_paths(wt_dir: Path, cmd: list[str], seen: set[str], out: list[str]) -> bool:
+_PR_VERIFY_EXTS = frozenset({
+    ".py", ".pyi",
+    ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts",
+    ".go", ".rs",
+    ".json", ".toml",
+})
+_PR_SKIP_DIRS = frozenset({
+    ".git", ".venv", "venv", "node_modules", "__pycache__",
+    "dist", "build", "target", ".next",
+})
+
+
+def _collect_git_verify_paths(wt_dir: Path, cmd: list[str], seen: set[str], out: list[str]) -> bool:
     try:
+        wt_root = wt_dir.resolve()
         proc = run_with_deadline(cmd, cwd=wt_dir, encoding="utf-8", errors="replace", text=True, timeout=15)
         if proc.returncode != 0:
             return False
@@ -1686,15 +2128,18 @@ def _collect_git_py_paths(wt_dir: Path, cmd: list[str], seen: set[str], out: lis
             if not rel_clean:
                 continue
             cand = (wt_dir / rel_clean).resolve()
-            if (
-                cand.is_file()
-                and cand.suffix == ".py"
-                and ".git" not in cand.parts
-                and ".venv" not in cand.parts
-                and str(cand) not in seen
-            ):
-                seen.add(str(cand))
-                out.append(str(cand))
+            if not cand.is_file() or cand.suffix.lower() not in _PR_VERIFY_EXTS:
+                continue
+            try:
+                rel_parts = cand.relative_to(wt_root).parts
+            except ValueError:
+                rel_parts = cand.parts
+            if any(part in _PR_SKIP_DIRS for part in rel_parts):
+                continue
+            cand_s = str(cand)
+            if cand_s not in seen:
+                seen.add(cand_s)
+                out.append(cand_s)
         return True
     except Exception:
         _log.debug("git changed path probe failed", exc_info=True)
@@ -1708,13 +2153,13 @@ def _git_changed_worktree_paths(
 ) -> list[str]:
     paths: list[str] = []
     seen: set[str] = set()
-    _collect_git_py_paths(
+    _collect_git_verify_paths(
         wt_dir,
         ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB", "HEAD"],
         seen,
         paths,
     )
-    _collect_git_py_paths(
+    _collect_git_verify_paths(
         wt_dir,
         ["git", "ls-files", "--others", "--exclude-standard"],
         seen,
@@ -1733,7 +2178,7 @@ def _git_changed_worktree_paths(
             return []
         try:
             chk = run_with_deadline(
-                ["git", "rev-parse", "--verify", "--quiet", "--", ref],
+                ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                 cwd=wt_dir,
                 encoding="utf-8", errors="replace",
                 text=True,
@@ -1743,7 +2188,7 @@ def _git_changed_worktree_paths(
                 continue
         except Exception:
             continue
-        if _collect_git_py_paths(
+        if _collect_git_verify_paths(
             wt_dir,
             ["git", "diff", "--name-only", "--diff-filter=ACMRTUXB", f"{ref}...HEAD", "--"],
             seen,
@@ -1753,6 +2198,19 @@ def _git_changed_worktree_paths(
     return paths
 
 
+def _walk_repo_verify_paths(wt_dir: Path, *, max_files: int = 500) -> list[str]:
+    collected: list[str] = []
+    for cur_root, dirs, files in os.walk(wt_dir, topdown=True):
+        dirs[:] = sorted(d for d in dirs if d not in _PR_SKIP_DIRS)
+        for fname in sorted(files):
+            if os.path.splitext(fname)[1].lower() not in _PR_VERIFY_EXTS:
+                continue
+            collected.append(str((Path(cur_root) / fname).resolve()))
+            if len(collected) >= max_files:
+                return collected
+    return collected
+
+
 def verify_repo_for_pr(
     repo_path: Path | str,
     *,
@@ -1760,22 +2218,39 @@ def verify_repo_for_pr(
     changed_paths: list[str] | None = None,
     base_branch: str | None = None,
 ) -> dict[str, Any]:
-    """Run mechanical verification gates over changed/repo files prior to PR creation."""
+    """Run polyglot mechanical verification gates over changed/repo files prior to PR creation."""
     wt_dir = Path(repo_path)
     target_paths = list(changed_paths or [])
     if not target_paths:
         target_paths = _git_changed_worktree_paths(wt_dir, base_branch=base_branch)
         if not target_paths:
-            target_paths = [
-                str(p)
-                for p in sorted(wt_dir.rglob("*.py"))
-                if ".git" not in p.parts and ".venv" not in p.parts
-            ]
+            target_paths = _walk_repo_verify_paths(wt_dir)
     if verifiers is not None:
         reports = list(verifiers(target_paths) or ())
     else:
-        reports = [check_python_syntax(p) for p in target_paths if str(p).endswith(".py")]
-        reports.append(ruff_check_verifier(target_paths))
+        reports = [_run_builtin_syntax(target_paths)]
+        specs: list[tuple[float, Callable[..., VerificationReport], list[str]]] = []
+        if any(os.path.splitext(str(p))[1].lower() in {".py", ".pyi"} for p in target_paths):
+            specs.append((10.0, ruff_check_verifier, target_paths))
+        if any(Path(p).name.startswith("test_") and str(p).lower().endswith(".py") for p in target_paths):
+            specs.append((20.0, targeted_pytest_verifier, target_paths))
+        if any(os.path.splitext(str(p))[1].lower() in {".ts", ".tsx", ".mts", ".cts"} for p in target_paths):
+            specs.append((10.0, tsc_check_verifier, target_paths))
+        if any(str(p).lower().endswith(".go") for p in target_paths):
+            specs.append((10.0, go_vet_verifier, target_paths))
+        if any(str(p).lower().endswith(".rs") for p in target_paths):
+            specs.append((12.0, cargo_check_verifier, target_paths))
+        if len(specs) == 1:
+            budget, fn, v_paths = specs[0]
+            reports.append(fn(v_paths, timeout_s=budget))
+        elif specs:
+            reports.extend(
+                _run_verifiers_in_parallel(
+                    specs,
+                    deadline=time.monotonic() + 25.0,
+                    max_workers=min(4, len(specs)),
+                )
+            )
     failed = [r for r in reports if not r.passed]
     return {
         "passed": not failed,

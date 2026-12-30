@@ -1,10 +1,11 @@
 """JobRunner service operations."""
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 import time
 import uuid
+from typing import Iterable
 from openprogram.runtime.jobs.runner import shared
 from openprogram.runtime.jobs.runner.admission import AdmissionOperations
 from openprogram.runtime.jobs.runner.projection import ProjectionOperations
@@ -34,6 +35,147 @@ def _record_files_of(session_ids: tuple[str, ...]) -> None:
 
     for session_id in session_ids:
         conversation_link.record_files_left(session_id)
+
+
+def _check_execution_control_signal(execution_id: str | None) -> str | None:
+    """Inspect canonical ExecutionStore for pending cancel, steer, or pause on ``execution_id``."""
+    if not execution_id:
+        return None
+    try:
+        from openprogram.runtime.execution import default_store
+        from openprogram.runtime.execution.model import (
+            CommandKind,
+            CommandStatus,
+            ExecutionStatus,
+        )
+
+        store = default_store()
+        execution = store.get_execution(execution_id)
+        if execution is not None and execution.status in {
+            ExecutionStatus.CANCELLING,
+            ExecutionStatus.CANCELLED,
+            ExecutionStatus.FAILED,
+            ExecutionStatus.INTERRUPTED,
+        }:
+            return "cancelled"
+        commands = store.list_commands(
+            execution_id,
+            statuses=(CommandStatus.ACCEPTED, CommandStatus.APPLYING),
+        )
+        for cmd in commands:
+            if cmd.kind is CommandKind.CANCEL:
+                return "cancelled"
+        for cmd in commands:
+            if cmd.kind is CommandKind.STEER:
+                return "steer"
+        for cmd in commands:
+            if cmd.kind is CommandKind.PAUSE:
+                return "pause"
+    except Exception:
+        shared._log.debug(
+            "execution control signal check failed for %s", execution_id, exc_info=True,
+        )
+    return None
+
+
+def _is_cancel_triggered(cancel_event: shared.Any) -> bool:
+    """True when either ``cancel_event`` or ambient run cancellation is triggered."""
+    if cancel_event is not None and getattr(cancel_event, "is_set", None):
+        try:
+            if cancel_event.is_set():
+                return True
+        except Exception:
+            shared._log.debug("cancel_event.is_set check failed", exc_info=True)
+    try:
+        from openprogram.host.cancellation import Cancelled, check_cancelled
+
+        check_cancelled()
+    except Cancelled:
+        return True
+    except BaseException:
+        shared._log.debug("ambient cancellation check raised non-cancel error", exc_info=True)
+    return False
+
+
+def _snapshot_jobs_sync(
+    runner: "JobRunner",
+    job_ids: tuple[str, ...],
+) -> tuple[list[shared.Job], list[tuple[shared.Job, shared.Any]], list[shared.Job], list[str]]:
+    """Classify ``job_ids`` into ``(completed, stopped, running, unknown)``."""
+    completed: list[shared.Job] = []
+    stopped: list[tuple[shared.Job, shared.Any]] = []
+    running: list[shared.Job] = []
+    unknown: list[str] = []
+    shutting_down = getattr(runner, "_shutdown_event", None)
+    is_shutting_down = bool(shutting_down is not None and shutting_down.is_set())
+    local_owner_check = getattr(runner, "_local_owner_will_project_completed", None)
+    stopped_check = getattr(runner, "stopped_execution", None)
+    for jid in job_ids:
+        job = runner.get_job(jid)
+        if job is None:
+            unknown.append(jid)
+            continue
+        if shared.is_terminal(job.status):
+            if (
+                not is_shutting_down
+                and callable(local_owner_check)
+                and local_owner_check(jid)
+            ):
+                running.append(job)
+            else:
+                completed.append(job)
+            continue
+        stopped_exec = stopped_check(jid) if callable(stopped_check) else None
+        if stopped_exec is not None:
+            stopped.append((job, stopped_exec))
+        else:
+            running.append(job)
+    return completed, stopped, running, unknown
+
+
+def _bind_wait_subscriptions(
+    runner: "JobRunner",
+    job_ids: tuple[str, ...],
+    on_signal: shared.Callable[[str], None],
+    *,
+    loop: shared.Any = None,
+    cancel_event: shared.Any = None,
+    steer_event: shared.Any = None,
+    execution_id: str | None = None,
+) -> list[shared.Callable[[], None]]:
+    """Register all event-driven wake sources before state inspection."""
+    from openprogram.host.cancellation import on_cancel as register_host_cancel
+    from openprogram.runtime.execution.run_control import wakeups
+
+    cleanups: list[shared.Callable[[], None]] = []
+    sub = getattr(runner, "subscribe_job_events", None)
+    if callable(sub):
+        cleanups.append(sub(job_ids, lambda jid: on_signal(f"job:{jid}")))
+    if cancel_event is not None:
+        h_cancel = wakeups.register(cancel_event, lambda: on_signal("cancel"), loop=loop)
+        cleanups.append(lambda h=h_cancel: wakeups.unregister(h))
+    if steer_event is not None:
+        h_steer = wakeups.register(steer_event, lambda: on_signal("steer"), loop=loop)
+        cleanups.append(lambda h=h_steer: wakeups.unregister(h))
+    if execution_id:
+        h_exec = wakeups.register_execution(
+            execution_id, lambda: on_signal("exec"), loop=loop,
+        )
+        cleanups.append(lambda h=h_exec: wakeups.unregister_execution(h))
+    try:
+        forget_cancel = register_host_cancel(lambda: on_signal("cancel"))
+        cleanups.append(forget_cancel)
+    except Exception:
+        shared._log.debug("host cancellation listener unavailable", exc_info=True)
+    return cleanups
+
+
+def _run_cleanups(cleanups: list[shared.Callable[[], None]]) -> None:
+    for cleanup in cleanups:
+        try:
+            cleanup()
+        except Exception:
+            shared._log.debug("wait cleanup callback failed", exc_info=True)
 
 
 class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, CancellationOperations, DispatchOperations, RecoveryOperations, ProgressOperations):
@@ -177,6 +319,11 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         self._jobs: dict[str, dict[str, shared.Any]] = {}
         # job_id → threading.Event used to wake await_job() callers.
         self._done_events: dict[str, shared.threading.Event] = {}
+        # Event-driven job-terminal subscribers: token → (target_ids_or_None, callback).
+        self._terminal_waiters: dict[
+            int, tuple[frozenset[str] | None, shared.Callable[[str], None]]
+        ] = {}
+        self._terminal_waiter_seq = 0
         # delivery session id → lock serialising follow-up turns on that
         # session. Two sub-agents finishing at once each want to append at
         # HEAD; without this they read the same HEAD and write siblings.
@@ -462,6 +609,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             execution.execution_id,
             reason_code="pause.canonical",
         )
+        self._notify_job_waiters(execution.execution_id)
 
 
     def _queue_wait_resume(self, wait, execution) -> object | None:
@@ -565,6 +713,8 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
         except Exception:
             resource = None
         shared._broadcast_job_status(job, resource)
+        if shared.is_terminal(job.status) and not self._local_owner_will_project_completed(job.id):
+            self._notify_job_waiters(job.id)
 
 
     def list_jobs(
@@ -620,6 +770,290 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             return self.get_job(job_id)
         done.wait(timeout=timeout)
         return self.get_job(job_id)
+
+
+    def subscribe_job_events(
+        self,
+        job_ids: Iterable[str] | None,
+        callback: shared.Callable[[str], None],
+    ) -> shared.Callable[[], None]:
+        """Subscribe to terminal/stopped notifications for ``job_ids`` (or all jobs if None).
+
+        Returns an idempotent unsubscribe closure.
+        """
+        targets = frozenset(str(jid) for jid in job_ids if jid) if job_ids is not None else None
+        with self._lock:
+            self._terminal_waiter_seq += 1
+            token = self._terminal_waiter_seq
+            self._terminal_waiters[token] = (targets, callback)
+
+        def _unsubscribe() -> None:
+            with self._lock:
+                self._terminal_waiters.pop(token, None)
+
+        return _unsubscribe
+
+
+    def _notify_job_waiters(self, job_id: str) -> None:
+        """Wake every waiter watching ``job_id`` (or every waiter when ``job_id == ""``)."""
+        with self._lock:
+            if not self._terminal_waiters:
+                return
+            callbacks = [
+                cb
+                for targets, cb in self._terminal_waiters.values()
+                if not job_id or targets is None or job_id in targets
+            ]
+        for cb in callbacks:
+            try:
+                cb(job_id)
+            except Exception:
+                shared._log.debug("job terminal waiter callback failed for %s", job_id, exc_info=True)
+
+
+    def await_jobs(
+        self,
+        job_ids: Iterable[str],
+        *,
+        timeout: shared.Optional[float] = None,
+        wait_all: bool = False,
+        cancel_event: shared.Any = None,
+        steer_event: shared.Any = None,
+        execution_id: str | None = None,
+    ) -> dict[str, shared.Any]:
+        """Event-driven synchronous barrier over ``job_ids`` with zero polling."""
+        ordered_ids = tuple(dict.fromkeys(str(j).strip() for j in job_ids if str(j).strip()))
+        started = time.monotonic()
+        if not ordered_ids:
+            return {
+                "wake_reason": "no_active_jobs",
+                "completed": [],
+                "stopped": [],
+                "still_running": [],
+                "unknown": [],
+                "elapsed_ms": 0,
+            }
+        wake = shared.threading.Event()
+        cleanups = _bind_wait_subscriptions(
+            self,
+            ordered_ids,
+            lambda _src: wake.set(),
+            loop=None,
+            cancel_event=cancel_event,
+            steer_event=steer_event,
+            execution_id=execution_id,
+        )
+        deadline = None if timeout is None else (started + max(0.0, float(timeout)))
+        wake_reason = "timeout"
+        completed: list[shared.Job] = []
+        stopped: list[tuple[shared.Job, shared.Any]] = []
+        running: list[shared.Job] = []
+        unknown: list[str] = []
+        try:
+            while True:
+                wake.clear()
+                if _is_cancel_triggered(cancel_event):
+                    completed, stopped, running, unknown = _snapshot_jobs_sync(self, ordered_ids)
+                    wake_reason = "cancelled"
+                    break
+                if steer_event is not None and getattr(steer_event, "is_set", None) and steer_event.is_set():
+                    completed, stopped, running, unknown = _snapshot_jobs_sync(self, ordered_ids)
+                    wake_reason = "steer"
+                    break
+                if execution_id:
+                    sig = _check_execution_control_signal(execution_id)
+                    if sig is not None:
+                        completed, stopped, running, unknown = _snapshot_jobs_sync(self, ordered_ids)
+                        wake_reason = sig
+                        break
+                completed, stopped, running, unknown = _snapshot_jobs_sync(self, ordered_ids)
+                if not completed and not stopped and not running:
+                    wake_reason = "unknown"
+                    break
+                if not running:
+                    wake_reason = "all_completed"
+                    break
+                if not wait_all and (completed or stopped):
+                    wake_reason = "completed"
+                    break
+                if self._shutdown_event.is_set():
+                    wake_reason = "cancelled"
+                    break
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        wake_reason = "timeout"
+                        break
+                else:
+                    remaining = None
+                if not wake.wait(timeout=remaining):
+                    completed, stopped, running, unknown = _snapshot_jobs_sync(self, ordered_ids)
+                    if not running:
+                        wake_reason = "all_completed"
+                    elif not wait_all and (completed or stopped):
+                        wake_reason = "completed"
+                    else:
+                        wake_reason = "timeout"
+                    break
+        finally:
+            _run_cleanups(cleanups)
+        return {
+            "wake_reason": wake_reason,
+            "completed": completed,
+            "stopped": stopped,
+            "still_running": running,
+            "unknown": unknown,
+            "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+        }
+
+
+    async def await_jobs_async(
+        self,
+        job_ids: Iterable[str],
+        *,
+        timeout: shared.Optional[float] = None,
+        wait_all: bool = False,
+        cancel_event: shared.Any = None,
+        steer_event: shared.Any = None,
+        execution_id: str | None = None,
+    ) -> dict[str, shared.Any]:
+        """Event-driven asyncio barrier over ``job_ids`` with zero polling.
+
+        Wakes immediately when ANY target job finishes (or ALL when ``wait_all=True``),
+        a user mid-turn steer or cancel arrives, or ``timeout`` expires.
+        """
+        ordered_ids = tuple(dict.fromkeys(str(j).strip() for j in job_ids if str(j).strip()))
+        started = time.monotonic()
+        if not ordered_ids:
+            return {
+                "wake_reason": "no_active_jobs",
+                "completed": [],
+                "stopped": [],
+                "still_running": [],
+                "unknown": [],
+                "elapsed_ms": 0,
+            }
+
+        loop = shared.asyncio.get_running_loop()
+        wake = shared.asyncio.Event()
+
+        def _signal(_source: str) -> None:
+            try:
+                running_loop = shared.asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is loop:
+                wake.set()
+            elif not loop.is_closed():
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(wake.set)
+
+        cleanups = _bind_wait_subscriptions(
+            self,
+            ordered_ids,
+            _signal,
+            loop=loop,
+            cancel_event=cancel_event,
+            steer_event=steer_event,
+            execution_id=execution_id,
+        )
+        # Also await asyncio.Event objects directly so plain .set() without
+        # wakeups.fire() wakes on the very next event-loop tick.
+        event_tasks: list[shared.asyncio.Task] = []
+        for ev, label in ((cancel_event, "cancel"), (steer_event, "steer")):
+            if isinstance(ev, shared.asyncio.Event):
+                if ev.is_set():
+                    wake.set()
+                else:
+                    task = loop.create_task(ev.wait())
+                    task.add_done_callback(lambda _t, lbl=label: _signal(lbl))
+                    event_tasks.append(task)
+
+        deadline = None if timeout is None else (started + max(0.0, float(timeout)))
+        wake_reason = "timeout"
+        completed: list[shared.Job] = []
+        stopped: list[tuple[shared.Job, shared.Any]] = []
+        running: list[shared.Job] = []
+        unknown: list[str] = []
+        try:
+            while True:
+                wake.clear()
+                if _is_cancel_triggered(cancel_event):
+                    completed, stopped, running, unknown = await shared.asyncio.to_thread(
+                        _snapshot_jobs_sync, self, ordered_ids,
+                    )
+                    wake_reason = "cancelled"
+                    break
+                if steer_event is not None and getattr(steer_event, "is_set", None) and steer_event.is_set():
+                    completed, stopped, running, unknown = await shared.asyncio.to_thread(
+                        _snapshot_jobs_sync, self, ordered_ids,
+                    )
+                    wake_reason = "steer"
+                    break
+                if execution_id:
+                    sig = await shared.asyncio.to_thread(
+                        _check_execution_control_signal, execution_id,
+                    )
+                    if sig is not None:
+                        completed, stopped, running, unknown = await shared.asyncio.to_thread(
+                            _snapshot_jobs_sync, self, ordered_ids,
+                        )
+                        wake_reason = sig
+                        break
+                completed, stopped, running, unknown = await shared.asyncio.to_thread(
+                    _snapshot_jobs_sync, self, ordered_ids,
+                )
+                if not completed and not stopped and not running:
+                    wake_reason = "unknown"
+                    break
+                if not running:
+                    wake_reason = "all_completed"
+                    break
+                if not wait_all and (completed or stopped):
+                    wake_reason = "completed"
+                    break
+                if self._shutdown_event.is_set():
+                    wake_reason = "cancelled"
+                    break
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        wake_reason = "timeout"
+                        break
+                else:
+                    remaining = None
+                try:
+                    if remaining is None:
+                        await wake.wait()
+                    else:
+                        await shared.asyncio.wait_for(wake.wait(), timeout=remaining)
+                except shared.asyncio.TimeoutError:
+                    completed, stopped, running, unknown = await shared.asyncio.to_thread(
+                        _snapshot_jobs_sync, self, ordered_ids,
+                    )
+                    if not running:
+                        wake_reason = "all_completed"
+                    elif not wait_all and (completed or stopped):
+                        wake_reason = "completed"
+                    else:
+                        wake_reason = "timeout"
+                    break
+        finally:
+            for task in event_tasks:
+                if not task.done():
+                    task.cancel()
+                    with suppress(shared.asyncio.CancelledError):
+                        await task
+            _run_cleanups(cleanups)
+
+        return {
+            "wake_reason": wake_reason,
+            "completed": completed,
+            "stopped": stopped,
+            "still_running": running,
+            "unknown": unknown,
+            "elapsed_ms": int(round((time.monotonic() - started) * 1000)),
+        }
 
 
     def await_job_durable(
@@ -709,7 +1143,10 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
             if entry is None or entry.get("future") is not None:
                 return
             self._jobs.pop(job_id, None)
-            self._done_events.pop(job_id, None)
+            done = self._done_events.pop(job_id, None)
+        if done is not None:
+            done.set()
+        self._notify_job_waiters(job_id)
 
 
     @contextmanager
@@ -933,6 +1370,7 @@ class JobRunner(AdmissionOperations, ProjectionOperations, BorrowedOperations, C
     def shutdown(self, wait: bool = True) -> None:
         """Tear down the pool. Used in tests / process shutdown."""
         self._shutdown_event.set()
+        self._notify_job_waiters("")
         for unsubscribe in getattr(self, "_change_subscriptions", ()):
             unsubscribe()
         # The loops wake on the event; a waiting caller also outlasts one

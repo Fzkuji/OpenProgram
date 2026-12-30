@@ -460,6 +460,7 @@ class AgentContinuation:
     def prior_messages(self) -> list[Any]:
         """Everything this turn said before its current decision, in order."""
         messages: list[Any] = [_steer_message(item) for item in self.state.steers_before]
+        messages.extend(_note_message(text) for text in self.state.notes_before)
         for decision in self.state.decisions[:-1]:
             messages.append(AssistantMessage.model_validate(decision.message))
             for call in decision.tool_calls:
@@ -467,12 +468,20 @@ class AgentContinuation:
                 if step is not None and step.result is not None:
                     messages.append(ToolResultMessage.model_validate(step.result))
             messages.extend(_steer_message(item) for item in decision.steers_after)
+            messages.extend(_note_message(text) for text in decision.notes_after)
         return messages
 
     def steer_messages(self) -> list[Any]:
-        """Steering delivered after the current decision's tools."""
-        return [_steer_message(item) for item in self.state.last.steers_after]
+        """Steering and synthetic runtime notes delivered after the current decision's tools."""
+        return [
+            *(_steer_message(item) for item in self.state.last.steers_after),
+            *(_note_message(text) for text in self.state.last.notes_after),
+        ]
 
 
 def _steer_message(record: Mapping[str, Any]) -> UserMessage:
     return UserMessage.model_validate(record["message"])
+
+
+def _note_message(text: str) -> UserMessage:
+    return UserMessage(content=text, synthetic_note=True, timestamp=0)

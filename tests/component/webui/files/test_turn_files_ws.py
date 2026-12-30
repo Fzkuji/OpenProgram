@@ -2189,3 +2189,74 @@ def test_review_revert_hunk_refuses_paths_outside_scope_and_active_runs(store, t
         "snapshot_id": "nope", "hunk": {"new_start": 1, "old_lines": [], "new_lines": []},
     }))
     assert ws.sent[0]["data"]["error_code"] == "RUN_ACTIVE"
+
+
+def test_history_eligibility_short_circuits_newest_first_and_preserves_semantics(store, tmp_path, monkeypatch):
+    session_id = "s_short_circuit"
+    _seed(store, session_id, "a1")
+    journal = CheckpointStore(store._session_dir(session_id))
+
+    f_early = tmp_path / "early.py"
+    f_early.write_text("v0\n", encoding="utf-8")
+    journal.backup_before_edit("a1", str(f_early))
+    f_early.write_text("v1\n", encoding="utf-8")
+    journal.commit_after_edit("a1", str(f_early), operation="edit", after=f_early.read_bytes())
+
+    prev = "a1"
+    for idx in range(2, 26):
+        uid, aid = f"u{idx}", f"a{idx}"
+        store.append_message(session_id, {"id": uid, "role": "user", "content": f"q {idx}", "predecessor": prev})
+        store.append_message(session_id, {"id": aid, "role": "assistant", "content": f"r {idx}", "predecessor": uid})
+        prev = aid
+
+    # Record a file edit on a23 (leaving chat-only turns a24 and a25 after it).
+    f_late = tmp_path / "late.py"
+    f_late.write_text("before\n", encoding="utf-8")
+    journal.backup_before_edit("a23", str(f_late))
+    f_late.write_text("after\n", encoding="utf-8")
+    journal.commit_after_edit("a23", str(f_late), operation="edit", after=f_late.read_bytes())
+
+    # Fork an inactive branch off a1.
+    store.append_message(session_id, {"id": "u_side", "role": "user", "content": "side", "predecessor": "a1"})
+    store.append_message(session_id, {"id": "a_side", "role": "assistant", "content": "side", "predecessor": "u_side"})
+    store.set_head(session_id, "a25")
+
+    manifest_calls: list[str] = []
+    orig_manifest = turn_files_scope._manifest_mutations
+
+    def _counted_manifest(session_dir, turn_id):
+        manifest_calls.append(turn_id)
+        return orig_manifest(session_dir, turn_id)
+
+    monkeypatch.setattr(turn_files_scope, "_manifest_mutations", _counted_manifest)
+
+    # Checking older turn a1 finds latest_file_turn=a23 and stops immediately (never scans a22..a1).
+    res_old = tf._history_eligibility(session_id, "a1")
+    assert res_old["status"] == "ready"
+    assert res_old["action"] == "revert"
+    assert res_old["latest_file_turn_id"] == "a23"
+    assert manifest_calls == ["a25", "a24", "a23"]
+
+    # Checking latest file turn a23 returns "undo" with the same bounded scan.
+    manifest_calls.clear()
+    res_latest = tf._history_eligibility(session_id, "a23")
+    assert res_latest["status"] == "ready"
+    assert res_latest["action"] == "undo"
+    assert res_latest["latest_file_turn_id"] == "a23"
+    assert manifest_calls == ["a25", "a24", "a23"]
+
+    # Inactive branch fails closed with 0 _manifest_mutations calls.
+    manifest_calls.clear()
+    res_inactive = tf._history_eligibility(session_id, "a_side")
+    assert res_inactive["status"] == "blocked"
+    assert res_inactive["reason"] == "inactive_branch"
+    assert manifest_calls == []
+
+    # When the newest turn carries turn_files.file_count metadata, 0 _manifest_mutations calls are needed.
+    store.merge_node_metadata(session_id, "a25", {"turn_files": {"file_count": 1}})
+    manifest_calls.clear()
+    res_meta = tf._history_eligibility(session_id, "a23")
+    assert res_meta["status"] == "ready"
+    assert res_meta["action"] == "revert"
+    assert res_meta["latest_file_turn_id"] == "a25"
+    assert manifest_calls == []

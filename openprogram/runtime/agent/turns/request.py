@@ -278,6 +278,16 @@ class TurnRequest:
     # the message of its first column. The model named answers or fails: no
     # fallback model answers in its place.
     compare: Optional[dict[str, Any]] = None
+    # Per-turn headless/CI controls (``openprogram --print``): bounded agent
+    # rounds, USD spend cap, explicit fallback models, monotonic tool
+    # allow/deny filters, and an appended system prompt suffix. Never saved on
+    # the conversation or branch settings.
+    max_turns: Optional[int] = None
+    max_budget_usd: Optional[float] = None
+    fallback_models: Optional[list[str]] = None
+    allowed_tools: Optional[list[str]] = None
+    disallowed_tools: Optional[list[str]] = None
+    append_system_prompt: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.profile_snapshot is not None:
@@ -304,6 +314,8 @@ INHERITED_FIELDS = frozenset({
     "owns_conversation_effects", "scheduled_task",
     "agent_id", "profile_snapshot", "model_override", "thinking_effort", "service_tier",
     "tools_override", "response_format", "render_range", "additional_working_dirs", "turn_settings",
+    "max_turns", "max_budget_usd", "fallback_models", "allowed_tools", "disallowed_tools",
+    "append_system_prompt",
     "permission_mode", "permission_rules", "sandbox_enabled", "sandbox_config_frozen",
     "memory_policy_override", "memory_policy_snapshot",
     "speaker_kind", "speaker_id", "speaker_display", "principal_id", "authority_tier", "interaction",

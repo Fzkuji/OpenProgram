@@ -57,6 +57,8 @@ from openprogram.host._platform.environment import tui_child_requires_direct_std
 from openprogram.host._platform.language import said, tr
 from openprogram.interfaces.cli.parser import build_parser
 
+_DEFAULT_BUILD_PARSER = build_parser
+
 _log = logging.getLogger(__name__)
 
 
@@ -86,6 +88,8 @@ def _looks_like_tui_invocation(argv: list[str]) -> bool:
         "--profile", "--resume", "--output-format", "--permission-mode",
         "--session-id", "--at", "--json-schema", "--model", "--effort",
         "--usage-file", "--transcript-file",
+        "--max-turns", "--max-budget-usd", "--fallback-model",
+        "--allowed-tools", "--disallowed-tools", "--append-system-prompt",
     }
     bool_flags = {
         "--standalone", "--include-partial-messages", "--continue", "-c",
@@ -404,13 +408,17 @@ def _choose_surface() -> str:
 
 def _parse_arguments():
     """Build the parser and parse ``sys.argv`` into ``(parser, args)``."""
-    parser = build_parser()
-
     # ``openprogram help`` → ``openprogram --help`` (bare ``help`` isn't a
     # subcommand; users type it anyway). Only when it's the first token, so
     # ``openprogram config help`` etc. still reach their own sub-parser.
     if len(sys.argv) > 1 and sys.argv[1] == "help":
         sys.argv[1] = "--help"
+
+    parser = (
+        build_parser(sys.argv[1:])
+        if build_parser is _DEFAULT_BUILD_PARSER
+        else build_parser()
+    )
 
     args = parser.parse_args()
     printing = _runs_print(args)
@@ -426,6 +434,14 @@ def _parse_arguments():
                        ("--at", "print_at"), ("--no-project-binding", "no_project_binding"),
                        ("--no-web", "no_web")):
         if getattr(args, dest, None) and not printing:
+            parser.error(f"{flag} requires --print")
+    for flag, dest in (("--max-turns", "max_turns"),
+                       ("--max-budget-usd", "max_budget_usd"),
+                       ("--fallback-model", "fallback_models"),
+                       ("--allowed-tools", "allowed_tools"),
+                       ("--disallowed-tools", "disallowed_tools"),
+                       ("--append-system-prompt", "append_system_prompt")):
+        if getattr(args, dest, None) is not None and not printing:
             parser.error(f"{flag} requires --print")
     if (getattr(args, "include_partial_messages", False)
             and getattr(args, "output_format", None) != "stream-json"):
@@ -450,6 +466,31 @@ def _parse_arguments():
         except ValueError as exc:
             parser.error(said(exc))
         args.print_model = f"{provider}/{model_id}"
+    if any(getattr(args, dest, None) is not None for dest in (
+            "max_turns", "max_budget_usd", "fallback_models",
+            "allowed_tools", "disallowed_tools", "append_system_prompt")):
+        from openprogram.interfaces.cli.print_mode.print_turn import (
+            parse_fallback_models,
+            parse_tool_list,
+            validate_append_system_prompt,
+            validate_max_budget_usd,
+            validate_max_turns,
+        )
+        try:
+            if getattr(args, "max_turns", None) is not None:
+                args.max_turns = validate_max_turns(args.max_turns)
+            if getattr(args, "max_budget_usd", None) is not None:
+                args.max_budget_usd = validate_max_budget_usd(args.max_budget_usd)
+            if getattr(args, "fallback_models", None) is not None:
+                args.fallback_models = parse_fallback_models(args.fallback_models)
+            if getattr(args, "allowed_tools", None) is not None:
+                args.allowed_tools = parse_tool_list(args.allowed_tools, flag="--allowed-tools")
+            if getattr(args, "disallowed_tools", None) is not None:
+                args.disallowed_tools = parse_tool_list(args.disallowed_tools, flag="--disallowed-tools")
+            if getattr(args, "append_system_prompt", None) is not None:
+                args.append_system_prompt = validate_append_system_prompt(args.append_system_prompt)
+        except ValueError as exc:
+            parser.error(said(exc))
     return parser, args
 
 
@@ -731,6 +772,14 @@ def _print_options(args) -> dict:
                        ("print_at", "at"), ("no_project_binding", "no_project_binding"),
                        ("no_web", "no_web"), ("private", "private")):
         if getattr(args, dest, None):
+            options[name] = getattr(args, dest)
+    for dest, name in (("max_turns", "max_turns"),
+                       ("max_budget_usd", "max_budget_usd"),
+                       ("fallback_models", "fallback_models"),
+                       ("allowed_tools", "allowed_tools"),
+                       ("disallowed_tools", "disallowed_tools"),
+                       ("append_system_prompt", "append_system_prompt")):
+        if getattr(args, dest, None) is not None:
             options[name] = getattr(args, dest)
     return options
 
@@ -1837,7 +1886,21 @@ def _agent_passthrough(argv: list[str]) -> int | None:
     return started.run(rest[2:])
 
 
+def _fast_version_exit(argv: list[str]) -> bool:
+    """Handle bare ``--version`` without building the argparse tree or loading worker runtime."""
+    if argv != ["--version"]:
+        return False
+    from openprogram.host._platform.environment import package_version as _resolve_package_version
+    from openprogram.interfaces.cli.build_info import version_text
+
+    pkg_version = _resolve_package_version() or "unknown"
+    print(f"openprogram {version_text(pkg_version)}")
+    return True
+
+
 def main():
+    if _fast_version_exit(sys.argv[1:]):
+        sys.exit(0)
     code = _agent_passthrough(sys.argv[1:])
     if code is not None:
         sys.exit(code)

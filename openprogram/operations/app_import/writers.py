@@ -770,11 +770,22 @@ def _config() -> dict[str, Any]:
 
 
 class Values:
-    """One setting of ``state.settings``."""
+    """One setting of ``state.settings``, or of a project's ``settings.json`` when ``item.folder`` is set."""
 
     def place(self, item: Found, _journal: Journal) -> None:
         key, value = item.payload["key"], item.payload["value"]
         item.target = key
+        if item.folder:
+            from openprogram.state.store.project import project_store
+
+            project = project_at(item.folder)
+            current = project_store.load_project_settings(project.id).get(key) if project is not None else None
+            if current is not None and str(current).casefold() == str(value).casefold():
+                item.state = PRESENT
+            elif current is not None:
+                item.state = TAKEN
+                item.notes.append({"code": "replaces", "value": str(current)})
+            return
         current = settings.setting_value(key)
         if str(current).casefold() == str(value).casefold():
             item.state = PRESENT
@@ -784,6 +795,17 @@ class Values:
 
     def write(self, item: Found, _secret: bool, _run: Run) -> Optional[Undo]:
         key, value = item.payload["key"], item.payload["value"]
+        if item.folder:
+            from openprogram.state.store.project import project_store
+
+            project = project_store.resolve_project(item.folder)
+            stored = project_store.load_project_settings(project.id)
+            before = stored.get(key)
+            if before is not None and str(before).casefold() == str(value).casefold():
+                return None
+            stored[key] = value
+            project_store.save_project_settings(project.id, stored)
+            return {"project": project.id, "key": key, "before": before, "after": value}
         if key == "agent.output_style":
             value = next((s for s in output_style.list_styles() if s.casefold() == value.casefold()), None)
             if value is None:
@@ -795,6 +817,18 @@ class Values:
         return {"key": key, "before": before, "after": value}
 
     def undo(self, undo: Undo) -> str:
+        if "project" in undo:
+            from openprogram.state.store.project import project_store
+
+            stored = project_store.load_project_settings(undo["project"])
+            if stored.get(undo["key"]) != undo["after"]:
+                return KEPT
+            if undo["before"] is None:
+                stored.pop(undo["key"], None)
+            else:
+                stored[undo["key"]] = undo["before"]
+            project_store.save_project_settings(undo["project"], stored)
+            return UNDONE
         if settings.setting_value(undo["key"]) != undo["after"]:
             return KEPT
         self._set(undo["key"], undo["before"])
@@ -853,18 +887,52 @@ class PermissionRules:
         kept = tools.get("permission_rules") if isinstance(tools.get("permission_rules"), dict) else {}
         config["tools"] = {**tools, "permission_rules": {**kept, behavior: rules}}
 
+    def _have_project(self, stored: dict[str, Any], behavior: str) -> list[str]:
+        rules = stored.get("permission_rules")
+        have = rules.get(behavior) if isinstance(rules, dict) else None
+        return [str(rule) for rule in have] if isinstance(have, list) else []
+
+    def _put_project(self, stored: dict[str, Any], behavior: str, rules: list[str]) -> None:
+        kept = stored.get("permission_rules") if isinstance(stored.get("permission_rules"), dict) else {}
+        updated = {**kept, behavior: rules}
+        if any(updated.values()):
+            stored["permission_rules"] = updated
+        else:
+            stored.pop("permission_rules", None)
+
     def place(self, item: Found, _journal: Journal) -> None:
+        if item.folder:
+            from openprogram.state.store.project import project_store
+
+            item.target = "permission_rules"
+            project = project_at(item.folder)
+            have = self._have_project(project_store.load_project_settings(project.id), item.payload["behavior"]) \
+                if project is not None else []
+            item.state = PRESENT if all(rule in have for rule in item.payload["rules"]) else NEW
+            return
         item.target = "tools.permission_rules"
         have = self._have(_config(), item.payload["behavior"])
         item.state = PRESENT if all(rule in have for rule in item.payload["rules"]) else NEW
 
     def write(self, item: Found, _secret: bool, _run: Run) -> Optional[Undo]:
-        from openprogram.state.user.config import update_config
         self.place(item, _run.journal)
         if item.state == PRESENT:
             return None
         behavior = item.payload["behavior"]
-        added: list[str] = []
+        if item.folder:
+            from openprogram.state.store.project import project_store
+
+            project = project_store.resolve_project(item.folder)
+            stored = project_store.load_project_settings(project.id)
+            have = self._have_project(stored, behavior)
+            added = [rule for rule in dict.fromkeys(item.payload["rules"]) if rule not in have]
+            if not added:
+                return None
+            self._put_project(stored, behavior, [*have, *added])
+            project_store.save_project_settings(project.id, stored)
+            return {"project": project.id, "behavior": behavior, "rules": added}
+        from openprogram.state.user.config import update_config
+        added = []
 
         def add(config: dict[str, Any]) -> None:
             have = self._have(config, behavior)
@@ -875,6 +943,17 @@ class PermissionRules:
         return {"behavior": behavior, "rules": added} if added else None
 
     def undo(self, undo: Undo) -> str:
+        if "project" in undo:
+            from openprogram.state.store.project import project_store
+
+            stored = project_store.load_project_settings(undo["project"])
+            have = self._have_project(stored, undo["behavior"])
+            left = [rule for rule in have if rule not in undo["rules"]]
+            if len(have) == len(left):
+                return GONE
+            self._put_project(stored, undo["behavior"], left)
+            project_store.save_project_settings(undo["project"], stored)
+            return UNDONE
         from openprogram.state.user.config import update_config
         removed = 0
 

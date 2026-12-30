@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from openprogram.state.store.catalog.words import CJK
+
 from ..management.config import HYBRID_WEIGHTINGS
 
 RRF_K = 60
@@ -22,20 +24,39 @@ CANDIDATE_MULTIPLIER = 5
 # fused score; other files gain in proportion to their own matches.
 FILE_BOOST_SHARE = 0.2
 
-# A date, a quoted phrase, or a capitalised name after a lowercase word:
-# such a query wants the exact words, so keywords count for more.
+_CJK_CHAR = re.compile(f"[{CJK}]")
+# A date, a quoted phrase (including CJK quotes and book-title marks), a code
+# or product identifier (camelCase / PascalCase / uppercase acronym / filename
+# even when embedded inside CJK text), or a capitalised name after a lowercase
+# word: such a query wants exact lexical matching, so keywords count for more.
 _LITERAL_QUERY = re.compile(
-    r"\b\d{4}(?:-\d{2}(?:-\d{2})?)?\b"
-    r"|[\"'“‘「『].+?[\"'”’」』]"
+    r"(?<!\d)\d{4}(?:-\d{2}(?:-\d{2})?)?(?!\d)"
+    r"|[\"'“‘「『《].+?[\"'”’」』》]"
     r"|(?<=[a-z] )[A-Z][a-z]+"
+    r"|(?<![A-Za-z0-9_])[a-z]+[A-Z][A-Za-z0-9]*(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[A-Z][a-z]+[A-Z][A-Za-z0-9]*(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[A-Z]{2,}[0-9A-Za-z_]*(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[A-Za-z0-9_-]+\.(?:md|py|ts|tsx|js|json|yaml|yml|toml|sql|sh)(?![A-Za-z0-9_])"
 )
 
 
-def embedding_weight(query: str, weighting: str = "auto") -> float:
-    """Share of the fused score that the embedding ranking carries."""
+def embedding_weight(
+    query: str,
+    weighting: str = "auto",
+    *,
+    multilingual_encoder: bool = True,
+) -> float:
+    """Share of the fused score that the embedding ranking carries.
+
+    When ``weighting == "auto"`` and an English-only encoder handles a CJK
+    query, shifts weight toward BM25+CJK (``0.25``) so noisy cross-script
+    vectors do not drag down exact Chinese/Japanese/Korean matches.
+    """
     fixed = HYBRID_WEIGHTINGS.get(weighting)
     if fixed is not None:
         return fixed
+    if not multilingual_encoder and _CJK_CHAR.search(query):
+        return 0.25
     return 0.3 if _LITERAL_QUERY.search(query) else 0.5
 
 

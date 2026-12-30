@@ -1,25 +1,39 @@
 import { useSessionStore, type AgentBadgeInfo } from "@/lib/session-store";
 import { branchSettingsPatch, storedBranchSettings } from "@/lib/session-store/branch-settings";
 import { api, type ModelPickReply } from "@/lib/net/api";
-import { adoptBranchIdentity, conflictBranch } from "./branch-settings.ts";
+import { adoptBranchIdentity, conflictBranch, draftTouchedPatch } from "./branch-settings.ts";
 
-/** Pin a model on the branch a pane shows, whatever branch is selected
- *  elsewhere: that branch stores it, and the pane's chip shows it.
+/** Pin a model (and optionally thinking effort) on the branch a pane shows,
+ *  whatever branch is selected elsewhere: that branch stores it, and the pane's
+ *  chip shows it.
  *
  *  When the branch is gone (or a conversation with no branch recorded has
  *  moved on), the pane takes the branch the conversation now shows, the way
  *  ``persistBranchSettings`` does: the pick is written there and the pane
  *  loads that branch's stored settings with it. */
-export async function pickBranchModel(sessionId: string, provider: string, model: string): Promise<void> {
-  const branchId = useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null;
+export async function pickBranchModel(
+  sessionId: string,
+  provider: string,
+  model: string,
+  thinkingEffort?: string,
+): Promise<void> {
+  const initialStore = useSessionStore.getState();
+  const branchId = initialStore.composerSettingsBySession[sessionId]?.active_branch_id ?? null;
+  if (thinkingEffort) {
+    const touched = initialStore.composerSettingsBySession[sessionId]?.draftTouched;
+    initialStore.setComposerSettings(
+      { thinking: thinkingEffort, ...draftTouchedPatch(sessionId, touched, { thinking: thinkingEffort }) },
+      sessionId,
+    );
+  }
   let reply: ModelPickReply;
   let moved = false;
   try {
-    reply = await api.switchModel(provider, model, sessionId, branchId);
+    reply = await api.switchModel(provider, model, sessionId, branchId, thinkingEffort);
   } catch (error) {
     const shown = conflictBranch(error);
     if (shown === undefined) throw error;
-    reply = await api.switchModel(provider, model, sessionId, shown);
+    reply = await api.switchModel(provider, model, sessionId, shown, thinkingEffort);
     moved = true;
   }
   const store = useSessionStore.getState();
@@ -27,8 +41,11 @@ export async function pickBranchModel(sessionId: string, provider: string, model
   if ((store.composerSettingsBySession[sessionId]?.active_branch_id ?? null) !== branchId) return;
   const written = typeof reply.branch_id === "string" ? reply.branch_id : reply.active_branch_id;
   if (moved) {
-    store.setComposerSettings(branchSettingsPatch(store.composerSettingsBySession[sessionId] ?? {},
-      typeof written === "string" ? written : null, storedBranchSettings(reply.settings ?? {})), sessionId);
+    store.setComposerSettings({
+      ...branchSettingsPatch(store.composerSettingsBySession[sessionId] ?? {},
+        typeof written === "string" ? written : null, storedBranchSettings(reply.settings ?? {})),
+      ...(thinkingEffort ? { thinking: thinkingEffort } : {}),
+    }, sessionId);
   } else {
     adoptBranchIdentity(sessionId, branchId, written);
   }

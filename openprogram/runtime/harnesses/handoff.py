@@ -50,6 +50,8 @@ def _is_helper_root_message(message: Any, *, session_id: str = "") -> bool:
     """
     if not isinstance(message, dict) or not message.get("id"):
         return False
+    if message.get("role") != "user":
+        return False
     origin = message.get("origin") or message.get("message_origin")
     if origin == "agent_delivery":
         return False
@@ -81,6 +83,35 @@ def thread_key(req: Any, history: list[dict] | None) -> str:
     return branch_key(req)
 
 
+def resolve_thread_key(db: Any, req: Any, history: list[dict] | None, records: Optional[dict] = None) -> str:
+    """``thread_key`` for a turn, keeping CLI/API (omitted ``branch_id``) and Web/Desktop
+    (``active_branch_id``) aligned on the same single-branch record instead of forking it."""
+    key = thread_key(req, history)
+    if key.startswith("agent:") or not isinstance(records, dict):
+        return key
+    try:
+        session = db.get_session(req.session_id) or {}
+    except Exception:  # noqa: BLE001 - fall back to default key
+        return key
+    active = session.get("active_branch_id")
+    if not active:
+        return key
+    active = str(active)
+    explicit = getattr(req, "branch_id", None)
+    if not explicit:
+        # Omitted branch_id: reuse active_branch_id when that branch already holds a record.
+        return active if active in records else key
+    # Explicit branch_id matching the sole active branch: reuse a non-shared ``main`` record
+    # written by an earlier CLI/no-branch turn rather than forking the single branch.
+    refs = session.get("branch_refs") or {}
+    main_rec = records.get("main")
+    if (key == active and key not in records and isinstance(main_rec, dict)
+            and main_rec.get("thread_id") and not main_rec.get("shared")
+            and "main" not in refs and len(refs) <= 1):
+        return "main"
+    return key
+
+
 def _ids(history: list[dict]) -> list[str]:
     return [str(message.get("id") or "") for message in history]
 
@@ -101,9 +132,39 @@ def held_record(history: list[dict], held: str, text: Optional[str]) -> dict:
     return {"seen": held, "prior": ids[-1] if ids else "", "held_text": _digest(text)}
 
 
+def retry_record(history: list[dict], text: Optional[str]) -> dict:
+    """Retry metadata for a turn that failed before reaching its thread (e.g. writer lock):
+    records ``prior`` and ``held_text`` without advancing ``seen``, so a UI retry on a new
+    branch resumes the existing thread instead of forking it."""
+    ids = _ids(history)
+    return {"prior": ids[-1] if ids else "", "held_text": _digest(text)}
+
+
 def _digest(text: Optional[str]) -> str:
     import hashlib
     return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _held_continuation(history: list[dict], prior: Any, held_text: Any) -> Optional[list[dict]]:
+    """When a failed turn's held message was later retried on another engine (now sitting
+    in ``history`` immediately after ``prior``), return the slice starting at that retried
+    user message; ``None`` when ``history`` did not continue with that held message."""
+    if not held_text:
+        return None
+    if prior == "":
+        after = list(history)
+    elif prior:
+        if str(prior) not in _ids(history):
+            return None
+        after = _after(history, str(prior))
+    else:
+        return None
+    if not after:
+        return None
+    first = after[0]
+    if first.get("role") == "user" and _digest(_text(first)) == held_text:
+        return after
+    return None
 
 
 def resumed_position(history: list[dict], plan: "ThreadPlan") -> Optional[str]:
@@ -127,6 +188,11 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
         seen = str(own.get("seen") or "")
         if seen and seen in ids:
             return ThreadPlan("resume", own["thread_id"], _after(history, seen))
+        continued = _held_continuation(history, own.get("prior"), own.get("held_text"))
+        if continued is not None:
+            # The failed message was retried on another engine and is now in ``history``:
+            # the thread already holds that user message, so hand over only what followed it.
+            return ThreadPlan("resume", own["thread_id"], continued[1:])
         prior = own.get("prior")
         if text is not None and own.get("held_text") and own["held_text"] != _digest(text):
             prior = None  # the failed message was edited: the thread holding it is left
@@ -145,20 +211,30 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
     # two different helpers own the same thread.
     helper = key.startswith("agent:")
     # A retry of a failed message comes on a branch of its own: the thread that took the
-    # message goes on, when it held exactly what comes before it here.
-    if not helper and text is not None:
-        digest = _digest(text)
+    # message (or failed before taking it) goes on, when it held what comes before it here,
+    # or when that failed message was retried on another engine and sits right after ``prior``.
+    if not helper:
+        digest = _digest(text) if text is not None else None
         for held_key, record in (records or {}).items():
             if str(held_key).startswith("agent:"):
                 continue
-            if not (isinstance(record, dict) and record.get("thread_id") and record.get("held_text") == digest):
+            if not (isinstance(record, dict) and record.get("thread_id") and record.get("held_text")):
                 continue
             if any(k != held_key and isinstance(r, dict) and r.get("thread_id") == record["thread_id"]
                    and not r.get("handed_over") and not r.get("shared") for k, r in records.items()):
                 continue  # another branch already went on in it
+            seen = str(record.get("seen") or "")
             prior = record.get("prior")
-            if (prior == "" and not history) or (prior and prior in ids and not _after(history, prior)):
-                return ThreadPlan("resume", record["thread_id"])
+            if digest is not None and record.get("held_text") == digest:
+                if (prior == "" and not history) or (prior and prior in ids and not _after(history, str(prior))):
+                    # If ``seen`` is still in ``ids``, the thread never took the failed message
+                    # (failed before turn/start), so preserve any missed turns after ``seen``.
+                    missed = _after(history, seen) if seen and seen in ids else []
+                    return ThreadPlan("resume", record["thread_id"], missed)
+            continued = _held_continuation(history, prior, record.get("held_text"))
+            if continued is not None:
+                missed = _after(history, seen) if seen and seen in ids else continued[1:]
+                return ThreadPlan("resume", record["thread_id"], missed)
     # A conversation synced from an app: its thread, when nothing was said
     # here since. Once an engine went on in that thread on some branch, the
     # record is no longer shared (``write_record``) and another branch forks it.

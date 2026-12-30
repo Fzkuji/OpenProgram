@@ -8,6 +8,7 @@ and nowhere else.
 from __future__ import annotations
 
 import os
+import re
 
 from openprogram.host._platform.filesystem import drive_path
 from openprogram.host.lsp import ServerUnavailable, get_server
@@ -17,6 +18,15 @@ from openprogram.host.lsp.client import LanguageServer, uri_to_path
 # the turn. Beyond this the model should narrow the question.
 MAX_LOCATIONS = 50
 MAX_DIAGNOSTICS = 50
+
+_IDENT_RE = re.compile(r"(?:[^\W\d]|[$_])[\w$]*", re.UNICODE)
+_TRAILING_ATTACH_CHARS = frozenset("(),;:")
+_DECL_KEYWORDS = frozenset({
+    "async", "await", "class", "const", "def", "default", "enum", "export",
+    "extern", "fn", "from", "func", "function", "impl", "import", "interface",
+    "let", "mod", "private", "protected", "pub", "public", "return", "static",
+    "struct", "trait", "type", "unsafe", "use", "var",
+})
 
 
 def prepare(file_path: str) -> tuple[LanguageServer | None, str, str]:
@@ -65,6 +75,120 @@ def position(file_path: str, line: int, column: int) -> dict:
         "line": line_index,
         "character": _utf16_units(text[:character_index]),
     }
+
+
+def _find_symbol_offsets(text: str, symbol: str) -> list[int]:
+    """Return 0-based code-point start offsets of ``symbol`` within ``text``."""
+    sym = symbol.strip()
+    if not sym:
+        return []
+    short_sym = sym.rsplit(".", 1)[-1].rsplit("::", 1)[-1].strip() or sym
+
+    # 1. Qualified name (e.g. ``obj.method`` or ``mod::fn``): match full expression
+    #    first and point at its leaf identifier to disambiguate same-named methods.
+    if short_sym != sym:
+        qual_hits = [
+            m.end() - len(short_sym)
+            for m in re.finditer(rf"(?<![\w$]){re.escape(sym)}(?![\w$])", text)
+        ]
+        if qual_hits:
+            return qual_hits
+
+    # 2. Whole-identifier match for the leaf symbol name.
+    word_hits = [
+        m.start()
+        for m in re.finditer(rf"(?<![\w$]){re.escape(short_sym)}(?![\w$])", text)
+    ]
+    if word_hits:
+        return word_hits
+
+    # 3. Substring fallback for non-identifier / operator tokens.
+    hits: list[int] = []
+    pos = 0
+    while True:
+        idx = text.find(short_sym, pos)
+        if idx < 0:
+            break
+        hits.append(idx)
+        pos = idx + max(1, len(short_sym))
+    return hits
+
+
+def resolve_position(
+    file_path: str,
+    line: int,
+    column: int | None = None,
+    symbol: str = "",
+) -> tuple[dict[str, int] | None, int, str]:
+    """Resolve 1-based ``(line, column, symbol)`` into ``(lsp_position, display_col, error)``.
+
+    - When ``symbol`` is non-empty, locates it on ``line`` (picking the
+      occurrence nearest ``column`` when both are given) and converts its
+      code-point offset to LSP UTF-16 code units.
+    - When ``symbol`` is empty and ``column`` lands on an identifier, keeps
+      ``column`` verbatim; when ``column`` lands on whitespace or punctuation,
+      snaps to the adjacent identifier on ``line``.
+    - When both ``symbol`` and ``column`` are omitted, snaps to the first
+      non-keyword identifier on ``line`` (falling back to the first identifier
+      or column 1).
+    """
+    line_index = max(1, int(line)) - 1
+    raw_line = _line(file_path, line_index)
+    text = raw_line.rstrip("\r\n")
+    sym = str(symbol or "").strip()
+
+    if sym:
+        offsets = _find_symbol_offsets(text, sym)
+        if offsets:
+            if column is not None:
+                target_idx = max(1, int(column)) - 1
+                char_idx = min(offsets, key=lambda idx: (abs(idx - target_idx), idx))
+            else:
+                char_idx = offsets[0]
+            return (
+                {"line": line_index, "character": _utf16_units(text[:char_idx])},
+                char_idx + 1,
+                "",
+            )
+        if column is None:
+            return (
+                None,
+                1,
+                f"Error: symbol {sym!r} not found on line {max(1, int(line))} of {file_path}",
+            )
+
+    spans = [(m.start(), m.end(), m.group(0)) for m in _IDENT_RE.finditer(text)]
+    if column is not None:
+        char_idx = max(1, int(column)) - 1
+        if any(start <= char_idx < end for start, end, _tok in spans):
+            resolved_idx = char_idx
+        elif spans:
+            ch = text[char_idx] if 0 <= char_idx < len(text) else ""
+            prefer_preceding = ch in _TRAILING_ATTACH_CHARS
+
+            def _snap_key(span: tuple[int, int, str]) -> tuple[int, int, int, int, int]:
+                start, end, tok = span
+                dist = (start - char_idx) if char_idx < start else (char_idx - (end - 1))
+                is_kw = 1 if tok in _DECL_KEYWORDS else 0
+                attach_rank = 0 if (prefer_preceding and char_idx == end) else (1 if prefer_preceding else 0)
+                forward_rank = 0 if start >= char_idx else 1
+                return (dist, is_kw, attach_rank, forward_rank, start)
+
+            resolved_idx = min(spans, key=_snap_key)[0]
+        else:
+            resolved_idx = char_idx
+    elif spans:
+        non_kw = [start for start, _end, tok in spans if tok not in _DECL_KEYWORDS]
+        resolved_idx = non_kw[0] if non_kw else spans[0][0]
+    else:
+        stripped = text.lstrip(" \t")
+        resolved_idx = len(text) - len(stripped) if stripped else 0
+
+    return (
+        {"line": line_index, "character": _utf16_units(text[:resolved_idx])},
+        resolved_idx + 1,
+        "",
+    )
 
 
 def display_column(file_path: str, line_index: int, character: int) -> int:

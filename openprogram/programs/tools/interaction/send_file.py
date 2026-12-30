@@ -61,22 +61,8 @@ from openprogram.runtime.conversation import turn_hooks as _turn_hooks
 
 
 _DESCRIPTION = (
-    "Attach a file to your reply so the user can open it: a deck, a "
-    "document, a spreadsheet, a PDF, an image, a chart, a page, an "
-    "archive, a log, any file the user should see. It works the same for "
-    "a file you wrote with a tool and for one a script or command made "
-    "(for example a .pptx, .docx or .xlsx built with python). Attaching "
-    "a file to this conversation is part of your reply and needs no "
-    "approval.\n"
-    "\n"
-    "- `path` MUST be absolute, and must live in the session working "
-    "directory or the project bound to this session.\n"
-    "- Web chat shows it as a file card under your reply that opens the "
-    "file (office files, PDFs, images, video and audio preview in place); "
-    "on a chat platform the file is uploaded as an attachment.\n"
-    "- In your reply, describe the file and name it as a markdown link to "
-    "its absolute path, e.g. [plan.pptx](/abs/path/plan.pptx), so the "
-    "user can also open it from the text."
+    "Attach a file to your reply for preview/upload (no approval needed). "
+    "`path` MUST be absolute inside the session workdir or bound project; also link as `[name](/abs/path)`."
 )
 
 #: Upper bound on one outbound file. Separate knob from the inbound
@@ -432,7 +418,7 @@ def send_file(path: str) -> str | ToolReturn:
     """Attach a file to your reply so the user receives it.
 
     Args:
-        path: Absolute path of the file to send.
+        path: Absolute file path.
     """
     out = _send_file_impl(path)
     # A refused or missing file attached nothing: the call failed.

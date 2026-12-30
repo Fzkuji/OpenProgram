@@ -20,7 +20,7 @@
 <tr><th scope="row">Storage</th><td>Files only</td><td>claude-code</td><td>openclaw adds an index, hermes external services</td></tr>
 <tr><th scope="row">Who writes</th><td>An agent outside the conversation</td><td>codex, openclaw</td><td>hermes relies on the main model remembering</td></tr>
 <tr><th scope="row">What is written</th><td>Originals and distilled facts</td><td>claude-code, codex, pi-mono</td><td>Only ours footnotes each statement to its source</td></tr>
-<tr><th scope="row">Retrieval</th><td>BM25 by default</td><td>hermes, codex</td><td>—</td></tr>
+<tr><th scope="row">Retrieval</th><td>Auto hybrid (BM25 + local ONNX embeddings when available, BM25 + CJK fallback)</td><td>openclaw (hybrid), hermes &amp; codex (lexical fallback)</td><td>Zero-config fallback; supports bilingual/multilingual ONNX presets</td></tr>
 <tr><th scope="row">Resident block</th><td><code translate="no">topics/core.md</code> rendered into <code translate="no">MEMORY.md</code> within 2000 tokens</td><td>Separates canonical content from budget, as claude-code, codex, openclaw</td><td>Deletes nothing</td></tr>
 <tr><th scope="row">Nightly organization</th><td>Yes</td><td>codex, openclaw</td><td>Writing without organizing grows without end</td></tr>
 <tr><th scope="row">Session structure</th><td>DAG inside one session</td><td>pi-mono</td><td>The others are linear or fork into new files</td></tr>
@@ -70,7 +70,7 @@
 <tr><th scope="row">codex-cli</th><td>Fire-and-forget task at turn start; exits on low quota, handles only sessions idle over six hours, deduplicated by a database lease that records the watermark on completion</td></tr>
 <tr><th scope="row">openclaw</th><td>Cron, default daily 03:00; short-term entries promoted by six weighted criteria; no in-session writes</td></tr>
 <tr><th scope="row">hermes-agent</th><td>The model calls a tool whenever it chooses; a background agent reminds it every ten turns</td></tr>
-<tr><th scope="row">OpenProgram</th><td>Checked each turn; writes at 16k tokens (8k, 16k or 32k by setting), writes the rest after 30 idle minutes, organizes the changed Topics once writes gather and at 03:00</td></tr>
+<tr><th scope="row">OpenProgram</th><td>Checked each turn; <code translate="no">auto</code> (default) writes on compaction, every 12 substantive turns (~6 exchanges) or 16k tokens (8k, 16k or 32k by setting), and after 20 idle minutes (skipping trivial one-turn greetings); <code translate="no">compaction</code> and <code translate="no">tokens</code> modes remain configurable; organizes changed Topics once writes gather and at 03:00</td></tr>
 <tr><th scope="row">pi-mono</th><td>No memory writes; original events persist synchronously</td></tr>
 <tr><th scope="row">opencode, pi-ai, weclaw</th><td>No writes</td></tr>
 </tbody>
@@ -241,7 +241,7 @@
 <thead><tr><th scope="col">Path</th><th scope="col">Who</th><th scope="col">How</th><th scope="col">Cost</th></tr></thead>
 <tbody>
 <tr><th scope="row">Inject everything</th><td>opencode, pi-mono</td><td>All of <code translate="no">AGENTS.md</code> enters the system prompt; the model greps for finer detail</td><td>No infrastructure; large files exhaust the budget</td></tr>
-<tr><th scope="row">Keyword</th><td>OpenProgram, hermes, codex</td><td>Ours: BM25, five results each turn, no model call (1 to 10 by setting; embedding, hybrid and agent are options). hermes: SQLite full-text session search. codex: line-by-line substring.</td><td>Fast and explainable; paraphrases may miss</td></tr>
+<tr><th scope="row">Keyword / Hybrid</th><td>OpenProgram, hermes, codex</td><td>Ours: <code translate="no">auto</code> by default — activates hybrid BM25 + local ONNX embeddings (with configurable multilingual presets such as <code translate="no">multilingual-e5-small</code> or <code translate="no">bge-small-zh</code>) when available and falls back to BM25 + CJK tokenization otherwise, five results each turn (1 to 10 by setting; <code translate="no">bm25</code>, <code translate="no">embedding</code>, <code translate="no">hybrid</code> and <code translate="no">agent</code> remain selectable). hermes: SQLite full-text session search. codex: line-by-line substring.</td><td>Fast and explainable; hybrid closes paraphrase gaps when local embeddings are installed</td></tr>
 <tr><th scope="row">Vector</th><td>openclaw</td><td>Nearest neighbours combined with full-text ranking; a subagent also searches before the user turn and inserts conclusions</td><td>Embeddings, indexes, rebuilds: over half of 20,000-plus lines</td></tr>
 </tbody>
 </table>
@@ -337,7 +337,7 @@
 <thead><tr><th scope="col">From</th><th scope="col">Practice</th><th scope="col">Ours</th></tr></thead>
 <tbody>
 <tr><th scope="row">codex-cli</th><td>Writer lease from a SQLite table with retry counts and last watermark; checks quota first</td><td>Cross-process session reservation and short workspace transactions. The idle watcher records failures by scope (conversation, memory, sign-in) in <code translate="no">ingest-state.json</code>. Writer status and a <code translate="no">memory_writer_failed</code> frame report them</td></tr>
-<tr><th scope="row">codex-cli</th><td>The model embeds a hidden marker naming memory it used; the server counts it and strips it. Counts rank content at organization.</td><td>Not built; nightly organization merges by content</td></tr>
+<tr><th scope="row">codex-cli</th><td>The model embeds a hidden marker naming memory it used; the server counts it and strips it. Counts rank content at organization.</td><td>Implemented: privacy-preserving recall and hidden-citation counters (<code translate="no">recall-usage.json</code>, storing only opaque block IDs, topic paths and timestamps) feed into organize prioritization/guidance, <code translate="no">MEMORY.md</code> map activity, and <code translate="no">topics/core.md</code> overflow selection while never-cited stale facts decay after 30 days</td></tr>
 <tr><th scope="row">openclaw</th><td>Deduplication in two copies that check each other</td><td>Node marks alone; Topic footnotes name the same messages without cross-checking</td></tr>
 <tr><th scope="row">pi-mono</th><td>A generated summary on leaving a branch</td><td>Not built</td></tr>
 </tbody>
@@ -347,7 +347,7 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Status</th><th scope="col">Items</th></tr></thead>
 <tbody>
-<tr><th scope="row">Implemented</th><td><code translate="no">topics/core.md</code> as canonical resident source, per-node workspace markers, live-branch enumeration at session boundaries, Topic footnotes preserving Source references</td></tr>
-<tr><th scope="row">Not yet</th><td>Index-free selection from Topic self-descriptions, retrieval usage as organization input, direct writer notification on head changes instead of post-turn thresholds or the idle watcher</td></tr>
+<tr><th scope="row">Implemented</th><td><code translate="no">topics/core.md</code> as canonical resident source, per-node workspace markers, live-branch enumeration at session boundaries, Topic footnotes preserving Source references, prompt <code translate="no">auto</code> capture (turn/token/20-minute idle with trivial-greeting filter), <code translate="no">auto</code> hybrid retrieval with configurable multilingual ONNX presets, and privacy-preserving recall/citation usage feedback in organization</td></tr>
+<tr><th scope="row">Not yet</th><td>Index-free selection from Topic self-descriptions, direct writer notification on head changes instead of post-turn thresholds or the idle watcher</td></tr>
 </tbody>
 </table>

@@ -44,6 +44,19 @@ describe('BottomBar', () => {
     const bypass = render(<BottomBar agent="main" permissionMode="bypass" thinkingEffort="high" />);
     expect(stripAnsi(bypass.lastFrame() ?? '')).toContain('bypass');
     expect(stripAnsi(bypass.lastFrame() ?? '')).toContain('high');
+
+    for (const effort of ['max', 'ultra', 'persistent'] as const) {
+      const view = render(<BottomBar agent="main" permissionMode="bypass" thinkingEffort={effort} />);
+      expect(stripAnsi(view.lastFrame() ?? '')).toContain(`✦${effort}`);
+    }
+  });
+
+  it('renders ⚡fast badge only when fastMode is enabled', () => {
+    const on = render(<BottomBar agent="main" model="gpt-5.4" fastMode />);
+    expect(stripAnsi(on.lastFrame() ?? '')).toContain('⚡fast');
+
+    const off = render(<BottomBar agent="main" model="gpt-5.4" fastMode={false} />);
+    expect(stripAnsi(off.lastFrame() ?? '')).not.toContain('⚡fast');
   });
 
   it('renders busy indicator on the right', () => {

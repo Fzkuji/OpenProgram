@@ -703,13 +703,20 @@ def _written_targets(tool_name: str, args: Any) -> list[str]:
     return file_safety.written_targets(tool_name, args)
 
 
+def _skill_rules_allow(allowed_entries: Any, tool_name: str, args: Any = None) -> bool:
+    from openprogram.runtime.permissions import claude_rules
+
+    return claude_rules.skill_rules_allow(allowed_entries, tool_name, args)
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, evals_link, harness_link, permission_link, scheduler_link
     from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
 
     evals_link.register(distill_speculative_run=_distill_speculative_run)
     permission_link.register(rule_fits=_rule_fits, recorded_files=_recorded_files,
-                             card_fields=_card_fields, written_targets=_written_targets)
+                             card_fields=_card_fields, written_targets=_written_targets,
+                             skill_rules_allow=_skill_rules_allow)
     register_speculative_repair_factory(_make_speculative_repair_executor)
     register_file_changes(_file_changes)
 

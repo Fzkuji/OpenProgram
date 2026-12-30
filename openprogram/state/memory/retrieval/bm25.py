@@ -305,8 +305,13 @@ def _ranked(
 
 
 def _tells(term: str) -> bool:
-    """Whether finding exactly this word says something: shorter ones stand in many other names."""
-    return len(term) >= 3
+    """Whether finding exactly this word says something.
+
+    Short ASCII words (< 3 letters) often appear in unrelated names, whereas
+    2-character CJK bigrams (e.g. ``青鸟``, ``缓存``) name specific concepts
+    and qualify for exact-term and path/heading reranking.
+    """
+    return len(term) >= 3 or (len(term) == 2 and not term.isascii())
 
 
 def _ages(db: sqlite3.Connection, events: dict[int, float], half_life: float | None) -> dict[int, float]:

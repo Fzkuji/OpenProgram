@@ -6,6 +6,7 @@ import { fitCells } from '../theme/paint.js';
 import { useSimpleView } from '../utils/interfaceView.js';
 import { usePanelWidth, useTerminalWidth } from '../utils/useTerminalWidth.js';
 import { tr } from '../i18n.js';
+import type { ThinkingEffort } from '../screens/repl/types.js';
 
 export interface BottomBarProps {
   agent?: string;
@@ -19,8 +20,10 @@ export interface BottomBarProps {
   /** Permission tier for tool calls (the 5 modes, shift+tab cycles the
    *  safe four; /permissions reaches all five). */
   permissionMode?: 'ask' | 'acceptEdits' | 'plan' | 'auto' | 'bypass';
-  /** Thinking budget cycle: off / minimal / low / medium / high / xhigh. */
-  thinkingEffort?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+  /** Active thinking budget: off / minimal / low / medium / high / xhigh / max / ultra / persistent. */
+  thinkingEffort?: ThinkingEffort;
+  /** Fast mode (priority service tier) active on this session/model. */
+  fastMode?: boolean;
   /** ws connection state. */
   connState?: 'connecting' | 'connected' | 'disconnected';
   /** Current session state for the right-side conversation indicator. */
@@ -73,6 +76,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   tokens,
   permissionMode,
   thinkingEffort,
+  fastMode = false,
   connState,
   sessionStatus = 'empty',
   contextWindow,
@@ -158,6 +162,10 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   if (hidesPersonal) {
     const text = tr('personal info hidden', '个人信息已隐藏');
     candidates.push({ key: 'hidden', priority: 94, width: stringWidth(text), node: <Text color={colors.primary}>{text}</Text> });
+  }
+  if (!simple && fastMode) {
+    const fastText = tr('⚡fast', '⚡高速');
+    candidates.push({ key: 'fast', priority: 88, width: stringWidth(fastText), node: <Text color={colors.warning}>{fastText}</Text> });
   }
   if (runningCount > 0) {
     const runningText = tr(`${runningCount} running`, `${runningCount} 个运行中`);
@@ -313,7 +321,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
             <Text wrap="truncate-end">
               <Text color={permColor}>{permLabel}</Text>
               {simple ? null : <Text color={colors.border}> · </Text>}
-              {simple ? null : <Text color={colors.effort[thinkingEffort ?? 'xhigh']}>{effortLabel}</Text>}
+              {simple ? null : <Text color={colors.effort[thinkingEffort ?? 'xhigh'] ?? colors.effort.xhigh}>{effortLabel}</Text>}
             </Text>
           </Box>
           {showHint ? (

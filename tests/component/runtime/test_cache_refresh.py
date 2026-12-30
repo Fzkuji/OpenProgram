@@ -91,6 +91,50 @@ def test_a_refresh_tells_auto_that_the_cache_is_still_warm(sent, monkeypatch):
     assert cache_refresh._refresh(rest) is None and len(warm) == 1
 
 
+def test_successful_refresh_touches_fork_cache_ttl_so_fork_source_stays_fresh_past_5m(sent, monkeypatch):
+    """A successful resting cache refresh calls ``fork.touch_cache`` so a 5-minute
+    prompt cache stays fork-eligible past the original 5m TTL and expires accurately
+    5m after the last successful refresh (and failed refreshes never extend TTL)."""
+    clock = [10_000.0]
+    monkeypatch.setattr(cache_refresh.time, "time", lambda: clock[0])
+    monkeypatch.setattr(fork.time, "time", lambda: clock[0])
+    monkeypatch.setattr(cache_refresh, "_history", (clock[0], [600.0] * 30))
+
+    rest = _turn(req=SimpleNamespace(session_id="c", branch_id="b"))
+    assert rest is not None
+    assert fork.last_request("c", "u1").sent_at == 10_000.0
+    assert fork.last_request("c", "u1").cache_refreshed_at == 0.0
+
+    # Refresh succeeds at 4m30s (10_270.0), extending fork TTL without mutating sent_at.
+    clock[0] = 10_270.0
+    later = cache_refresh._refresh(rest)
+    assert later is not None and later.refreshed_at == 10_270.0
+    updated = fork.last_request("c", "u1")
+    assert updated is not None
+    assert updated.sent_at == 10_000.0
+    assert updated.cache_refreshed_at == 10_270.0
+
+    # Past original 5m (6m30s after turn end, 2m after refresh): fork_source stays fresh!
+    clock[0] = 10_390.0
+    source = fork.fork_source("c", ("u1",), MODEL, prompt="summarize", output_tokens=20_000)
+    assert source is not None and source.anchor_id == "u1"
+
+    # Past 5m after the last refresh (10_270 + 301 = 10_571): fork_source expires cleanly.
+    clock[0] = 10_571.0
+    assert fork.fork_source("c", ("u1",), MODEL, prompt="summarize", output_tokens=20_000) is None
+
+    # A refused or cache-miss refresh must NOT touch fork TTL.
+    fork.forget()
+    cache_refresh._waiting.clear()
+    cache_refresh._not_kept.clear()
+    clock[0] = 20_000.0
+    rest2 = _turn("u2", req=SimpleNamespace(session_id="c", branch_id="b"))
+    sent.answer[0] = _reply(read=0)
+    clock[0] = 20_270.0
+    assert cache_refresh._refresh(rest2) is None
+    assert fork.last_request("c", "u2").cache_refreshed_at == 0.0
+
+
 def test_the_pauses_the_user_took_bound_the_refreshes(sent, monkeypatch):
     rest = _turn()
     while rest is not None:

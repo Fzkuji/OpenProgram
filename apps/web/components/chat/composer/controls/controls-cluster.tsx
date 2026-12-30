@@ -153,7 +153,8 @@ export const ControlsCluster = memo(function ControlsCluster({
   // An outside agent searches and runs commands its own way: no web search switch, and a sandbox
   // switch only while the sandbox is on, because the agent refuses to run then.
   const chat = useSessionAgentSettings().chat;
-  const outside = !!(chat?.harness ?? harnessOf(chat?.provider));
+  const activeHarness = chat?.harness ?? harnessOf(chat?.provider);
+  const outside = !!activeHarness;
   const sandboxBlocks = outside && sandboxEnabled && sandboxAvailable;
   const knowledge = useKnowledgeChoice(plusMenuOpen);
   const searches = knowledge.available(chat?.harness ?? harnessOf(chat?.provider));
@@ -409,12 +410,14 @@ export const ControlsCluster = memo(function ControlsCluster({
                 model={chatAgent.model}
               />
             </div>
-            {/* Effort picker only when a chat model is selected. No
+            {/* Effort picker only when a chat model is selected. Antigravity
+                embeds thinking effort directly inside its model submenu and chip
+                so the desktop composer omits the redundant effort pill. No
                 persistent "no model" indicator here by design — a
                 blocked send/run fires a transient top toast instead
                 (see ``promptNeedModel``). The `thinking` value still
                 flows to submit (uses the model default) when hidden. */}
-            {chatModel && !noEnabledModels && thinkingOptions.length > 0 ? (
+            {chatModel && !noEnabledModels && thinkingOptions.length > 0 && activeHarness !== "antigravity" ? (
               <HoverTip
                 label={
                   <TipBody

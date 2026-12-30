@@ -261,8 +261,16 @@ class CancellationOperations:
                     job_id, updated.reason_code or "error.canonical_missing",
                 )
                 self._broadcast_job_status(updated)
-                self._wake_done(job_id)
                 self._update_attach_card(updated, error_text=updated.error)
+                done_ev = None
+                with self._lock:
+                    current_info = self._jobs.get(job_id)
+                    if current_info is not None and current_info.get("future") is None:
+                        self._jobs.pop(job_id, None)
+                        done_ev = self._done_events.pop(job_id, None)
+                if done_ev is not None:
+                    done_ev.set()
+                self._wake_done(job_id)
             return updated
         if canonical_state is not None and canonical_state.status.value in {
             "completed", "failed", "cancelled", "interrupted",
@@ -314,8 +322,8 @@ class CancellationOperations:
                 if info is not None:
                     info["event"].set()
                 self._broadcast_job_status(updated)
-                self._wake_done(job_id)
                 self._update_attach_card(updated)
+                done_ev = None
                 with self._lock:
                     current_info = self._jobs.get(job_id)
                     if (
@@ -323,7 +331,10 @@ class CancellationOperations:
                         and current_info.get("future") is None
                     ):
                         self._jobs.pop(job_id, None)
-                        self._done_events.pop(job_id, None)
+                        done_ev = self._done_events.pop(job_id, None)
+                if done_ev is not None:
+                    done_ev.set()
+                self._wake_done(job_id)
                 self._dispatch_wake.set()
                 return updated
             if updated is None:
@@ -418,8 +429,16 @@ class CancellationOperations:
             shared.JobStatus.ERRORED, reason_code, error=f"{said[0]} {detail}".strip()))
         job = shared._store_load(job.parent_session_id, job_id) or job
         self._broadcast_job_status(job)
-        self._wake_done(job_id)
         self._update_attach_card(job, error_text=job.error)
+        done_ev = None
+        with self._lock:
+            current_info = self._jobs.get(job_id)
+            if current_info is not None and current_info.get("future") is None:
+                self._jobs.pop(job_id, None)
+                done_ev = self._done_events.pop(job_id, None)
+        if done_ev is not None:
+            done_ev.set()
+        self._wake_done(job_id)
         return job
 
 

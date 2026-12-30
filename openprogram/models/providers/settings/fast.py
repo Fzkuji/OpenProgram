@@ -39,11 +39,15 @@ def fast_capability(provider: str | None, model_id: str | None, *, model=None) -
         return result('unknown', 'subscription-unverified')
     from ..catalog.sources import models_dev
     try:
-        entry = models_dev.lookup(provider, model_id) or {}
+        if models_dev.lookup is not models_dev._DEFAULT_LOOKUP:
+            entry = models_dev.lookup(provider, model_id) or {}
+            modes = entry.get('speed_modes') or []
+        else:
+            modes = models_dev.lookup_speed_modes(provider, model_id) or []
     except Exception:
-        entry = {}
+        modes = []
     if any(m.get('service_tier') == 'priority' or m.get('id') == 'fast'
-           for m in entry.get('speed_modes') or []):
+           for m in modes):
         return result('supported', 'model-catalogue')
     return result('unknown', 'unverified')
 

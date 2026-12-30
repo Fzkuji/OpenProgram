@@ -70,6 +70,28 @@ SETTINGS = ("model", "cache_key", "ttl", "effort", "format", "tool_choice")
 #: Ephemeral trailing RuntimeNote appended per request by ``_permission_context_transform``.
 _RUNTIME_PERMISSION_NOTE_MARKER = "[Runtime permission setting, owner-confirmed version "
 _EPHEMERAL_TAIL_LABEL = "history:runtime_permission_note"
+#: Expected break cause for harness-driven compaction.
+EXPECTED_COMPACTION = "compaction"
+#: Expected break cause for an intentional CLM-Epoch v2 boundary commit.
+EXPECTED_CLM_EPOCH_COMMIT = "clm_epoch_commit"
+#: Canonical set of runtime-announced expected prefix-break causes.
+EXPECTED_BREAK_CAUSES = frozenset({
+    "aging",
+    "agent_roster",
+    "branch",
+    EXPECTED_CLM_EPOCH_COMMIT,
+    EXPECTED_COMPACTION,
+    "effort_switch",
+    "model_switch",
+    "rewind",
+    "tool_loaded",
+    "ttl_switch",
+})
+#: Break cause attributed when a differing history unit is a rendered CLM-Epoch v2 message.
+CLM_EPOCH_UNIT_LABEL = "history:clm_epoch"
+#: Structural markers present in every rendered ``schema_version=2`` Epoch message
+#: (``runtime/context/compaction/epoch.py:render_epoch_v2``).
+_CLM_EPOCH_MARKERS = ("<epoch-header ", "</epoch-header>", "<verified-owner-directives ")
 #: Lanes not written to for this long are dropped.
 BASELINE_KEPT_S = 30 * 24 * 3600
 #: The kinds of call whose requests carry a conversation on.
@@ -290,6 +312,43 @@ def _family_baseline(lg: Any, family: str) -> Optional[dict]:
         return None
 
 
+def _is_clm_epoch_unit(text: str) -> bool:
+    """Whether canonical unit text represents a rendered CLM-Epoch v2 message."""
+    return bool(text) and all(marker in text for marker in _CLM_EPOCH_MARKERS)
+
+
+def _is_history_break(cause: Optional[str]) -> bool:
+    """Whether ``cause`` occurred inside conversation history (after tools/system/settings)."""
+    return bool(cause and (cause.startswith("history:") or cause.startswith("removed:history:")))
+
+
+def _effective_expected(announced: Optional[str], cause: Optional[str]) -> Optional[str]:
+    """Filter announced causes to those that legitimately explain ``cause``.
+
+    An intentional ``clm_epoch_commit`` replaces prior history turns with a new
+    Epoch v2 message; it never explains an accidental break in ``tools:*``,
+    ``system:*``, ``model``, or ``setting:*``. Keeping those unmasked surfaces
+    real prefix regressions (e.g. tool-array drift across compaction) instead
+    of hiding them behind an epoch commit.
+    """
+    if not announced or cause is None:
+        return None
+    causes = [item for item in announced.split(",") if item]
+    if not _is_history_break(cause):
+        causes = [item for item in causes if item != EXPECTED_CLM_EPOCH_COMMIT]
+    return ",".join(causes) or None
+
+
+def is_expected_break(check: Optional[PrefixCheck], cause: Optional[str] = None) -> bool:
+    """Whether ``check`` recorded a break explained by an expected cause
+    (optionally checking for a specific ``cause``, e.g. ``clm_epoch_commit``)."""
+    if check is None or check.break_cause is None or not check.expected:
+        return False
+    if cause is None:
+        return True
+    return cause in {part for part in check.expected.split(",") if part}
+
+
 def check_request(request: Any, *, context: Optional[UsageContext] = None,
                   ledger: Any = None, now: Optional[float] = None) -> PrefixCheck:
     """Compare ``request`` with its lane's last answered request."""
@@ -314,10 +373,18 @@ def check_request(request: Any, *, context: Optional[UsageContext] = None,
     elif previous is None:
         return check
     at, cause = first_break(previous["fingerprint"], current)
-    if cause is not None and not announced:
+    if (
+        cause is not None
+        and cause.startswith("history:user")
+        and at is not None
+        and _is_clm_epoch_unit(_unit_text(request, at))
+    ):
+        cause = CLM_EPOCH_UNIT_LABEL
+    expected = _effective_expected(announced, cause)
+    if cause is not None and not expected:
         _log_break(key, at, cause, request)
     return replace(check, break_at=at, break_cause=cause,
-                   expected=announced or None if cause is not None else None,
+                   expected=expected,
                    seen_expected=announced or None,
                    gap_s=max(0.0, now - float(previous["ts"])),
                    previous_cache_read=previous.get("cache_read"))
@@ -484,7 +551,16 @@ def expect_break(session_id: Optional[str], cause: str, *, ledger: Any = None) -
         _log.warning("expected prefix break not recorded for %s", session_id, exc_info=True)
 
 
+def expect_clm_epoch_commit(session_id: Optional[str] = None, *, ledger: Any = None) -> None:
+    """Announce an intentional CLM-Epoch v2 boundary commit for ``session_id``
+    (or the active lane when ``session_id`` is None). Never raises."""
+    expect_break(session_id, EXPECTED_CLM_EPOCH_COMMIT, ledger=ledger)
+
+
 __all__ = [
-    "CACHE_DROP_SHARE", "CACHE_DROP_TOKENS", "PrefixCheck", "TRACKED_KINDS", "check_request",
-    "expect_break", "expect_break_everywhere", "fingerprint", "first_break", "lane", "settle_check",
+    "CACHE_DROP_SHARE", "CACHE_DROP_TOKENS", "CLM_EPOCH_UNIT_LABEL",
+    "EXPECTED_BREAK_CAUSES", "EXPECTED_CLM_EPOCH_COMMIT", "EXPECTED_COMPACTION",
+    "PrefixCheck", "TRACKED_KINDS", "check_request", "expect_break",
+    "expect_break_everywhere", "expect_clm_epoch_commit", "fingerprint",
+    "first_break", "is_expected_break", "lane", "settle_check",
 ]

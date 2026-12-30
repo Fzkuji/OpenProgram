@@ -34,6 +34,7 @@ import { MotionDrawer } from "@/components/ui/disclosure-motion";
 import { DelayedLoading } from "@/components/ui/delayed-skeleton";
 import { Badge, type BadgeVariant } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Turning } from "@/components/ui/spinner";
 import { HoverTip } from "@/components/ui/tooltip";
 import { SidebarNotice } from "../sidebar-notice";
 
@@ -218,7 +219,9 @@ export function SessionOverviewPanel({
           disabled={loading}
           aria-label={text("Refresh overview", "刷新概览")}
         >
-          <RefreshCw size={14} className={loading ? "animate-spin" : undefined} aria-hidden="true" />
+          <Turning active={loading}>
+            <RefreshCw size={14} aria-hidden="true" />
+          </Turning>
         </Button>
       </div>
 

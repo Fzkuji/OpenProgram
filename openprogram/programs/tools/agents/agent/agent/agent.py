@@ -680,6 +680,7 @@ def _agent_impl(
     node_id: str = "",
     new_session: bool = False,
     working_dir: str = "",
+    preset: str = "",
 ) -> str:
     """Implementation body. Pulled out of the @function-wrapped binding
     so unit tests can drive it directly with their own ContextVars
@@ -707,30 +708,113 @@ def _agent_impl(
         )
     from openprogram.runtime.permissions.authority import authority_from_message
     caller_authority = authority_from_message(sid, aid)
-    outside = outside_helper(agent or agent_id)
-    if outside is not None:
-        if outside.startswith("[agent error]"):
-            return outside
-        # Outside harnesses run as a general assistant agent rather than copying
-        # a session-manager persona onto the worker session.
-        base_agent = "main" if (parent_agent == "session-manager" or new_session) else (parent_agent or "main")
-        chosen_agent, spec, helper_model = base_agent, None, outside
-    else:
-        requested_ref = (agent or agent_id).strip()
-        if new_session and not requested_ref and parent_agent == "session-manager":
-            chosen_agent, spec, agent_error = _resolve_agent("main", parent_agent)
+    requested_preset_raw = (preset or "").strip()
+    requested_ref = (agent or agent_id).strip()
+    active_preset = None
+    preset_profile_snapshot: dict[str, Any] | None = None
+    outside: str | None = None
+    if requested_preset_raw:
+        from openprogram.runtime.agent_registry.builtin_agents import (
+            SPECIALIST_PRESET_IDS,
+            specialist_preset,
+            specialist_preset_profile,
+            specialist_preset_spec,
+        )
+        from openprogram.runtime.agent_registry import delegation as _delegation
+
+        active_preset = specialist_preset(requested_preset_raw)
+        if active_preset is None:
+            available = ", ".join(SPECIALIST_PRESET_IDS)
+            return (
+                f"[agent error] unknown preset {requested_preset_raw!r} — "
+                f"available built-in presets: {available}."
+            )
+        if requested_ref and requested_ref.casefold() not in (
+            active_preset.id.casefold(),
+            active_preset.name.casefold(),
+        ):
+            return (
+                f"[agent error] preset={requested_preset_raw!r} cannot be combined "
+                f"with a different agent={requested_ref!r}."
+            )
+        chosen_agent = active_preset.id
+        saved_spec = None
+        try:
+            from openprogram.runtime.agent_registry import manager as _agent_manager
+            saved_spec = _agent_manager.get(active_preset.id)
+        except Exception:
+            _log.debug("saved Agent lookup failed for preset %s", active_preset.id, exc_info=True)
+        own = parent_agent or "main"
+        if saved_spec is not None and saved_spec.id != own and not _delegation.delegation_enabled(saved_spec):
+            return (
+                f"[agent error] Agent {saved_spec.name or saved_spec.id!r} is not offered "
+                "to other agents (its \"other agents can use it\" setting is "
+                "off). Pick one from the list in this tool's description."
+            )
+        if saved_spec is not None and not _delegation.writes_files(saved_spec):
+            spec = saved_spec
+            preset_profile_snapshot = None
         else:
-            chosen_agent, spec, agent_error = _resolve_agent(requested_ref, parent_agent)
-        if agent_error:
-            return agent_error
-        # A specialist runs on its own model (Explorer on the utility tier); the
-        # helper's conversation is the caller's, whose model would win otherwise.
+            spec = specialist_preset_spec(active_preset)
+            preset_profile_snapshot = specialist_preset_profile(active_preset)
         try:
             from openprogram.runtime.agent_registry.delegation import delegate_model
             helper_model = delegate_model(spec, caller_agent=parent_agent or "main")  # type: ignore[arg-type]
         except Exception:  # noqa: BLE001 - the caller's model serves
             _log.debug("delegate model not resolved for %s", chosen_agent, exc_info=True)
             helper_model = None
+    else:
+        outside = outside_helper(requested_ref)
+        if outside is not None:
+            if outside.startswith("[agent error]"):
+                return outside
+            # Outside harnesses run as a general assistant agent rather than copying
+            # a session-manager persona onto the worker session.
+            base_agent = "main" if (parent_agent == "session-manager" or new_session) else (parent_agent or "main")
+            chosen_agent, spec, helper_model = base_agent, None, outside
+        else:
+            if new_session and not requested_ref and parent_agent == "session-manager":
+                chosen_agent, spec, agent_error = _resolve_agent("main", parent_agent)
+            else:
+                chosen_agent, spec, agent_error = _resolve_agent(requested_ref, parent_agent)
+            if agent_error and "no saved Agent is named" in agent_error:
+                from openprogram.runtime.agent_registry.builtin_agents import (
+                    specialist_preset,
+                    specialist_preset_profile,
+                    specialist_preset_spec,
+                )
+                fallback_preset = specialist_preset(requested_ref)
+                if fallback_preset is not None:
+                    active_preset = fallback_preset
+                    chosen_agent = fallback_preset.id
+                    spec = specialist_preset_spec(fallback_preset)
+                    preset_profile_snapshot = specialist_preset_profile(fallback_preset)
+                    agent_error = None
+            if agent_error:
+                return agent_error
+            if active_preset is None and requested_ref:
+                from openprogram.runtime.agent_registry import delegation as _delegation
+                from openprogram.runtime.agent_registry.builtin_agents import (
+                    specialist_preset,
+                    specialist_preset_profile,
+                    specialist_preset_spec,
+                )
+                matched_preset = specialist_preset(chosen_agent)
+                if matched_preset is not None:
+                    if spec is None:
+                        active_preset = matched_preset
+                        spec = specialist_preset_spec(matched_preset)
+                        preset_profile_snapshot = specialist_preset_profile(matched_preset)
+                    elif not _delegation.writes_files(spec):
+                        active_preset = matched_preset
+            # A specialist runs on its own model (Explorer on the utility tier); the
+            # helper's conversation is the caller's, whose model would win otherwise.
+            try:
+                from openprogram.runtime.agent_registry.delegation import delegate_model
+                helper_model = delegate_model(spec, caller_agent=parent_agent or "main")  # type: ignore[arg-type]
+            except Exception:  # noqa: BLE001 - the caller's model serves
+                _log.debug("delegate model not resolved for %s", chosen_agent, exc_info=True)
+                helper_model = None
 
     # The agent's name as people and the model read it. Identifiers made
     # from it (a worktree's ref and folder) are slugged where they are made.
@@ -788,6 +872,11 @@ def _agent_impl(
         child_env = SubagentBudgetEnvelope.from_dict(budget) if budget is not None else None
     except ValueError as exc:
         return f"[agent error] invalid budget: {exc}"
+    if active_preset is not None:
+        from openprogram.runtime.agent_registry.builtin_agents import (
+            specialist_preset_envelope,
+        )
+        child_env = narrow_envelope(specialist_preset_envelope(active_preset), child_env)
     parent_tracker = current_subagent_envelope()
     if parent_tracker is None:
         try:
@@ -1134,6 +1223,11 @@ def _agent_impl(
                 tool_call_id=tool_call_id,
                 chain_ancestors=chain_ancestors or None,
                 model_override=helper_model,
+                **(
+                    {"profile_snapshot": preset_profile_snapshot}
+                    if preset_profile_snapshot is not None
+                    else {}
+                ),
             )
             if bg_tracker is not None and ret_job_id and str(ret_job_id) != str(job_id):
                 bg_tracker.execution_id = str(ret_job_id)
@@ -1280,6 +1374,11 @@ def _agent_impl(
                     tool_call_id=_tool_call_id,
                     chain_ancestors=chain_ancestors or None,
                     model_override=helper_model,
+                    **(
+                        {"profile_snapshot": preset_profile_snapshot}
+                        if preset_profile_snapshot is not None
+                        else {}
+                    ),
                 )
         finally:
             for _token in _chain_tokens:
@@ -1395,23 +1494,23 @@ def _sync_result(result, *, run_session: str, job_id: str, label: str,
 _PARAMETERS = {
     "type": "object",
     "properties": {
-        "prompt": {"type": "string", "description": "The task. With start_from='fresh' this is ALL the agent sees: write a self-contained brief."},
-        "description": {"type": "string", "description": "Short name (a few words), shown as written; send_message(to=...) reaches the agent by it."},
-        "agent": {"type": "string", "description": "The saved Agent to run, by name or id, from the list in this tool's description. Empty runs your own Agent."},
+        "prompt": {"type": "string", "description": "Self-contained task brief."},
+        "description": {"type": "string", "description": "Short name (addressable via send_message)."},
+        "agent": {"type": "string", "description": "Saved Agent or external harness; empty = own Agent."},
         "start_from": {"type": "string", "description": "'fresh' (default), 'fork', or 'SID:MSG_ID'."},
-        "run_in_background": {"type": "boolean", "description": "True returns at once; the result is pushed to you as a notice."},
-        "isolation": {"type": "string", "description": "'worktree', 'none', or empty for the default rule."},
-        "archive_when_done": {"type": "boolean", "description": "True archives the agent once its result is back."},
+        "run_in_background": {"type": "boolean", "description": "Return execution_id immediately."},
+        "isolation": {"type": "string", "description": "'worktree', 'none', or empty."},
+        "archive_when_done": {"type": "boolean", "description": "Archive on completion."},
         "budget": {
             "type": "object",
-            "description": "Optional budget envelope: max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
+            "description": "max_cost_usd, max_tokens, max_turns, max_tool_calls, max_wall_seconds, allowed_tools, denied_tools, read_only.",
         },
         "node_id": {
             "type": "string",
-            "description": "Optional paired mesh computer node_id to run this subagent on remotely.",
+            "description": "Remote mesh node_id.",
         },
-        "new_session": {"type": "boolean", "description": "True creates a standalone managed session (visible in the sidebar and list_agents scope='all') instead of a sub-branch of this session."},
-        "working_dir": {"type": "string", "description": "Optional working folder for a standalone session (requires new_session=true)."},
+        "new_session": {"type": "boolean", "description": "Create standalone session instead of sub-branch."},
+        "working_dir": {"type": "string", "description": "Folder for standalone session (with new_session=true)."},
     },
     "required": ["prompt"],
 }
@@ -1455,6 +1554,7 @@ def agent(
     to: str = "",
     budget: dict[str, Any] | None = None,
     node_id: str = "",
+    preset: str = "",
 ) -> str | ToolReturn:
     """Start a new agent for a bounded task.
 
@@ -1463,6 +1563,7 @@ def agent(
     execution id at once and the result comes back as a notice.
     ``new_session=True`` creates a standalone session visible in the
     sidebar and ``list_agents(scope='all')``; ``working_dir`` picks its folder.
+    ``preset`` selects a built-in read-only specialist ('explorer', 'verifier').
     ``agent_id`` is the older name of ``agent`` and is still accepted;
     ``to`` is refused with a pointer to send_message.
     """
@@ -1477,6 +1578,7 @@ def agent(
         node_id=node_id,
         new_session=new_session,
         working_dir=working_dir,
+        preset=preset,
     )
     # A spawn that never started is a failed call, not a reply.
     if isinstance(out, str) and out.startswith("[agent error]"):

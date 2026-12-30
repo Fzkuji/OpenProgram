@@ -299,3 +299,31 @@ test("a call of a running reply has its state, sent or read from its block", () 
   assert.deepEqual(begun.effects, [], "the second list of the calls is not read");
   assert.deepEqual(states(applyTranscriptChanges(begun, [place(block("c", { result: "two" }), 2)], context(["t"]))), ["done", "waiting", "done"]);
 });
+
+test("a stale or mis-indexed text frame never overwrites a tool block or duplicates an already-placed text block", () => {
+  const tool = { type: "tool", id: "call-edit", tool: "edit", tool_call_id: "call-edit", state: "done" };
+  const cited = { type: "text", id: "text:1", text: "verified result", citations: [{ url: "https://example.invalid", title: "Source" }] };
+  // Stale held frame at itemIndex 2 (off by +1) waiting while row only had 1 block.
+  const start = view(row("r", { status: "running", content: "", blocks: [{ type: "text", id: "text:0", text: "first" }] }));
+  const held = applyTextFrame(start, textFrame(0, "verified result", { itemId: "text:1", itemIndex: 2 }));
+  assert.equal(held.heldFrames?.r?.length, 1);
+
+  // Authoritative live row_upsert lands with text:1 at index 1 and tool at index 2.
+  const updated = applyTranscriptChanges(held, [{
+    kind: "row_upsert",
+    turnId: "t",
+    afterRowId: null,
+    row: row("r", { status: "running", content: "first\n\nverified result", blocks: [{ type: "text", id: "text:0", text: "first" }, cited, tool] }),
+  }], context(["t"]));
+  assert.deepEqual(updated.rows.r.blocks.map((b) => b.id), ["text:0", "text:1", "call-edit"]);
+  assert.deepEqual(updated.rows.r.blocks.map((b) => b.type), ["text", "text", "tool"]);
+  assert.equal(updated.rows.r.blocks[1].citations?.length, 1);
+  assert.equal(updated.effects.length, 0);
+
+  // A continuation frame for text:1 with the shifted index still extends text:1 in place without touching call-edit.
+  const extended = applyTextFrame(updated, textFrame("verified result".length, "!", { itemId: "text:1", itemIndex: 2 }));
+  assert.equal(extended.gap, false);
+  assert.equal(extended.rows.r.blocks[1].text, "verified result!");
+  assert.equal(extended.rows.r.blocks[2].type, "tool");
+  assert.equal(extended.rows.r.blocks[2].id, "call-edit");
+});

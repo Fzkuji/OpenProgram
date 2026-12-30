@@ -143,7 +143,8 @@ def _load_programs() -> None:
     give_up_at = time.monotonic() + _PROGRAMS_RETRY_SECONDS
     while True:
         try:
-            importlib.import_module("openprogram.programs")
+            prog = importlib.import_module("openprogram.programs")
+            prog.ensure_programs_loaded()
             importlib.import_module("openprogram.programs._host.registry").load_interrupted_programs()
             return
         except _DeadlockError:

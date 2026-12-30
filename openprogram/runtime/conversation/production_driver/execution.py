@@ -344,6 +344,7 @@ class ExecutionOperations:
                     "steer_consumed_ids": steer_consumed_ids,
                     "persist_steer": persist_steer,
                     "record_steer": safe_point_hook.record_steer,
+                    "record_note": getattr(safe_point_hook, "record_note", None),
                 }
                 if getattr(request, "_job_context", None) is not None:
                     execution_context["job_context"] = shared.copy.deepcopy(request._job_context)
@@ -421,6 +422,7 @@ class ExecutionOperations:
                         runner_kwargs["execution_context"] = {
                             "safe_point_hook": safe_point_hook,
                             "record_steer": safe_point_hook.record_steer,
+                            "record_note": getattr(safe_point_hook, "record_note", None),
                             "canonical_execution": True,
                             "restart_initial": attempt.generation > 1,
                             "steer_inputs": steer_queue,

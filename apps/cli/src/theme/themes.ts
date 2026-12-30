@@ -72,7 +72,7 @@ export interface ColorTheme {
     text: Color;
   };
 
-  // 6-level thinking effort ramp
+  // 9-level thinking effort ramp (off .. persistent)
   effort: {
     off: Color;
     minimal: Color;
@@ -80,6 +80,9 @@ export interface ColorTheme {
     medium: Color;
     high: Color;
     xhigh: Color;
+    max: Color;
+    ultra: Color;
+    persistent: Color;
   };
 
   // App surface
@@ -192,6 +195,9 @@ const dark: ColorTheme = {
     medium: '#e3b341',
     high: CLAUDE_ORANGE,
     xhigh: '#f85149',
+    max: '#f85149',
+    ultra: '#d2a8ff',
+    persistent: '#d2a8ff',
   },
   welcome: {
     appTitle: CLAUDE_ORANGE,
@@ -316,6 +322,9 @@ const light: ColorTheme = {
     medium: '#9a6700',
     high: '#a6421d',
     xhigh: '#cf222e',
+    max: '#cf222e',
+    ultra: '#8250df',
+    persistent: '#8250df',
   },
   welcome: {
     appTitle: '#a6421d',

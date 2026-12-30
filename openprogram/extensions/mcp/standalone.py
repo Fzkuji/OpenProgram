@@ -291,8 +291,20 @@ def _copy_tool_with_execute(
         parameters=base_tool.parameters,
         label=base_tool.label,
         execute=execute,
+        output_schema=getattr(base_tool, "output_schema", None),
     )
-    for attr in ("_mcp_server", "_search_hint", "_sends_on_behalf", "_mcp_annotations", "_may_change_files"):
+    for attr in (
+        "_mcp_server",
+        "_mcp_raw_tool_name",
+        "_search_hint",
+        "_sends_on_behalf",
+        "_mcp_annotations",
+        "_may_change_files",
+        "_mcp_pin_sha256",
+        "_mcp_always_load",
+        "_mcp_instructions",
+        "_mcp_prompt_instructions",
+    ):
         setattr(wrapped, attr, getattr(base_tool, attr, None))
     setattr(wrapped, "_openprogram_mcp_standalone", True)
     setattr(execute, "_openprogram_mcp_standalone", True)
@@ -384,6 +396,8 @@ def _check_tool(client: MCPClient, mcp_tool: Any, built: AgentTool, inline: bool
             ver.status,
             ver.reason,
         )
+    elif ver.observed_sha256:
+        setattr(built, "_mcp_pin_sha256", ver.observed_sha256)
     return ver.allowed
 
 

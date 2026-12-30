@@ -86,9 +86,12 @@ def session_on_screen(session_id: str) -> bool:
 
 def document_file(page: str) -> str:
     """The built Markdown copy in the served export, else the HTML source."""
-    from openprogram.interfaces.server.frontend import out_dir, web_dir
+    from openprogram.host._platform.served_version import docs_dir
+    from openprogram.interfaces.server.frontend import out_dir, packaged_out_dir, web_dir
 
-    built = out_dir() / "docs" / f"{page}.html.md"
+    out = out_dir()
+    docs_root = docs_dir() if out == packaged_out_dir() else None
+    built = (docs_root or (out / "docs")) / f"{page}.html.md"
     if built.is_file():
         return str(built)
     source = web_dir().parents[1] / "docs" / f"{page}.html"

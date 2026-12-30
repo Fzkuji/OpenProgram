@@ -166,8 +166,8 @@ def embedding_is_available() -> bool:
     except Exception:
         return False
     return (
-        embedding_model.packages_available()
-        and embedding_model.default_model_is_cached()
+        embedding_model.model_is_cached()
+        and embedding_model.packages_available()
     )
 
 
@@ -422,13 +422,18 @@ def search(
 ) -> dict[str, Any]:
     """Rank Topic blocks for ``query``.
 
+    ``method="auto"`` activates hybrid BM25 + semantic retrieval whenever
+    local embeddings are available, and falls back seamlessly to BM25+CJK
+    when offline or unavailable. Explicit ``embedding`` or ``hybrid`` still
+    surfaces ``EMBEDDING_UNAVAILABLE`` if local embeddings cannot run.
+
     ``hybrid_weighting`` and ``file_boost`` tune ``method="hybrid"``; left
     unset they come from the Memory settings. ``wait`` is how many seconds
     changed files are read for before the search answers from what is indexed.
     """
-    if method not in ("bm25", "embedding", "hybrid"):
+    if method not in ("auto", "bm25", "embedding", "hybrid"):
         raise TransactionError(
-            "INVALID_ARGUMENT", "method must be bm25, embedding or hybrid"
+            "INVALID_ARGUMENT", "method must be auto, bm25, embedding or hybrid"
         )
     if not str(query or "").strip():
         raise TransactionError("INVALID_ARGUMENT", "query is required")
@@ -436,13 +441,17 @@ def search(
     root = Path(memory_dir).resolve()
     until = None if wait is None else time.monotonic() + wait
     effective_prefix = path_prefix
-    if method == "embedding":
+    resolved_method = (
+        ("hybrid" if embedding_is_available() else "bm25")
+        if method == "auto" else method
+    )
+    if resolved_method == "embedding":
         return {"method": "embedding", "results": _embedding_search(
             root, query, capped, effective_prefix, date_from, date_to, wait,
         )}
     index = _bm25_index(root)
     # Hybrid ranks a wider pool than it returns, so fusion can reorder it.
-    pool = capped * CANDIDATE_MULTIPLIER if method == "hybrid" else capped
+    pool = capped * CANDIDATE_MULTIPLIER if resolved_method == "hybrid" else capped
     hits = index.search(
         query,
         top_k=pool,
@@ -452,12 +461,17 @@ def search(
         wait=wait,
     )
     lexical = [_present(hit) for hit in hits]
-    if method == "bm25":
-        return {"method": "bm25", "results": lexical}
-    semantic = _embedding_search(
-        root, query, pool, effective_prefix, date_from, date_to,
-        None if until is None else max(0.0, until - time.monotonic()),
-    )
+    if resolved_method == "bm25":
+        return {"method": "bm25", "results": lexical[:capped]}
+    try:
+        semantic = _embedding_search(
+            root, query, pool, effective_prefix, date_from, date_to,
+            None if until is None else max(0.0, until - time.monotonic()),
+        )
+    except TransactionError as exc:
+        if method == "auto" and exc.code == "EMBEDDING_UNAVAILABLE":
+            return {"method": "bm25", "results": lexical[:capped]}
+        raise
     if hybrid_weighting is None or file_boost is None:
         from ..management.config import load_memory_config
 
@@ -466,12 +480,20 @@ def search(
             hybrid_weighting = config.hybrid_weighting
         if file_boost is None:
             file_boost = config.hybrid_file_boost
+    try:
+        from . import embedding_model
+
+        multilingual = embedding_model.active_model_is_multilingual()
+    except Exception:  # noqa: BLE001
+        multilingual = True
     return {
         "method": "hybrid",
         "results": fuse(
             lexical,
             semantic,
-            embedding_share=embedding_weight(query, hybrid_weighting),
+            embedding_share=embedding_weight(
+                query, hybrid_weighting, multilingual_encoder=multilingual,
+            ),
             file_boost=file_boost,
             top_k=capped,
         ),

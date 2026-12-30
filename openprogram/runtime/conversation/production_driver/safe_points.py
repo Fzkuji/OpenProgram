@@ -109,6 +109,10 @@ class _AgentSafePointHook:
         """Note delivered steering so a resumed turn shows it to the model."""
         self.record.record_steer(command_id, message_id, message, turn=self._turn({}))
 
+    def record_note(self, text: str) -> None:
+        """Record a synthetic runtime note sent between responses so later turns keep the cached prefix."""
+        self.record.record_note(text, turn=self._turn({}))
+
     @staticmethod
     def _current_command(service, execution_id: str):
         """Return the open control command that wins at this safe point."""
@@ -416,8 +420,8 @@ class _AgentSafePointHook:
         from openprogram.runtime.permissions import tool_profiles
 
         name, arguments = str(call.get("name") or ""), self.tool_arguments.get(tool_call_id, {})
-        other = tool_profiles.named_call(name, arguments)
-        tool = program_host.host().get(name) if other is None else other.tool
+        steps = tool_profiles.named_call_steps(name, arguments)
+        tool = program_host.host().get(name) if not steps else steps[-1][0].tool
         self.record.record_tool_started(
             tool_call_id, name, arguments, resumes=bool(getattr(tool, "_resumable", False)),
         )

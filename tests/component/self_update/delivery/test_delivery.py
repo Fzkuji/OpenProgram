@@ -170,3 +170,71 @@ def test_a_delivered_update_is_read_again_only_when_its_files_change(store_fixtu
     clock[0] += delivery.RECHECK_SECONDS
     assert delivery.deliver_pending() == 0
     assert len(projected) > read + 1, "and every update is checked in full again after five minutes"
+
+
+def test_persist_opens_session_once_outside_session_lock_and_skips_lock_for_noops(store_fixture, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from openprogram.operations.self_update import SelfUpdateStore, UpdatePhase
+    from openprogram.operations.self_update.delivery import delivery
+    from openprogram.state import paths
+
+    monkeypatch.setattr(paths, "get_state_dir", lambda: tmp_path / "profile")
+    monkeypatch.setattr("openprogram.runtime.jobs.runner.shared._broadcast", lambda *a, **k: None)
+
+    updates = SelfUpdateStore()
+    updates.create(replace(_request(), session_id="p1", origin_assistant_id="a1"))
+    updates.transition("su_test", UpdatePhase.ABORTED)
+    record = updates.load("su_test")
+    snapshot = delivery._project(updates, record)
+    node_id = "su_result_lock_test"
+
+    orig_open = store_fixture._open
+    orig_lock = store_fixture._session_lock
+    orig_head_lock = store_fixture._head_file_lock
+    open_events: list[bool] = []
+    lock_acquisitions = 0
+
+    def tracked_open(session_id, *args, **kwargs):
+        held = orig_lock(session_id).held_by_current_thread()
+        open_events.append(held)
+        return orig_open(session_id, *args, **kwargs)
+
+    @contextmanager
+    def tracked_head_lock(session_log, *args, **kwargs):
+        nonlocal lock_acquisitions
+        lock_acquisitions += 1
+        with orig_head_lock(session_log, *args, **kwargs):
+            yield
+
+    monkeypatch.setattr(store_fixture, "_open", tracked_open)
+    monkeypatch.setattr(store_fixture, "_head_file_lock", tracked_head_lock)
+
+    # 1. Fresh delivery: exactly one db._open(), performed outside _session_lock.
+    assert delivery._persist(store_fixture, snapshot, "terminal", node_id) is True
+    assert open_events == [False], f"expected 1 unlocked _open, saw {open_events}"
+    # Outer _head_file_lock + inner re-entrant _append_batch _head_file_lock, zero extra _open calls.
+    assert lock_acquisitions == 2
+
+    # 2. Already-delivered node: read-only check returns True with 0 lock acquisitions and 1 unlocked _open.
+    open_events.clear()
+    lock_acquisitions = 0
+    assert delivery._persist(store_fixture, snapshot, "terminal", node_id) is True
+    assert open_events == [False]
+    assert lock_acquisitions == 0
+
+    # 3. Identity conflict on existing node still fails closed with ValueError without acquiring write lock.
+    open_events.clear()
+    lock_acquisitions = 0
+    with pytest.raises(ValueError, match="identity conflicts"):
+        delivery._persist(store_fixture, snapshot, "diagnosis:done", node_id)
+    assert open_events == [False]
+    assert lock_acquisitions == 0
+
+    # 4. Missing origin or missing session returns False without acquiring write lock.
+    open_events.clear()
+    lock_acquisitions = 0
+    assert delivery._persist(store_fixture, {**snapshot, "origin_assistant_id": "missing"}, "terminal", "n2") is False
+    assert delivery._persist(store_fixture, {**snapshot, "session_id": "no-such-session"}, "terminal", "n3") is False
+    assert open_events == [False, False]
+    assert lock_acquisitions == 0

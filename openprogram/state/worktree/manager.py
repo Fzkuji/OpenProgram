@@ -950,7 +950,9 @@ class WorktreeManager:
                 add_rc, _, add_err = _run_git("add", "--all", cwd=wt.worktree_path)
                 if add_rc != 0:
                     raise WorktreeError(Both(f"git add failed: {add_err}", f"git add 失败：{add_err}"))
-                cm_rc, _, cm_err = _run_git("commit", "-m", str(commit_message), cwd=wt.worktree_path)
+                cm_rc, _, cm_err = _run_git(
+                    *_identity(wt.worktree_path), "commit", "-m", str(commit_message), cwd=wt.worktree_path,
+                )
                 if cm_rc != 0:
                     raise WorktreeError(Both(f"git commit failed: {cm_err}", f"git commit 失败：{cm_err}"))
             elif not allow_dirty:

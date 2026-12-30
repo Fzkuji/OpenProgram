@@ -65,8 +65,8 @@
 }
 
 /* Revert and Stage sit at the end of their hunk header; the buttons of a
-   line float over the end of the hovered one (only that line renders
-   them). */
+   line float over the end of the hovered or focused row via pure CSS so
+   moving the pointer across large diffs triggers zero React re-renders. */
 .hunkActions {
   margin-left: auto;
   align-self: center;
@@ -85,8 +85,25 @@
   right: 8px;
   border-radius: var(--radius-md);
   background: var(--bg-primary);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.line:hover .lineActions,
+.line:focus-within .lineActions {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 .lineAction { color: var(--text-muted); }
+.wordAdd,
+.wordDel {
+  color: inherit;
+  border-radius: var(--radius-2xs);
+}
+.wordAdd { background: color-mix(in srgb, var(--accent-green) 26%, transparent); }
+.wordDel { background: color-mix(in srgb, var(--accent-red) 26%, transparent); }
 /* A commented line ends in a small accent dot. */
 .dot {
   position: absolute;

@@ -115,6 +115,11 @@ class AgentLoopConfig(SimpleStreamOptions):
     # a provider stream, task, stack frame, or other process-local object.
     safe_point_hook: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
 
+    # Optional durable recorder for synthetic runtime notes injected between
+    # rounds (progress nudges, tool-loop warnings, continuation prompts) so
+    # later turns and resumes replay the exact prefix the provider cached.
+    on_runtime_note: Callable[[str], Any] | None = None
+
     # A conversation turn's durable compaction between two of its requests
     # (``turn_runtime/turn_compaction.py``). Called with the loop's messages
     # and why: ``"mid_turn"`` after a step's tool results when the next
@@ -292,6 +297,30 @@ class AgentEventToolEnd(BaseModel):
     group_id: str | None = None
 
 
+class AgentEventToolPreparing(BaseModel):
+    """Ephemeral mid-generation tool-call progress or speculative read start.
+
+    Never persisted to SQLite or DAG history; reconciled by ``tool_call_id``
+    when ``tool_execution_start`` arrives or cleared on retry/abort/turn end.
+    """
+
+    type: Literal["tool_preparing"] = "tool_preparing"
+    tool_call_id: str = ""
+    tool_name: str = ""
+    phase: Literal["preparing", "speculative_running", "ready", "clear"] = "preparing"
+    args: Any = None
+    target_hint: str | None = None
+    bytes: int | None = None
+    lines: int | None = None
+
+
+class AgentEventRuntimeNote(BaseModel):
+    """Unshown synthetic runtime note appended between two rounds of a turn."""
+
+    type: Literal["runtime_note"] = "runtime_note"
+    text: str
+
+
 AgentEvent = Union[
     AgentEventAgentStart,
     AgentEventAgentEnd,
@@ -300,7 +329,9 @@ AgentEvent = Union[
     AgentEventMessageStart,
     AgentEventMessageUpdate,
     AgentEventMessageEnd,
+    AgentEventToolPreparing,
     AgentEventToolStart,
     AgentEventToolUpdate,
     AgentEventToolEnd,
+    AgentEventRuntimeNote,
 ]

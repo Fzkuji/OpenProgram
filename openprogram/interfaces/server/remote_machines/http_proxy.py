@@ -20,6 +20,7 @@ computer does not have.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 import logging
@@ -31,9 +32,10 @@ from weakref import WeakKeyDictionary
 import anyio
 from starlette.responses import JSONResponse, Response
 
+from openprogram.host._platform.asyncio import run_in_background
+from openprogram.host._platform.lean_imports import on_use
 from openprogram.interfaces.server.remote_machines import links, mesh_bridge
 from openprogram.interfaces.server.ws_protocol import REMOTE_HOP_HEADER
-from openprogram.host._platform.lean_imports import on_use
 
 # Imported where first used: binding the Worker's port does not load an HTTP client.
 httpx = on_use("httpx")
@@ -118,37 +120,100 @@ _STRIPPED_RESPONSE_HEADERS = frozenset(
 
 
 _AMBIGUOUS_SESSION = ""
-_POOLED_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[bool, bool], tuple[Any, Any]]] = WeakKeyDictionary()
+_MAX_POOLED_CLIENTS_PER_LOOP = 8
+
+
+class _PooledClient:
+    __slots__ = ("client_cls", "client", "uses", "retired")
+
+    def __init__(self, client_cls: Any, client: Any) -> None:
+        self.client_cls = client_cls
+        self.client = client
+        self.uses = 0
+        self.retired = False
+
+
+_POOLED_CLIENTS: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[bool, str | None], _PooledClient]
+] = WeakKeyDictionary()
 
 
 def _client_timeout(*, is_local: bool):
     return httpx.Timeout(connect=4.0 if is_local else 12.0, read=60.0, write=30.0, pool=8.0)
 
 
-def _get_pooled_client(*, is_local: bool, trust_env: bool):
-    """Return a loop-scoped pooled httpx.AsyncClient, or None outside asyncio (e.g. trio)."""
+def _schedule_close(client: Any) -> None:
+    aclose = getattr(client, "aclose", None)
+    if not callable(aclose) or getattr(client, "is_closed", False):
+        return
+    run_in_background(aclose(), what="closing retired remote HTTP proxy client")
+
+
+@contextlib.asynccontextmanager
+async def _pooled_client(*, is_local: bool, proxy: str | None):
+    """Yield a loop-scoped pooled httpx.AsyncClient keyed by ``(is_local, proxy)``."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return None
+        async with httpx.AsyncClient(
+            trust_env=False,
+            proxy=proxy,
+            timeout=_client_timeout(is_local=is_local),
+            follow_redirects=False,
+        ) as client:
+            yield client
+        return
+
     bucket = _POOLED_CLIENTS.get(loop)
     if bucket is None:
         bucket = {}
         _POOLED_CLIENTS[loop] = bucket
+
     client_cls = httpx.AsyncClient
-    key = (is_local, trust_env)
+    key = (is_local, proxy)
     entry = bucket.get(key)
-    if entry is not None:
-        cached_cls, client = entry
-        if cached_cls is client_cls and not getattr(client, "is_closed", False):
-            return client
-    client = client_cls(
-        trust_env=trust_env,
-        timeout=_client_timeout(is_local=is_local),
-        follow_redirects=False,
-    )
-    bucket[key] = (client_cls, client)
-    return client
+    if entry is not None and (entry.client_cls is not client_cls or getattr(entry.client, "is_closed", False)):
+        bucket.pop(key, None)
+        entry.retired = True
+        if entry.uses == 0:
+            _schedule_close(entry.client)
+        entry = None
+
+    if entry is None:
+        # Retire superseded non-None proxies for the same locality tier so switching
+        # proxy ports/providers takes effect immediately and closes stale pools safely.
+        if proxy is not None:
+            for old_key in [k for k in bucket if k[0] == is_local and k[1] is not None and k != key]:
+                old_entry = bucket.pop(old_key)
+                old_entry.retired = True
+                if old_entry.uses == 0:
+                    _schedule_close(old_entry.client)
+        client = client_cls(
+            trust_env=False,
+            proxy=proxy,
+            timeout=_client_timeout(is_local=is_local),
+            follow_redirects=False,
+        )
+        entry = _PooledClient(client_cls, client)
+        bucket[key] = entry
+        while len(bucket) > _MAX_POOLED_CLIENTS_PER_LOOP:
+            evict_key = next(iter(bucket))
+            if evict_key == key:
+                break
+            evicted = bucket.pop(evict_key)
+            evicted.retired = True
+            if evicted.uses == 0:
+                _schedule_close(evicted.client)
+    else:
+        bucket[key] = bucket.pop(key)
+
+    entry.uses += 1
+    try:
+        yield entry.client
+    finally:
+        entry.uses -= 1
+        if entry.retired and entry.uses == 0:
+            _schedule_close(entry.client)
 
 
 async def close_http_clients() -> None:
@@ -160,11 +225,14 @@ async def close_http_clients() -> None:
     bucket = _POOLED_CLIENTS.pop(loop, None)
     if not bucket:
         return
-    for _cls, client in bucket.values():
-        try:
-            await client.aclose()
-        except Exception:
-            _log.debug("remote HTTP proxy client close failed", exc_info=True)
+    for entry in bucket.values():
+        entry.retired = True
+        aclose = getattr(entry.client, "aclose", None)
+        if callable(aclose) and not getattr(entry.client, "is_closed", False):
+            try:
+                await aclose()
+            except Exception:
+                _log.debug("remote HTTP proxy client close failed", exc_info=True)
 
 
 def resolve_remote_http_target(
@@ -293,6 +361,10 @@ def resolve_remote_http_target(
     return machine_id, rewritten_path, rewritten_query, rewritten_body
 
 
+def _proof_trusted(proof_mod: Any, route: str, token: str, proxy: str | None) -> bool:
+    return proof_mod.trusted(route, token, proxy=proxy)
+
+
 async def forward_http_request(
     *,
     machine_id: str,
@@ -307,7 +379,7 @@ async def forward_http_request(
         return JSONResponse({"detail": "Session ID is shared by multiple computers."}, status_code=409)
 
     from openprogram.host.machines import get_machine, proof
-    from openprogram.host.machines.peer import _trust_env, credential, is_paired
+    from openprogram.host.machines.peer import credential, is_paired, proxy_for_route
 
     machine = get_machine(machine_id)
     if machine is None or not machine.enabled or not is_paired(machine):
@@ -359,30 +431,17 @@ async def forward_http_request(
     for route in routes:
         url = route.rstrip("/") + suffix
         is_local = links._is_local_route(route)
-        trust_env = _trust_env(route)
+        proxy = None if is_local else await anyio.to_thread.run_sync(proxy_for_route, route)
         try:
-            if not await anyio.to_thread.run_sync(proof.trusted, route, token):
+            if not await anyio.to_thread.run_sync(_proof_trusted, proof, route, token, proxy):
                 continue
-            pooled = _get_pooled_client(is_local=is_local, trust_env=trust_env)
-            if pooled is not None:
-                upstream = await pooled.request(
+            async with _pooled_client(is_local=is_local, proxy=proxy) as client:
+                upstream = await client.request(
                     method,
                     url,
                     headers=fwd_headers,
                     content=body,
                 )
-            else:
-                async with httpx.AsyncClient(
-                    trust_env=trust_env,
-                    timeout=_client_timeout(is_local=is_local),
-                    follow_redirects=False,
-                ) as client:
-                    upstream = await client.request(
-                        method,
-                        url,
-                        headers=fwd_headers,
-                        content=body,
-                    )
         except (httpx.TransportError, OSError):
             _log.debug("remote HTTP forward to %s via %s failed", machine_id, route, exc_info=True)
             continue

@@ -51,13 +51,27 @@ export interface ProjectRow {
   session_count?: number;
 }
 
-export type ThinkingEffort =
-  | 'off'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh';
+export const ALL_THINKING_EFFORTS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent',
+] as const;
+
+export type ThinkingEffort = (typeof ALL_THINKING_EFFORTS)[number];
+
+export const isThinkingEffort = (value: unknown): value is ThinkingEffort =>
+  typeof value === 'string' && (ALL_THINKING_EFFORTS as readonly string[]).includes(value);
+
+export interface FastCapability {
+  status: 'supported' | 'unsupported' | 'unknown' | string;
+  source?: string;
+}
 
 export type { PermissionMode };
 

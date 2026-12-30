@@ -237,10 +237,12 @@ def _forward(target: PairedTarget, call_args: dict, call: Call) -> ToolReturn:
             reasons.append(f"{route}: {exc.__class__.__name__}")
             continue
         try:
-            response = _bounded(lambda route=route: httpx.post(
+            connect_seconds = CONNECT_SECONDS if peer.is_local_route(route) else peer.REMOTE_TIMEOUT_SECONDS
+            options = peer.httpx_options(route, timeout=httpx.Timeout(read_seconds, connect=connect_seconds))
+            response = _bounded(lambda route=route, options=options: httpx.post(
                 f"{route}{PATH}", json=body, headers={"Authorization": f"Bearer {token}"},
-                timeout=httpx.Timeout(read_seconds, connect=CONNECT_SECONDS), trust_env=False), call)
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                **options), call)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as exc:
             reasons.append(f"{route}: {exc.__class__.__name__}")
             continue
         except httpx.TimeoutException as exc:

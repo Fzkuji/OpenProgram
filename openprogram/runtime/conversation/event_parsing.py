@@ -25,12 +25,28 @@ if TYPE_CHECKING:
     from openprogram.runtime.agent.turns.request import TurnRequest
 
 
-def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
+def agent_event_to_envelope(ev, req: "TurnRequest", *, preparing=None) -> Optional[dict]:
     """Convert an AgentEvent → chat_response envelope (the same shape
     the legacy webui chat path emitted), so TUI/web handlers work
     unchanged."""
     t = getattr(ev, "type", None)
     cid = req.session_id
+
+    if t == "tool_preparing":
+        from openprogram.runtime.agent.loop.streaming import tool_preparing_event
+
+        event = preparing.on_tool_preparing_event(ev) if preparing is not None else tool_preparing_event(ev)
+        if event is None:
+            return None
+        return {
+            "type": "chat_response",
+            "data": {
+                "type": "stream_event",
+                "session_id": cid,
+                "msg_id": req.user_msg_id,
+                "event": event,
+            },
+        }
 
     if t == "message_update":
         ame = getattr(ev, "assistant_message_event", None)
@@ -58,6 +74,22 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                          "event": {"type": "thinking",
                                    "text": getattr(ame, "delta", "")}},
             }
+        if ame_type in {"toolcall_start", "toolcall_delta", "toolcall_end"}:
+            if preparing is not None:
+                event = preparing.on_message_update(ame)
+            else:
+                from openprogram.runtime.agent.loop.streaming import tool_preparing_event_from_update
+
+                event = tool_preparing_event_from_update(ame)
+            if event is None:
+                return None
+            return {
+                "type": "chat_response",
+                "data": {"type": "stream_event",
+                         "session_id": cid,
+                         "msg_id": req.user_msg_id,
+                         "event": event},
+            }
         if ame_type in {"servertool_start", "servertool_end", "text_end"}:
             event = provider_search_event(ame)
             if event is None:
@@ -70,6 +102,11 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                          "event": event},
             }
         if ame_type in {"structured_output_retry", "structured_output_end", "retry"}:
+            if preparing is not None and (
+                ame_type == "structured_output_retry"
+                or (ame_type == "retry" and getattr(ame, "restart", False))
+            ):
+                preparing.clear()
             event = (
                 ame.model_dump(mode="json", exclude_none=True)
                 if hasattr(ame, "model_dump")
@@ -84,15 +121,30 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                     "event": event,
                 },
             }
+        if ame_type in {"done", "error"} and preparing is not None:
+            clear_ev = preparing.on_message_update(ame)
+            if clear_ev is not None:
+                return {
+                    "type": "chat_response",
+                    "data": {
+                        "type": "stream_event",
+                        "session_id": cid,
+                        "msg_id": req.user_msg_id,
+                        "event": clear_ev,
+                    },
+                }
         return None
 
     if t == "tool_execution_start":
+        call_id = getattr(ev, "tool_call_id", None)
+        if preparing is not None and call_id:
+            preparing.on_tool_execution_start(str(call_id))
         args = getattr(ev, "args", None)
         event = {"type": "tool_use",
                  "tool": getattr(ev, "tool_name", "?"),
                  "input": json.dumps(args, default=str)
                           if args is not None else None,
-                 "tool_call_id": getattr(ev, "tool_call_id", None)}
+                 "tool_call_id": call_id}
         if getattr(ev, "task_effect", None) is not None:
             # The call's ``task_progress`` moved the reply (``state.messages.task_blocks``).
             event["task_effect"] = ev.task_effect
@@ -182,6 +234,28 @@ def agent_event_to_envelope(ev, req: "TurnRequest") -> Optional[dict]:
                      "msg_id": req.user_msg_id,
                      "event": event},
         }
+
+    if t == "message_end" and preparing is not None:
+        clear_ev = preparing.on_message_end(getattr(ev, "message", None))
+        if clear_ev is not None:
+            return {
+                "type": "chat_response",
+                "data": {"type": "stream_event",
+                         "session_id": cid,
+                         "msg_id": req.user_msg_id,
+                         "event": clear_ev},
+            }
+
+    if t in {"turn_end", "agent_end"} and preparing is not None:
+        clear_ev = preparing.clear()
+        if clear_ev is not None:
+            return {
+                "type": "chat_response",
+                "data": {"type": "stream_event",
+                         "session_id": cid,
+                         "msg_id": req.user_msg_id,
+                         "event": clear_ev},
+            }
 
     return None
 

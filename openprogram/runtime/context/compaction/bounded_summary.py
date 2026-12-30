@@ -1,23 +1,111 @@
 """Bound text summarization without dropping any source on overflow.
 
-A summary request runs as long as its stream keeps producing: it fails
-only after :data:`SUMMARY_IDLE_S` seconds without an event, so a slow model
-on a large conversation finishes while a stalled stream does not hold the
-caller. A set ``signal`` closes the stream at once instead of waiting for
-the next event.
+A summary request runs as long as its stream keeps producing: before the first
+content/stream event arrives it allows a prompt-scaled TTFT window
+(:func:`first_event_idle_s`, clamped between :data:`SUMMARY_FIRST_EVENT_MIN_S`
+and :data:`SUMMARY_FIRST_EVENT_MAX_S`), and once streaming starts it fails after
+:data:`SUMMARY_INTER_EVENT_IDLE_S` seconds without an event. Every streamed
+event (SSE chunks, thinking deltas, keepalives) refreshes the idle watchdog so
+a slow model on a large conversation finishes while a stalled stream does not
+hold the caller. A set ``signal`` closes the stream at once instead of waiting
+for the next event.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import logging
 from functools import partial
+
+_log = logging.getLogger(__name__)
 
 from openprogram.runtime.context.token_accounting.tokens import _text_tokens, estimate_history_tokens, real_context_window
 from openprogram.models.providers.types import Context, SimpleStreamOptions, TextContent, UserMessage
 from openprogram.models.providers.failures.overflow import is_context_overflow
 
-#: Seconds a summary stream may go without an event before it fails.
-SUMMARY_IDLE_S = 60.0
+#: Seconds a summary stream may go without an event once streaming has started.
+SUMMARY_INTER_EVENT_IDLE_S = 60.0
+#: Backwards-compatible alias for the inter-event idle timeout.
+SUMMARY_IDLE_S = SUMMARY_INTER_EVENT_IDLE_S
+#: Bounds for the pre-first-event (TTFT) idle watchdog on summary requests.
+SUMMARY_FIRST_EVENT_MIN_S = 90.0
+SUMMARY_FIRST_EVENT_MAX_S = 240.0
+_FIRST_EVENT_BASE_S = 60.0
+_FIRST_EVENT_TOKENS_PER_S = 5000.0
+
+#: Local prelude, block-open, or heartbeat events that refresh the watchdog
+#: without ending the initial TTFT prefill/reasoning-startup phase. Providers
+#: emit ``thinking_start`` / ``text_start`` as soon as an output item opens
+#: (before any deltas stream), so streaming starts on actual deltas/terminal events.
+_PRELUDE_EVENT_TYPES = frozenset({
+    "start",
+    "retry",
+    "keepalive",
+    "ping",
+    "response.created",
+    "thinking_start",
+    "text_start",
+})
+
+
+def first_event_idle_s(input_tokens: int | float = 0) -> float:
+    """TTFT idle timeout before the first streamed content event arrives.
+
+    Scales linearly with prompt size (``60 + input_tokens / 5000``) clamped to
+    ``[SUMMARY_FIRST_EVENT_MIN_S, SUMMARY_FIRST_EVENT_MAX_S]`` (90s..240s),
+    so large 200K-800K prompts do not abort during prefill or reasoning startup
+    while small prompts fail promptly.
+    """
+    tokens = max(0.0, float(input_tokens or 0))
+    scaled = _FIRST_EVENT_BASE_S + tokens / _FIRST_EVENT_TOKENS_PER_S
+    return min(SUMMARY_FIRST_EVENT_MAX_S, max(SUMMARY_FIRST_EVENT_MIN_S, scaled))
+
+
+def _event_type(event) -> str | None:
+    if isinstance(event, dict):
+        etype = event.get("type")
+    else:
+        etype = getattr(event, "type", None)
+    return str(etype) if etype is not None else None
+
+
+def _event_restart(event) -> bool:
+    if isinstance(event, dict):
+        return bool(event.get("restart"))
+    return bool(getattr(event, "restart", False))
+
+
+def _estimate_context_tokens(context, model=None, options: SimpleStreamOptions | None = None) -> int:
+    """Estimate total prompt tokens in ``context`` for scaling TTFT idle time."""
+    if context is None:
+        return 0
+    messages = getattr(context, "messages", None) or []
+    try:
+        from openprogram.runtime.context import request_history
+        msg_tokens = request_history.history_tokens(messages)
+    except Exception:
+        msg_tokens = estimate_history_tokens(messages)
+    sys_tokens = _text_tokens(getattr(context, "system_prompt", None) or "")
+    tool_tokens = 0
+    for tool in getattr(context, "tools", None) or ():
+        if hasattr(tool, "model_dump"):
+            raw = tool.model_dump()
+        elif isinstance(tool, dict):
+            raw = tool
+        else:
+            raw = getattr(tool, "__dict__", tool)
+        tool_tokens += len(json.dumps(raw, ensure_ascii=False, default=str)) // 4 + 1
+    total = msg_tokens + sys_tokens + tool_tokens
+    session_id = getattr(options, "session_id", None) if options is not None else None
+    if session_id and model is not None:
+        try:
+            from openprogram.runtime.context.token_accounting import measure
+            measured = measure.request_size(total, measure.latest(session_id, model))
+            total = max(total, measured)
+        except Exception:
+            _log.debug("measured request size unavailable for %s", session_id, exc_info=True)
+    return total
 
 
 #: Output-cap retries before giving up (Claude Code pattern: ask for a
@@ -44,24 +132,61 @@ class SummaryIncomplete(ValueError):
 _POLL_S = 0.05
 
 
-async def summary_reply(model, context, options: SimpleStreamOptions, *,
-                        idle_s: float = SUMMARY_IDLE_S):
+async def summary_reply(
+    model,
+    context,
+    options: SimpleStreamOptions,
+    *,
+    idle_s: float | None = None,
+    first_event_s: float | None = None,
+    inter_event_s: float | None = None,
+    input_tokens: int | None = None,
+):
     """One summary request's final message, read off its stream.
 
     The stream is read in one task (its context variables are set and reset
     there) and that task is cancelled, closing the stream, as soon as
-    ``options.signal`` is set or no event has arrived for ``idle_s`` seconds.
+    ``options.signal`` is set or no event has arrived within the active idle
+    window: ``first_event_s`` (defaulting to :func:`first_event_idle_s` scaled
+    by prompt tokens) before streaming starts, and ``inter_event_s``
+    (defaulting to :data:`SUMMARY_INTER_EVENT_IDLE_S`) between subsequent
+    events. Passing ``idle_s`` explicitly overrides both windows for callers
+    that enforce a single flat bound.
     """
     from openprogram.models import providers
     from openprogram.models.providers.streaming.stream import _extract_final
 
+    resolved_inter = (
+        float(inter_event_s)
+        if inter_event_s is not None
+        else (float(idle_s) if idle_s is not None else SUMMARY_INTER_EVENT_IDLE_S)
+    )
+    if first_event_s is not None:
+        resolved_first = float(first_event_s)
+    elif idle_s is not None:
+        resolved_first = float(idle_s)
+    else:
+        tokens = (
+            input_tokens
+            if input_tokens is not None
+            else _estimate_context_tokens(context, model, options)
+        )
+        resolved_first = first_event_idle_s(tokens)
+
     loop = asyncio.get_running_loop()
     last_event = [loop.time()]
+    streaming_started = [False]
 
     async def read():
         final = None
         async for event in providers.stream_simple(model, context, options):
             last_event[0] = loop.time()
+            etype = _event_type(event)
+            if etype == "retry":
+                if _event_restart(event) or not streaming_started[0]:
+                    streaming_started[0] = False
+            elif etype not in _PRELUDE_EVENT_TYPES:
+                streaming_started[0] = True
             final = _extract_final(event) or final
         return final
 
@@ -74,8 +199,10 @@ async def summary_reply(model, context, options: SimpleStreamOptions, *,
                 break
             if signal is not None and signal.is_set():
                 raise asyncio.CancelledError()
-            if loop.time() - last_event[0] > idle_s:
-                raise TimeoutError(f'Summary stream produced nothing for {idle_s:.0f}s')
+            active_idle_s = resolved_inter if streaming_started[0] else resolved_first
+            if loop.time() - last_event[0] > active_idle_s:
+                phase = "between stream events" if streaming_started[0] else "before first event"
+                raise TimeoutError(f'Summary stream produced nothing for {active_idle_s:.0f}s ({phase})')
     finally:
         if not reader.done():
             reader.cancel()

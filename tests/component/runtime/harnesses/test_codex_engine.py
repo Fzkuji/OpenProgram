@@ -683,3 +683,295 @@ def test_instructions_of_a_new_folder_reach_codex_once_agreed_to(codex, monkeypa
     codex.script([[]])
     _run(_request(msg="m5"), history=history)
     assert "project_doc_max_bytes" not in (codex.log("in", "thread/resume")[-1]["params"].get("config") or {})
+
+
+def test_active_writer_lock_fails_without_spawning_orphan_thread_and_retry_resumes(codex, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.runtime.harnesses.codex import engine
+
+    monkeypatch.setattr(engine, "RESUME_RETRY_DELAYS", (0.01, 0.01))
+    codex.script([[], []])
+    # Establish an existing Codex thread on branch_a.
+    _run(_request("first", msg="m1", branch="branch_a"))
+    thread_id = handoff.read_records(codex.sessions, "s1", "codex-harness")["branch_a"]["thread_id"]
+    codex.pool.close_all()
+    history = [{"id": "m1", "role": "user", "content": "first"},
+               {"id": "m1_reply", "role": "assistant", "content": ""}]
+
+    # Simulate Codex Desktop holding thread-writer-locks/<thread_id>.lock.
+    monkeypatch.setenv("FAKE_CODEX_RESUME_ERROR", f"thread {thread_id} already has an active writer")
+    with pytest.raises(LLMError) as failed:
+        _run(_request("follow up", msg="m2", branch="branch_a"), history=history)
+    assert "active writer lock" in failed.value.message
+    assert "活跃写入锁" in (failed.value.failure or {}).get("message_zh", "")
+    # Must NEVER silently fall back to thread/start or overwrite harness_threads.
+    assert len(codex.log("in", "thread/start")) == 1
+    assert len(codex.log("in", "thread/resume")) == 3  # initial + 2 retries
+    records = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert records["branch_a"]["thread_id"] == thread_id
+    assert records["branch_a"]["seen"] == "m1_reply"
+
+    # Once the user closes the thread in Codex Desktop and clicks Retry (creating branch_retry),
+    # the retry resumes the exact same thread instead of forking or starting a new one.
+    monkeypatch.delenv("FAKE_CODEX_RESUME_ERROR")
+    codex.pool.close_all()
+    _run(_request("follow up", msg="m2_retry", branch="branch_retry"), history=history)
+    assert len(codex.log("in", "thread/start")) == 1
+    assert codex.log("in", "thread/fork") == []
+    assert codex.log("in", "thread/resume")[-1]["params"]["threadId"] == thread_id
+    records = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert records["branch_retry"]["thread_id"] == thread_id
+    assert records["branch_retry"]["seen"] == "m2_retry_reply"
+    assert records["branch_a"]["handed_over"] is True
+
+
+def test_transient_active_writer_lock_succeeds_on_retry(codex, monkeypatch):
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.runtime.harnesses.codex import engine
+
+    monkeypatch.setattr(engine, "RESUME_RETRY_DELAYS", (0.01, 0.01, 0.01))
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "01a2028c-c16a-7113-b488-9eccd5834b78", "seen": "imp_0000_reply", "shared": True},
+    )
+    monkeypatch.setenv("FAKE_CODEX_RESUME_ERROR", "thread 01a2028c-c16a-7113-b488-9eccd5834b78 already has an active writer")
+    monkeypatch.setenv("FAKE_CODEX_RESUME_FAIL_COUNT", "2")
+    codex.script([[{"send": {"method": "item/agentMessage/delta", "params": {"itemId": "a1", "delta": "resumed"}}}]])
+    history = [{"id": "imp_0000", "role": "user", "content": "hi"},
+               {"id": "imp_0000_reply", "role": "assistant", "content": "hello"}]
+    (text, _, _), _, _ = _run(_request("continue", msg="m2", branch="branch_x"), history=history)
+    assert text == "resumed"
+    assert codex.log("in", "thread/start") == []
+    assert len(codex.log("in", "thread/resume")) == 3
+    records = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert records["branch_x"]["thread_id"] == "01a2028c-c16a-7113-b488-9eccd5834b78"
+
+
+def test_missing_rollout_falls_back_to_thread_start_with_handoff(codex, monkeypatch):
+    from openprogram.runtime.harnesses import handoff
+
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "gone-thread", "seen": "imp_0000_reply", "shared": True},
+    )
+    monkeypatch.setenv("FAKE_CODEX_RESUME_FAILS", "1")
+    codex.script([[{"send": {"method": "item/agentMessage/delta", "params": {"itemId": "a1", "delta": "fresh"}}}]])
+    history = [{"id": "imp_0000", "role": "user", "content": "remember alpha"},
+               {"id": "imp_0000_reply", "role": "assistant", "content": "noted alpha"}]
+    (text, _, _), _, _ = _run(_request("next", msg="m2"), history=history)
+    assert text == "fresh"
+    assert len(codex.log("in", "thread/resume")) == 1
+    [started] = codex.log("in", "thread/start")
+    assert "remember alpha" in started["params"]["developerInstructions"]
+    assert "noted alpha" in started["params"]["developerInstructions"]
+
+
+def test_unexpected_resume_error_does_not_spawn_orphan_thread(codex, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+    from openprogram.runtime.harnesses import handoff
+
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "existing-thread", "seen": "imp_0000_reply", "shared": True},
+    )
+    monkeypatch.setenv(
+        "FAKE_CODEX_RESUME_ERROR",
+        json.dumps({"code": -32600, "message": "model provider mismatch", "data": {"type": "modelProviderNotConfigured"}}),
+    )
+    history = [{"id": "imp_0000", "role": "user", "content": "hi"},
+               {"id": "imp_0000_reply", "role": "assistant", "content": "hello"}]
+    with pytest.raises(LLMError, match="model provider mismatch"):
+        _run(_request("next", msg="m2", branch="branch_x"), history=history)
+    assert codex.log("in", "thread/start") == []
+    records = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert "branch_x" not in records
+    assert records["main"]["thread_id"] == "existing-thread" and records["main"]["shared"] is True
+
+
+def test_cancel_during_writer_lock_retry_stops_without_starting_new_thread(codex, monkeypatch):
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.runtime.harnesses.codex import engine
+
+    monkeypatch.setattr(engine, "RESUME_RETRY_DELAYS", (5.0,))
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "locked-thread", "seen": "imp_0000_reply", "shared": True},
+    )
+    monkeypatch.setenv("FAKE_CODEX_RESUME_ERROR", "thread locked-thread already has an active writer")
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    history = [{"id": "imp_0000", "role": "user", "content": "hi"},
+               {"id": "imp_0000_reply", "role": "assistant", "content": "hello"}]
+    (text, _, _), _, _ = _run(_request("next", msg="m2", branch="branch_x"), history=history, cancel=cancel)
+    assert text == ""
+    assert codex.log("in", "thread/start") == []
+    assert codex.log("in", "turn/start") == []
+    assert "branch_x" not in handoff.read_records(codex.sessions, "s1", "codex-harness")
+
+
+def test_omitted_branch_id_resumes_active_branch_instead_of_forking(codex):
+    from openprogram.runtime.harnesses import handoff
+
+    codex.sessions.update_session("s1", active_branch_id="branch_80757e30703c1915")
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "01a2028c", "seen": "imp_0000_reply", "shared": True},
+    )
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "branch_80757e30703c1915",
+        {"thread_id": "01a2028c", "seen": "m1_reply", "own_turns": ["t1"]},
+    )
+    codex.script([[]])
+    history = [
+        {"id": "imp_0000", "role": "user", "content": "hi"},
+        {"id": "imp_0000_reply", "role": "assistant", "content": "hello"},
+        {"id": "m1", "role": "user", "content": "chat"},
+        {"id": "m1_reply", "role": "assistant", "content": "sure"},
+    ]
+    _run(_request("more", msg="m2", branch=None), history=history)
+    assert codex.log("in", "thread/fork") == []
+    assert codex.log("in", "thread/start") == []
+    assert [row["params"]["threadId"] for row in codex.log("in", "thread/resume")] == ["01a2028c"]
+    records = handoff.read_records(codex.sessions, "s1", "codex-harness")
+    assert records["branch_80757e30703c1915"]["seen"] == "m2_reply"
+
+
+def test_fork_sends_exclude_turns_and_raises_on_unexpected_error(codex, monkeypatch):
+    from openprogram.models.providers.failures.errors import LLMError
+
+    codex.script([[], []])
+    _run(_request(msg="m1"))
+    history = [{"id": "m1", "role": "user", "content": "hello"}, {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request(msg="m2", branch="b2"), history=history)
+    [forked] = codex.log("in", "thread/fork")
+    assert forked["params"]["excludeTurns"] is True
+
+    monkeypatch.setenv("FAKE_CODEX_FORK_ERROR", "transient backend failure")
+    with pytest.raises(LLMError, match="transient backend failure"):
+        _run(_request(msg="m3", branch="b3"), history=history)
+    assert len(codex.log("in", "thread/start")) == 1  # no silent fallback to thread/start
+
+
+def test_process_pool_wait_closed_waits_for_closing_process_holding_same_thread():
+    from openprogram.runtime.harnesses.codex.client import ProcessPool
+
+    finished = threading.Event()
+
+    class SlowServer:
+        alive = True
+
+        def __init__(self):
+            self.loaded_threads = {"tid-shared"}
+
+        def close(self, grace: float = 2.0):
+            time.sleep(0.15)
+            finished.set()
+
+        kill = close
+
+    pool = ProcessPool(idle_seconds=0.0, starter=lambda _a, _e: SlowServer())
+    srv, _ = pool.acquire("s1:branch_a", extra_args=[], env={})
+    pool.release("s1:branch_a", srv)
+    assert not finished.is_set()
+    pool.wait_closed("s1:branch_b", thread_id="tid-shared")
+    assert finished.is_set()
+
+
+def test_imported_codex_session_preserves_original_live_cwd_within_auto_placed_project(codex, monkeypatch, tmp_path):
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.state.store.project import project_store
+
+    project_root = tmp_path / "repo"
+    sub_cwd = project_root / "subdir"
+    sub_cwd.mkdir(parents=True)
+    moved_root = tmp_path / "other-project"
+    moved_root.mkdir()
+
+    codex.sessions.update_session(
+        "s1",
+        imported_from={
+            "agent": "codex",
+            "source_id": "codex-t-cwd",
+            "cwd": str(sub_cwd),
+            "placed": True,
+            "placed_project_id": "proj_wiki",
+        },
+    )
+    handoff.write_record(
+        codex.sessions, "s1", "codex-harness", "main",
+        {"thread_id": "codex-t-cwd", "seen": "imp_0000_reply", "shared": True},
+    )
+
+    # 1. Auto-placed in proj_wiki whose workdir is project_root: preserve sub_cwd on resume.
+    monkeypatch.setattr(
+        "openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
+        lambda *_a, **_k: {"workdir": str(project_root)},
+    )
+    monkeypatch.setattr(
+        project_store, "project_for_session",
+        lambda _sid: SimpleNamespace(id="proj_wiki", is_default=False),
+    )
+    codex.script([[], [], []])
+    history = [{"id": "imp_0000", "role": "user", "content": "hi"},
+               {"id": "imp_0000_reply", "role": "assistant", "content": "hello"}]
+    _run(_request("continue", msg="m1", branch="b1"), history=history)
+    assert codex.log("in", "thread/resume")[-1]["params"]["cwd"] == str(sub_cwd)
+    assert codex.log("in", "turn/start")[-1]["params"]["cwd"] == str(sub_cwd)
+
+    # 2. User manually moves the session to a different project: use the new project's workdir.
+    codex.pool.close_all()
+    monkeypatch.setattr(
+        "openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
+        lambda *_a, **_k: {"workdir": str(moved_root)},
+    )
+    monkeypatch.setattr(
+        project_store, "project_for_session",
+        lambda _sid: SimpleNamespace(id="proj_other", is_default=False),
+    )
+    history += [{"id": "m1", "role": "user", "content": "continue"},
+                {"id": "m1_reply", "role": "assistant", "content": ""}]
+    _run(_request("after move", msg="m2", branch="b1"), history=history)
+    assert codex.log("in", "thread/resume")[-1]["params"]["cwd"] == str(moved_root)
+
+    # 3. Back in auto-placed project, if original sub_cwd no longer exists, fall back to project_root.
+    codex.pool.close_all()
+    sub_cwd.rmdir()
+    monkeypatch.setattr(
+        "openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
+        lambda *_a, **_k: {"workdir": str(project_root)},
+    )
+    monkeypatch.setattr(
+        project_store, "project_for_session",
+        lambda _sid: SimpleNamespace(id="proj_wiki", is_default=False),
+    )
+    history += [{"id": "m2", "role": "user", "content": "after move"},
+                {"id": "m2_reply", "role": "assistant", "content": ""}]
+    _run(_request("deleted dir", msg="m3", branch="b1"), history=history)
+    assert codex.log("in", "thread/resume")[-1]["params"]["cwd"] == str(project_root)
+
+    # 4. Legacy session without placed_project_id moved to an unrelated project uses new project workdir.
+    sub_cwd.mkdir()
+    codex.sessions.update_session(
+        "s1",
+        imported_from={
+            "agent": "codex",
+            "source_id": "codex-t-cwd",
+            "cwd": str(sub_cwd),
+            "placed": True,
+        },
+    )
+    codex.pool.close_all()
+    monkeypatch.setattr(
+        "openprogram.runtime.conversation.session_settings.workdir.runtime_location_for",
+        lambda *_a, **_k: {"workdir": str(moved_root)},
+    )
+    monkeypatch.setattr(
+        project_store, "project_for_session",
+        lambda _sid: SimpleNamespace(id="proj_other", path=str(moved_root), is_default=False),
+    )
+    codex.script([[]])
+    history += [{"id": "m3", "role": "user", "content": "deleted dir"},
+                {"id": "m3_reply", "role": "assistant", "content": ""}]
+    _run(_request("legacy moved", msg="m4", branch="b1"), history=history)
+    assert codex.log("in", "thread/resume")[-1]["params"]["cwd"] == str(moved_root)

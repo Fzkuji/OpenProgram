@@ -5,46 +5,42 @@ files (``.env``, per-machine certs, ``*.local.json``) never show up in
 the new worktree even though the agent's tools immediately need them.
 
 If ``source_repo/.worktreeinclude`` exists, each line is a
-gitignore-style pattern (glob, directory, ``#`` comment, blank line).
-After ``git worktree add`` succeeds we resolve the matching
-**untracked** paths in ``source_repo`` and copy any that don't already
-exist in the new worktree.
+gitignore-style pattern (glob, ``**`` recursive glob, directory, ``#``
+comment, blank line). After ``git worktree add`` succeeds we resolve
+the matching **untracked** paths in ``source_repo`` and copy any that
+don't already exist in the new worktree.
 
 No ``.worktreeinclude`` file → :func:`sync_include_files` returns
 immediately, zero git calls.
 
-Pattern matching: hand-rolled, not git's own exclude engine. ``git
-check-ignore`` / ``ls-files --exclude-from`` only ever *exclude*
-matches from a listing — there's no plumbing form that treats a
-pattern file as an *include* filter, and pointing git at an arbitrary
-pattern file otherwise requires ``core.excludesFile`` config
-injection, which this codebase's sandbox refuses to run. So we get the
-full untracked-file list from ``git ls-files --others`` (deliberately
-without ``--exclude-standard``, so already-gitignored files like
-``.env`` are still candidates) and match each path against the
-manifest ourselves.
+Discovery & tracked-file filtering: instead of running an unpruned
+``git ls-files --others`` across ``node_modules/``, ``.venv/``, or
+``target/``, we walk ``source_repo`` with directory pruning (skipping
+``.git`` always, and heavy artifact directories unless explicitly named
+in the manifest, plus pruning subtrees that cannot match anchored
+patterns), then filter out tracked files via a targeted index lookup
+(``git --literal-pathspecs ls-files -z -- <candidates>``).
 
 Supported pattern syntax (the common subset of gitignore(5) most
 ``.worktreeinclude`` entries need):
 
 * ``#`` at the start of a line (after stripping whitespace) is a comment.
 * Blank lines are ignored.
-* ``*`` and ``?`` and ``[...]`` — standard ``fnmatch`` glob wildcards.
+* ``*``, ``?``, ``[...]`` — standard ``fnmatch`` glob wildcards.
+* ``**`` — matches zero or more path segments (e.g. ``**/*.env``,
+  ``config/**/*.json``, ``secrets/**``).
 * A pattern containing no ``/`` matches the basename anywhere in the
   tree (e.g. ``*.local.json`` matches both ``a.local.json`` and
   ``sub/a.local.json``).
 * A pattern containing a ``/`` is anchored to the repo root and
   matched against the full relative path.
-* A trailing ``/`` marks a directory pattern — matches the directory
-  and everything under it.
+* A trailing ``/`` marks a directory pattern — matches everything under
+  the matching directory.
 * Leading ``/`` is stripped (patterns are always repo-root relative
   here; there's no per-directory ``.gitignore`` nesting to disambiguate).
 
-Not supported (falls back to literal/glob matching, i.e. these
-characters are not treated specially): ``!`` negation, ``**``
-double-star, character-class edge cases beyond what ``fnmatch``
-provides. ``.worktreeinclude` entries needing those should be split
-into multiple plain patterns instead.
+Not supported: ``!`` negation and character-class edge cases beyond what
+``fnmatch`` provides.
 """
 from __future__ import annotations
 
@@ -55,10 +51,30 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from openprogram.host._platform.filesystem import filesystem_path
+from openprogram.host._platform.filesystem import filesystem_path, is_directory_link
 from openprogram.host._platform.process_ownership import run_with_deadline
 
 _GIT_TIMEOUT_SECS = 30.0
+_GIT_LS_FILES_BATCH = 500
+_GIT_LS_FILES_MAX_CHARS = 20_000
+_DEFAULT_PRUNE_DIRS = frozenset({
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    "dist",
+    "build",
+    ".next",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".gradle",
+    ".cargo",
+})
 
 
 @dataclass
@@ -92,32 +108,208 @@ def _parse_patterns(manifest_text: str) -> list[tuple[str, bool]]:
     return patterns
 
 
+def _match_segments(
+    path_parts: tuple[str, ...],
+    pat_parts: tuple[str, ...],
+    *,
+    is_dir: bool,
+) -> bool:
+    """Match POSIX path segments against pattern segments with ``**`` support."""
+    n_path = len(path_parts)
+    n_pat = len(pat_parts)
+    memo: dict[tuple[int, int], bool] = {}
+
+    def _dp(si: int, pi: int) -> bool:
+        key = (si, pi)
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
+        if pi == n_pat:
+            res = si < n_path if is_dir else si == n_path
+        elif pat_parts[pi] == "**":
+            res = _dp(si, pi + 1) or (si < n_path and _dp(si + 1, pi))
+        else:
+            res = (
+                si < n_path
+                and fnmatch.fnmatch(path_parts[si], pat_parts[pi])
+                and _dp(si + 1, pi + 1)
+            )
+        memo[key] = res
+        return res
+
+    return _dp(0, 0)
+
+
 def _matches(rel_path: str, patterns: list[tuple[str, bool]]) -> bool:
     """True if ``rel_path`` (posix-style, relative to repo root)
     matches any manifest pattern."""
-    p = PurePosixPath(rel_path)
-    parts = p.parts
+    parts = PurePosixPath(rel_path).parts
+    if not parts:
+        return False
     for pattern, is_dir in patterns:
         if "/" in pattern:
-            # Anchored: match the full relative path (or, for a
-            # directory pattern, any path under it).
-            if is_dir:
-                pat_parts = tuple(pattern.split("/"))
-                if parts[: len(pat_parts)] == pat_parts:
-                    return True
-                if fnmatch.fnmatch("/".join(parts[: len(pat_parts)]), pattern):
-                    return True
-            elif fnmatch.fnmatch(rel_path, pattern):
+            pat_parts = tuple(p for p in pattern.split("/") if p)
+            if pat_parts and _match_segments(parts, pat_parts, is_dir=is_dir):
                 return True
         else:
-            # Unanchored: match the basename, or (for a directory
-            # pattern) any ancestor directory name.
+            if pattern == "**":
+                if not is_dir or len(parts) > 1:
+                    return True
+                continue
             if is_dir:
                 if any(fnmatch.fnmatch(part, pattern) for part in parts[:-1]):
                     return True
-            elif fnmatch.fnmatch(p.name, pattern):
+            elif fnmatch.fnmatch(parts[-1], pattern):
                 return True
     return False
+
+
+def _explicitly_named_prune_dirs(patterns: list[tuple[str, bool]]) -> frozenset[str]:
+    """Heavy artifact directories explicitly named in the manifest (never ``.git``)."""
+    allowed: set[str] = set()
+    for pattern, _is_dir in patterns:
+        for seg in pattern.split("/"):
+            if seg and seg != ".git" and seg in _DEFAULT_PRUNE_DIRS:
+                allowed.add(seg)
+    return frozenset(allowed)
+
+
+def _dir_may_match_pattern(
+    dir_parts: tuple[str, ...],
+    pat_parts: tuple[str, ...],
+    *,
+    is_dir: bool,
+) -> bool:
+    """Whether any descendant under ``dir_parts`` could match one anchored pattern."""
+    n_dir = len(dir_parts)
+    n_pat = len(pat_parts)
+    memo: dict[tuple[int, int], bool] = {}
+
+    def _can_prefix(di: int, pi: int) -> bool:
+        key = (di, pi)
+        cached = memo.get(key)
+        if cached is not None:
+            return cached
+        if pi < n_pat and pat_parts[pi] == "**":
+            res = True
+        elif di == n_dir:
+            res = True if is_dir else pi < n_pat
+        elif pi == n_pat:
+            res = is_dir
+        else:
+            res = fnmatch.fnmatch(dir_parts[di], pat_parts[pi]) and _can_prefix(di + 1, pi + 1)
+        memo[key] = res
+        return res
+
+    return _can_prefix(0, 0)
+
+
+def _dir_may_match(dir_parts: tuple[str, ...], patterns: list[tuple[str, bool]]) -> bool:
+    """Whether any descendant path under ``dir_parts`` could match at least one pattern."""
+    for pattern, is_dir in patterns:
+        if "/" not in pattern:
+            return True
+        pat_parts = tuple(p for p in pattern.split("/") if p)
+        if pat_parts and _dir_may_match_pattern(dir_parts, pat_parts, is_dir=is_dir):
+            return True
+    return False
+
+
+def _walk_matching_candidates(
+    source_repo: Path,
+    patterns: list[tuple[str, bool]],
+) -> list[str]:
+    """Walk ``source_repo`` with directory pruning, returning matching POSIX relative paths."""
+    allowed_prune = _explicitly_named_prune_dirs(patterns)
+    prune_dirs = (_DEFAULT_PRUNE_DIRS - allowed_prune) | {".git"}
+    candidates: list[str] = []
+    root_str = os.fspath(source_repo)
+
+    for dirpath, dirnames, filenames in os.walk(root_str, followlinks=False):
+        rel_dir = os.path.relpath(dirpath, root_str)
+        prefix_parts = () if rel_dir == "." else tuple(rel_dir.replace(os.sep, "/").split("/"))
+
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            full_dir = os.path.join(dirpath, d)
+            child_parts = (*prefix_parts, d)
+            child_rel = "/".join(child_parts)
+            # Symlinks to directories and Windows NTFS junctions are leaf
+            # entries (never traversed); check them directly against the
+            # manifest just like git ls-files.
+            if os.path.islink(full_dir) or is_directory_link(full_dir):
+                if _matches(child_rel, patterns):
+                    candidates.append(child_rel)
+                continue
+            if d in prune_dirs:
+                continue
+            if not _dir_may_match(child_parts, patterns):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            rel = "/".join((*prefix_parts, fname))
+            if _matches(rel, patterns):
+                candidates.append(rel)
+
+    return candidates
+
+
+def _batch_paths(
+    paths: list[str],
+    *,
+    max_items: int = _GIT_LS_FILES_BATCH,
+    max_chars: int = _GIT_LS_FILES_MAX_CHARS,
+) -> list[list[str]]:
+    """Split ``paths`` into argv-safe batches bounded by item count and command-line length."""
+    batches: list[list[str]] = []
+    cur: list[str] = []
+    cur_chars = 0
+    for path in paths:
+        cost = len(path) + 1
+        if cur and (len(cur) >= max_items or cur_chars + cost > max_chars):
+            batches.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append(path)
+        cur_chars += cost
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _filter_out_tracked(
+    source_repo: str,
+    candidates: list[str],
+) -> tuple[list[str], str | None]:
+    """Remove git-tracked paths from ``candidates`` via targeted ``git ls-files`` queries."""
+    if not candidates:
+        return [], None
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+
+    tracked: set[str] = set()
+    git_env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    for batch in _batch_paths(candidates):
+        try:
+            proc = run_with_deadline(
+                ["git", *LONG_PATH_OPTIONS, "--literal-pathspecs", "ls-files", "-z", "--", *batch],
+                cwd=source_repo,
+                timeout=_GIT_TIMEOUT_SECS,
+                stdin=subprocess.DEVNULL,
+                env=git_env,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return [], f"git ls-files failed: {e}"
+        if proc.returncode != 0:
+            return [], (
+                f"git ls-files failed (rc={proc.returncode}): "
+                f"{proc.stderr.decode(errors='replace').strip()}"
+            )
+        for raw in proc.stdout.split(b"\x00"):
+            if raw:
+                tracked.add(raw.decode(errors="replace"))
+    return [p for p in candidates if p not in tracked], None
 
 
 def sync_include_files(source_repo: str, worktree_path: str) -> IncludeSyncResult:
@@ -125,15 +317,16 @@ def sync_include_files(source_repo: str, worktree_path: str) -> IncludeSyncResul
     ``worktree_path``.
 
     * Only **untracked** paths in ``source_repo`` are ever candidates
-      (via ``git ls-files --others``) — tracked files are already
-      checked out by ``git worktree add`` itself.
+      (pruned walk + targeted ``git ls-files`` tracked check) — tracked
+      files are already checked out by ``git worktree add`` itself.
     * A destination path that already exists is left alone.
     * Symlinks are copied as links, not followed.
     * File permissions are preserved (``shutil.copy2``).
     * One file's failure is recorded and does not stop the rest.
     """
     result = IncludeSyncResult()
-    manifest = Path(source_repo) / ".worktreeinclude"
+    src_root = Path(source_repo)
+    manifest = src_root / ".worktreeinclude"
     if not manifest.is_file():
         return result
 
@@ -145,31 +338,15 @@ def sync_include_files(source_repo: str, worktree_path: str) -> IncludeSyncResul
     if not patterns:
         return result
 
-    try:
-        proc = run_with_deadline(
-            ["git", "ls-files", "--others", "-z"],
-            cwd=source_repo,
-            timeout=_GIT_TIMEOUT_SECS,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        result.failed.append((".worktreeinclude", f"git ls-files failed: {e}"))
-        return result
-    if proc.returncode != 0:
-        result.failed.append((
-            ".worktreeinclude",
-            f"git ls-files failed (rc={proc.returncode}): "
-            f"{proc.stderr.decode(errors='replace').strip()}",
-        ))
+    candidates = _walk_matching_candidates(src_root, patterns)
+    if not candidates:
         return result
 
-    all_untracked = [
-        p.decode(errors="replace")
-        for p in proc.stdout.split(b"\x00")
-        if p
-    ]
-    rel_paths = [p for p in all_untracked if _matches(p, patterns)]
+    rel_paths, git_err = _filter_out_tracked(source_repo, candidates)
+    if git_err is not None:
+        result.failed.append((".worktreeinclude", git_err))
+        return result
 
-    src_root = Path(source_repo)
     dst_root = Path(worktree_path)
     for rel in rel_paths:
         src = Path(filesystem_path(src_root / rel))

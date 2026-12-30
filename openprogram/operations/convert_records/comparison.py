@@ -497,7 +497,8 @@ def _as_blocks(parts: Iterable[Part]) -> list[dict[str, Any]]:
                      "tool_call_id": call.attrs.get("tool_call_id"), "input": call.seen_input, "result": call.seen_output,
                      "is_error": bool(call.attrs.get("is_error")), **part.attrs}
         elif part.type in ("steer", "x.steering"):
-            block = {"type": "steering", "text": part.text, **part.attrs}
+            named = {"message_id": part.node.id} if part.node is not None else {}
+            block = {"type": "steering", **named, "text": part.text, **part.attrs}
         else:
             block = {"type": part.type, "text": part.text, **part.attrs}
         if starts and part.type not in ("steer", "x.steering"):

@@ -195,6 +195,8 @@ class Write(Transaction):
                     reason, action id, digests of prompt and tools. With
                     ``failed`` it was asked again: what came since the round
                     before is then not part of a request, but for a ``steer``
+        note        an unshown runtime note given to the model between two
+                    responses, replayed so later turns keep the cached prefix
         view        made by :meth:`view`
         x.<name>    a type of an extension; ``text`` says it in words
         ==========  ============================================================

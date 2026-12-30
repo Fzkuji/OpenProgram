@@ -289,7 +289,7 @@
 <tr><th scope="row">管理</th><td>添加、移除、重启作用于选中的客户端，不必重启 worker。<code translate="no">server_status()</code> 和服务详情给出就绪、错误及其原因、认证状态、工具数、调用时限、掩码地址和掩码凭据。</td></tr>
 <tr><th scope="row">并发限制</th><td>本地 server 最多同时 2 个调用，远程 4 个（<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>）；其余等待。</td></tr>
 <tr><th scope="row">后台调用</th><td>通知携带文本；结果中的图片只写出类型，不显示。</td></tr>
-<tr><th scope="row">工具列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code> 时读取全部分页，并同步注册表。</td></tr>
+<tr><th scope="row">工具、prompt 与资源列表</th><td>每次连接时和收到 <code translate="no">notifications/tools/list_changed</code>、<code translate="no">notifications/prompts/list_changed</code>、<code translate="no">notifications/resources/list_changed</code> 时读取全部分页，并同步工具与斜杠命令注册表。</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>模块全局变量；测试通过 <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code> 重置。</td></tr>
 </tbody>
 </table>

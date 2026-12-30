@@ -160,16 +160,32 @@ def _question(session_id: str, *, execution_id: str | None = None) -> str:
     return ""
 
 
+def _count_turns(db, session_id: str, ids: list[str]) -> int:
+    """Count visible non-runtime user turns on the selected branch."""
+    if not ids:
+        return 0
+    counter = getattr(db, "count_branch_user_turns", None)
+    if callable(counter):
+        return int(counter(session_id, ids))
+    on_branch = set(ids)
+    return sum(
+        node.is_user() and (node.metadata or {}).get("display") != "runtime"
+        for node in db.graph(session_id).messages()
+        if node.id in on_branch
+    )
+
+
 def session_glance(db, session_id: str) -> dict:
     """The card's facts about one conversation."""
     from openprogram.state.messages.failure_text import words_of
+    from openprogram.state.store.session.reading.one_look import one_reading
 
-    ids = db.get_branch_ids(session_id)
-    on_branch = set(ids)
-    prompt, reply = _latest(db, session_id, ids)
+    with one_reading():
+        ids = db.get_branch_ids(session_id)
+        prompt, reply = _latest(db, session_id, ids)
+        turns = _count_turns(db, session_id, ids)
     return {
-        "turns": sum(node.is_user() and (node.metadata or {}).get("display") != "runtime"
-                     for node in db.graph(session_id).messages() if node.id in on_branch),
+        "turns": turns,
         "prompt": _prompt(str((prompt or {}).get("content") or "")),
         "reply": _end_of(_plain(tr(*words_of(reply or {}, str((reply or {}).get("content") or "")))), REPLY_CHARS),
         "started_at": (reply or {}).get("started_at"),

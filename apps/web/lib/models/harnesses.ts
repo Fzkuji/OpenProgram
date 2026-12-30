@@ -10,12 +10,23 @@
  */
 import { translateText } from "../i18n/index.ts";
 
+export interface HarnessModelVariant {
+  id: string;
+  label: string;
+  default?: boolean;
+  provider?: string;
+}
+
 export interface HarnessModel {
   id: string;
   label: string;
   default: boolean;
   efforts: string[];
   default_effort?: string | null;
+  /** Maker logo provider for this model row (e.g. "google" vs "anthropic" in Antigravity). */
+  provider?: string;
+  /** Submenu variants (e.g. Antigravity's Orchestrator presets). */
+  variants?: HarnessModelVariant[];
   images?: boolean;
   /** Takes a personality (`personality:*` agents). */
   personality?: boolean;
@@ -296,15 +307,91 @@ export function startProblem(harness: Harness, text: (en: string, zh: string) =>
   return text(said, `${harness.label} 未能启动：${silent ? `${silent} 在运行，但没有作为 Agent Client Protocol 服务应答。` : why}`);
 }
 
+const EFFORT_SUFFIX_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i;
+
+/** Split an effort-suffixed harness model id (e.g. ``gemini-4-neon-xhigh``). */
+export function splitEffortModelId(id: string | null | undefined): { base: string; effort: string | null } {
+  const raw = (id ?? "").trim();
+  const match = raw.match(EFFORT_SUFFIX_RE);
+  if (!match) return { base: raw, effort: null };
+  return { base: match[1], effort: match[2].toLowerCase() };
+}
+
 /** The listed model `id` is, or the one listed alias a full id names
- *  (Claude Code lists `opus`; a synced transcript says `claude-opus-5-5`). */
+ *  (Claude Code lists `opus`; a synced transcript says `claude-opus-5-5`;
+ *  Antigravity lists `gemini-4-neon` with `efforts` or `Orchestrator` with `variants`). */
 export function listedModel(harness: Harness | undefined, id: string | null | undefined): HarnessModel | undefined {
   const models = harness?.models ?? [];
+  if (!id) return undefined;
   const exact = models.find((m) => m.id === id);
-  if (exact || !id) return exact;
+  if (exact) return exact;
+  const byVariant = models.find((m) => m.variants?.some((v) => v.id === id));
+  if (byVariant) return byVariant;
+  const { base, effort } = splitEffortModelId(id);
+  if (effort) {
+    const byBase = models.find((m) => m.id === base);
+    if (byBase) return byBase;
+  }
   const tokens = new Set(id.toLowerCase().split(/[-[\]]/));
   const named = models.filter((m) => tokens.has(m.id.toLowerCase()));
   return named.length === 1 ? named[0] : undefined;
+}
+
+/** The matching variant on `model` for `id`, if `model` exposes submenu variants. */
+export function listedModelVariant(model: HarnessModel | undefined, id: string | null | undefined): HarnessModelVariant | undefined {
+  if (!model?.variants?.length || !id) return undefined;
+  return model.variants.find((v) => v.id === id)
+    ?? (id === model.id ? model.variants.find((v) => v.default) ?? model.variants[0] : undefined);
+}
+
+/** Effort label matching Antigravity's native model menu ("Extra High" instead of "XHigh"). */
+export function antigravityEffortLabel(value: string | null | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  if (raw.toLowerCase() === "xhigh") return "Extra High";
+  return raw[0].toUpperCase() + raw.slice(1);
+}
+
+/** Resolve the effective thinking effort for an effort-bearing harness model. */
+export function activeHarnessEffort(
+  model: HarnessModel | undefined,
+  currentModel: string | null | undefined,
+  currentThinking: string | null | undefined,
+  active: boolean,
+): string {
+  const efforts = (model?.efforts ?? []).filter((lv) => lv && lv !== "off" && lv !== "none");
+  if (!efforts.length) return "";
+  const defaultEffort = (model?.default_effort && efforts.includes(model.default_effort))
+    ? model.default_effort
+    : efforts[Math.floor(efforts.length / 2)];
+  if (!active) return defaultEffort;
+  if (currentThinking && efforts.includes(currentThinking)) return currentThinking;
+  const embedded = splitEffortModelId(currentModel).effort;
+  if (embedded && efforts.includes(embedded)) return embedded;
+  return defaultEffort;
+}
+
+/** Display name for a harness model id (combining parent + non-default variant, e.g. "Orchestrator · Gemini Neon"). */
+export function listedModelLabel(harness: Harness | undefined, id: string | null | undefined): string | undefined {
+  const model = listedModel(harness, id);
+  if (!model) return undefined;
+  const variant = listedModelVariant(model, id);
+  if (variant && !variant.default && variant.id !== model.id) {
+    return `${model.label} · ${variant.label}`;
+  }
+  return model.label;
+}
+
+/** Brand logo provider for a harness model id, falling back to the harness's own mark. */
+export function listedModelProvider(
+  harness: Harness | undefined,
+  id: string | null | undefined,
+  fallback: string | undefined,
+): string | undefined {
+  const model = listedModel(harness, id);
+  if (!model) return fallback;
+  const variant = listedModelVariant(model, id);
+  return variant?.provider ?? model.provider ?? fallback;
 }
 
 export function defaultModel(harness: Harness | undefined): HarnessModel | undefined {

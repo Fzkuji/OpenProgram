@@ -76,3 +76,33 @@ test("an ACP agent that is signed out can be picked, and the chat says what it n
   assert.equal(H.harnessNeeds(codex({ signedIn: false })), null);
   assert.equal(H.harnessNeeds(undefined), null);
 });
+
+test("Antigravity effort-suffixed models and Orchestrator variants resolve label, parent and brand mark", () => {
+  const antigravity = {
+    id: "antigravity", provider: "antigravity-harness", label: "Antigravity", installed: true, version: "2.43.1", signedIn: true,
+    models: [
+      { id: "gemini-4-neon", label: "Gemini Neon", default: true, efforts: ["low", "medium", "high", "xhigh"], default_effort: "high", provider: "google" },
+      {
+        id: "gemini-pro-orchestrator", label: "Orchestrator", default: false, efforts: [], provider: "antigravity-color",
+        variants: [
+          { id: "gemini-pro-orchestrator", label: "Default", default: true },
+          { id: "gemini-pro-orchestrator-neon", label: "Gemini Neon", provider: "google" },
+        ],
+      },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", default: false, efforts: ["low", "medium", "high"], default_effort: "medium", provider: "anthropic" },
+    ],
+    agents: [],
+  };
+  assert.deepEqual(H.splitEffortModelId("gemini-4-neon-xhigh"), { base: "gemini-4-neon", effort: "xhigh" });
+  assert.equal(H.antigravityEffortLabel("xhigh"), "Extra High");
+  assert.equal(H.antigravityEffortLabel("high"), "High");
+  assert.equal(H.activeHarnessEffort(antigravity.models[0], "gemini-4-neon", "", true), "high");
+  assert.equal(H.activeHarnessEffort(antigravity.models[0], "gemini-4-neon", "xhigh", true), "xhigh");
+  assert.equal(H.listedModel(antigravity, "gemini-4-neon-xhigh")?.id, "gemini-4-neon");
+  assert.equal(H.listedModel(antigravity, "gemini-pro-orchestrator-neon")?.id, "gemini-pro-orchestrator");
+  assert.equal(H.listedModelLabel(antigravity, "gemini-pro-orchestrator"), "Orchestrator");
+  assert.equal(H.listedModelLabel(antigravity, "gemini-pro-orchestrator-neon"), "Orchestrator · Gemini Neon");
+  assert.equal(H.listedModelProvider(antigravity, "claude-opus-5-5", "antigravity-harness"), "anthropic");
+  assert.equal(H.listedModelProvider(antigravity, "gemini-pro-orchestrator", "antigravity-harness"), "antigravity-color");
+  assert.equal(H.listedModelProvider(antigravity, "gemini-pro-orchestrator-neon", "antigravity-harness"), "google");
+});

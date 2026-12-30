@@ -37,6 +37,7 @@ from openprogram.runtime.conversation.event_parsing import (
     aiter_event_stream as _aiter_event_stream,
 )
 from openprogram.runtime.conversation.model_tools import (
+    apply_turn_tool_filters as _apply_turn_tool_filters,
     log_resolved_tools as _log_resolved_tools,
     resolve_tools as _resolve_tools,
 )
@@ -322,6 +323,8 @@ def _running_named(tool, ready):
     that one runs as ``ready`` makes it, like a direct call of it."""
     import copy as _copy
 
+    if tool.name == "tool_search":
+        return tool
     found = tool_profiles.profile(tool.name)
     if found is None or found.named_call is None:
         return tool
@@ -392,6 +395,10 @@ def resolve_agent_runtime(
     tools, browser_enabled = _configure_screen_tool(tools, req.surface_context,
                                                     enabled=_saved_screen_tool(saved_runtime_contract),
                                                     tools_override=_named_tools(agent_profile, req.tools_override))
+    if getattr(req, "allowed_tools", None) is not None or getattr(req, "disallowed_tools", None):
+        tools = _apply_turn_tool_filters(tools, req, source=req.source)
+        if not any(tool.name == "computer_use" for tool in tools or ()):
+            browser_enabled = False
     unavailable.update(turn_availability(req, tools))
     tools, unavailable = delegate_blocked(tools, unavailable)
     if not pinned:
@@ -615,6 +622,9 @@ def resolve_agent_runtime(
             current=_knowledge.section(_knowledge.used_by(req)) if offered else "", in_prompt="")
     elif surface_prompt and saved_system_prompt is None:
         parts.append(("pages", f"\n\n{surface_prompt}"))
+    append_prompt = getattr(req, "append_system_prompt", None)
+    if saved_system_prompt is None and isinstance(append_prompt, str) and append_prompt.strip():
+        parts.append(("append_system_prompt", f"\n\n{append_prompt}"))
     req._sections = sections
     system_prompt = remember_composed(parts)
     contract = runtime_contract_snapshot(
@@ -673,6 +683,7 @@ def _continuation_agent_context(
         raise ValueError("Agent checkpoint model no longer resolves")
     from openprogram.state.store.session.reading.visibility import render_context
     from openprogram.runtime.context.session_dag.render import (
+        active_epoch_media_ids,
         render_dag_messages,
         resolve_session_directory,
     )
@@ -689,20 +700,33 @@ def _continuation_agent_context(
         [anchor] if req.history_override == []
         else render_context(graph, head_id=anchor, frame_entry_seq=-1)
     )
+    if req.history_override != []:
+        from openprogram.runtime.context.engine import _apply_intra_turn_epochs
+        read_ids = _apply_intra_turn_epochs(graph, read_ids)
     # The notes render as the turn's first request rendered them: the turn's
     # message records whether it showed the memory section's
     # (_new_turn_agent_context).
-    from openprogram.runtime.context.prompt_assembly.turn_context import OWN_PROMPT, conversation_audience
+    from openprogram.runtime.context.prompt_assembly.turn_context import (
+        OWN_PROMPT,
+        conversation_audience,
+        turn_view,
+    )
     audience = (conversation_audience(bool((graph.nodes[anchor].metadata or {}).get("memory_map_notes")))
                 if owns_conversation_contract(req) else OWN_PROMPT)
     session_directory = resolve_session_directory(db, req.session_id)
+    # Pin prior active-epoch media over the pre-anchor prefix so a resumed turn
+    # sends the exact same inline images as before the pause (anchor itself is
+    # latest_media and stays inline).
+    pinned_media, _ = active_epoch_media_ids(graph, read_ids[:-1] if len(read_ids) > 1 else [])
     rendered = render_dag_messages(
         graph, read_ids, session_directory, reasoning_for=model, audience=audience,
+        pinned_media_ids=pinned_media,
     )
     if turn_compaction_out is not None and agent_profile is not None:
         from openprogram.runtime.context import resolve_engine_for
         from openprogram.runtime.conversation.turn_runtime.turn_compaction import turn_compaction_for
         render_kwargs = {"audience": audience} if audience != OWN_PROMPT else {}
+        seen_clm_bands = set((turn_view(graph, read_ids) or {}).get("clm_budget_bands") or ())
         turn_compaction_out["compact_turn"] = turn_compaction_for(
             req,
             engine=resolve_engine_for(agent_profile),
@@ -716,6 +740,7 @@ def _continuation_agent_context(
             prefix_len=max(0, len(rendered) - (0 if req.history_override == [] else 1)),
             on_event=on_event or (lambda _e: None),
             cancel_event=cancel_event,
+            initial_cued_bands=seen_clm_bands,
         )
     context_messages = [
         *rendered,
@@ -1035,18 +1060,36 @@ def _new_turn_agent_context(
                                   devices_note(devices_before, devices_now), catalog=devices_now)
     beside = _view_notes(req, beside, getattr(prep, "turn_view", None), owner=owner)
     beside, asked = hook_context.beside(req, beside, getattr(prep, "turn_view", None), cancel_event=cancel_event)
+    turn_effort = _resolved_turn_effort(req, agent_profile, model)
+    req._turn_effort = turn_effort
+    seen_clm_bands = set((getattr(prep, "turn_view", None) or {}).get("clm_budget_bands") or ())
+    if owner and not getattr(req, "background", False) and req.history_override is None:
+        from openprogram.runtime.conversation.turn_runtime.turn_compaction import cross_turn_budget_cue
+        cue_band, cue_text = cross_turn_budget_cue(prep, turn_view=getattr(prep, "turn_view", None))
+        if cue_band and cue_text:
+            beside = turn_context.put(
+                beside, turn_context.ATTACHMENT, "clm_budget_cue", cue_text, band=cue_band,
+            )
+            seen_clm_bands.add(cue_band)
+            if cue_band == "soft_commit":
+                seen_clm_bands.add("soft_warn")
     # ``memory_map_notes`` records whether this turn's requests render the
     # memory section's notes, so a resumed turn renders exactly what it sent.
-    if user_msg_id and (asked or beside != entries or bool(stored.get("memory_map_notes")) != notes_on):
-        db.merge_node_metadata(req.session_id, user_msg_id, {
-            **turn_context.node_metadata(beside), **asked, "memory_map_notes": notes_on})
+    # ``turn_effort`` records the resolved reasoning level for mid-conversation
+    # effort deltas (Anthropic output_config.effort) on later turns.
+    effort_changed = bool(turn_effort) and stored.get("turn_effort") != turn_effort
+    if user_msg_id and (asked or beside != entries or bool(stored.get("memory_map_notes")) != notes_on or effort_changed):
+        patch = {**turn_context.node_metadata(beside), **asked, "memory_map_notes": notes_on}
+        if turn_effort:
+            patch["turn_effort"] = turn_effort
+        db.merge_node_metadata(req.session_id, user_msg_id, patch)
     if turn_compaction_out is not None:
         from openprogram.runtime.conversation.turn_runtime.turn_compaction import turn_compaction_for
         turn_compaction_out["compact_turn"] = turn_compaction_for(
             req, engine=_ctx_engine, db=db, agent_profile=agent_profile, model=model,
             tools=tools, system_prompt=system_prompt, render_kwargs=bounded,
             turn_tip=turn_tip, prefix_len=len(prep.agent_messages), on_event=on_event,
-            cancel_event=cancel_event,
+            cancel_event=cancel_event, initial_cued_bands=seen_clm_bands,
         )
     return AgentContext(
         system_prompt=system_prompt,
@@ -1370,11 +1413,13 @@ def _safe_point_hook_for(req, *, tools, assistant_msg_id, execution_context, cau
     return _safe_point_hook if safe_point_callback is not None else None
 
 
-def _permission_context_transform(req, continuation):
-    """Build the transform that appends the request context and the current permission mode."""
+def _permission_context_transform(req, continuation, *, budget_guard=None):
+    """Build the transform that enforces per-turn spend caps and appends request/permission context."""
     carrier: list = []
 
     async def _permission_context(messages, _cancel):
+        if budget_guard is not None:
+            await asyncio.to_thread(budget_guard.check_before_request, messages)
         from openprogram.models.providers.types import TextContent
         from openprogram.runtime.agent.loop.message_context import RuntimeNote
         from openprogram.runtime.permissions import current_permission_request
@@ -1399,23 +1444,95 @@ def _permission_context_transform(req, continuation):
     return _permission_context
 
 
+def turn_backup_models(req, model) -> list:
+    """Resolve explicit per-turn ``fallback_models`` (in order) plus Auto backups."""
+    from openprogram.models.providers.catalog.models import get_model, split_model_ref
+    from openprogram.runtime.conversation.session_settings.session_model import auto_backups
+
+    primary_key = (getattr(model, "provider", None), getattr(model, "id", None))
+    seen: set[tuple[Any, Any]] = {primary_key}
+    resolved: list = []
+    for raw_ref in getattr(req, "fallback_models", None) or ():
+        if not isinstance(raw_ref, str) or not raw_ref.strip():
+            continue
+        provider, model_id = split_model_ref(raw_ref.strip())
+        if not provider or not model_id:
+            continue
+        key = (provider, model_id)
+        if key in seen:
+            continue
+        candidate = get_model(provider, model_id)
+        if candidate is None:
+            try:
+                from openprogram.models.providers.catalog.enabled_models import use_model_in_process
+
+                if use_model_in_process(provider, model_id):
+                    candidate = get_model(provider, model_id)
+            except Exception:
+                _log.debug("fallback model %s/%s unavailable", provider, model_id, exc_info=True)
+        if candidate is not None:
+            seen.add(key)
+            resolved.append(candidate)
+    for backup in auto_backups(req, model):
+        key = (getattr(backup, "provider", None), getattr(backup, "id", None))
+        if key not in seen:
+            seen.add(key)
+            resolved.append(backup)
+    return resolved
+
+
+def _resolved_turn_effort(req, agent_profile, model) -> Optional[str]:
+    """Resolved reasoning effort for this turn, normalized to ``model``."""
+    if model is None:
+        return None
+    from openprogram.runtime.agent.loop.streaming import _reasoning_for
+
+    req_effort = getattr(req, "thinking_effort", None)
+    agent_effort = agent_profile.get("thinking_effort") if isinstance(agent_profile, Mapping) else None
+    raw = reasoning_from_config(SessionRunConfig(
+        thinking_effort=req_effort
+        if req_effort is not None
+        else fallback_value(req.session_id, "thinking_effort",
+                            agent=agent_effort)[0],
+    ))
+    resolved = _reasoning_for(model, raw)
+    if (
+        resolved is None
+        and getattr(model, "reasoning", False)
+        and (raw is None or str(raw).strip().lower() in ("off", "none"))
+    ):
+        # Record explicit "off" on reasoning models whose off wire value is
+        # None (e.g. Anthropic adaptive models) so later turns distinguish
+        # thinking-off turns from pre-feature legacy turns and reset baseline.
+        return "off"
+    return resolved
+
+
 def _agent_loop_config(req, *, agent_profile, model, transform_context,
-                       get_steering_messages, safe_point_hook):
+                       get_steering_messages, safe_point_hook,
+                       on_runtime_note=None):
     """Assemble the AgentLoopConfig from the request, the agent profile and the turn's callbacks."""
     from openprogram.runtime.agent.loop.types import AgentLoopConfig
     # _default_convert_to_llm filters out non-LLM messages (e.g. our
     # custom error / system entries) — agent.py already provides this.
     from openprogram.runtime.agent.loop.driver import _default_convert_to_llm
     from openprogram.models.providers.settings.fast import resolve_service_tier
-    from openprogram.runtime.conversation.session_settings.session_model import auto_backups
     from openprogram.runtime.permissions.policy import nobody_answers
 
     turn_options = agent_profile.get('_agent_turn_options') or {}
+    profile_max_iterations = turn_options.get('max_iterations')
+    req_max_turns = getattr(req, 'max_turns', None)
+    if req_max_turns is not None and profile_max_iterations is not None:
+        effective_max_iterations = min(int(req_max_turns), int(profile_max_iterations))
+    elif req_max_turns is not None:
+        effective_max_iterations = int(req_max_turns)
+    else:
+        effective_max_iterations = profile_max_iterations
     return AgentLoopConfig(
         model=model,
-        backup_models=auto_backups(req, model),
+        backup_models=turn_backup_models(req, model),
         only_this_model=bool(getattr(req, "compare", None)),
-        max_iterations=turn_options.get('max_iterations'),
+        max_iterations=effective_max_iterations,
         tool_choice=turn_options.get('tool_choice'),
         parallel_tool_calls=turn_options.get('parallel_tool_calls'),
         convert_to_llm=_default_convert_to_llm,
@@ -1448,6 +1565,7 @@ def _agent_loop_config(req, *, agent_profile, model, transform_context,
         web_search=True if getattr(req, "_provider_web_search", False) else None,
         get_steering_messages=get_steering_messages,
         safe_point_hook=safe_point_hook,
+        on_runtime_note=on_runtime_note,
         # A turn nobody is behind has nobody to keep posted.
         progress_notes=not nobody_answers(req),
     )
@@ -1569,8 +1687,20 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
                     )
         if not content_blocks:
             content_blocks = [TextContent(text="")]
+        turn_effort = getattr(req, "_turn_effort", None)
+        if not turn_effort and getattr(config, "model", None) is not None:
+            raw_reasoning = getattr(config, "reasoning", None)
+            from openprogram.runtime.agent.loop.streaming import _reasoning_for
+            turn_effort = _reasoning_for(config.model, raw_reasoning)
+            if (
+                turn_effort is None
+                and getattr(config.model, "reasoning", False)
+                and (raw_reasoning is None or str(raw_reasoning).strip().lower() in ("off", "none"))
+            ):
+                turn_effort = "off"
         prompt = UserMessage(
             content=content_blocks,
+            effort=turn_effort if isinstance(turn_effort, str) and turn_effort else None,
             timestamp=int(time.time() * 1000),
         )
         return agent_loop([prompt], context, config,
@@ -1583,6 +1713,7 @@ def _start_agent_stream(req, context, config, continuation, loop_cancel, stream_
 async def _drain_agent_events(
     *, req, context, config, continuation, stream_fn, cancel_event,
     turn_over: threading.Event, on_event, ordered_blocks_out, delivered_steers, caught_up: _CaughtUp,
+    preparing=None,
 ) -> tuple[str, dict, list[dict]]:
     """Run the agent loop and forward each AgentEvent to on_event, tallying the result."""
     loop_cancel = asyncio.Event()
@@ -1595,6 +1726,7 @@ async def _drain_agent_events(
                 stream_fn=stream_fn, cancel_event=cancel_event, loop_cancel=loop_cancel,
                 on_event=batch, ordered_blocks_out=ordered_blocks_out,
                 delivered_steers=delivered_steers, caught_up=caught_up,
+                preparing=preparing,
             )
         finally:
             batch.flush()
@@ -1606,6 +1738,7 @@ async def _drain_agent_events(
 async def _drain_events(
     *, req, context, config, continuation, stream_fn, cancel_event, loop_cancel,
     on_event: "TextBatch", ordered_blocks_out, delivered_steers, caught_up: _CaughtUp,
+    preparing=None,
 ) -> tuple[str, dict, list[dict]]:
     ev_stream = caught_up.stream = _start_agent_stream(req, context, config, continuation, loop_cancel, stream_fn)
 
@@ -1633,7 +1766,7 @@ async def _drain_events(
                         ordered_blocks_out.append({"type":"steering", "message_id":delivered["msg_id"],
                                                    "text":delivered["content"], "timestamp":delivered["timestamp"]})
                     on_event({"type":"chat_response", "data":delivered})
-            envelope = _agent_event_to_envelope(ev, req)
+            envelope = _agent_event_to_envelope(ev, req, preparing=preparing)
             if envelope is not None:
                 on_event(envelope)
             if getattr(getattr(ev, "assistant_message_event", None), "type", None) in ("text_end", "thinking_end"):
@@ -1802,14 +1935,30 @@ def run_loop_blocking(
     caught_up = _CaughtUp(on_event if isinstance(on_event, StreamTap) else None)
     if continuation is not None and caught_up.reader is not None and (execution_context or {}).get("safe_point_hook"):
         caught_up.reader.go_on()
+    budget_guard = None
+    if getattr(req, "max_budget_usd", None) is not None:
+        from openprogram.runtime.conversation.turn_runtime.turn_budget import TurnBudgetGuard
+        from openprogram.runtime.execution.run_control import get_current_execution_id
+
+        budget_guard = TurnBudgetGuard(
+            session_id=req.session_id,
+            max_budget_usd=float(req.max_budget_usd),
+            execution_id=(
+                (execution_context or {}).get("execution_id")
+                or get_current_execution_id()
+            ),
+            model=model,
+            initial_message_count=len(getattr(context, "messages", None) or ()),
+        )
     config = _agent_loop_config(
         req, agent_profile=agent_profile, model=model,
-        transform_context=_permission_context_transform(req, continuation),
+        transform_context=_permission_context_transform(req, continuation, budget_guard=budget_guard),
         get_steering_messages=get_steering_messages,
         safe_point_hook=_safe_point_hook_for(
             req, tools=tools, assistant_msg_id=assistant_msg_id,
             execution_context=execution_context, caught_up=caught_up,
         ),
+        on_runtime_note=(execution_context or {}).get("record_note"),
     )
     if config is not None:
         config.compact_turn = turn_compaction.get("compact_turn")
@@ -1821,7 +1970,14 @@ def run_loop_blocking(
     # ``turn_over`` is set when the drain's loop is done.
     _turn_over = threading.Event()
 
+    from openprogram.runtime.agent.loop.streaming import ToolPreparingTracker
     from openprogram.state.store.snapshot.checkpoint.helpers import begin_turn, finish_turn
+
+    hidden_tools = frozenset(
+        tool.name for tool in (getattr(context, "tools", None) or ())
+        if getattr(tool, "_dag_expose", None) == "hidden"
+    )
+    preparing = ToolPreparingTracker(hidden_tools=hidden_tools)
 
     # Run the async drain in a fresh loop (we're in a thread).
     loop = asyncio.new_event_loop()
@@ -1835,6 +1991,7 @@ def run_loop_blocking(
                 stream_fn=stream_fn, cancel_event=cancel_event, turn_over=_turn_over,
                 on_event=on_event, ordered_blocks_out=ordered_blocks_out,
                 delivered_steers=delivered_steers, caught_up=caught_up,
+                preparing=preparing,
             ))
     finally:
         _turn_over.set()

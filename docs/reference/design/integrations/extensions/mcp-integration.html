@@ -289,7 +289,7 @@
 <tr><th scope="row">Management</th><td>Add, remove and restart act on the selected client with no worker restart. <code translate="no">server_status()</code> and server details give ready, error with its cause, and auth status, tool count, call limit, masked address and masked credentials.</td></tr>
 <tr><th scope="row">Concurrency limit</th><td>At most 2 calls at once to a local server, 4 to a remote one (<code translate="no">OPENPROGRAM_MCP_MAX_CONCURRENCY</code>); more wait.</td></tr>
 <tr><th scope="row">Background calls</th><td>The notice carries text; images of a result are named, not shown.</td></tr>
-<tr><th scope="row">Tool list</th><td>All pages, at each connection and on <code translate="no">notifications/tools/list_changed</code>; the registry is brought in line.</td></tr>
+<tr><th scope="row">Tool, prompt and resource lists</th><td>All pages, at each connection and on <code translate="no">notifications/tools/list_changed</code>, <code translate="no">notifications/prompts/list_changed</code> and <code translate="no">notifications/resources/list_changed</code>; tool and slash-command registries are brought in line.</td></tr>
 <tr><th scope="row"><code translate="no">_loaded</code></th><td>Module global; tests reset it through <code translate="no">tests/integration/programs/test_mcp_client.py::_reset_mcp_loader_flag</code>.</td></tr>
 </tbody>
 </table>

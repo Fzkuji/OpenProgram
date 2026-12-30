@@ -107,11 +107,47 @@ def topic_links(root: Path) -> dict[str, set[str]]:
     return edges
 
 
+def rank_organize_scope(
+    root: Path,
+    paths: Iterable[str],
+    *,
+    now: datetime | None = None,
+) -> list[str]:
+    """Order organize scope paths by recall/citation utility and cleanup priority.
+
+    Topics with frequently recalled blocks or stale never-cited cleanup
+    candidates come first so budget-capped passes prioritize high-impact work.
+    When no usage data exists, ties break alphabetically (exact legacy order).
+    """
+    unique = sorted(set(paths))
+    if len(unique) <= 1:
+        return unique
+    try:
+        from .runtime import recall_usage
+
+        usage = recall_usage.classify_usage(root, unique, now=now)
+        scores = dict(usage.get("topic_scores") or {})
+        for topic, score in recall_usage.topic_utilities(root, now=now).items():
+            if topic in unique:
+                scores[topic] = scores.get(topic, 0.0) + score
+    except Exception:  # noqa: BLE001 - ranking falls back cleanly to path order
+        return unique
+    if not any(scores.get(path, 0.0) > 0.0 for path in unique):
+        return unique
+    return sorted(unique, key=lambda path: (-scores.get(path, 0.0), path))
+
+
 def organize_scope(
-    root: Path, since: str | None, pending: Iterable[str] = (),
+    root: Path,
+    since: str | None,
+    pending: Iterable[str] = (),
+    *,
+    now: datetime | None = None,
 ) -> list[str]:
     """What a pass organizes: the changed files, the files a previous pass
-    left, and up to :data:`MAX_LINKED` files linked to or from them."""
+    left, up to :data:`MAX_LINKED` files linked to or from them, and
+    ``topics/core.md`` when recall/citation usage flags promotion or stale
+    core-block cleanup candidates."""
     root = Path(root)
     changed = changed_topics(root, since) | {
         path for path in pending if (root / path).is_file()
@@ -128,7 +164,26 @@ def organize_scope(
     extra = [
         path for path, _ in sorted(linked.items(), key=lambda kv: (-kv[1], kv[0]))
     ][:MAX_LINKED]
-    return sorted(changed | set(extra))
+    scope = set(changed) | set(extra)
+    if "topics/core.md" not in scope and (root / "topics" / "core.md").is_file():
+        try:
+            from .runtime import recall_usage
+
+            usage = recall_usage.classify_usage(
+                root, [*scope, "topics/core.md"], now=now,
+            )
+            has_promotion = any(
+                not item["in_core"] and item["topic"] in scope
+                for item in usage.get("hot_blocks") or ()
+            )
+            has_stale_core = any(
+                item["in_core"] for item in usage.get("stale_blocks") or ()
+            )
+            if has_promotion or has_stale_core:
+                scope.add("topics/core.md")
+        except Exception:  # noqa: BLE001
+            logger.debug("memory: usage scope check skipped", exc_info=True)
+    return rank_organize_scope(root, scope, now=now)
 
 
 def chunks(paths: list[str], size: int = CHUNK_FILES) -> list[list[str]]:
@@ -165,7 +220,9 @@ def organize_changed(
         # the pass is still due tomorrow and starts where it would have.
         return {"status": "capped", "topics": 0, "changed_files": []}
     state = runtime.store.load()
-    scope = organize_scope(root, state.last_organized_commit, state.organize_pending)
+    scope = organize_scope(
+        root, state.last_organized_commit, state.organize_pending, now=now,
+    )
     audit: list[dict[str, Any]] = []
     left: list[str] = []
     failure: BaseException | None = None
@@ -220,12 +277,21 @@ def organize_changed(
     except Exception:
         logger.debug("memory fact consolidation skipped", exc_info=True)
 
+    usage_pruned = 0
+    try:
+        from .runtime import recall_usage
+
+        usage_pruned = recall_usage.prune_missing(root)
+    except Exception:
+        logger.debug("memory recall usage prune skipped", exc_info=True)
+
     return {
         "status": "failed" if failure is not None else "ok",
         "topics": len(scope),
         "runs": done,
         "changed_files": changed,
         "facts_consolidated": facts_consolidated,
+        "usage_pruned": usage_pruned,
         **({"error": str(failure)} if failure is not None else {}),
     }
 

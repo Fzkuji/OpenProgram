@@ -2070,6 +2070,11 @@ def start_server(port: int = 18100, open_browser: bool = False) -> threading.Thr
     # The provider runtime is not set up here: whatever needs it sets it up
     # on first use (``initialize_provider_runtime``), and the worker does
     # after the port answers (``runner._after_bind``).
+    # Preload the core catalog/streaming entry modules off the event loop before
+    # serving so async request handlers do not block on first import (while
+    # ``models.providers`` itself keeps PEP 562 lazy exports for CLI/SDK).
+    from openprogram.models.providers.catalog import models as _provider_models  # noqa: F401
+    from openprogram.models.providers.streaming import stream as _provider_stream  # noqa: F401
 
     from openprogram.state.paths import get_state_dir
     from openprogram.interfaces.server.owner_auth import OwnerAuthState

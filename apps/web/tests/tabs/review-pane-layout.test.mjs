@@ -12,7 +12,7 @@ installLoader({
   stubs: {
     // Stable functions: the pane's effects list `text` as a dependency, as the real hook keeps it stable.
     "@/lib/i18n": "const t = (key) => key; const text = (en) => en; const value = { t, text, locale: 'en' }; export const useTranslation = () => value; export const translateText = text;",
-    "@/components/animated-icons": "export const FeatherIcon = () => null;",
+    "@/components/animated-icons": "export const FeatherIcon = () => null; export const SearchIcon = () => null; export const XIcon = () => null;",
     "@/lib/chat/send/send-queue": "export const sendFromTranscript = (sessionId, text) => { (globalThis.__sentMessages ??= []).push({ sessionId, text }); return 'q1'; };",
     "@/lib/format-utils/toast": "export const showToast = (message, options) => { (globalThis.__toasts ??= []).push({ message, ...options }); };",
     // The chat's project: none, unless a test puts one here.
@@ -627,9 +627,12 @@ test("A line of the diff shows the file at that line and comes back to the diff"
   const { view } = await readyPane("unstaged", { staging: true });
   const line = (text) => [...view.container.querySelectorAll("main .line")].find((element) => element.textContent.endsWith(text) && !element.closest(".hidden"));
   const viewer = () => view.container.querySelector("[data-viewer]")?.dataset.viewer;
-  await view.act(() => line("new").dispatchEvent(new Event("mouseover", { bubbles: true })));
-  assert.equal(view.container.querySelectorAll('[aria-label="Show this line in the file"]').length, 1, "only the line under the pointer has buttons");
-  await view.act(async () => button(view, "Show this line in the file").click());
+  assert.equal(
+    view.container.querySelectorAll("main .line").length,
+    view.container.querySelectorAll('main .line [aria-label="Show this line in the file"]').length,
+    "every diff line mounts its actions for zero-rerender CSS hover/focus reveal",
+  );
+  await view.act(async () => line("new").querySelector('[aria-label="Show this line in the file"]').click());
   assert.equal(viewer(), "/repo/a.ts:2");
   assert.match(view.container.textContent, /Line 2 of the file as it is now/);
   assert.equal(line("new"), undefined);
@@ -791,9 +794,8 @@ test("Notes on a working folder's file name it by its full path and are not show
     await answer(view, diff, { ...diff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
   };
   await review("In the library.");
-  const line = [...view.container.querySelectorAll("main div")].filter((element) => element.textContent.endsWith("new")).at(-1);
-  await view.act(() => line.dispatchEvent(new Event("mouseover", { bubbles: true })));
-  await view.act(async () => button(view, "Comment on this line").click());
+  const line = [...view.container.querySelectorAll("main .line")].find((element) => element.textContent.endsWith("new"));
+  await view.act(async () => line.querySelector('[aria-label="Comment on this line"]').click());
   const input = view.container.querySelector("textarea");
   Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, "Why new?");
   await view.act(() => input.dispatchEvent(new Event("input", { bubbles: true })));
@@ -882,5 +884,91 @@ test("A failed Review with agent only makes the button usable again", async () =
   await answer(view, wait, { status: "error", error_code: "UNKNOWN_REVIEW" });
   assert.equal(button(view, "Review with agent").disabled, false);
   assert.equal(view.container.querySelector("[data-note=finding]"), null);
+  await view.unmount();
+});
+
+test("Review options expose Sort by controls and forward selected sort across protocol requests", async () => {
+  const { view } = await readyPane("unstaged", { staging: true });
+  const [, moreMenu] = view.container.querySelectorAll("header [role=menu]");
+  assert.ok(moreMenu.textContent.includes("Sort by"), "Review options menu includes Sort by submenu");
+
+  const pickMenu = (label) => view.act(async () => {
+    const item = [...view.container.querySelectorAll("header [role=menuitem]")]
+      .find((el) => el.textContent.trim() === label);
+    assert.ok(item, `menu item "${label}" exists`);
+    item.click();
+  });
+
+  await pickMenu("Recent");
+  await settle(view);
+  const recentScope = sentOf("review_scope").at(-1);
+  assert.equal(recentScope.payload.sort, "recent");
+  assert.equal(recentScope.payload.cursor, null);
+  await answer(view, recentScope, scopeAnswer(recentScope, {
+    status: "ready", snapshot_id: "snap-recent", files: FILES, file_count: 2, source: "git", staging: true,
+  }));
+  const recentDiff = sentOf("review_file_diff").at(-1);
+  assert.equal(recentDiff.payload.sort, "recent");
+  await answer(view, recentDiff, { ...recentDiff.payload, diff: DIFF, diff_state: "available", line_count: 4 });
+
+  await view.act(async () => button(view, "Stage file").click());
+  assert.equal(sentOf("review_stage").at(-1).payload.sort, "recent");
+  await answer(view, sentOf("review_stage").at(-1), { status: "blocked" });
+
+  await pickMenu("Category");
+  await settle(view);
+  assert.equal(sentOf("review_scope").at(-1).payload.sort, "category");
+  await view.unmount();
+});
+
+test("Review file filter SearchInput sends trimmed query, stays mounted on zero matches, and clears cleanly", async () => {
+  const { view } = await readyPane("unstaged");
+  const filterInput = () => view.container.querySelector('aside input[aria-label="Filter files"]');
+  assert.ok(filterInput(), "SearchInput renders in the file rail when files exist");
+
+  const setInputValue = async (value) => {
+    const el = filterInput();
+    await view.act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  // Typing debounces and trims query before sending review_scope.
+  await setInputValue("  b.ts  ");
+  assert.equal(sentOf("review_scope").length, 1, "debounced before firing immediately");
+  await view.act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+  await settle(view);
+  const filteredScope = sentOf("review_scope").at(-1);
+  assert.equal(filteredScope.payload.query, "b.ts");
+  assert.equal(filteredScope.payload.cursor, null);
+
+  // Zero-match filter keeps SearchInput mounted and shows filter-specific empty notice.
+  await answer(view, filteredScope, scopeAnswer(filteredScope, {
+    status: "ready", snapshot_id: "snap-empty", files: [], file_count: 0,
+  }));
+  assert.ok(filterInput(), "SearchInput stays mounted when query matches 0 files");
+  assert.match(view.container.querySelector("aside").textContent, /No files match this filter/);
+  assert.doesNotMatch(view.container.textContent, /No changes in this scope/);
+
+  // Escape immediately clears the query and reloads unfiltered files without unmounting SearchInput.
+  await view.act(() => {
+    filterInput().dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" }));
+  });
+  await settle(view);
+  const clearedScope = sentOf("review_scope").at(-1);
+  assert.equal(clearedScope.payload.query, "");
+  assert.equal(filterInput().value, "");
+  await answer(view, clearedScope, scopeAnswer(clearedScope, {
+    status: "ready", snapshot_id: "snap-restored", files: FILES, file_count: 2,
+  }));
+
+  // Enter flushes query immediately without waiting for debounce.
+  await setInputValue("a.ts");
+  await view.act(() => {
+    filterInput().dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Enter" }));
+  });
+  await settle(view);
+  assert.equal(sentOf("review_scope").at(-1).payload.query, "a.ts");
   await view.unmount();
 });

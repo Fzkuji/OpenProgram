@@ -21,6 +21,10 @@ fallback for anything the Worker does not name:
   its requests sent (``models/providers/recording/wire_facts.py``);
 * ``no_web``: a ``chat`` command's ``turn_no_web`` runs that turn with no
   web tool and no provider-side search (``openprogram --print --no-web``);
+* ``turn_print_controls``: a ``chat`` command's ``turn_max_turns``,
+  ``turn_max_budget_usd``, ``turn_fallback_models``, ``turn_allowed_tools``,
+  ``turn_disallowed_tools`` and ``turn_append_system_prompt`` apply to that
+  turn only;
 * ``repeat_send``: a send, function run, retry or edit repeated with its
   ``client_request_id`` is answered ``request_admitted`` with the execution
   of the first one, whatever became of it, and starts nothing
@@ -70,7 +74,7 @@ HISTORY_PROTOCOL = 3
 
 #: What a ``chat`` turn's frames carry, beside the control capabilities.
 CHAT_CAPABILITIES = ("structured_output", "error_kind", "turn_overrides", "wire_facts",
-                     "no_web", "repeat_send")
+                     "no_web", "turn_print_controls", "repeat_send")
 
 #: What another computer's Worker relies on to list and forward here.
 REMOTE_CAPABILITY = "remote_machine"

@@ -241,12 +241,14 @@ class DispatchOperations:
             if canonical is not None and canonical.status.value in {
                 "completed", "cancelled", "failed", "interrupted",
             }:
+                projected_ok = False
                 try:
                     self._project_canonical_terminal(
                         canonical,
                         admission_owner_instance_id=self._instance_id,
                         admission_lease_generation=claim.lease_generation,
                     )
+                    projected_ok = True
                 except Exception:
                     shared._log.exception(
                         "failed to project terminal claim for %s",
@@ -266,6 +268,8 @@ class DispatchOperations:
                             "failed to park terminal claim for %s",
                             claim.job_id,
                         )
+                if projected_ok:
+                    self.retire_external_waiter(claim.job_id)
                 self._dispatch_wake.set()
                 return None
             reason_code = (
@@ -306,10 +310,12 @@ class DispatchOperations:
                 if projection is not None:
                     self._broadcast_job_status(projection)
                     self._update_attach_card(projection)
-                self._wake_done(claim.job_id)
                 with self._lock:
                     self._jobs.pop(claim.job_id, None)
-                    self._done_events.pop(claim.job_id, None)
+                    done = self._done_events.pop(claim.job_id, None)
+                if done is not None:
+                    done.set()
+                self._notify_job_waiters(claim.job_id)
                 self._dispatch_wake.set()
             return None
         claimed_monotonic = self._monotonic()
@@ -410,7 +416,10 @@ class DispatchOperations:
                         )
                 with self._lock:
                     self._jobs.pop(claim.job_id, None)
-                    self._done_events.pop(claim.job_id, None)
+                    done = self._done_events.pop(claim.job_id, None)
+                if done is not None:
+                    done.set()
+                self._notify_job_waiters(claim.job_id)
                 blocked_sessions.add(claim.session_id)
                 return None
             if (
@@ -442,6 +451,7 @@ class DispatchOperations:
             )
             if current_execution is not None:
                 self._project_canonical_terminal(current_execution)
+            self._retire_claim(claim.job_id, done_ev)
             self._dispatch_wake.set()
             return None
         canonical_attempt, canonical_running, canonical_binding = canonical_claim

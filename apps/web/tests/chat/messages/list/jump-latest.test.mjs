@@ -91,3 +91,39 @@ test("a conversation's first render mounts its last screen of rows", async () =>
   assert.equal(live.has("r54"), true);
   assert.equal(live.has("r0"), false, "rows far above the end stay recycled");
 });
+
+test("Jump to latest stays horizontally centred in single-pane and split-pane containers", () => {
+  const jumpCss = readFileSync(new URL("../../../../app/styles/chat/pane/jump-latest.css", import.meta.url), "utf8");
+  const layoutCss = readFileSync(new URL("../../../../app/styles/chat/pane/layout.css", import.meta.url), "utf8");
+  const peerCss = readFileSync(new URL("../../../../app/styles/chat/pane/peer-session-pane.css", import.meta.url), "utf8");
+  const transcriptCss = readFileSync(new URL("../../../../app/styles/chat/pane/transcript.css", import.meta.url), "utf8");
+  const phoneAppCss = readFileSync(new URL("../../../../app/styles/base/phone-app.css", import.meta.url), "utf8");
+
+  const anchorMatch = jumpCss.match(/\.jump-latest-anchor\s*\{([^}]*)\}/);
+  assert.ok(anchorMatch, ".jump-latest-anchor rule must exist");
+  const anchor = anchorMatch[1];
+  assert.match(anchor, /\bposition:\s*absolute\s*;/);
+  assert.match(anchor, /\bleft:\s*0\s*;/);
+  assert.match(anchor, /\bright:\s*0\s*;/);
+  assert.match(anchor, /\bdisplay:\s*flex\s*;/);
+  assert.match(anchor, /\bjustify-content:\s*center\s*;/);
+  assert.match(anchor, /\balign-items:\s*flex-end\s*;/);
+  assert.match(anchor, /\bbottom:\s*calc\(var\(--main-composer-height,\s*0px\)\s*\+\s*12px\)\s*;/);
+  assert.doesNotMatch(anchor, /\bjustify-content:\s*flex-end\b/, "must not push the button to the right edge of its pane");
+  assert.doesNotMatch(anchor, /\bwidth\s*:/, "anchor spans left:0..right:0 so centering works at every pane width and phone overrides shrink-to-fit");
+  assert.doesNotMatch(jumpCss, /@media[^{]*\{[^}]*\.jump-latest-anchor\s*\{[^}]*\bwidth\s*:/s);
+
+  assert.match(layoutCss, /#chatView\s*\{[^}]*\bposition:\s*relative\s*;/s, "#chatView must establish the containing block in single-pane mode");
+  assert.match(peerCss, /\.peer-session-pane\s*\{[^}]*\bposition:\s*relative\s*;/s, ".peer-session-pane must establish the containing block in split-pane mode");
+  assert.match(transcriptCss, /\.jump-latest-anchor\s*\{[^}]*--main-composer-height:\s*inherit\s*;/s);
+  assert.match(jumpCss, /#chatView\[data-effort-open\]\s+\.jump-latest-anchor,\s*\.peer-session-pane\[data-effort-open\]\s+\.jump-latest-anchor\s*\{[^}]*opacity:\s*0\s*;/s);
+  assert.match(phoneAppCss, /\.phone-conversation\s+\.jump-latest-anchor\s*\{[^}]*left:\s*auto\s*!important;[^}]*right:\s*16px\s*!important;/);
+
+  const peerTsx = readFileSync(new URL("../../../../components/chat/pane/peer-session-pane.tsx", import.meta.url), "utf8");
+  const workbenchTsx = readFileSync(new URL("../../../../components/workbench/live-session-card.tsx", import.meta.url), "utf8");
+  assert.match(messageList, /document\.getElementById\("chatView"\)/);
+  assert.match(messageList, /<JumpLatestButton[\s\S]*?portalTarget=\{jumpHost\}/);
+  assert.match(peerTsx, /<JumpLatestButton\b(?![^>]*portalTarget)/, "PeerSessionPane must render JumpLatestButton inside its own pane");
+  assert.match(peerTsx, /pane\.style\.setProperty\("--main-composer-height",\s*`\$\{raw\}px`\)/);
+  assert.match(workbenchTsx, /<JumpLatestButton\b(?![^>]*portalTarget)/, "LiveSessionCard must render JumpLatestButton inside its own pane");
+});

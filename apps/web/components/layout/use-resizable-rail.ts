@@ -22,19 +22,80 @@ const FLOATING_PACE = { duration: RAIL_MOVE_MS, easing: RAIL_FLOATING_EASING };
 // A move whose width does not report its end settles after this.
 const SETTLE_FALLBACK_MS = RAIL_MOVE_MS + 120;
 const KEYBOARD_STEP = 24;
-// A drag this close to a snap width rests on it.
-const SNAP_REACH = 8;
+// Magnetic detent thresholds: a drag pulls onto a snap width within
+// SNAP_ENTER_REACH and holds there until the pointer pulls past
+// SNAP_EXIT_REACH, so passing a snap point feels distinct without jitter.
+export const SNAP_ENTER_REACH = 14;
+export const SNAP_EXIT_REACH = 24;
+
+export interface SnapOptions {
+  /** Snap point currently held by the active drag, if any. */
+  held?: number | null;
+  /** Raw pointer width from the previous move event, to catch fast drags
+   *  that cross a snap point in a single frame. */
+  previousWidth?: number | null;
+  /** Capture radius when approaching a snap point. */
+  enterReach?: number;
+  /** Breakout radius once latched onto a snap point. */
+  exitReach?: number;
+}
+
+export interface SnapResult {
+  width: number;
+  snapped: number | null;
+}
+
+/** Resolves a drag's raw `width` against `snaps` with asymmetric entry/exit
+ *  hysteresis. Once latched onto a snap point (`held`), the rail stays there
+ *  until the pointer pulls past `exitReach`. Fast moves that cross a snap
+ *  point between `previousWidth` and `width` still catch it while within
+ *  `exitReach`. */
+export function resolveSnapWidth(
+  width: number,
+  snaps: readonly number[],
+  {
+    held = null,
+    previousWidth = null,
+    enterReach = SNAP_ENTER_REACH,
+    exitReach = SNAP_EXIT_REACH,
+  }: SnapOptions = {},
+): SnapResult {
+  if (held !== null && snaps.includes(held)) {
+    const heldOff = Math.abs(width - held);
+    if (heldOff <= exitReach) {
+      let bestSnap = held;
+      let bestOff = heldOff;
+      for (const snap of snaps) {
+        if (snap === held) continue;
+        const off = Math.abs(width - snap);
+        if (off <= enterReach && off < bestOff) {
+          bestSnap = snap;
+          bestOff = off;
+        }
+      }
+      return { width: bestSnap, snapped: bestSnap };
+    }
+  }
+
+  let bestSnap: number | null = null;
+  let bestOff = Number.POSITIVE_INFINITY;
+  for (const snap of snaps) {
+    const off = Math.abs(width - snap);
+    const crossed = previousWidth !== null
+      && ((previousWidth < snap && width > snap) || (previousWidth > snap && width < snap));
+    const catches = off <= enterReach || (crossed && off <= exitReach);
+    if (catches && off < bestOff) {
+      bestSnap = snap;
+      bestOff = off;
+    }
+  }
+  return bestSnap !== null ? { width: bestSnap, snapped: bestSnap } : { width, snapped: null };
+}
 
 /** Where a drag at `width` rests: on the nearest snap width within `reach`,
  *  and where it is everywhere else. */
-export function snapWidth(width: number, snaps: readonly number[], reach = SNAP_REACH): number {
-  let best = width;
-  let distance = reach + 1;
-  for (const snap of snaps) {
-    const off = Math.abs(width - snap);
-    if (off <= reach && off < distance) { best = snap; distance = off; }
-  }
-  return best;
+export function snapWidth(width: number, snaps: readonly number[], reach = SNAP_ENTER_REACH): number {
+  return resolveSnapWidth(width, snaps, { enterReach: reach, exitReach: reach }).width;
 }
 // The way back to the default width. It is walked a frame at a time like a
 // drag: a transition would move the rail's edge alone, while everything
@@ -356,10 +417,17 @@ export function useResizableRail({
     }, SETTLE_FALLBACK_MS);
     return () => window.clearTimeout(timer);
   }, [open, phone]);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startWidth: number;
+    lastRawWidth: number;
+    snappedWidth: number | null;
+  } | null>(null);
   const handleRef = useRef<HTMLDivElement | null>(null);
   const dragRafRef = useRef(0);
   const liveWidthRef = useRef(shownWidth);
+  const snappedRef = useRef(false);
+  const [snappedState, setSnappedState] = useState(false);
   const [gliding, setGliding] = useState(false);
   const glide = useRef(0);
   const cancelDragRaf = useCallback(() => {
@@ -373,21 +441,46 @@ export function useResizableRail({
     glide.current = 0;
     setGliding(false);
   }, []);
+
+  const setHandleSnapped = useCallback((next: boolean) => {
+    snappedRef.current = next;
+    const handle = handleRef.current;
+    if (handle && typeof handle.setAttribute === "function") {
+      if (next) handle.setAttribute("data-snapped", "");
+      else handle.removeAttribute("data-snapped");
+    }
+    // Keep zero mid-drag React re-renders when shellRef is mounted; still
+    // mirror into state in headless hook tests (no mounted shellRef) and
+    // unconditionally clear state on exit.
+    if (!shellRef.current || !next) {
+      setSnappedState((prev) => (prev === next ? prev : next));
+    }
+  }, []);
+
   useEffect(() => () => {
+    dragRef.current = null;
     stopGlide();
     cancelDragRaf();
+    snappedRef.current = false;
+    handleRef.current?.removeAttribute?.("data-snapped");
   }, [stopGlide, cancelDragRaf]);
+
+  useLayoutEffect(() => {
+    if (!resizing) {
+      snappedRef.current = false;
+      handleRef.current?.removeAttribute?.("data-snapped");
+    }
+  }, [resizing]);
 
   const applyLiveWidth = useCallback((w: number, snapped: boolean) => {
     const shell = shellRef.current;
     if (shell) shell.style.width = `${w}px`;
     const handle = handleRef.current;
-    if (handle && typeof handle.setAttribute === "function") {
-      if (storageKey) handle.setAttribute("aria-valuenow", String(w));
-      if (snapped) handle.setAttribute("data-snapped", "");
-      else handle.removeAttribute("data-snapped");
+    if (handle && typeof handle.setAttribute === "function" && storageKey) {
+      handle.setAttribute("aria-valuenow", String(w));
     }
-  }, [storageKey]);
+    setHandleSnapped(snapped);
+  }, [storageKey, setHandleSnapped]);
 
   const onPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -399,32 +492,46 @@ export function useResizableRail({
       cancelDragRaf();
       handleRef.current = event.currentTarget;
       liveWidthRef.current = shownWidth;
-      dragRef.current = { startX: event.clientX, startWidth: shownWidth };
+      const initialSnap = storageKey && snapsRef.current.includes(shownWidth) ? shownWidth : null;
+      dragRef.current = {
+        startX: event.clientX,
+        startWidth: shownWidth,
+        lastRawWidth: shownWidth,
+        snappedWidth: initialSnap,
+      };
+      // Never light up the blue snap indicator on bare pointerdown before dragging.
+      setHandleSnapped(false);
       setResizing(true);
     },
-    [shownWidth, open, stopGlide, cancelDragRaf],
+    [shownWidth, open, storageKey, stopGlide, cancelDragRaf, setHandleSnapped],
   );
 
   const finishResize = useCallback(() => {
     cancelDragRaf();
     const wasDragging = dragRef.current !== null;
+    dragRef.current = null;
     const finalWidth = shellRef.current ? liveWidthRef.current : widthRef.current;
     if (wasDragging) {
       if (shellRef.current) {
+        applyLiveWidth(finalWidth, false);
         widthRef.current = finalWidth;
         setWidth(finalWidth);
+      } else {
+        setHandleSnapped(false);
       }
       if (storageKey) storeWidth(storageKey, finalWidth, defaultWidth);
+    } else {
+      setHandleSnapped(false);
     }
-    dragRef.current = null;
     setResizing(false);
-  }, [storageKey, defaultWidth, cancelDragRaf]);
+  }, [storageKey, defaultWidth, cancelDragRaf, applyLiveWidth, setHandleSnapped]);
 
   const resetWidth = useCallback(() => {
     if (!storageKey || !open) return;
     storeWidth(storageKey, defaultWidth, defaultWidth);
     stopGlide();
     cancelDragRaf();
+    setHandleSnapped(false);
     const from = Math.min(widthRef.current, limitRef.current);
     const still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (still || Math.abs(from - defaultWidth) < 2) {
@@ -439,7 +546,7 @@ export function useResizableRail({
       const next = Math.round(from + (defaultWidth - from) * easeOut(progress));
       liveWidthRef.current = next;
       if (shellRef.current) {
-        applyLiveWidth(next, progress >= 1);
+        applyLiveWidth(next, false);
       } else {
         setWidth(next);
       }
@@ -450,7 +557,7 @@ export function useResizableRail({
       setGliding(false);
     };
     glide.current = window.requestAnimationFrame(step);
-  }, [defaultWidth, open, stopGlide, cancelDragRaf, applyLiveWidth, storageKey]);
+  }, [defaultWidth, open, stopGlide, cancelDragRaf, applyLiveWidth, setHandleSnapped, storageKey]);
 
   const onKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -501,28 +608,48 @@ export function useResizableRail({
         dragRef.current = null;
         liveWidthRef.current = drag.startWidth;
         if (shellRef.current) applyLiveWidth(drag.startWidth, false);
+        else setHandleSnapped(false);
         setResizing(false);
         setWidth(drag.startWidth);
         collapseRef.current();
         return;
       }
-      const next = storageKey ? snapWidth(moved, snapsRef.current) : moved;
-      const clamped = Math.max(minWidth, Math.min(limitRef.current, next));
+      const currentLimit = limitRef.current;
+      let next = moved;
+      let snappedTo: number | null = null;
+      if (storageKey) {
+        const reachableSnaps = snapsRef.current.filter((snap) => snap >= minWidth && snap <= currentLimit);
+        const resolved = resolveSnapWidth(moved, reachableSnaps, {
+          held: drag.snappedWidth,
+          previousWidth: drag.lastRawWidth,
+        });
+        next = resolved.width;
+        snappedTo = resolved.snapped;
+      }
+      const clamped = Math.max(minWidth, Math.min(currentLimit, next));
+      if (storageKey && snappedTo === null && clamped === currentLimit && snapsRef.current.includes(currentLimit)) {
+        snappedTo = currentLimit;
+      } else if (snappedTo !== null && clamped !== snappedTo) {
+        snappedTo = null;
+      }
+      drag.lastRawWidth = moved;
+      drag.snappedWidth = snappedTo;
       liveWidthRef.current = clamped;
       if (!shellRef.current) {
         setWidth(clamped);
+        setHandleSnapped(snappedTo !== null);
         return;
       }
       if (!dragRafRef.current) {
         dragRafRef.current = window.requestAnimationFrame(() => {
           dragRafRef.current = 0;
-          const w = liveWidthRef.current;
-          const snapped = Boolean(storageKey && snapsRef.current.includes(w));
-          applyLiveWidth(w, snapped);
+          const currentDrag = dragRef.current;
+          if (!currentDrag) return;
+          applyLiveWidth(liveWidthRef.current, currentDrag.snappedWidth !== null);
         });
       }
     },
-    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth],
+    [direction, minWidth, finishResize, storageKey, cancelDragRaf, applyLiveWidth, setHandleSnapped],
   );
 
   // While the width follows a drag or a glide, what is laid out at the open
@@ -581,12 +708,13 @@ export function useResizableRail({
      *  traced). Closed, or closing, it takes no pointer and is hidden from
      *  assistive technology (styles/base/layout.css). */
     resizeHandleProps: {
+      ref: handleRef,
       className: "rail-resize-handle",
       "data-edge": direction === 1 ? "right" : "left",
       "data-off": open ? undefined : "",
       "aria-hidden": open ? undefined : true,
       "data-resizing": resizing,
-      "data-snapped": resizing && storageKey && snaps.includes(shownWidth) ? "" : undefined,
+      "data-snapped": resizing && snappedState ? "" : undefined,
       onPointerDown,
       onPointerMove,
       onPointerUp: finishResize,

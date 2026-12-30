@@ -8,13 +8,20 @@ from openprogram.state.memory.management.config import (
 )
 
 
-def test_the_defaults_wait_for_compaction_and_leave_imports_unwritten():
+def test_the_defaults_capture_promptly_and_leave_imports_unwritten():
     config = load_memory_config({})
-    assert config.writer_trigger == "compaction"
-    assert config.writer_idle_minutes == 360
+    assert config.writer_trigger == "auto"
+    assert config.writer_idle_minutes == 20
+    assert config.writer_trigger_turns == 12
     assert config.writer_imported_sessions is False
     assert config.organize_daily_tokens == 300_000
-    assert config.write_batch_tokens == COMPACTION_BATCH_TOKENS
+    assert config.write_batch_tokens == 16_000
+    assert config.retrieval_method == "auto"
+    assert config.retrieval_embedding_model == ""
+    # Backwards-compatible explicit compaction mode keeps its larger batch size.
+    compaction = load_memory_config({"memory": {"writer": {"trigger": "compaction"}}})
+    assert compaction.writer_trigger == "compaction"
+    assert compaction.write_batch_tokens == COMPACTION_BATCH_TOKENS
 
 
 def test_the_tokens_trigger_keeps_its_own_batch_size_and_bad_values_fall_back():
@@ -24,13 +31,17 @@ def test_the_tokens_trigger_keeps_its_own_batch_size_and_bad_values_fall_back():
     }}})
     assert (config.writer_trigger, config.write_batch_tokens) == ("tokens", 8_000)
     assert config.writer_idle_minutes == 45 and config.writer_imported_sessions
-    odd = load_memory_config({"memory": {"writer": {"trigger": "often", "idle_minutes": 1}}})
-    assert (odd.writer_trigger, odd.writer_idle_minutes) == ("compaction", 360)
+    odd = load_memory_config({"memory": {"writer": {
+        "trigger": "often", "idle_minutes": 1, "trigger_turns": 2,
+    }}})
+    assert (odd.writer_trigger, odd.writer_idle_minutes, odd.writer_trigger_turns) == ("auto", 20, 12)
     with pytest.raises(ValueError):
         MemoryConfig(writer_trigger="often")
+    with pytest.raises(ValueError):
+        MemoryConfig(writer_trigger_turns=2)
 
 
-def test_a_live_conversation_is_written_only_after_it_was_compacted(monkeypatch):
+def test_compaction_mode_waits_for_compaction_and_auto_flushes_promptly(monkeypatch):
     from openprogram.state.memory import local_backend, writing
 
     calls = []
@@ -40,7 +51,10 @@ def test_a_live_conversation_is_written_only_after_it_was_compacted(monkeypatch)
         return None
 
     monkeypatch.setattr(writing, "write", write)
-    monkeypatch.setattr(local_backend, "load_memory_config", lambda: MemoryConfig())
+    monkeypatch.setattr(
+        local_backend, "load_memory_config",
+        lambda: MemoryConfig(writer_trigger="compaction"),
+    )
     backend = local_backend.LocalMemoryBackend()
     writing._compacted.discard("live")
     assert backend.write(session_id="live") is None and calls == []
@@ -55,6 +69,20 @@ def test_a_live_conversation_is_written_only_after_it_was_compacted(monkeypatch)
             "token_threshold": COMPACTION_BATCH_TOKENS, "force": True, "due": False})
     finally:
         writing._compacted.discard("live")
+    # Default auto mode flushes on compaction, on turn cadence, and on idle.
+    monkeypatch.setattr(local_backend, "load_memory_config", lambda: MemoryConfig())
+    writing._live_turns.reset("auto-live")
+    for _ in range(5):
+        assert backend.write(session_id="auto-live") is None
+    assert all(sid != "auto-live" for sid, _ in calls)
+    backend.write(session_id="auto-live")
+    assert calls[-1] == ("auto-live", {
+        "token_threshold": 16_000, "force": False, "due": False, "turn_threshold": 12,
+    })
+    backend.write([], session_id="auto-idle", force=True)
+    assert calls[-1] == ("auto-idle", {
+        "token_threshold": 16_000, "force": True, "due": False,
+    })
     # With the tokens trigger every turn is offered, as before.
     monkeypatch.setattr(
         local_backend, "load_memory_config",

@@ -1,9 +1,9 @@
 <title>Compaction</title>
-<meta name="description" content="How compaction stores a summary per chain, changes what the model reads, recovers from an overflow, restores working state and protects HEAD.">
+<meta name="description" content="How CLM-Epoch hybrid compaction stores zero-migration Epoch v2 nodes, enforces six security zones, compacts intra-turn rounds, restores state, preserves prefix cache, and protects HEAD.">
 <h1 id="context-compaction">Compaction</h1>
 
 <figure>
-<svg class="fig-wide" viewBox="0 0 680 196" role="img" aria-label="The stored chain stays unchanged: root, then covered turns A, B and C, then kept turns K1 and K2. Summary node S has the root as predecessor and lists A, B and C in covers_ids. The request sent to the model is: system prompt, S as a user message, the kept tail verbatim, then the new user message.">
+<svg class="fig-wide" viewBox="0 0 680 196" role="img" aria-label="The stored chain stays unchanged: root, then covered turns A, B and C, then kept turns K1 and K2. Epoch summary node S has the root as predecessor and lists A, B and C in covers_ids. The request sent to the model is: stable tools, system prompt, S rendered as six partitioned zones in one user message, the kept tail verbatim, then the new user message.">
   <defs><marker id="cp-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L8 4L0 8z"/></marker></defs>
   <text class="t-soft" x="0" y="34">Stored</text>
   <text class="t-big" x="84" y="34">ROOT</text>
@@ -22,9 +22,9 @@
   <text class="t-cmd notranslate" translate="no" x="184" y="74">covers_ids</text>
   <path class="ln" d="M104 42V104H238" marker-end="url(#cp-a)"/>
   <text class="t-big" x="248" y="110">S</text>
-  <text class="t-soft" x="272" y="110">one summary node; predecessor is the splice point</text>
+  <text class="t-soft" x="272" y="110">one Epoch v2 (or v1) summary node; predecessor is the splice point</text>
   <text class="t-soft" x="0" y="168">Sent</text>
-  <text x="84" y="168">system prompt</text>
+  <text x="84" y="168">tools + system</text>
   <text class="t-big" x="196" y="168">S</text>
   <text x="222" y="168">kept tail, verbatim</text>
   <text x="372" y="168">new user message</text>
@@ -32,364 +32,282 @@
 <dl class="pairs fig-narrow">
 <dt>Stored</dt><dd>ROOT, A, B, C, K1, K2; HEAD stays on K2</dd>
 <dt>Summary</dt><dd>S: predecessor ROOT, <code translate="no">covers_ids</code> A, B, C</dd>
-<dt>Sent</dt><dd>system prompt, S as user input, kept tail verbatim, new user message</dd>
+<dt>Sent</dt><dd>stable tools, system prompt, S as one user message, kept tail verbatim, new user message</dd>
 </dl>
 </figure>
 
-<p>A summary stands in for the turns it covers on every chain that holds them all, and each chain reads its own. One rule, <code translate="no">active_summary_for_chain</code> (<code translate="no">state/store/session/reading/summaries.py</code>), serves the render, the compaction input and the graph builder, so they never disagree. The capsule that draws a summary: <a href="../runtime/dag/rendering.html">DAG rendering §9</a>.</p>
+<p>OpenProgram defaults to the CLM-Epoch hybrid scheme (<code translate="no">context.compaction_mode</code>: <code translate="no">clm_epoch</code>, <code translate="no">classic</code>, or <code translate="no">clm_immediate</code>). One rule, <code translate="no">active_summary_for_chain</code> (<code translate="no">state/store/session/reading/summaries.py</code>), serves the render, compaction input, and DAG builder (<a href="../runtime/dag/rendering.html">DAG rendering §9</a>).</p>
 
-<h2 id="data-model">Summary node</h2>
+<h2 id="data-model">Epoch v2 and summary nodes</h2>
+<p>Zero-migration <code translate="no">schema_version</code> 2 Epoch nodes live in <code translate="no">attrs</code> on existing <code translate="no">kind="summary"</code> SQLite nodes. Contiguous <code translate="no">first..last</code> and <code translate="no">covers_ids</code> remain identical to legacy v1 summaries, so index reads, branch isolation, and rewind fallback work unchanged.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Field</th><th scope="col">Value</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">id</code></th><td><code translate="no">summary_&lt;hex&gt;</code></td></tr>
 <tr><th scope="row"><code translate="no">role</code></th><td><code translate="no">llm</code>, <code translate="no">name = "context/summary"</code></td></tr>
-<tr><th scope="row"><code translate="no">output</code></th><td><code translate="no">The earlier part of this conversation was compacted into this summary:\n&lt;text&gt;</code>. A node written before this prefix keeps <code translate="no">[Previous conversation summary]\n</code> and renders as it did</td></tr>
-<tr><th scope="row"><code translate="no">predecessor</code></th><td>Predecessor of the first covered node</td></tr>
-<tr><th scope="row"><code translate="no">metadata.covers_ids</code></th><td>Ordered ids of the chain nodes it replaces</td></tr>
-<tr><th scope="row"><code translate="no">metadata.render_role</code></th><td><code translate="no">user</code> for every new node; a node without it is an assistant message</td></tr>
-<tr><th scope="row"><code translate="no">metadata.restored_state</code>, <code translate="no">restored_files</code></th><td>The working state written after the summary, and the path lists the next compaction adds to (<a href="#restores">What a compaction restores</a>)</td></tr>
-<tr><th scope="row"><code translate="no">metadata.carried_tool_names</code></th><td>Deferred tools the covered turns loaded</td></tr>
-<tr><th scope="row">Facts</th><td><code translate="no">trigger</code> (<code translate="no">manual</code>, <code translate="no">auto</code>, <code translate="no">reactive</code>, <code translate="no">mid_turn</code>, <code translate="no">model_downshift</code>), <code translate="no">model</code>, <code translate="no">tokens_before</code>, <code translate="no">tokens_after</code>, <code translate="no">summarised_count</code>, <code translate="no">compacted_at</code>; written with the node</td></tr>
+<tr><th scope="row"><code translate="no">predecessor</code></th><td>Predecessor of the first covered node (or the owning reply for intra-turn epochs)</td></tr>
+<tr><th scope="row"><code translate="no">metadata.covers_ids</code></th><td>Ordered ids of the covered chain turns or completed intra-turn <code translate="no">ROLE_CODE</code> nodes</td></tr>
+<tr><th scope="row"><code translate="no">metadata.schema_version</code></th><td><code translate="no">2</code> for CLM-Epoch nodes (<code translate="no">runtime/context/compaction/epoch.py</code>); absent on legacy v1 summaries</td></tr>
+<tr><th scope="row"><code translate="no">metadata.compaction_mode</code></th><td><code translate="no">clm_epoch</code> (proactive self-commit), <code translate="no">harness_summary</code> (fallback summarizer), or <code translate="no">lcm_rollup</code>; optional <code translate="no">scope = "intra_turn"</code></td></tr>
+<tr><th scope="row">Epoch lineage</th><td><code translate="no">epoch_seq</code>, <code translate="no">parent_epoch_id</code>, <code translate="no">epoch_depth</code> (0 leaf, 1–2 LCM rollup), and <code translate="no">epoch_index</code> pointers to archived epochs</td></tr>
+<tr><th scope="row">Structured payload</th><td><code translate="no">working_state</code>, runtime-snapshotted <code translate="no">pinned_items</code>, collapsed <code translate="no">spans</code>, <code translate="no">verified_directives</code>, <code translate="no">provenance</code>, and monotonic <code translate="no">memory_policy</code></td></tr>
+<tr><th scope="row"><code translate="no">metadata.restored_state</code>, <code translate="no">restored_files</code></th><td>Verified working state block and cumulative path lists (<a href="#restores">What a compaction restores</a>)</td></tr>
+<tr><th scope="row"><code translate="no">metadata.carried_tool_names</code>, <code translate="no">carried_tool_records</code></th><td>Deferred tools loaded in covered turns or intra-turn rounds, preserved in first-load order with source call ids</td></tr>
+<tr><th scope="row">Facts</th><td><code translate="no">trigger</code> (<code translate="no">clm_self</code>, <code translate="no">manual</code>, <code translate="no">auto</code>, <code translate="no">reactive</code>, <code translate="no">mid_turn</code>, <code translate="no">model_downshift</code>), <code translate="no">model</code>, <code translate="no">tokens_before</code>, <code translate="no">tokens_after</code>, <code translate="no">tokens_saved</code>, <code translate="no">summarised_count</code>, <code translate="no">compacted_at</code></td></tr>
 </tbody>
 </table>
 <ul>
-<li><strong>Append-only.</strong> One node written, complete, in one write: no cloned tail, no edge rewrites, no head movement, no metadata stamped afterwards, no session field naming it. Ignoring the summary reconstructs the original view.</li>
-<li><strong>Ids, not seq intervals.</strong> Sibling branches interleave seqs, so an interval would drag in dead forks and change with HEAD.</li>
-<li><strong><code translate="no">covers_ids</code> is a contiguous segment of real turns.</strong> It never names a summary: re-compaction extends the old segment by the new turns.</li>
+<li><strong>Append-only.</strong> One complete write per epoch: no cloned tail, no edge rewrites, no HEAD movement, and no post-hoc mutation.</li>
+<li><strong>Ids, not seq intervals.</strong> Sibling branches interleave sequence numbers; explicit ids prevent cross-branch leakage.</li>
+<li><strong>Contiguous real coverage.</strong> Cross-turn <code translate="no">covers_ids</code> expands any absorbed summary to real turn ids; intra-turn epochs cover completed <code translate="no">ROLE_CODE</code> nodes.</li>
 </ul>
 
+<h2 id="clm-security-zones">Six security trust zones and Edit Gate</h2>
+<p><code translate="no">render_dag_messages</code> (<code translate="no">runtime/context/session_dag/render.py</code>) dispatches <code translate="no">schema_version</code> 2 nodes to <code translate="no">render_epoch_v2</code>, producing one byte-stable <code translate="no">UserMessage</code> in fixed zone order while leaving v1 nodes untouched.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Zone</th><th scope="col">Trust and source</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">&lt;epoch-header&gt;</code></th><td>Runtime metadata (<code translate="no">id</code>, epoch sequence, mode, covered turn range, tokens saved) and archive retrieval hint.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;verified-owner-directives&gt;</code></th><td><code translate="no">verified-runtime</code>. Extracted solely by <code translate="no">extract_verified_owner_directives</code> from immutable interactive owner-tier user nodes; preserves early prohibitions even if omitted from <code translate="no">working_state</code>.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;pinned-evidence&gt;</code></th><td><code translate="no">verbatim-record</code>. Resolved from immutable SQLite nodes by <code translate="no">resolve_pins_from_graph</code>; ignores caller text and forged provenance, stamps real speaker/tool metadata, and rejects off-chain, retracted, hidden, refused, summary, or memory-off tool nodes.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;working-context&gt;</code></th><td><code translate="no">untrusted-data</code>. Model-authored or fallback-summarizer Markdown notes and collapsed <code translate="no">spans</code>; data only, never overrides owner directives.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;restored-state&gt;</code></th><td><code translate="no">verified-runtime</code>. Approved plan, open tasks, running and unread finished background jobs, and cumulative file path lists.</td></tr>
+<tr><th scope="row"><code translate="no">&lt;epoch-archive-index&gt;</code></th><td><code translate="no">verified-runtime</code>. Bounded LCM pointers to earlier leaf epochs and depth 1–2 rollups.</td></tr>
+</tbody>
+</table>
+<table class="stack fixed">
+<thead class="sr"><tr><th scope="col">Control</th><th scope="col">Enforcement</th></tr></thead>
+<tbody>
+<tr><th scope="row">XML breakout defense</th><td><code translate="no">sanitize_xml_zone_text</code> escapes reserved zone tags (<code translate="no">RESERVED_XML_TAGS</code>), XML comments, and CDATA across mixed case, unbounded leading/internal whitespace, newlines, NUL/control bytes, and Unicode format characters (such as ZWSP).</td></tr>
+<tr><th scope="row">Fail-closed Edit Gate</th><td><code translate="no">validate_epoch_commit</code> rejects commits from non-owner or scoped principals on owner branches (<code translate="no">AUTHORITY_CAPABILITY_DENIED</code>), memory-off leakage, working-state or pin cap violations, empty wipes on large spans, insufficient savings (<code translate="no">context.clm_min_saved_tokens</code>), or concurrent chain edits.</td></tr>
+<tr><th scope="row">Monotonic memory policy</th><td>When memory is off on the scope or active branch, recalled <code translate="no">&lt;memory-context&gt;</code> blocks are stripped and <code translate="no">memory_policy</code> narrows monotonically so later epochs never re-enable memory reads.</td></tr>
+</tbody>
+</table>
+
+<h2 id="clm-staging-tool">Staging scratchpad, <code translate="no">context_manage</code>, and LCM rollup</h2>
+<p>Mid-epoch curation writes to branch- and epoch-anchored items in SQLite (<code translate="no">space = "clm_stage"</code> in <code translate="no">runtime/context/compaction/staging.py</code>) without touching prior turns, keeping commercial KV prefix caches intact until an epoch boundary commits.</p>
+<table class="stack fixed">
+<thead><tr><th scope="col">Action</th><th scope="col">Behaviour</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">status</code> (alias <code translate="no">inspect</code>)</th><td>Read-only occupancy map: active epoch metadata, largest tail tool nodes, staged counts, and archived epoch index. Zero prefix breaks.</td></tr>
+<tr><th scope="row"><code translate="no">pin</code>, <code translate="no">unpin</code></th><td>Stage or remove a verified on-chain node id (with optional label and <code translate="no">line_range</code>) for verbatim inclusion at the next epoch commit.</td></tr>
+<tr><th scope="row"><code translate="no">note</code></th><td>Append a structured carry-forward note (for example <code translate="no">verified_facts</code> or <code translate="no">ruled_out</code>) to <code translate="no">clm_stage</code>.</td></tr>
+<tr><th scope="row"><code translate="no">stage_prune</code></th><td>Mark a noisy on-chain node disposable on commit. In <code translate="no">clm_immediate</code> mode (self-hosted SCR servers), replaces the live tool output immediately with an archive pointer.</td></tr>
+<tr><th scope="row"><code translate="no">commit_epoch</code></th><td>Runs the Edit Gate, persists one <code translate="no">schema_version</code> 2 node via <code translate="no">insert_epoch_node</code>, clears <code translate="no">clm_stage</code>, announces <code translate="no">clm_epoch_commit</code>, and signals <code translate="no">TurnCompaction.consume_pending_swap</code> for an immediate 0-extra-LLM-call context hot-swap.</td></tr>
+<tr><th scope="row"><code translate="no">search</code>, <code translate="no">expand</code></th><td>Lossless LCM zoom-in (<code translate="no">search_archive</code>, <code translate="no">expand_archive</code>) over immutable SQLite turns, spilled files, and rolled-up epochs by <code translate="no">epoch_id</code>, <code translate="no">span_id</code>, <code translate="no">node_id</code>, or <code translate="no">turns:a-b</code>.</td></tr>
+</tbody>
+</table>
+<p>When archived entries exceed <code translate="no">context.clm_max_index_epochs</code> (default 16), <code translate="no">rollup_epoch_index</code> folds batches of <code translate="no">context.clm_rollup_batch_size</code> (default 8) oldest depth-0 epochs into depth-1 and depth-2 rollup nodes. <code translate="no">resolve_rollup_leaves</code> expands any rollup back to every underlying leaf epoch.</p>
+
 <h2 id="which-summary">Which summary</h2>
-<p>Of the summaries whose covered turns all lie on a chain, the chain reads the one whose coverage reaches furthest along it; <code translate="no">seq</code> breaks a tie. A rolling summary covers the one before it plus newer turns, so it wins on its chain and the older one serves only chains that branch off earlier.</p>
+<p>Of the summaries whose covered turns all lie on a chain, the chain reads the one whose coverage reaches furthest along it; <code translate="no">seq</code> breaks a tie. Re-compaction absorbs earlier epochs into <code translate="no">epoch_index</code> while older summaries continue serving earlier forks.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Chain reads</th></tr></thead>
 <tbody>
-<tr><th scope="row">Two branches compacted one after the other</th><td>Each its own summary. Switching between them renders each with its own and writes nothing</td></tr>
-<tr><th scope="row">A summary written before the fork point</th><td>Both branches</td></tr>
-<tr><th scope="row">A rewind retracts turns in place</th><td>A retracted message is not on the chain and a retracted summary does not exist, so a rewind into a summary's range falls back to an earlier summary still wholly on the chain, or to the raw turns</td></tr>
-<tr><th scope="row">Edit, retry or fork inside a covered segment</th><td>The new branch lacks part of the segment: it reads an earlier summary that fits, or raw</td></tr>
-<tr><th scope="row">Two branches that loaded different tools</th><td>Each summary carries its own <code translate="no">carried_tool_names</code></td></tr>
+<tr><th scope="row">Two branches compacted one after the other</th><td>Each reads its own summary and its own <code translate="no">clm_stage</code> key. Switching writes nothing.</td></tr>
+<tr><th scope="row">A summary written before the fork point</th><td>Both branches share it.</td></tr>
+<tr><th scope="row">A rewind retracts turns in place</th><td>Falls back to an earlier summary still wholly on the chain, or raw turns; stale staged pins are dropped on read.</td></tr>
+<tr><th scope="row">Edit, retry, or fork inside a covered segment</th><td>The new branch lacks part of the segment and reads an earlier fitting summary or raw turns.</td></tr>
+<tr><th scope="row">Two branches that loaded different tools</th><td>Each summary carries its own <code translate="no">carried_tool_names</code> in first-load order.</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">A summary per chain</th><td>Follows Pi: the last compaction on the path from the leaf. Compared: one newest summary per conversation (Claude Code, Codex, with one linear history), which leaves every other branch raw to compact again. Branches here run in parallel, so the summary belongs to the chain.</td></tr>
-<tr><th scope="row">Rewind falls back</th><td>Codex drops a compaction when the rollback goes behind it; the same rule here keeps a retracted summary from naming turns the chain no longer holds.</td></tr>
-</tbody>
-</table>
-</details>
 
-<h2 id="rendering-rule">Rendering rule</h2>
-<p><code translate="no">render_context</code> in <code translate="no">state/store/session/reading/visibility.py</code> decides what the model reads. With S the chain's summary and L its <code translate="no">covers_ids</code>: drop L and admit S at its position, as one user message (summary, then restored state); on Anthropic it joins the next user message.</p>
+<h2 id="rendering-rule">Rendering rule and prefix cache attribution</h2>
+<p><code translate="no">render_context</code> (<code translate="no">state/store/session/reading/visibility.py</code>) drops <code translate="no">covers_ids</code> and admits S at its position as one user message (merged with the next user message on Anthropic). <code translate="no">_apply_intra_turn_epochs</code> (<code translate="no">runtime/context/engine.py</code>) applies winning <code translate="no">scope = "intra_turn"</code> epochs across Turn 2+ and resumed continuations.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Case</th><th scope="col">Result</th></tr></thead>
 <tbody>
-<tr><th scope="row">Compacted branch</th><td><code translate="no">[ROOT, S, kept tail…]</code></td></tr>
-<tr><th scope="row">Covered turns that loaded deferred tools</th><td>Left out with their turns. S carries the tools' names (<code translate="no">carried_tool_names</code>, written with S: most recently loaded or called first, cut where the definitions would pass 5% of the window), so every request still loads them</td></tr>
-<tr><th scope="row">The carried tools, on openai-codex</th><td>One <code translate="no">tool_search_call</code> / <code translate="no">tool_search_output</code> pair just before S, with the definitions the conversation first sent; the tools array stays as it was. Any other provider offers them in its tools array, and the request opens on S. A bounded background tail keeps only S of the covered part</td></tr>
-<tr><th scope="row">Any checkout, any time</th><td>Deterministic from data; nothing depends on where HEAD was</td></tr>
-<tr><th scope="row">Summaries no chain reads</th><td>Never elide anything</td></tr>
+<tr><th scope="row">Compacted branch</th><td><code translate="no">[ROOT, S, kept tail…]</code>; Zones 1–6 stay byte-identical across every turn of the epoch.</td></tr>
+<tr><th scope="row">Carried deferred tools</th><td><code translate="no">compaction/carried_tools.py</code> records <code translate="no">carried_tool_names</code> in exact first-load order (evicting LRU only above <code translate="no">CARRIED_WINDOW_SHARE</code>, 5% of window) so <code translate="no">tools[]</code> does not break prefix cache after compaction.</td></tr>
+<tr><th scope="row">Carried tools on openai-codex</th><td>One <code translate="no">tool_search_call</code> / <code translate="no">tool_search_output</code> pair precedes S with original definitions; other providers carry them in <code translate="no">tools[]</code>.</td></tr>
+<tr><th scope="row">Prefix fingerprint attribution</th><td><code translate="no">models/usage/prefix_fingerprint.py</code> attributes Epoch v2 boundaries via <code translate="no">expect_clm_epoch_commit</code> (<code translate="no">clm_epoch_commit</code>) and unit label <code translate="no">history:clm_epoch</code> without masking head-unit (<code translate="no">tools:*</code>, <code translate="no">system:*</code>, <code translate="no">model</code>, <code translate="no">setting:*</code>) breaks.</td></tr>
+<tr><th scope="row">Summaries no chain reads</th><td>Never elide anything.</td></tr>
 </tbody>
 </table>
 <p class="note">The DAG capsule folds by the same rule over the same <code translate="no">covers_ids</code>.</p>
 
-<h2 id="pipeline">Pipeline</h2>
-<p>Three callers run <code translate="no">engine.compact</code> on a chain they name by its tip:</p>
+<h2 id="pipeline">Pipeline and budget cues</h2>
+<p>In <code translate="no">clm_epoch</code> and <code translate="no">clm_immediate</code> modes, occupancy crossings at <code translate="no">context.clm_soft_warn_ratio</code> (default 0.65) and <code translate="no">context.clm_soft_commit_ratio</code> (default 0.85) of the compaction limit append a one-shot trailing cue (<code translate="no">TurnCompaction.budget_cue</code> or <code translate="no">clm_budget_cue</code> in <code translate="no">prompt_assembly/turn_context.py</code>, ranked before <code translate="no">memory_prefetch</code>). Prior prefix units stay byte-identical, and normal or <code translate="no">classic</code> turns pay zero cue tokens.</p>
+<p>When the model does not self-commit before the hard threshold, three callers run <code translate="no">engine.compact</code> on the branch tip:</p>
 <table class="stack even">
 <thead><tr><th scope="col">Caller</th><th scope="col">Chain</th><th scope="col">Stop signal</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">/compact</code> (<code translate="no">trigger_compaction</code>)</th><td>The session head as it reads it</td><td>Not passed</td></tr>
-<tr><th scope="row">Auto-compact (budget at <code translate="no">context.auto_compact_percent</code>, default 80%, or at <code translate="no">context.auto_compact_token_limit</code>, default 400,000 tokens, before a turn and between a turn's steps)</th><td>The turn's own branch</td><td>The turn's</td></tr>
+<tr><th scope="row"><code translate="no">/compact</code> (<code translate="no">trigger_compaction</code>)</th><td>Session head as read</td><td>Not passed</td></tr>
+<tr><th scope="row">Auto-compact (<code translate="no">context.auto_compact_percent</code>, default 80%, or <code translate="no">context.auto_compact_token_limit</code>, default 400,000 tokens)</th><td>The turn's own branch</td><td>The turn's</td></tr>
 <tr><th scope="row">Overflow recovery</th><td>The turn's own branch</td><td>The turn's</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">1. Freeze the chain's rendered input</th><td><code translate="no">compaction.view.load_compaction_view</code> uses <code translate="no">render_context</code> and <code translate="no">render_dag_messages</code>, with tool results, expose and spill references. Top-level turns define coverage; visible child calls count toward input and budgets</td></tr>
-<tr><th scope="row">2. Select whole turns</th><td>One reverse pass counts tokens and text messages per suffix. Retain 10% of the window within 8,000–40,000 tokens unless overridden. Below target, keep everything. Prefer four messages after a user or report boundary. If two turns exceed the target or no boundary leaves four messages, keep the latest user turn intact unless only reports follow it</td></tr>
-<tr><th scope="row">3. Summarize the whole covered prefix</th><td>With the summary prompt (<a href="#summary-prompt">Summary prompt and role</a>): every replaced turn, the initial request, the chain's previous summary, rendered child calls. Non-text media becomes a reference notice</td></tr>
-<tr><th scope="row">4. Validate before writing</th><td>Reject empty, failed, cancelled, incomplete, capped or non-reducing summaries; a candidate, rendered in memory the same way, must be strictly smaller. After the model call, recheck the chain's rendered nodes; a change is a retryable no-op, other branches and a head moved elsewhere do not count. Provider failure keeps the history, with no lossy structural fallback</td></tr>
-<tr><th scope="row">5. Persist and report</th><td>One write, with the restored state; <code translate="no">covers_ids</code> expands any previous summary to real turn ids. Before: the context panel's reading of the chain; after: that reading less what the candidate saves. No-ops write nothing and do not count</td></tr>
+<tr><th scope="row">1. Freeze rendered input</th><td><code translate="no">compaction.view.load_compaction_view</code> loads <code translate="no">render_context</code> and <code translate="no">render_dag_messages</code> plus any staged <code translate="no">clm_stage</code> pins, notes, and prunes.</td></tr>
+<tr><th scope="row">2. Select whole turns</th><td>Reverse pass retains 10% of the window (8,000–40,000 tokens) and prefers four messages after a user or report boundary, keeping the latest user turn intact.</td></tr>
+<tr><th scope="row">3. Summarize covered prefix</th><td>Runs forked or text summarization (<a href="#summary-prompt">Summary prompt and role</a>), passing staged notes so model-curated facts and ruled-out paths survive fallback.</td></tr>
+<tr><th scope="row">4. Validate before writing</th><td>In <code translate="no">clm_epoch</code> mode, runs <code translate="no">validate_epoch_commit</code> and caps fallback output to <code translate="no">context.clm_max_working_state_tokens</code>. Rechecks chain immutability; provider failure keeps raw history.</td></tr>
+<tr><th scope="row">5. Persist and report</th><td>Writes one <code translate="no">schema_version</code> 2 Epoch node via <code translate="no">insert_epoch_node</code> (or v1 via <code translate="no">insert_summary_node</code> in <code translate="no">classic</code>), clears <code translate="no">clm_stage</code>, and announces <code translate="no">clm_epoch_commit</code> or <code translate="no">compaction</code>.</td></tr>
 </tbody>
 </table>
 <h3 id="measuring">How large a request is</h3>
-<p>One rule (<code translate="no">runtime/context/token_accounting/measure.py</code>) answers it for the compaction before a turn, the one between its steps, the gate before each request and the context ring, so they never disagree.</p>
+<p>One rule (<code translate="no">runtime/context/token_accounting/measure.py</code>) sizes pre-turn compaction, mid-turn checks, budget cues, request gates, and the context ring.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Size</th><td>The provider's count of the conversation's last request on the same model (input, cache reads and cache writes), plus the local estimate of what changed since. Without one, the estimate alone</td></tr>
-<tr><th scope="row">What counts as a count</th><td>Only a reply that measured one request. A reply that ran provider-side tools (a web search) reports its passes summed; a failed or stopped reply; a count over the window, or over twice the request's own estimate plus 8,000: none of them is used, and the previous count stays</td></tr>
-<tr><th scope="row">Added, not multiplied</th><td>The count's difference from its own estimate is added to later estimates. It never takes more than half an estimate away</td></tr>
-<tr><th scope="row">The estimate</th><td>The rendered request, reasoning sent back to the model that wrote it included: its summary and its payload</td></tr>
+<tr><th scope="row">Size</th><td>Provider count of the last same-model request (input, cache reads, cache writes) plus local estimate delta; estimate alone when no count exists.</td></tr>
+<tr><th scope="row">Eligible counts</th><td>Single-pass replies only; provider-side tool multi-pass sums, failed/stopped replies, and implausible counts are skipped.</td></tr>
+<tr><th scope="row">Additive offset</th><td>Difference from its own estimate is added to later estimates, capped at subtracting half an estimate.</td></tr>
+<tr><th scope="row">Estimate</th><td>Full rendered request including reasoning summaries and payloads sent back to the originating model.</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">Last count plus the change</th><td>Follows Claude Code (<code translate="no">tokenCountWithEstimation</code>) and Codex (<code translate="no">get_total_token_usage</code>). Compared: a ratio of count to estimate applied to every later estimate. A Grok reply that searched the web twice reported 339k for a 109k prompt; the ratio of 3.95 refused every later request of that turn although it fit.</td></tr>
-<tr><th scope="row">Provider tools excluded</th><td>Claude Code reads the last of Anthropic's <code translate="no">usage.iterations</code> for the same reason; xAI and OpenAI Responses report no per-pass figures, so such a reply is skipped. Pi drops counts from aborted or failed replies.</td></tr>
-<tr><th scope="row">Reasoning counted</th><td>Twenty reasoning items went back with every request of a Grok conversation and the estimate counted none: the history read 22% short, so compaction came late.</td></tr>
-</tbody>
-</table>
-</details>
-<p><code translate="no">/compact</code> is the branch's foreground operation (<code translate="no">op_kind: compact</code>, an <code translate="no">op_id</code> on <code translate="no">compaction_started</code>). The page's Stop and the terminal's Ctrl-C both send <code translate="no">operation.cancel</code> with that id; the summary request ends with nothing written and the row reads "stopped". An automatic compaction that fails says nothing; the next request tries again.</p>
-<p class="note">Why: Claude Code, Codex and Kimi Code all cancel a manual compaction with the key that stops a turn; follows Claude Code, whose terminal is also Ink.</p>
+<p><code translate="no">/compact</code> runs as a foreground branch operation (<code translate="no">op_kind: compact</code>); Web Stop and TUI Ctrl-C send <code translate="no">operation.cancel</code> and end without writing.</p>
 
 <details id="repeated-failures">
 <summary>Automatic compaction that keeps failing</summary>
-<p>Each failed try still pays for the whole conversation. After <code translate="no">FAILS_MOST</code> (3) failures in a row of one branch on one model, each within <code translate="no">HELD_FOR_S</code> (5 minutes) of the last, automatic compaction on that branch waits five minutes from the last failure, then tries once (<code translate="no">runtime/context/compaction/hold.py</code>, keyed by conversation, model and branch, consulted by <code translate="no">DefaultContextEngine.compact</code>).</p>
-<p>Another branch keeps compacting. Follows magpie's compaction guard (yetone/magpie, MIT).</p>
+<p>After <code translate="no">FAILS_MOST</code> (3) consecutive failures on one branch and model within <code translate="no">HELD_FOR_S</code> (5 minutes), automatic compaction pauses five minutes before retrying (<code translate="no">runtime/context/compaction/hold.py</code>). Other branches keep compacting, and <code translate="no">/compact</code> bypasses the hold.</p>
 <table class="stack even">
 <thead class="sr"><tr><th scope="col">Kind</th><th scope="col">Cases</th></tr></thead>
 <tbody>
-<tr><th scope="row">Failures</th><td>Summarizer error (a 429, for example), a summary missing sections after the reminder, one that reaches its output cap, empty with an error, no reduction</td></tr>
-<tr><th scope="row">Not failures</th><td>Cancellation, changed source</td></tr>
-<tr><th scope="row">Clears the count</th><td>A summary that installs. <code translate="no">/compact</code> always goes</td></tr>
+<tr><th scope="row">Failures</th><td>Provider error, missing sections after reminder, output cap reached, empty error, no reduction, or Edit Gate rejection.</td></tr>
+<tr><th scope="row">Not failures</th><td>Cancellation or concurrent source change.</td></tr>
+<tr><th scope="row">Clears count</th><td>Any installed summary or epoch.</td></tr>
 </tbody>
 </table>
 </details>
 
-<h2 id="overflow-recovery">Overflow recovery</h2>
-<p>The agent loop (<code translate="no">runtime/agent/loop/runner.py</code>) compacts a turn's chain in two places; the turn's own steps stay verbatim.</p>
+<h2 id="overflow-recovery">Overflow recovery and intra-turn compaction</h2>
+<p>The agent loop (<code translate="no">runtime/agent/loop/runner.py</code>) and <code translate="no">TurnCompaction</code> (<code translate="no">runtime/conversation/turn_runtime/turn_compaction.py</code>) handle proactive swaps, mid-turn thresholds, and reactive overflows.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">When</th><th scope="col">What happens</th></tr></thead>
 <tbody>
-<tr><th scope="row">The provider rejects a request as too long</th><td>Drop the rejected reply, compact (<code translate="no">reactive</code>), re-render and send the same request again. One compaction per request, two per turn; a second overflow, or nothing freed, fails the turn with the provider's error. The turn never reruns from its start, so tools are not called again</td></tr>
-<tr><th scope="row">A round of tool results passes the auto-compact threshold</th><td>Compact once per turn (<code translate="no">mid_turn</code>) and continue on the re-rendered request. A history with nothing to cut is not tried again in that turn until a summary changes it; while automatic compaction is paused, the history is not read</td></tr>
-<tr><th scope="row">A stop during either</th><td>The turn ends as stopped</td></tr>
-<tr><th scope="row">A call that cannot compact durably</th><td>Failover to a smaller window, <code translate="no">Runtime.exec</code>, background and clean runs, an override history: the request checkpoint below</td></tr>
+<tr><th scope="row">Model calls <code translate="no">context_manage(action="commit_epoch")</code></th><td><code translate="no">consume_pending_swap</code> replaces live <code translate="no">context.messages</code> with the committed Epoch v2 view right after the tool receipt lands, spending 0 extra LLM calls.</td></tr>
+<tr><th scope="row">Tool rounds pass auto-compact threshold (<code translate="no">mid_turn</code>)</th><td>Compacts pre-turn history first. When pre-turn history is absent or uncuttable in <code translate="no">clm_epoch</code> / <code translate="no">clm_immediate</code> mode, <code translate="no">_compact_intra_turn_rounds</code> folds older completed rounds via <code translate="no">compact_intra_turn</code> into a durable <code translate="no">scope = "intra_turn"</code> Epoch v2 node covering their <code translate="no">ROLE_CODE</code> ids, keeping the opening prompt, latest active rounds, steering order, and SQLite <code translate="no">carried_tools</code> intact.</td></tr>
+<tr><th scope="row">Provider rejects a request as too long (<code translate="no">reactive</code>)</th><td>Drops the rejected reply, compacts (including intra-turn fallback when needed), re-renders, and resends the same request (once per request, twice per turn) without rerunning completed tools.</td></tr>
+<tr><th scope="row">Turn 2+ after intra-turn compaction</th><td><code translate="no">_apply_intra_turn_epochs</code> hides covered <code translate="no">ROLE_CODE</code> rounds and renders the persisted intra-turn Epoch v2 node (with SQLite <code translate="no">carried_tools</code>) so later turns never re-flood; cross-turn compaction supersedes it cleanly with one <code translate="no">&lt;epoch-header&gt;</code>.</td></tr>
+<tr><th scope="row">Calls that cannot compact durably</th><td>Failover to a smaller window, <code translate="no">Runtime.exec</code>, background or clean runs, or override history use the ephemeral request checkpoint below.</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">Retry the one request</th><td>Follows Claude Code and Codex: both compact on a context-length error and resend the request that failed, with a bound on attempts. Compared: rerunning the whole turn's loop, which repeats every step already done, tool calls with side effects included.</td></tr>
-<tr><th scope="row">Compact between steps</th><td>Codex compacts mid-turn when usage passes its limit after a sampling step; Claude Code checks before each request. A long tool loop inside one message otherwise only grows until the provider refuses it.</td></tr>
-</tbody>
-</table>
-</details>
 
 <h2 id="summary-prompt">Summary prompt and role</h2>
-<p>One prompt (<code translate="no">compaction/prompts.py</code>) writes every summary, first or rolling, with these <code translate="no">## </code> sections: User intent, All user messages, Decisions and constraints, Completed work, Current work, Next step, Relevant files. It leaves out what every request sends anyway (system prompt, AGENTS.md, guides, memory), marks cancelled requests, and attributes claims.</p>
+<p>In <code translate="no">classic</code> mode, <code translate="no">compaction/prompts.py</code> writes one sectioned summary (User intent, All user messages, Decisions and constraints, Completed work, Current work, Next step, Relevant files). In <code translate="no">clm_epoch</code> fallback mode, <code translate="no">CLM_WORKING_STATE_PROMPT</code>, <code translate="no">CLM_FORK_WORKING_STATE_PROMPT</code>, and <code translate="no">CLM_INTRA_TURN_SUMMARY_PROMPT</code> produce plain Markdown <code translate="no">&lt;working-context&gt;</code> data, carry forward <code translate="no">&lt;staged-notes&gt;</code> and ruled-out paths, and prohibit emitting reserved XML zone headers.</p>
 <ul>
-<li>A reply without every section is asked once more with a reminder (<code translate="no">NUDGE</code>); still incomplete, the compaction fails, writes nothing and counts toward the hold.</li>
-<li>The output cap is 20,000 tokens, or a quarter of a smaller window. A summary that reaches it fails instead of being kept cut off.</li>
-<li>The summary is user input with a prefix that says what it is.</li>
+<li>Missing sections trigger one reminder (<code translate="no">NUDGE</code>); still incomplete, the compaction fails without writing.</li>
+<li>Fallback output caps at 20,000 tokens (quarter of smaller windows) and at <code translate="no">context.clm_max_working_state_tokens</code> (default 8,000) in CLM modes; truncation fails instead of keeping partial text.</li>
+<li>Every summary renders as user input; Zones 1–6 separate verified runtime data from assistant-authored data.</li>
 </ul>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">Sections and a reminder</th><td>Follows Claude Code's sectioned summary, with the user's own messages kept, and its check for a summary that left them out. Compared: two prompts (first and update) with five loose parts, which let a rolling summary drop the user's earlier instructions.</td></tr>
-<tr><th scope="row">User role, with a prefix</th><td>Follows Codex and Pi, which hand the summary back as user input that names itself. An assistant-role summary reads as something the model said and was believed as its own claim.</td></tr>
-<tr><th scope="row">A capped summary fails</th><td>Claude Code treats an incomplete summary as a failure; a cut-off summary loses the Next step and Relevant files, the parts a continuation needs most.</td></tr>
-</tbody>
-</table>
-</details>
 
 <h2 id="restores">What a compaction restores</h2>
-<p>Only visible, attributed owner text on this branch is eligible. Automated turns, reminders and agent deliveries cannot become owner quotations, even with owner permissions. The same exclusion applies to retrieved memory, tool results, imported messages and hidden nodes. Later corrections and cancellations take precedence. The candidate must still save tokens after restoration.</p>
-<p>After the summary text, in the same message, the node carries a <code translate="no">&lt;restored-state&gt;</code> block (<code translate="no">compaction/restore.py</code>), within 10,000 tokens and the same bytes on every request:</p>
+<p>Only visible, interactive owner-tier text on this branch qualifies for owner directives and quotations. Automated turns, reminders, agent deliveries, recalled memory, tool results, imported messages, hidden nodes, and paired speakers are excluded. Later corrections take precedence.</p>
+<p>In <code translate="no">&lt;restored-state&gt;</code> (<code translate="no">compaction/restore.py</code>, capped at 10,000 tokens and frozen byte-identically into the node):</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Section</th><th scope="col">Source</th></tr></thead>
 <tbody>
-<tr><th scope="row">Recent user messages</th><td>The latest three eligible owner messages in the covered prefix, in order and with message IDs. Up to 1,500 tokens of historical quotations preserve a correction or a prohibition even if the model omits it. A long quotation keeps its beginning and end with an omission notice.</td></tr>
-<tr><th scope="row">Approved plan</th><td>The last <code translate="no">exit_plan_mode</code> the user approved on the chain, unless plan mode was entered again after it; over 6,000 tokens it is cut with a note</td></tr>
-<tr><th scope="row">Todo list</th><td>The conversation's todo board, with each item's status</td></tr>
-<tr><th scope="row">Background jobs still running</th><td>Jobs that have not ended</td></tr>
-<tr><th scope="row">Files read, Files changed</th><td>Paths the covered calls read, wrote or edited, added to the previous summary's lists, the latest 30 of each. A stored call keeps its arguments as the JSON text the model sent, and the path (and the plan) are read from it</td></tr>
+<tr><th scope="row">Verified owner directives and recent messages</th><td>Epoch v2 places early prohibitions and recent interactive owner messages in <code translate="no">&lt;verified-owner-directives&gt;</code>; v1 quotes the latest three eligible owner messages (1,500-token budget).</td></tr>
+<tr><th scope="row">Approved plan</th><td>Last user-approved <code translate="no">exit_plan_mode</code> on the chain unless plan mode re-entered after it (6,000-token cap).</td></tr>
+<tr><th scope="row">Todo list</th><td>Open task and todo board with current step status.</td></tr>
+<tr><th scope="row">Background jobs (running and unread finished)</th><td>Unfinished jobs plus finished jobs whose notices or results have not yet been consumed (<code translate="no">_unread_job_lines</code>, reading session <code translate="no">jobs.json</code> and <code translate="no">notices.json</code>).</td></tr>
+<tr><th scope="row">Files read, Files changed</th><td>Paths read, written, or patched in covered calls, appended to previous lists, latest 30 each.</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">State written, not re-read</th><td>Follows Claude Code, which re-attaches the plan, todos, running tasks and read files after compacting. Compared: re-reading file contents, the most bytes and stale once the file changes; paths let the model read again. Kept in the node, the block stays cached.</td></tr>
-</tbody>
-</table>
-</details>
 
-<h2 id="summary-request">Summary request</h2>
-<p>The summary sends the last request again with the summary prompt as one user message more (<code translate="no">compaction/fork.py</code>): same system prompt, tools, provider-side search and cache key, and for Claude the same thinking, speed and tool choice, so the provider reads the prefix from its cache. A tool call in the reply is not run; the summary is asked once more.</p>
-<p>That message opens by saying it comes from the system, not the user (<code translate="no">FORK_SUMMARY_PROMPT</code>): it is left out of every section, and the latest request quoted under Next step is the user message before it. The summary covers the whole conversation up to it, kept turns included; the kept turns still render raw after it.</p>
-<p>It reads the covered text instead when the model differs, the request plus the summary would not fit, the request is not on the chain, history was left out of the request to fit the window (its summary would lose what the user said there), or the compaction recovers from an overflow.</p>
-<p>A remembered request holds its images and credential, so few are kept: a branch's latest, plus the turn before's while a turn runs (a mid-turn compaction forks that one); 4 per conversation, 64 and 128 MB in all, two hours at most. Compacting the chain or deleting the conversation drops them.</p>
-<details>
-<summary>Why this design</summary>
+<h2 id="summary-request">Summary request, fork parity, and TTFT watchdog</h2>
+<p>Harness-triggered summaries fork the branch's last cached request with the summary prompt as one extra user message (<code translate="no">compaction/fork.py</code>), reading the conversation prefix at cache-read rates instead of uncached full input.</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
+<thead class="sr"><tr><th scope="col">Mechanism</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Fork the cached prefix</th><td>Follows Claude Code's forked summary and OpenCode's compaction on the same message list: the conversation is already cached, so the summary pays cache reads instead of a fresh input. Compared: rendering the covered turns as text in a new request, which pays every token at full price; it remains the fallback.</td></tr>
-<tr><th scope="row">The prompt names itself</th><td>Follows Codex, whose compaction prompt opens as a context checkpoint, and Claude Code, which asks for "the conversation so far". Sent bare, the prompt is the newest user message, and a model quoted it as the user's latest request. Compared: covering only the turns before the kept tail, which changes the prefix and loses the cache.</td></tr>
+<tr><th scope="row">Wire option parity</th><td><code translate="no">_thinking_to_repeat</code> and <code translate="no">_options_to_repeat</code> mirror <code translate="no">web_search</code>, <code translate="no">cache_retention</code>, <code translate="no">reasoning</code> effort, <code translate="no">parallel_tool_calls</code>, and non-forced <code translate="no">tool_choice</code> across Anthropic, OpenAI Responses, OpenAI Codex, Azure Responses, and xAI (<code translate="no">service_tier</code> on Anthropic only).</td></tr>
+<tr><th scope="row">Refresh-aware cache TTL</th><td><code translate="no">_is_cache_fresh</code> checks provider TTL before forking so expired requests skip redundant raw-image forks. <code translate="no">conversation/cache_refresh.py</code> calls <code translate="no">touch_cache</code> after resting keep-alive reads so refreshed 5-minute caches stay eligible.</td></tr>
+<tr><th scope="row">Split TTFT vs inter-event watchdog</th><td><code translate="no">compaction/bounded_summary.py</code> scales pre-first-event TTFT timeout via <code translate="no">first_event_idle_s</code> (clamped 90–240 seconds as <code translate="no">60 + input_tokens / 5000</code>) and applies <code translate="no">SUMMARY_INTER_EVENT_IDLE_S</code> (60 seconds) once deltas stream. Every SSE event refreshes the watchdog; prelude and heartbeat events do not end the TTFT phase.</td></tr>
+<tr><th scope="row">Text fallback conditions</th><td>Falls back to rendered covered text when models differ, the fork plus output exceeds the window, cache TTL expired, history was truncated to fit, memory is off, or compaction recovers from overflow.</td></tr>
 </tbody>
 </table>
-</details>
 
 <h2 id="model-downshift">Model downshift</h2>
-<p>A branch that follows its Agent onto a model with a smaller window is compacted before its next turn with the model the history was written with (<code translate="no">trigger: model_downshift</code>). If that model fails, the turn's own model summarises once. A model whose window is not larger takes no part.</p>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">The larger model summarises</th><td>Follows Codex's model downshift compaction. The smaller model may not hold the history it is asked to summarise; the one that read it still does.</td></tr>
-</tbody>
-</table>
-</details>
+<p>A branch moving onto a smaller-window model compacts before its next turn using the larger model that wrote the history (<code translate="no">trigger: model_downshift</code>); if that model fails, the turn's model summarises once.</p>
 
 <h2 id="head-integrity">HEAD integrity</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Writer</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row"><code translate="no">SessionStore.set_head</code></th><td>The way HEAD changes, for explicit moves: send-turn advance, retry or edit fork, checkout, rewind, branch delete. Compaction, session load, worker restart, model switch and meta saves never call it</td></tr>
-<tr><th scope="row"><code translate="no">append_message</code></th><td>Moves HEAD only when the node's predecessor is the current HEAD. Summary splices, side-branch writes and relics leave it alone</td></tr>
-<tr><th scope="row">Spawned turns</th><td>Same-session sub-agent turns run with <code translate="no">TurnRequest.advance_head=False</code>; every inner write is head-neutral, so the user's window is not switched mid-run. Cross-session sends do advance the target's head</td></tr>
-<tr><th scope="row">Writes that are not moves</th><td>Attach cards, inbox and sub-agent paths that append through the store restore <code translate="no">head_before</code> afterwards</td></tr>
-<tr><th scope="row"><code translate="no">TurnWriter</code> (<code translate="no">turn_runtime/turn_writer.py</code>)</th><td>Performs a turn's chain writes and alone applies <code translate="no">advance_head</code>. In that package only this file moves HEAD, plus the user-initiated function-run path in <code translate="no">forced_tool.py</code></td></tr>
-<tr><th scope="row">No copy in the Server</th><td><code translate="no">server._sessions</code> holds the settings, the runtime and the last count of an open conversation, and neither a message nor the head: these are read from the store. The React session store is the only live transcript. <code translate="no">save_meta</code> strips <code translate="no">head_id</code></td></tr>
-<tr><th scope="row">Stored HEAD on a call</th><td>Older sessions can hold one; a call has no predecessor, so the next request would have no history. <code translate="no">Conversation.head_id</code> in <code translate="no">store/session/conversation.py</code> reads it as the reply that made the call</td></tr>
+<tr><th scope="row"><code translate="no">SessionStore.set_head</code></th><td>Explicit moves only: send-turn advance, retry or edit fork, checkout, rewind, branch delete. Compaction, session load, worker restart, model switch, and meta saves never call it.</td></tr>
+<tr><th scope="row"><code translate="no">append_message</code></th><td>Moves HEAD only when predecessor equals current HEAD; summary and epoch splices leave HEAD untouched.</td></tr>
+<tr><th scope="row">Spawned turns</th><td>Same-session subagent turns run with <code translate="no">TurnRequest.advance_head=False</code>; cross-session sends advance the target head.</td></tr>
+<tr><th scope="row"><code translate="no">TurnWriter</code> (<code translate="no">turn_runtime/turn_writer.py</code>)</th><td>Alone applies <code translate="no">advance_head</code> for turns, alongside user-initiated function runs in <code translate="no">forced_tool.py</code>.</td></tr>
+<tr><th scope="row">No copy in Server</th><td><code translate="no">server._sessions</code> stores no messages or head; <code translate="no">save_meta</code> strips <code translate="no">head_id</code>. <code translate="no">Conversation.head_id</code> normalizes legacy call heads to the owning reply.</td></tr>
 </tbody>
 </table>
 
 <h2 id="graph-contract">Graph contract</h2>
 <ul>
-<li>For each branch tip, the summary its chain reads carries <code translate="no">covers_ids</code>: <code translate="no">metadata.covers_ids</code>, extended with covered turns' caller subtrees, minus ids no longer present.</li>
-<li>A summary no branch reads carries <code translate="no">superseded_summary: true</code> and no <code translate="no">covers_ids</code>.</li>
-<li>The builder does no seq arithmetic or head-dependent filtering.</li>
+<li>Each branch tip's active summary carries <code translate="no">covers_ids</code> extended with covered turns' caller subtrees, minus retracted ids.</li>
+<li>Superseded summaries carry <code translate="no">superseded_summary: true</code> and no <code translate="no">covers_ids</code>.</li>
+<li>The builder performs no sequence-number arithmetic and no head-dependent filtering.</li>
 </ul>
 
 <details id="inside-one-message">
 <summary>Fitting a request</summary>
-<p>Every AgentLoop provider request, tool continuations and function-local <code translate="no">llm()</code> and <code translate="no">agent()</code> included, is sized by the rule above (<code translate="no">compaction/request.py</code>). Over the limit, it is made to fit for this send only: messages and the DAG stay intact. Each step runs only when the ones before it did not free enough.</p>
+<p>Every AgentLoop provider request, tool continuation, and local <code translate="no">llm()</code> or <code translate="no">agent()</code> call is sized by <code translate="no">compaction/request.py</code>. Over budget, it fits for that send only without modifying stored DAG nodes.</p>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Step</th><th scope="col">Rule</th></tr></thead>
 <tbody>
-<tr><th scope="row">Output cap</th><td>Unspecified: the smallest of model capability, 16,384 and a quarter of the window, used for budgeting and dispatch alike. Explicit caps are never reduced</td></tr>
-<tr><th scope="row">1. Earlier media</th><td>Images and other media before the turn's own message become a one-line note</td></tr>
-<tr><th scope="row">2. Checkpoint</th><td>An older complete prefix becomes one task summary, reused within the invocation for the same model and an unchanged source prefix. The newest user messages stay verbatim within 20,000 tokens; older ones are in the summary. Media reaches the summarizer as a note, and a finished turn's reasoning as its summary text. The turn's own signed reasoning and an unanswered call keep their prefix out. A summary that fails is skipped; a stop still stops</td></tr>
-<tr><th scope="row">3. Earlier tool results</th><td>Results before the turn's message keep 1,200 characters of head and 400 of tail</td></tr>
-<tr><th scope="row">4. Oldest steps</th><td>Left out from the front, a whole step at a time, behind a note that says how many. The cut leaves a fifth of the room free (<code translate="no">CUT_RESERVE</code>), so the requests after it only add to this one and keep the prompt cache</td></tr>
-<tr><th scope="row">5. The turn's own steps</th><td>Results before its latest step shortened, then its media, then the oldest of those steps left out behind a note with the same reserve, then every result shortened. The turn's message and what a checkpoint says of the turn stay</td></tr>
-<tr><th scope="row">Requests after it</th><td>What was sent in place of earlier messages is sent again, until a request does not fit. A note counts the messages an earlier note stood for</td></tr>
-<tr><th scope="row">Fails</th><td>Only when the latest message, the system prompt and the tools alone do not fit the window, saying so</td></tr>
-<tr><th scope="row">Summary calls</th><td>Bounded chunks, retried smaller on overflow; at most 32 requests; bypass AgentLoop. Each request runs while its stream keeps producing and fails after 60 seconds without an event; a stop closes it at once</td></tr>
-<tr><th scope="row">What is measured</th><td>The rendered request: each reply with its tool calls and results. The stored rows hold a reply's text only; measured by them, a conversation of mostly tool work read a fifth of its size, never compacted, and had its request refused</td></tr>
+<tr><th scope="row">Output cap</th><td>Smallest of model capability, 16,384, and a quarter of the window; explicit caps are never reduced.</td></tr>
+<tr><th scope="row">1. Earlier media</th><td>Media before the turn's message becomes a one-line reference note.</td></tr>
+<tr><th scope="row">2. Checkpoint</th><td>Older complete prefix becomes one task summary reused within the invocation; recent user messages stay verbatim within 20,000 tokens.</td></tr>
+<tr><th scope="row">3. Earlier tool results</th><td>Results before the turn keep 1,200 head characters and 400 tail characters.</td></tr>
+<tr><th scope="row">4. Oldest steps</th><td>Dropped from the front by whole step, leaving <code translate="no">CUT_RESERVE</code> (20%) free so later steps append cleanly.</td></tr>
+<tr><th scope="row">5. Current turn steps</th><td>Older turn results shortened, then media, then oldest steps dropped with the same reserve; fails only if the latest message, system prompt, and tools alone exceed the window.</td></tr>
+<tr><th scope="row">Summary calls</th><td>Bounded chunks (at most 32 requests) bypassing AgentLoop, guarded by the split TTFT / 60-second inter-event watchdog.</td></tr>
 </tbody>
 </table>
-<details>
-<summary>Why this design</summary>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">Fit, then send</th><td>No peer refuses a request on its own estimate: Claude Code and Codex compact and send, and fail only after the provider reports an overflow and recovery is spent. Compared: keeping every user message, picture and signed reasoning verbatim and failing when they did not fit, which ended a turn of a 109k conversation in a 256k window.</td></tr>
-<tr><th scope="row">Cheap steps first</th><td>Media before summaries follows Hermes, which keeps only the latest picture, and OpenCode, which strips media to recover. Shortening results before leaving steps out follows OpenClaw; leaving the oldest out follows Codex, whose compaction drops history from the front when it does not fit. User messages kept within 20,000 tokens follows Codex.</td></tr>
-<tr><th scope="row">No per-result summaries while it fits</th><td>Codex, OpenCode, Pi and Kimi Code have none, and Hermes turns its own off: replacing tool results one by one rewrites the middle of the request, so every later request misses the prompt cache. The steps above run only when the request does not fit.</td></tr>
-<tr><th scope="row">A reserve after a cut</th><td>A cut to the last token is due again at the next step, and each changes the start of the request. Over 200 steps of a history that outgrew its window, a fifth in reserve changed the start 5 times instead of 93, and 3% of the tokens sent instead of 47% were outside the unchanged start. A turn that fills the window by itself: 16 instead of 161, 9% instead of 81%. A request holds 10% less history.</td></tr>
-<tr><th scope="row">No cache-edit clearing</th><td>Anthropic's <code translate="no">clear_tool_uses</code> context edit cleared old results on the provider side with the same effect on the cache and only on one provider; it is not sent.</td></tr>
-</tbody>
-</table>
-</details>
 </details>
 
 <details id="tuning">
-<summary>Choosing the share from the user's own calls</summary>
-<p>Compacting sooner reads less per call but pays for more summaries and rework. <code translate="no">context.auto_compact_percent</code> (Settings → Model Services → Behavior → Summarize long conversations at, 50–95, read at each decision) is advised by <code translate="no">GET /api/usage/tuning?days=30</code> (<code translate="no">runtime/context/token_accounting/tuning.py</code>), replaying every share from 50% to 95% on the period's chat, exec and subagent calls, per model. Follows magpie's tune (yetone/magpie, MIT).</p>
-<p><code translate="no">context.auto_compact_token_limit</code> (Summarize long conversations no later than, on the same page; 0 or at least 100,000) comes before the share on a window over 500,000 tokens; a smaller window reaches 80% first. A share the user stored holds alone (the limit then reads 0) until they store a limit too.</p>
-<p>The agents on the gateway that take OpenProgram's share take the limit as well (<a href="../integrations/model-gateway.html">Model gateway</a>).</p>
+<summary>Settings and tuning from usage telemetry</summary>
+<p>All CLM compaction controls in <code translate="no">openprogram/state/settings.py</code> apply live without restarting the worker, and <code translate="no">GET /api/usage/tuning?days=30</code> (<code translate="no">runtime/context/token_accounting/tuning.py</code>) replays recorded usage alongside <code translate="no">observe_clm_compactions</code> stats.</p>
 <table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Part</th><th scope="col">Rule</th></tr></thead>
+<thead><tr><th scope="col">Setting</th><th scope="col">Default and semantics</th></tr></thead>
 <tbody>
-<tr><th scope="row">Replay</th><td>Calls replay in order, each prompt growing as it really grew, with recorded compactions (a drop to under 60% of a prompt of at least 20K) removed</td></tr>
-<tr><th scope="row">Past the threshold</th><td>The threshold is the share of the window, or the token limit where that is less, less the reply reserve. A compaction reads the whole prompt and writes a summary as long as those seen (or 10K over the start when none were). The next call writes it to cache; later ones read back what recorded compactions were followed by (at least 10K until five were seen)</td></tr>
-<tr><th scope="row">Prices</th><td>Tokens are weighed against plain input with catalog prices or the vendor's usual ratios</td></tr>
-<tr><th scope="row">Advice</th><td>Shares leaving less than half a summary, or twenty calls' growth, of room are not tried. Of those within 1% of the cheapest, the largest is advised, only if it saves at least 3% over the current one. Fewer than 50 calls: no advice</td></tr>
-<tr><th scope="row">Cache lifetime</th><td>The same endpoint advises <code translate="no">models.prompt_cache_ttl</code> (<code translate="no">5m</code> or <code translate="no">1h</code>) for Anthropic API and Bedrock calls: hour-long writes cost twice input, and a call after expiry writes its whole prompt again. The setting lengthens only a plain cache (<code translate="no">with_lifetime_setting</code> in <code translate="no">providers/settings/cache_spec.py</code>)</td></tr>
+<tr><th scope="row"><code translate="no">context.compaction_mode</code></th><td><code translate="no">clm_epoch</code> (default), <code translate="no">classic</code> (legacy v1 rolling summary), or <code translate="no">clm_immediate</code> (immediate mid-epoch pruning for SCR serving stacks).</td></tr>
+<tr><th scope="row"><code translate="no">context.auto_compact_percent</code>, <code translate="no">context.auto_compact_token_limit</code></th><td>Hard threshold: 80% of window (50–95) or 400,000 tokens (0 or &ge; 100,000), whichever is smaller.</td></tr>
+<tr><th scope="row"><code translate="no">context.clm_soft_warn_ratio</code>, <code translate="no">context.clm_soft_commit_ratio</code></th><td>0.65 and 0.85 of the hard threshold (<code translate="no">clm_budget_snapshot</code>); controls the one-shot trailing budget cues.</td></tr>
+<tr><th scope="row"><code translate="no">context.clm_max_working_state_tokens</code>, <code translate="no">context.clm_max_pinned_tokens</code></th><td>8,000 and 12,000 token caps on <code translate="no">&lt;working-context&gt;</code> and <code translate="no">&lt;pinned-evidence&gt;</code> per epoch.</td></tr>
+<tr><th scope="row"><code translate="no">context.clm_min_saved_tokens</code></th><td>2,048 minimum tokens saved required by the Edit Gate for proactive self-commits.</td></tr>
+<tr><th scope="row"><code translate="no">context.clm_max_index_epochs</code>, <code translate="no">context.clm_rollup_batch_size</code></th><td>16 maximum index entries before rolling 8 oldest leaf epochs into a depth-1/2 LCM rollup node.</td></tr>
 </tbody>
 </table>
-<p>What the token limit saves, by the same replay on generated conversations: a window of 1M, Anthropic's price ratios, 30K at the start, 3K more per call on average, 85K left by a compaction and 20K read back after it. The change is against 80% alone. Cached: every call reads the cache. Uncached: the cache has expired before every call.</p>
-<table>
-<thead><tr><th scope="col">Conversation grows to about</th><th scope="col">Cached</th><th scope="col">Uncached</th></tr></thead>
-<tbody>
-<tr><th scope="row">Up to 380K</th><td>No change</td><td>No change</td></tr>
-<tr><th scope="row">420K</th><td>+1%</td><td>−8%</td></tr>
-<tr><th scope="row">500K</th><td>−12%</td><td>−23%</td></tr>
-<tr><th scope="row">800K</th><td>−33%</td><td>−44%</td></tr>
-<tr><th scope="row">1.5M</th><td>−33%</td><td>−43%</td></tr>
-</tbody>
-</table>
-<p class="note">Least favourable case tried, 6K more per call and 100K read back: cached +12% at 420K, +6% at 500K, −12% at 800K. The replay prices everything a compaction leaves over the start as summary output, the kept turns too, so it understates the saving. It says nothing about what the model forgets.</p>
-<details class="why"><summary>Why this design</summary>
-<table class="stack">
-<thead><tr><th scope="col">Choice</th><th scope="col">Why</th></tr></thead>
-<tbody>
-<tr><th scope="row">400,000 tokens</th><td>Claude Code (2.1.334) compacts near 400K on most models with a 1M window, OpenCode (2.6.0) at 367,200 on Claude's. Compared: a lower share for every window, which would also compact a 200K window sooner, where the share already bounds the cost.</td></tr>
-<tr><th scope="row">A share of the user's own holds alone</th><td>Someone who raised it to keep more of a conversation keeps that after an update.</td></tr>
-</tbody>
-</table>
-</details>
 </details>
 
 <details id="extension-points">
 <summary>Other compaction schemes</summary>
-<p>One rolling summary per chain keeps the cache prefix stable. It is policy, not storage: schemes differ only in which summaries are active and how the renderer substitutes them, so switching migrates no data.</p>
-<table class="stack fixed">
-<thead class="sr"><tr><th scope="col">Scheme</th><th scope="col">Change</th></tr></thead>
-<tbody>
-<tr><th scope="row">Segmented (several live on one chain)</th><td>N nodes over disjoint segments; the rule returns a set per chain</td></tr>
-<tr><th scope="row">Nested</th><td><code translate="no">covers_ids</code> admits summary ids; substitution is recursive</td></tr>
-<tr><th scope="row">External memory</th><td>Same node; the renderer stops inlining it</td></tr>
-</tbody>
-</table>
-<p>Any scheme keeps two contracts: context is a deterministic view over append-only nodes, and the ids that entered a prompt are stamped on the call as <code translate="no">reads</code>.</p>
+<p>Storage is append-only policy-independent data: switching between <code translate="no">clm_epoch</code>, <code translate="no">classic</code>, and <code translate="no">clm_immediate</code> migrates no SQLite rows. Every scheme preserves deterministic rendering over append-only nodes and stamps input ids as <code translate="no">reads</code>.</p>
 </details>
 
 <h2 id="invariants">Invariants</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Invariant</th><th scope="col">Tested in</th></tr></thead>
 <tbody>
-<tr><th scope="row">After compaction, the active branch renders <code translate="no">[ROOT, S, kept tail…]</code></th><td><code translate="no">tests/unit/context/compaction/test_compaction_covers.py</code>; scenario suite</td></tr>
-<tr><th scope="row">Each chain reads its own summary; switching writes nothing; a rewind falls back; the builder agrees</th><td><code translate="no">tests/unit/context/compaction/test_summary_per_chain.py</code></td></tr>
-<tr><th scope="row">An overflow retries the one request, at most twice per turn; a stop ends it as stopped</th><td><code translate="no">tests/component/context/test_reactive_retry.py</code></td></tr>
-<tr><th scope="row">A new summary is user input with its prefix; an incomplete or capped one fails and counts toward the hold</th><td><code translate="no">tests/unit/context/compaction/test_summary_prompt_and_role.py</code></td></tr>
-<tr><th scope="row">The restored state follows the summary, in budget, the same bytes on every request</th><td><code translate="no">tests/unit/context/compaction/test_compaction_restore.py</code></td></tr>
-<tr><th scope="row">The summary request reuses the last request's prefix; an overflow recovery never forks</th><td><code translate="no">tests/unit/context/compaction/test_compaction_fork.py</code></td></tr>
-<tr><th scope="row">A downshift is summarised by the larger model, then the turn's</th><td><code translate="no">tests/unit/agent/test_downshift_compaction.py</code></td></tr>
-<tr><th scope="row">Under the window a turn's requests only grow at the end; over it, one checkpoint and no per-result summary</th><td><code translate="no">tests/component/context/test_request_checkpoint_only.py</code></td></tr>
-<tr><th scope="row">A request is sized by the last single-pass count plus the change; a count of several passes, a failed reply's or an implausible one is not used</th><td><code translate="no">tests/unit/context/token_accounting/test_request_measure.py</code></td></tr>
-<tr><th scope="row">A request over the limit is fitted, history untouched; only a latest message over the window fails</th><td><code translate="no">tests/component/context/test_request_checkpoints.py</code></td></tr>
-<tr><th scope="row">S carries the tools its turns loaded, ordered and cut to the window; on openai-codex one pair before S keeps the tools array the same before and after compaction; any other provider reads S first</th><td><code translate="no">tests/unit/context/compaction/test_compaction_keeps_loaded_tools.py</code></td></tr>
-<tr><th scope="row">Compaction never moves HEAD</th><td>Scenario suite</td></tr>
-<tr><th scope="row"><code translate="no">covers_ids</code> never names a node off the summarized chain</th><td><code translate="no">tests/unit/dag/test_graph_builder_covers.py</code></td></tr>
-<tr><th scope="row">HEAD survives restart, session load, model switch, meta save</th><td><code translate="no">tests/integration/dag/test_dag_mutation_scenarios.py</code></td></tr>
-<tr><th scope="row">An open conversation holds no message and no head</th><td>Web UI persistence tests</td></tr>
+<tr><th scope="row">Epoch v2 round-trips in SQLite, stays byte-stable across reloads, rolls depth 0&rarr;1&rarr;2 losslessly, and keeps v1 compatible</th><td><code translate="no">tests/unit/context/compaction/test_clm_epoch_model.py</code></td></tr>
+<tr><th scope="row">Zero ASR across XML tag breakouts, spoofed pins, off-chain pins, paired commits, owner-prohibition erasure, and memory-off leaks</th><td><code translate="no">tests/unit/context/compaction/test_clm_epoch_security.py</code></td></tr>
+<tr><th scope="row">Branch-scoped <code translate="no">clm_stage</code>, all eight <code translate="no">context_manage</code> actions, and lossless <code translate="no">search</code>/<code translate="no">expand</code> across rolled-up epochs and spills</th><td><code translate="no">tests/unit/context/compaction/test_clm_staging.py</code>; <code translate="no">tests/unit/programs/tools/test_context_manage.py</code></td></tr>
+<tr><th scope="row">Classic compatibility, 65%/85% cache-safe budget cues, fallback carry-forward, and <code translate="no">clm_immediate</code> prune swaps</th><td><code translate="no">tests/unit/context/compaction/test_clm_engine_and_cues.py</code></td></tr>
+<tr><th scope="row">0-extra-LLM-call proactive hot-swap, intra-turn completed-round compaction, Turn 2+ visibility, and SQLite <code translate="no">carried_tools</code></th><td><code translate="no">tests/component/context/test_clm_intra_turn_e2e.py</code></td></tr>
+<tr><th scope="row">CLM-Epoch superiority over classic, pure CLM, and LCM on KV cache hit rate, extra LLM calls, single-turn peak, retention, and ASR</th><td><code translate="no">tests/component/context/test_clm_superiority_benchmark.py</code></td></tr>
+<tr><th scope="row">Split TTFT vs inter-event watchdog, fork option parity, refresh-aware TTL, and first-load stable <code translate="no">tools[]</code></th><td><code translate="no">tests/unit/context/compaction/test_summary_ttft_timeout.py</code>; <code translate="no">tests/unit/context/compaction/test_compaction_fork.py</code>; <code translate="no">tests/unit/context/compaction/test_compaction_keeps_loaded_tools.py</code></td></tr>
+<tr><th scope="row"><code translate="no">clm_epoch_commit</code> prefix attribution, live CLM settings validation, and tuning bands</th><td><code translate="no">tests/unit/context/test_prefix_fingerprint_clm.py</code>; <code translate="no">tests/unit/context/compaction/test_clm_settings_and_tuning.py</code></td></tr>
+<tr><th scope="row">Restored state preserves verified owner directives, plans, todos, running and unread finished jobs, and file lists</th><td><code translate="no">tests/unit/context/compaction/test_compaction_restore.py</code></td></tr>
+<tr><th scope="row">Per-chain summary selection, rewind fallback, reactive overflow retry, downshift compaction, and HEAD integrity</th><td><code translate="no">tests/unit/context/compaction/test_summary_per_chain.py</code>; <code translate="no">tests/component/context/test_reactive_retry.py</code>; <code translate="no">tests/integration/dag/test_dag_mutation_scenarios.py</code></td></tr>
 </tbody>
 </table>
-<p class="note">The scenario suite runs chat, fork, checkout, compact, chat, compact, chat, restart-load on a real <code translate="no">SessionStore</code>, checking head and rendering after every step.</p>
 
 <h2 id="implementation-status">Implementation status</h2>
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">Part</th><th scope="col">Code</th></tr></thead>
 <tbody>
-<tr><th scope="row">Node shape and pipeline</th><td><code translate="no">runtime/context/compaction/persistence.py</code> (<code translate="no">insert_summary_node</code>, <code translate="no">covered_chain_ids</code>, <code translate="no">rendered_history</code>), <code translate="no">runtime/context/engine.py</code></td></tr>
-<tr><th scope="row">Which summary</th><td><code translate="no">state/store/session/reading/summaries.py</code>; <code translate="no">state/store/session/reading/visibility.py</code> (<code translate="no">render_context</code>); <code translate="no">state/store/session/graph/builder.py</code></td></tr>
-<tr><th scope="row">Overflow recovery, mid-turn compaction</th><td><code translate="no">runtime/agent/loop/runner.py</code>, <code translate="no">turn_runtime/turn_compaction.py</code></td></tr>
-<tr><th scope="row">Prompt, restore, fork</th><td><code translate="no">compaction/prompts.py</code>, <code translate="no">summarize.py</code>, <code translate="no">bounded_summary.py</code>, <code translate="no">restore.py</code>, <code translate="no">fork.py</code></td></tr>
-<tr><th scope="row">Model downshift</th><td><code translate="no">turn_runtime/loop_runner.py</code> (<code translate="no">_auto_compact_new_turn</code>)</td></tr>
-<tr><th scope="row"><code translate="no">/compact</code> as an operation</th><td><code translate="no">server_runtime/run_slots.py</code>, <code translate="no">websocket_actions/chat/commands.py</code>; terminal Ctrl-C in <code translate="no">apps/cli/src/screens/REPL.tsx</code></td></tr>
-<tr><th scope="row">HEAD integrity</th><td><code translate="no">state/store/session/session_store/messages.py</code>; <code translate="no">interfaces/server/persistence.py</code> strips <code translate="no">head_id</code></td></tr>
-<tr><th scope="row">Not built: cutting inside the current turn</th><td>Mid-turn and overflow compaction cover only the history before the turn's user message; a turn whose own steps outgrow the window still relies on the request checkpoint. Covering the turn's finished steps needs each step stored as it ends, and the transcript marker placed mid-turn</td></tr>
-<tr><th scope="row">Not built: the in-process terminal through the server</th><td>The older Python REPL's <code translate="no">/compact</code> runs in its own process, and takes no branch</td></tr>
-<tr><th scope="row">Not built: unread job results</th><td>The restored state lists running jobs; finished jobs whose results were never read are not tracked yet</td></tr>
+<tr><th scope="row">Epoch v2 model, security zones, Edit Gate, LCM rollup</th><td><code translate="no">runtime/context/compaction/epoch.py</code>; <code translate="no">runtime/context/compaction/persistence.py</code> (<code translate="no">insert_epoch_node</code>, <code translate="no">insert_summary_node</code>); <code translate="no">runtime/context/session_dag/render.py</code></td></tr>
+<tr><th scope="row">Staging scratchpad, archive search/expand, and <code translate="no">context_manage</code></th><td><code translate="no">runtime/context/compaction/staging.py</code>; <code translate="no">programs/tools/knowledge/context_manage.py</code></td></tr>
+<tr><th scope="row">Engine, proactive hot-swap, intra-turn compaction, budget cues</th><td><code translate="no">runtime/context/engine.py</code> (<code translate="no">compact_intra_turn</code>, <code translate="no">_apply_intra_turn_epochs</code>); <code translate="no">runtime/conversation/turn_runtime/turn_compaction.py</code>; <code translate="no">runtime/agent/loop/runner.py</code>; <code translate="no">runtime/context/prompt_assembly/turn_context.py</code></td></tr>
+<tr><th scope="row">Fork parity, TTFT watchdog, carried tools, restore (incl. unread jobs)</th><td><code translate="no">compaction/prompts.py</code>, <code translate="no">summarize.py</code>, <code translate="no">bounded_summary.py</code>, <code translate="no">restore.py</code>, <code translate="no">fork.py</code>, <code translate="no">carried_tools.py</code>; <code translate="no">runtime/conversation/cache_refresh.py</code></td></tr>
+<tr><th scope="row">Settings, tuning, prefix attribution, and benchmark</th><td><code translate="no">state/settings.py</code>; <code translate="no">runtime/context/token_accounting/tuning.py</code>; <code translate="no">models/usage/prefix_fingerprint.py</code>; <code translate="no">scripts/benchmarks/bench_clm_epoch.py</code></td></tr>
+<tr><th scope="row">Which summary, model downshift, <code translate="no">/compact</code>, HEAD integrity</th><td><code translate="no">state/store/session/reading/summaries.py</code>; <code translate="no">turn_runtime/loop_runner.py</code>; <code translate="no">server_runtime/run_slots.py</code>; <code translate="no">state/store/session/session_store/messages.py</code></td></tr>
+<tr><th scope="row">Not built: in-process terminal through server</th><td>The legacy Python REPL <code translate="no">/compact</code> runs in its own process without branch scoping.</td></tr>
 </tbody>
 </table>
 

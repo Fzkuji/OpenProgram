@@ -64,43 +64,68 @@ def _results(snapshot):
         yield "owner_repair"
 
 
+def _validate_existing_result(existing, snapshot, kind, origin_id) -> None:
+    if (
+        existing.metadata.get("source") != "self_update_result"
+        or existing.metadata.get("result_kind") != kind
+        or existing.metadata.get("self_update", {}).get("update_id") != snapshot["update_id"]
+        or existing.caller != origin_id
+    ):
+        raise ValueError("self-update result identity conflicts with session history")
+
+
 def _persist(db, snapshot, kind, node_id):
+    from openprogram.state.store.record.database import Deleted
     from openprogram.state.store.session.nodes import Call
+    from openprogram.state.store.session.session_store import shared as store_shared
     from openprogram.state.store import SessionNodeWriter
 
     session_id = snapshot["session_id"]
-    with db._session_lock(session_id):
-        pair = db._open(session_id)
-        if pair is None:
+    # Open and validate outside _session_lock so read-only checks and payload
+    # encoding never contend with active turns on the session lock.
+    pair = db._open(session_id)
+    if pair is None:
+        return False
+    session_log, index = pair
+    origin = index.nodes_by_id.get(snapshot["origin_assistant_id"])
+    if origin is None or origin.role != "llm":
+        return False
+    existing = index.nodes_by_id.get(node_id)
+    if existing is not None:
+        _validate_existing_result(existing, snapshot, kind, origin.id)
+        return True
+    summary = {k: snapshot[k] for k in (
+        "update_id", "attempt", "phase", "candidate_revision", "last_verified_runtime",
+        "verifier_verdict", "diagnosis", "source_repair_result", "iteration",
+    )}
+    for key in ("dev_deploy", "versions"):
+        if key in snapshot:
+            summary[key] = snapshot[key]
+    node = Call(
+        id=node_id, role="code", name="self_update_result",
+        created_at=snapshot["updated_at"], caller=origin.id, predecessor=origin.id,
+        output=json.dumps(summary, ensure_ascii=False, allow_nan=False),
+        metadata={"source": "self_update_result", "result_kind": kind,
+                  "status": "completed", "self_update": snapshot},
+    )
+    writer = SessionNodeWriter(db, session_id, advance_head=False)
+    try:
+        with db._head_file_lock(session_log):
+            fresh_origin = index.nodes_by_id.get(snapshot["origin_assistant_id"])
+            if fresh_origin is None or fresh_origin.role != "llm":
+                return False
+            fresh_existing = index.nodes_by_id.get(node_id)
+            if fresh_existing is not None:
+                _validate_existing_result(fresh_existing, snapshot, kind, fresh_origin.id)
+                return True
+            writer._append_batch(session_log, index, [node])
+    except (FileNotFoundError, Deleted):
+        return False
+    except RuntimeError:
+        if store_shared.is_deleted(db.root_path, session_id):
             return False
-        _, index = pair
-        origin = index.nodes_by_id.get(snapshot["origin_assistant_id"])
-        if origin is None or origin.role != "llm":
-            return False
-        existing = index.nodes_by_id.get(node_id)
-        if existing is not None and (
-            existing.metadata.get("source") != "self_update_result"
-            or existing.metadata.get("result_kind") != kind
-            or existing.metadata.get("self_update", {}).get("update_id") != snapshot["update_id"]
-            or existing.caller != origin.id
-        ):
-            raise ValueError("self-update result identity conflicts with session history")
-        summary = {k: snapshot[k] for k in (
-            "update_id", "attempt", "phase", "candidate_revision", "last_verified_runtime",
-            "verifier_verdict", "diagnosis", "source_repair_result", "iteration",
-        )}
-        for key in ("dev_deploy", "versions"):
-            if key in snapshot:
-                summary[key] = snapshot[key]
-        node = existing or Call(
-            id=node_id, role="code", name="self_update_result",
-            created_at=snapshot["updated_at"], caller=origin.id, predecessor=origin.id,
-            output=json.dumps(summary, ensure_ascii=False, allow_nan=False),
-            metadata={"source": "self_update_result", "result_kind": kind,
-                      "status": "completed", "self_update": snapshot},
-        )
-        SessionNodeWriter(db, session_id, advance_head=False).append(node, create_if_missing=False)
-        return db._open(session_id) is not None
+        raise
+    return True
 
 
 def _deliver(store, record, budget) -> tuple[int, bool]:

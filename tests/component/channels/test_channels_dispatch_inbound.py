@@ -747,6 +747,56 @@ def test_reply_reaches_the_thread_when_the_edit_and_broadcast_fail(
     assert session["id"] == "slack_acct1_channel_C1_U1"
 
 
+def test_editable_channel_streams_throttled_live_drafts_and_closes_code_fences(
+    tmp_db: SessionDB, stub_routing, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, wire,
+) -> None:
+    monkeypatch.setattr("openprogram.state.paths.get_state_dir", lambda: tmp_path)
+    wire["patch_result"] = SendResult.success("m1")
+    clock = [100.0]
+    monkeypatch.setattr(C.time, "monotonic", lambda: clock[0])
+
+    async def _slow_stream(model, ctx, opts):
+        parts = [
+            "Here is the snippet:\n```python\ndef greet():\n",
+            "    return 'hello'",
+            "\n```\nAll done!",
+        ]
+        yield EventStart(partial=_build_partial(""))
+        yield EventTextStart(content_index=0, partial=_build_partial(""))
+        so_far = ""
+        for idx, part in enumerate(parts):
+            if idx == 1:
+                clock[0] += 0.4  # inside 1.5s throttle window -> coalesced
+            elif idx == 2:
+                clock[0] += 2.0  # past throttle window -> triggers 2nd live draft
+            so_far += part
+            yield EventTextDelta(content_index=0, delta=part, partial=_build_partial(so_far))
+        yield EventTextEnd(content_index=0, content=so_far, partial=_build_partial(so_far))
+        yield EventDone(reason="stop", message=_build_final(so_far))
+
+    orig_run = D._run_loop_blocking
+
+    def _wrapped(*, req, history, on_event, cancel_event, **_):
+        return orig_run(req=req, history=history, on_event=on_event,
+                        cancel_event=cancel_event, stream_fn=_slow_stream)
+
+    with patch.object(D, "_run_loop_blocking", _wrapped):
+        reply = C.dispatch_inbound(
+            channel="telegram", account_id="acct1", peer_kind="direct",
+            peer_id="42", user_text="code please", speaker_id="42",
+            progress_stream=True,
+        )
+
+    assert reply is None
+    # First live draft had an unclosed python fence that was safely closed.
+    assert len(wire["patch"]) >= 2
+    assert wire["patch"][0].endswith("\n```")
+    assert "def greet():" in wire["patch"][0]
+    # Final placeholder edit holds the complete exact reply.
+    assert wire["patch"][-1] == "Here is the snippet:\n```python\ndef greet():\n    return 'hello'\n```\nAll done!"
+
+
 def test_a_failure_after_the_placeholder_is_edited_into_it(
     tmp_db: SessionDB, stub_routing, tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch, wire,

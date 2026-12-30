@@ -3,20 +3,51 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from typing import TYPE_CHECKING, Any
-
-from . import host, session
 
 if TYPE_CHECKING:
     from .executor import InputMode
+    from .session import LiveControlSession, TransportMode
 
 _log = logging.getLogger(__name__)
 SERVICE = "live_control"
+TOPIC = "live_control"
 NOT_ENABLED = "Live Control is not enabled."
 NO_MODEL = ("Live Control needs a model that reads pictures, and none can be used now. Connect one, or sign in again, "
             "under Settings > Model services.")
 DEFAULT_MODE: InputMode = "background"
 _REMEMBERED_MODES: frozenset[str] = frozenset({"background", "dry-run"})
+
+
+class LiveControlError(RuntimeError):
+    """Error surfaced to routes/UI with a stable code and optional macOS permission capability."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        capability: str | None = None,
+        status_code: int = 409,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.capability = capability
+        self.code = code or capability or "live_control_error"
+        self.status_code = status_code
+
+
+def _loaded_session():
+    """Return the ``session`` submodule if already imported, avoiding eager startup imports."""
+    return sys.modules.get(f"{__package__}.session")
+
+
+def _load_runtime():
+    """Import ``host`` and ``session`` off the event loop on first Live Control start."""
+    from . import host, session
+
+    return host, session
 
 
 def saved_default_mode() -> InputMode:
@@ -160,20 +191,24 @@ def _available_models() -> dict[str, list[dict[str, str]]]:
 class LiveControlService:
     """Service contract looked up by core server routes and host feature probes."""
 
-    TOPIC = session.TOPIC
-    LiveControlError = session.LiveControlError
+    TOPIC = TOPIC
+    LiveControlError = LiveControlError
 
     @staticmethod
     def support() -> dict[str, Any]:
+        from . import host
+
         return host.support()
 
     @staticmethod
-    def active() -> session.LiveControlSession | None:
-        return session.active()
+    def active() -> LiveControlSession | None:
+        mod = _loaded_session()
+        return mod.active() if mod is not None else None
 
     @staticmethod
-    def get(session_id: str) -> session.LiveControlSession | None:
-        return session.get(session_id)
+    def get(session_id: str) -> LiveControlSession | None:
+        mod = _loaded_session()
+        return mod.get(session_id) if mod is not None else None
 
     @staticmethod
     def list_models() -> dict[str, list[dict[str, str]]]:
@@ -181,8 +216,10 @@ class LiveControlService:
 
     @staticmethod
     def status() -> dict[str, Any]:
+        from . import host
+
         sup = host.check_access()
-        cur = session.active()
+        cur = LiveControlService.active()
         return {
             "available": bool(sup.get("available")),
             "reason": sup.get("reason") or "",
@@ -197,7 +234,7 @@ class LiveControlService:
     async def start(
         *,
         mode: InputMode | None = None,
-        transport: session.TransportMode = "cascaded",
+        transport: TransportMode = "cascaded",
         target_app: str | None = None,
         display_id: int | None = None,
         planner_model: str = "",
@@ -213,18 +250,22 @@ class LiveControlService:
         window_id: str = "",
         require_access: bool = True,
         **test_overrides: Any,
-    ) -> session.LiveControlSession:
+    ) -> LiveControlSession:
         resolved_mode: InputMode = saved_default_mode() if mode is None else mode
         if resolved_mode not in ("dry-run", "background", "drive"):
-            raise session.LiveControlError(
+            raise LiveControlError(
                 f"Unsupported mode {resolved_mode!r}.", code="invalid_mode", status_code=400
             )
         if transport not in ("cascaded", "realtime"):
-            raise session.LiveControlError(f"Unsupported transport {transport!r}.", code="invalid_transport", status_code=400)
+            raise LiveControlError(f"Unsupported transport {transport!r}.", code="invalid_transport", status_code=400)
+        host = sys.modules.get(f"{__package__}.host")
+        session = _loaded_session()
+        if host is None or session is None:
+            host, session = await asyncio.to_thread(_load_runtime)
         if require_access:
             sup = await asyncio.to_thread(host.check_access)
             if not sup.get("available"):
-                raise session.LiveControlError(
+                raise LiveControlError(
                     str(sup.get("reason") or "Permission required."),
                     capability=sup.get("capability"),
                     **({"code": sup["code"]} if sup.get("code") else {}),
@@ -233,7 +274,7 @@ class LiveControlService:
         if not planner_model:
             planner_model = await asyncio.to_thread(work_model, conversation)
             if not planner_model and require_access:
-                raise session.LiveControlError(
+                raise LiveControlError(
                     NO_MODEL,
                     code="no_model",
                     status_code=409,
@@ -272,18 +313,24 @@ class LiveControlService:
 
     @staticmethod
     async def stop(session_id: str, reason: str = "stopped") -> dict[str, Any] | None:
-        sess = session.get(session_id)
+        mod = _loaded_session()
+        if mod is None:
+            return None
+        sess = mod.get(session_id)
         if sess is None:
             return None
         await sess.stop(reason=reason)
-        session.clear_active(session_id)
+        mod.clear_active(session_id)
         return sess.snapshot()
 
     @staticmethod
     async def stop_active(reason: str = "stopped") -> dict[str, Any] | None:
-        cur = session.stoppable()
+        mod = _loaded_session()
+        if mod is None:
+            return None
+        cur = mod.stoppable()
         if cur is None:
             return None
         await cur.stop(reason=reason)
-        session.clear_active(cur.id)
+        mod.clear_active(cur.id)
         return cur.snapshot()

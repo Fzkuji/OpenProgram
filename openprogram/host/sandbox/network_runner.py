@@ -1,4 +1,9 @@
-"""Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox.
+"""Per-command authenticated HTTP proxy with OS proxy-only child sandboxes.
+
+macOS confines the child with Seatbelt to localhost TCP ``DomainProxy``.
+Linux confines the child with ``bwrap --unshare-net``, bind-mounting a private
+host Unix Domain Socket served by ``DomainProxy`` and running a stdlib Python
+loopback TCP-to-UDS forwarder inside the sandbox.
 
 No TLS interception: CONNECT authorizes a destination, not HTTPS request content.
 """
@@ -13,18 +18,424 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import ssl
 import sys
+import tempfile
 import threading
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import urlsplit
 
 from .network_policy import canonical_host, permits, public_addresses
 
 _log = logging.getLogger(__name__)
 _CRED_MAX_BODY_BYTES = 8 * 1024 * 1024
+
+#: Environment variable carrying the per-run proxy token into the Linux bwrap
+#: loopback bridge. The bridge pops it before spawning the target command so it
+#: never appears in host ``argv`` (``ps``) or remains as an extra env var.
+SANDBOX_PROXY_TOKEN_ENV = "OPENPROGRAM_SANDBOX_PROXY_TOKEN"
+
+#: Proxy environment variables configured for sandboxed commands.
+PROXY_ENV_KEYS = (
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "ws_proxy",
+    "WS_PROXY",
+    "wss_proxy",
+    "WSS_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+)
+
+
+def proxy_env_vars(proxy_url: str) -> dict[str, str]:
+    """Return canonical HTTP/HTTPS/WS proxy environment variables for ``proxy_url``."""
+    return {
+        "http_proxy": proxy_url,
+        "HTTP_PROXY": proxy_url,
+        "https_proxy": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "all_proxy": proxy_url,
+        "ALL_PROXY": proxy_url,
+        "ws_proxy": proxy_url,
+        "WS_PROXY": proxy_url,
+        "wss_proxy": proxy_url,
+        "WSS_PROXY": proxy_url,
+        "no_proxy": "",
+        "NO_PROXY": "",
+    }
+
+
+def _create_unix_socket_dir() -> tuple[str, str]:
+    """Create a private mode-0700 temp directory for a host DomainProxy UDS."""
+    sock_dir = os.path.realpath(tempfile.mkdtemp(prefix="op-np-"))
+    if os.name == "posix":
+        os.chmod(sock_dir, 0o700)
+    sock_path = os.path.join(sock_dir, "p.sock")
+    if len(sock_path.encode("utf-8")) >= 100 and os.path.isdir("/tmp"):
+        from openprogram.host._platform.filesystem import PRIVATE_DIRECTORY_MODE
+
+        shutil.rmtree(sock_dir, ignore_errors=True)
+        for _ in range(16):
+            candidate = os.path.join(os.path.realpath("/tmp"), f"op-np-{secrets.token_hex(6)}")
+            try:
+                os.mkdir(candidate, PRIVATE_DIRECTORY_MODE)
+            except FileExistsError:
+                continue
+            if os.name == "posix":
+                os.chmod(candidate, 0o700)
+            return candidate, os.path.join(candidate, "p.sock")
+    return sock_dir, sock_path
+
+
+def _restrict_unix_socket(path: str) -> None:
+    """Restrict a bound Unix Domain Socket inode to owner read/write (0o600)."""
+    if os.name == "posix":
+        os.chmod(path, 0o600)
+
+
+def _cleanup_unix_socket(socket_path: str | None, owned_dir: str | None) -> None:
+    """Remove a DomainProxy Unix Domain Socket and its private temp dir."""
+    if socket_path:
+        with suppress(OSError):
+            os.unlink(socket_path)
+    if owned_dir:
+        shutil.rmtree(owned_dir, ignore_errors=True)
+
+
+#: Self-contained stdlib Python 3 asyncio loopback TCP -> UDS forwarder run
+#: inside Linux ``bwrap --unshare-net``. Makes zero security decisions: all
+#: authentication, domain allow/deny rules, and public-IP checks run on the
+#: host ``DomainProxy`` behind the bind-mounted Unix Domain Socket.
+SANDBOX_UDS_BRIDGE_SCRIPT = r"""
+import asyncio
+import contextlib
+import os
+import signal
+import sys
+
+
+async def _pump(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    idle_timeout: float = 60.0,
+) -> None:
+    while True:
+        chunk = await asyncio.wait_for(reader.read(65536), timeout=idle_timeout)
+        if not chunk:
+            break
+        writer.write(chunk)
+        await writer.drain()
+    if writer.can_write_eof():
+        with contextlib.suppress(OSError):
+            writer.write_eof()
+
+
+async def _main() -> int:
+    if len(sys.argv) < 4 or sys.argv[2] != "--":
+        sys.stderr.write("openprogram sandbox: invalid proxy bridge arguments\n")
+        return 125
+    uds_path = sys.argv[1]
+    cmd = sys.argv[3:]
+    token = os.environ.pop("OPENPROGRAM_SANDBOX_PROXY_TOKEN", "")
+    tasks: set[asyncio.Task] = set()
+    closing = False
+    max_conns = 64
+    half_close_grace_s = 0.5
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if closing or len(tasks) >= max_conns:
+            writer.transport.abort()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+            return
+        if task is not None:
+            tasks.add(task)
+        uds_writer = None
+        force_abort = False
+        try:
+            uds_reader, uds_writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(uds_path, limit=65536),
+                timeout=10.0,
+            )
+            c2u = asyncio.create_task(_pump(reader, uds_writer))
+            u2c = asyncio.create_task(_pump(uds_reader, writer))
+            pumps = (c2u, u2c)
+            try:
+                done, pending = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+                for finished in done:
+                    finished.result()
+                if pending:
+                    if u2c in done and c2u in pending:
+                        try:
+                            await asyncio.wait_for(c2u, timeout=half_close_grace_s)
+                        except TimeoutError:
+                            force_abort = True
+                            c2u.cancel()
+                            await asyncio.gather(c2u, return_exceptions=True)
+                    else:
+                        await asyncio.gather(*pending)
+            finally:
+                for p in pumps:
+                    if not p.done():
+                        p.cancel()
+                await asyncio.gather(*pumps, return_exceptions=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            force_abort = True
+        finally:
+            streams = [s for s in (uds_writer, writer) if s is not None]
+            try:
+                for s in streams:
+                    if force_abort or closing or (task is not None and task.cancelling()):
+                        s.transport.abort()
+                    else:
+                        s.close()
+                for s in streams:
+                    with contextlib.suppress(OSError, TimeoutError):
+                        await asyncio.wait_for(s.wait_closed(), timeout=1.0)
+            finally:
+                for s in streams:
+                    s.transport.abort()
+                if task is not None:
+                    tasks.discard(task)
+
+    try:
+        server = await asyncio.start_server(_handle, "127.0.0.1", 0, limit=65536)
+    except OSError as exc:
+        sys.stderr.write(f"openprogram sandbox: failed to bind proxy bridge: {exc}\n")
+        return 125
+
+    port = server.sockets[0].getsockname()[1]
+    proxy_url = f"http://openprogram:{token}@127.0.0.1:{port}" if token else f"http://127.0.0.1:{port}"
+    child_env = dict(os.environ)
+    for key in (
+        "http_proxy", "HTTP_PROXY",
+        "https_proxy", "HTTPS_PROXY",
+        "all_proxy", "ALL_PROXY",
+        "ws_proxy", "WS_PROXY",
+        "wss_proxy", "WSS_PROXY",
+    ):
+        child_env[key] = proxy_url
+    child_env["no_proxy"] = ""
+    child_env["NO_PROXY"] = ""
+
+    proc = None
+    wait_task = None
+    terminated_sig: list[int] = []
+    loop = asyncio.get_running_loop()
+
+    def _on_signal(signum: int) -> None:
+        if not terminated_sig:
+            terminated_sig.append(signum)
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.send_signal(signum)
+        if wait_task is not None and not wait_task.done():
+            wait_task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        with contextlib.suppress(NotImplementedError, ValueError, OSError):
+            loop.add_signal_handler(sig, _on_signal, sig)
+
+    try:
+        if terminated_sig:
+            return 128 + terminated_sig[0]
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, env=child_env)
+        except FileNotFoundError as exc:
+            sys.stderr.write(f"openprogram sandbox: {exc}\n")
+            return 127
+        except PermissionError as exc:
+            sys.stderr.write(f"openprogram sandbox: {exc}\n")
+            return 126
+        except OSError as exc:
+            sys.stderr.write(f"openprogram sandbox: {exc}\n")
+            return 125
+        if terminated_sig and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.send_signal(terminated_sig[0])
+        wait_task = asyncio.create_task(proc.wait())
+        try:
+            rc = await wait_task
+            return rc if rc >= 0 else 128 + (-rc)
+        except asyncio.CancelledError:
+            sig_num = terminated_sig[0] if terminated_sig else signal.SIGTERM
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+            return 128 + int(sig_num)
+    finally:
+        try:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+        finally:
+            closing = True
+            server.close()
+            pending = list(tasks)
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            await server.wait_closed()
+
+
+sys.exit(asyncio.run(_main()))
+""".strip()
+
+
+def linux_proxy_bridge_argv(
+    uds_path: str,
+    command_argv: Sequence[str],
+    *,
+    python_executable: str | None = None,
+) -> list[str]:
+    """Build the isolated Python argv that runs the TCP->UDS bridge inside bwrap."""
+    exe = python_executable or sys.executable
+    return [exe, "-I", "-c", SANDBOX_UDS_BRIDGE_SCRIPT, uds_path, "--", *command_argv]
+
+
+class LoopbackUdsBridge:
+    """Asyncio loopback TCP -> host Unix Domain Socket byte-stream forwarder.
+
+    Forwards raw TCP streams from ``127.0.0.1:<ephemeral>`` to a host
+    ``DomainProxy`` Unix Domain Socket without making policy decisions.
+    """
+
+    def __init__(
+        self,
+        uds_path: str,
+        *,
+        max_connections: int = 64,
+        idle_timeout_s: float = 60.0,
+        half_close_grace_s: float = 0.5,
+    ) -> None:
+        self.uds_path = uds_path
+        self.max_connections = max(1, int(max_connections))
+        self.idle_timeout_s = max(0.05, float(idle_timeout_s))
+        self.half_close_grace_s = max(0.05, float(half_close_grace_s))
+        self.tasks: set[asyncio.Task[Any]] = set()
+        self.server: asyncio.AbstractServer | None = None
+        self.port: int | None = None
+        self.closing = False
+
+    async def start(self, *, host: str = "127.0.0.1", port: int = 0) -> int:
+        self.server = await asyncio.start_server(self._handle, host, int(port), limit=65536)
+        self.port = int(self.server.sockets[0].getsockname()[1])
+        return self.port
+
+    async def close(self) -> None:
+        self.closing = True
+        server = self.server
+        self.server = None
+        self.port = None
+        if server is not None:
+            server.close()
+        tasks = list(self.tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if server is not None:
+            await server.wait_closed()
+
+    @staticmethod
+    async def _pump(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        idle_timeout_s: float = 60.0,
+    ) -> None:
+        while chunk := await asyncio.wait_for(reader.read(65536), timeout=idle_timeout_s):
+            writer.write(chunk)
+            await writer.drain()
+        if writer.can_write_eof():
+            with suppress(OSError):
+                writer.write_eof()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if self.closing or len(self.tasks) >= self.max_connections:
+            writer.transport.abort()
+            with suppress(OSError):
+                await writer.wait_closed()
+            return
+        if task is not None:
+            self.tasks.add(task)
+        uds_writer: asyncio.StreamWriter | None = None
+        force_abort = False
+        try:
+            uds_reader, uds_writer = await asyncio.wait_for(
+                asyncio.open_unix_connection(self.uds_path, limit=65536),
+                timeout=10.0,
+            )
+            c2u = asyncio.create_task(
+                self._pump(reader, uds_writer, idle_timeout_s=self.idle_timeout_s)
+            )
+            u2c = asyncio.create_task(
+                self._pump(uds_reader, writer, idle_timeout_s=self.idle_timeout_s)
+            )
+            pumps = (c2u, u2c)
+            try:
+                done, pending = await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+                for finished in done:
+                    finished.result()
+                if pending:
+                    if u2c in done and c2u in pending:
+                        try:
+                            await asyncio.wait_for(c2u, timeout=self.half_close_grace_s)
+                        except TimeoutError:
+                            force_abort = True
+                            c2u.cancel()
+                            await asyncio.gather(c2u, return_exceptions=True)
+                    else:
+                        await asyncio.gather(*pending)
+            finally:
+                for p in pumps:
+                    if not p.done():
+                        p.cancel()
+                await asyncio.gather(*pumps, return_exceptions=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — peer disconnects and UDS errors simply close the relay
+            force_abort = True
+            _log.debug("loopback UDS bridge connection ended", exc_info=True)
+        finally:
+            streams = [s for s in (uds_writer, writer) if s is not None]
+            try:
+                for s in streams:
+                    if force_abort or self.closing or (task is not None and task.cancelling()):
+                        s.transport.abort()
+                    else:
+                        s.close()
+                for s in streams:
+                    with suppress(OSError, TimeoutError):
+                        await asyncio.wait_for(s.wait_closed(), timeout=1.0)
+            finally:
+                for s in streams:
+                    s.transport.abort()
+                if task is not None:
+                    self.tasks.discard(task)
 
 
 class DomainProxy:
@@ -46,20 +457,57 @@ class DomainProxy:
         self.max_credential_body_bytes = max(1024, int(max_credential_body_bytes))
         self.tasks = set()
         self.server = None
+        self.socket_path: str | None = None
+        self._owned_socket_dir: str | None = None
         self.closing = False
 
     async def start(self, *, host: str = '127.0.0.1', port: int = 0) -> int:
         self.server = await asyncio.start_server(self.handle, host, int(port), limit=65536)
         return self.server.sockets[0].getsockname()[1]
 
+    async def start_unix(self, path: str | None = None) -> str:
+        """Bind the proxy on a mode-0600 Unix Domain Socket inside a private temp dir."""
+        if sys.platform == 'win32' or not hasattr(asyncio, 'start_unix_server'):
+            raise OSError('Unix domain sockets are unavailable on this platform')
+        if path is None:
+            owned_dir, sock_path = await asyncio.to_thread(_create_unix_socket_dir)
+        else:
+            owned_dir, sock_path = None, await asyncio.to_thread(os.path.realpath, path)
+        try:
+            self.server = await asyncio.start_unix_server(self.handle, path=sock_path, limit=65536)
+            await asyncio.to_thread(_restrict_unix_socket, sock_path)
+        except BaseException:
+            server = self.server
+            self.server = None
+            if server is not None:
+                server.close()
+                with suppress(Exception):
+                    await server.wait_closed()
+            await asyncio.to_thread(_cleanup_unix_socket, sock_path, owned_dir)
+            raise
+        self.socket_path = sock_path
+        self._owned_socket_dir = owned_dir
+        return sock_path
+
     async def close(self):
         self.closing = True
-        self.server.close()
+        server = self.server
+        self.server = None
+        if server is not None:
+            server.close()
         tasks = list(self.tasks)
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await self.server.wait_closed()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if server is not None:
+            await server.wait_closed()
+        sock_path = self.socket_path
+        owned_dir = self._owned_socket_dir
+        self.socket_path = None
+        self._owned_socket_dir = None
+        if sock_path is not None or owned_dir is not None:
+            await asyncio.to_thread(_cleanup_unix_socket, sock_path, owned_dir)
 
     async def _connect_socket(self, host: str, port: int) -> socket.socket:
         records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -492,10 +940,26 @@ class ManagedEgressProxy:
 
 
 async def run(payload) -> int:
-    from . import _seatbelt_profile, child_env as _sandbox_child_env, policy_from_dict, SandboxUnavailable
+    from . import (
+        SandboxUnavailable,
+        _bwrap_args,
+        _seatbelt_profile,
+        bubblewrap_unavailable_reason,
+        child_env as _sandbox_child_env,
+        policy_from_dict,
+    )
 
-    if sys.platform != 'darwin':
-        raise SandboxUnavailable('network domain restrictions require macOS Seatbelt proxy confinement')
+    if sys.platform == 'darwin':
+        use_bwrap = False
+    elif sys.platform.startswith('linux'):
+        bwrap_err = bubblewrap_unavailable_reason()
+        if bwrap_err is not None:
+            raise SandboxUnavailable(f'network domain restrictions on Linux require bubblewrap: {bwrap_err}')
+        use_bwrap = True
+    else:
+        raise SandboxUnavailable(
+            'network domain restrictions require macOS Seatbelt or Linux bubblewrap proxy confinement'
+        )
     policy = policy_from_dict(payload['policy'])
     policy = replace(
         policy,
@@ -507,24 +971,44 @@ async def run(payload) -> int:
 
     token = secrets.token_urlsafe(32)
     proxy = DomainProxy(policy.network_domains, token)
-    port = await proxy.start()
     proc = None
+    if use_bwrap:
+        sock_path = await proxy.start_unix()
+        try:
+            read_only_roots = tuple(str(r) for r in (payload.get('read_only_roots') or ()))
+            argv = _bwrap_args(
+                payload['command'],
+                payload['cwd'],
+                policy,
+                read_only_roots=read_only_roots,
+                proxy_socket=sock_path,
+            )
+            env = _sandbox_child_env(policy, dict(os.environ))
+            env[SANDBOX_PROXY_TOKEN_ENV] = token
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                cwd=payload['cwd'],
+                env=env,
+            )
+            return await proc.wait()
+        finally:
+            try:
+                if proc is not None and proc.returncode is None:
+                    with suppress(ProcessLookupError):
+                        proc.terminate()
+                    try:
+                        await asyncio.wait_for(proc.wait(), 3)
+                    except TimeoutError:
+                        with suppress(ProcessLookupError):
+                            proc.kill()
+                        await proc.wait()
+            finally:
+                await proxy.close()
+
+    port = await proxy.start()
     try:
         proxy_url = f'http://openprogram:{token}@127.0.0.1:{port}'
-        proxy_env = {
-            'http_proxy': proxy_url,
-            'HTTP_PROXY': proxy_url,
-            'https_proxy': proxy_url,
-            'HTTPS_PROXY': proxy_url,
-            'all_proxy': proxy_url,
-            'ALL_PROXY': proxy_url,
-            'ws_proxy': proxy_url,
-            'WS_PROXY': proxy_url,
-            'wss_proxy': proxy_url,
-            'WSS_PROXY': proxy_url,
-            'no_proxy': '',
-            'NO_PROXY': '',
-        }
+        proxy_env = proxy_env_vars(proxy_url)
         profile = _seatbelt_profile(
             payload['cwd'],
             policy,
@@ -541,16 +1025,18 @@ async def run(payload) -> int:
         )
         return await proc.wait()
     finally:
-        if proc is not None and proc.returncode is None:
-            with suppress(ProcessLookupError):
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 3)
-            except TimeoutError:
+        try:
+            if proc is not None and proc.returncode is None:
                 with suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
-        await proxy.close()
+                    proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), 3)
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+        finally:
+            await proxy.close()
 
 
 def main():

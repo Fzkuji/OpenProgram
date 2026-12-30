@@ -37,7 +37,7 @@ from . import codex_threads, engine_turns
 from .followed import SPACE, Followed, is_deleted, key as source_key, new_id, session_id_for
 from .model import (
     AGENT_LABELS, ANTIGRAVITY, CLAUDE_CODE, CODEX, CURSOR, DEEPSEEK_HARNESS, HERMES, Activity, ExternalSession)
-from .placing import place_once, project_of
+from .placing import external_project_key, place_once, project_of
 from .reading import Reading, Wanted, entry_state, timed
 from .sanitize import remove_secret_values
 from .shown import News, NewTurn, everything, in_parts, let_go, since
@@ -99,6 +99,10 @@ class Item:
     model_provider: str = ""
     #: The program that started it, where its app says so.
     originator: str = ""
+    #: Explicit project metadata from the source app (``{"id", "name", "roots"}``), if any.
+    external_project: Optional[dict[str, Any]] = None
+    #: Whether the source app explicitly marks this conversation as projectless.
+    projectless: bool = False
 
     def parts(self, characters: Optional[int]) -> Iterator[ExternalSession]:
         """What ``read`` gives, up to where each ``characters`` or so end, at last whole."""
@@ -285,13 +289,39 @@ def thread_records(row: dict[str, Any], source_id: str, provider: Optional[str])
 
 
 def _tip(records: list[dict[str, Any]], fallback: Optional[str]) -> Optional[str]:
-    """The last message the agent session saw here: its newest record's."""
+    """The last message the agent session saw here: its newest active record's."""
+    non_shared = [record for record in records if not record.get("shared")]
+    pool = non_shared if non_shared else records
+    live = [record for record in pool if record.get("seen") and not record.get("handed_over")]
+    if live:
+        return max(live, key=lambda record: float(record.get("at") or 0))["seen"]
+    if fallback:
+        return fallback
     seen = [record for record in records if record.get("seen")]
-    return max(seen, key=lambda record: float(record.get("at") or 0))["seen"] if seen else fallback
+    return max(seen, key=lambda record: float(record.get("at") or 0))["seen"] if seen else None
 
 
-def _write_records(store: Any, session_id: str, source_id: str, old_tip: Optional[str], new_tip: str, provider: str) -> None:
-    """Point the records of an agent session at ``new_tip``: each that was at the old tip, or the shared one."""
+def _write_records(
+    store: Any,
+    session_id: str,
+    source_id: str,
+    old_tip: Optional[str],
+    new_tip: str,
+    provider: str,
+    *,
+    branch_id: Optional[str] = None,
+    branch_switched: bool = False,
+    known_branches: Optional[set[str]] = None,
+) -> None:
+    """Point the records of an agent session at ``new_tip``: each that was at the old tip, or the shared one.
+
+    When ``branch_id`` is given (the active branch receiving the external turns) and the thread
+    was owned by a different non-shared branch record (either because ``set_head`` switched to a
+    new branch on an external rewind, or because ``branch_id`` is a recorded descendant branch
+    distinct from the previous owning branch), migrate ownership onto ``branch_id`` and mark the
+    abandoned branch record ``handed_over`` so the next OpenProgram turn resumes the same
+    external thread instead of forking it.
+    """
     def update(current: dict[str, Any]) -> dict[str, Any]:
         threads = dict(current or {})
         records = dict(threads.get(provider) or {})
@@ -300,10 +330,58 @@ def _write_records(store: Any, session_id: str, source_id: str, old_tip: Optiona
         def kept(record: dict[str, Any]) -> dict[str, Any]:
             # It went on in the app: a failed turn's retry position no longer holds.
             return {name: value for name, value in record.items() if name not in ("prior", "held_text")}
+
         moved = [name for name, record in records.items() if isinstance(record, dict)
-                 and record.get("thread_id") == source_id and record.get("seen") == old_tip]
-        for name in moved:
+                 and record.get("thread_id") == source_id and record.get("seen") == old_tip
+                 and not record.get("handed_over")]
+        shared_moved = [name for name in moved if records[name].get("shared")]
+        owned_moved = [name for name in moved if not records[name].get("shared")]
+        for name in shared_moved:
             records[name] = {**kept(records[name]), **now}
+        if owned_moved:
+            # Non-Codex harnesses do not call resolve_thread_key() to map omitted branch_id ("main")
+            # onto active_branch_id, so leave an owned "main" record in place on those harnesses.
+            can_migrate = [
+                name for name in owned_moved
+                if branch_id and name != branch_id
+                and (name != SHARED_KEY or provider == "codex-harness")
+                and (branch_switched or (known_branches is not None and name in known_branches))
+            ]
+            if can_migrate and branch_id:
+                newest_name = max(can_migrate, key=lambda n: float(records[n].get("at") or 0))
+                base = kept(records[newest_name])
+                existing = records.get(branch_id)
+                merged_own: list[str] = []
+                for src_rec in (
+                    *(records[n] for n in can_migrate),
+                    *([existing] if isinstance(existing, dict) and existing.get("thread_id") == source_id else ()),
+                ):
+                    for tid in src_rec.get("own_turns") or ():
+                        if tid and tid not in merged_own:
+                            merged_own.append(tid)
+                migrated = {
+                    **(kept(existing) if isinstance(existing, dict) and existing.get("thread_id") == source_id else {}),
+                    **base,
+                    "thread_id": source_id,
+                    "shared": False,
+                    **now,
+                }
+                migrated.pop("handed_over", None)
+                if merged_own:
+                    migrated["own_turns"] = merged_own[-1000:]
+                records[branch_id] = migrated
+                for name in can_migrate:
+                    records[name] = {**kept(records[name]), "handed_over": True}
+                for name in owned_moved:
+                    if name not in can_migrate:
+                        updated = {**kept(records[name]), **now}
+                        updated.pop("handed_over", None)
+                        records[name] = updated
+            else:
+                for name in owned_moved:
+                    updated = {**kept(records[name]), **now}
+                    updated.pop("handed_over", None)
+                    records[name] = updated
         if not moved:
             name, old = SHARED_KEY, records.get(SHARED_KEY)
             if isinstance(old, dict) and old.get("thread_id") not in (None, source_id):
@@ -413,11 +491,26 @@ class _Bringing:
             self.added += 1
         entry.update(news.position, own=self._last_own(own) or entry.get("own"))
         if last is not None:
+            active_branch: Optional[str] = None
+            branch_switched = False
+            known_branches: Optional[set[str]] = None
             if shown:
+                before_branch = row.get("active_branch_id")
                 self.store.set_head(self.session_id, last)
+                after_meta = self.store.get_session_meta(self.session_id) or {}
+                active_branch = after_meta.get("active_branch_id")
+                branch_switched = bool(active_branch and active_branch != before_branch)
+                refs = after_meta.get("branch_refs") or row.get("branch_refs") or {}
+                if isinstance(refs, dict) and refs:
+                    known_branches = {str(k) for k in refs.keys() if k}
             if provider:
                 # The session has these turns: the engine hands it only what follows.
-                _write_records(self.store, self.session_id, self.item.id, tip, last, provider)
+                _write_records(
+                    self.store, self.session_id, self.item.id, tip, last, provider,
+                    branch_id=active_branch,
+                    branch_switched=branch_switched,
+                    known_branches=known_branches,
+                )
             entry["last_node_id"] = last
         elif tip:
             entry["last_node_id"] = tip
@@ -601,14 +694,26 @@ def create(store: Any, item: Item, news: News, reading: Reading, session_id: str
     if old_form.any_waits(store.conversations_path) or (
             until := old_form.out_of_sight(store.conversations_path)) is not None and (news.started_at or 0) <= until:
         raise old_form.StillOld("a conversation that is not converted yet may have come from this source")
-    project_id, settled = project or project_of(news.cwd)
+    ext_project = getattr(item, "external_project", None)
+    projectless = bool(getattr(item, "projectless", False))
+    project_id, settled = project or project_of(
+        news.cwd, external_project=ext_project, projectless=projectless,
+    )
+    ext_key = external_project_key(ext_project, projectless)
     created = news.started_at or time.time()
 
     def into(bringing: _Bringing) -> None:
+        imported_meta: dict[str, Any] = {
+            "agent": item.agent, "source_id": item.id, "path": news.path, "cwd": news.cwd,
+            "imported_at": time.time(), "title": news.title or "", "placed": settled,
+        }
+        if settled:
+            imported_meta["placed_project_id"] = project_id or "default"
+        if ext_key is not None:
+            imported_meta["external_project"] = ext_key
         store.create_session(
             session_id, agent_id, title=news.title or AGENT_LABELS.get(item.agent, item.agent), source=source or item.agent, created_at=created,
-            imported_from={"agent": item.agent, "source_id": item.id, "path": news.path, "cwd": news.cwd,
-                           "imported_at": time.time(), "title": news.title or "", "placed": settled},
+            imported_from=imported_meta,
             **({"project_id": project_id} if project_id else {}))
         bringing.write.root(created)
         bringing.append({})
@@ -646,15 +751,39 @@ def _only_grows(news: News, entry: dict[str, Any], open_now: bool) -> bool:
 
 
 def _retitle(store: Any, session_id: str, row: dict[str, Any], title: str) -> bool:
-    """The app's newer title (it names a conversation after its first turn), unless renamed here."""
+    """Adopt the source app's newer title unless manually renamed here.
+
+    Also repairs conversations whose external title was overwritten by OpenProgram's
+    automatic background titler (``_auto_titled`` without ``_user_titled``).
+    """
     imported = row.get("imported_from")
-    if not isinstance(imported, dict) or not title:
+    clean = (title or "").strip()
+    if not isinstance(imported, dict) or not clean:
         return False
+    extra = row.get("extra_meta") or {}
+    if extra.get("_user_titled"):
+        return False
+    current = str(row.get("title") or "").strip()
     known = imported.get("title")
-    if title == known or row.get("title") != (title if known is None else known):
+    auto_titled = bool(extra.get("_auto_titled"))
+    if current == clean:
+        if known != clean:
+            store.update_session(session_id, imported_from={**imported, "title": clean})
         return False
-    store.update_session(session_id, title=title, imported_from={**imported, "title": title})
-    return known is not None
+    agent_label = AGENT_LABELS.get(str(imported.get("agent") or ""), "")
+    can_replace = (
+        (known is not None and current == known)
+        or auto_titled
+        or not current
+        or (bool(agent_label) and current == agent_label)
+    )
+    if not can_replace:
+        return False
+    fields: dict[str, Any] = {"title": clean, "imported_from": {**imported, "title": clean}}
+    if auto_titled:
+        fields["_auto_titled"] = False
+    store.update_session(session_id, **fields)
+    return True
 
 
 def sync(found: list[Item], *, store: Any = None, agent_id: Optional[str] = None, settle: float = 0.0,
@@ -727,10 +856,16 @@ class _One:
             return None
         if reading is not None and reading.more:
             open_now = False    # of a part, the last turn is complete, whatever the conversation is doing
+        row = None
         if session_id and not (reading is not None and reading.news is not None and _only_grows(reading.news, entry, open_now)):
             row = store.get_session_meta(session_id)
-            if row is not None and place_once(store, session_id, row, item.cwd):
+            if row is not None and place_once(
+                store, session_id, row, item.cwd,
+                external_project=getattr(item, "external_project", None),
+                projectless=bool(getattr(item, "projectless", False)),
+            ):
                 placed.update(session_id=session_id, placed=True)
+                row = store.get_session_meta(session_id)
             tip = entry.get("last_node_id") or (row or {}).get("head_id")
             if item.provider and row is not None and tip and not (row.get(THREADS_FIELD) or {}).get(item.provider):
                 _link(store, session_id, item, None, tip, row)      # it came in before its engine existed
@@ -738,9 +873,30 @@ class _One:
             item.take_written()
         stamp = item.stamp(open_now) if reading is None else reading.stamp
         if not asked and not whole and at_rest(item, entry, stamp, open_now):
+            retitled = False
+            raw_title = getattr(item, "title", "")
+            clean_title = remove_secret_values(raw_title).strip() if raw_title else ""
+            if session_id and clean_title:
+                if row is None:
+                    row = store.get_session_meta(session_id)
+                if row is not None:
+                    imported = row.get("imported_from")
+                    if isinstance(imported, dict) and (
+                        str(row.get("title") or "").strip() != clean_title or imported.get("title") != clean_title
+                    ):
+                        # Re-read in case place_once updated imported_from without moving the session.
+                        fresh = store.get_session_meta(session_id)
+                        if fresh is not None:
+                            retitled = _retitle(store, session_id, fresh, clean_title)
             if session_id:
                 self._stands(item, entry)
-            return {"status": "unchanged", "turns_added": 0, **placed} if placed else None
+            if placed or retitled:
+                return {
+                    "status": "unchanged", "turns_added": 0, "session_id": session_id,
+                    **({"refreshed": True, "title": clean_title} if retitled else {}),
+                    **placed,
+                }
+            return None
         if item.running():
             return {"status": "deferred"}       # read once the turn an engine here is writing ends
         if self.settle and time.time() - item.updated_at < self.settle:

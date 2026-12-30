@@ -5,6 +5,11 @@ import { ChevronDown } from "lucide-react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { doingOf, doingWords } from "@/components/chat/messages/execution/doing";
+import {
+  filterUnreconciledPreparing,
+  useSessionToolPreparing,
+  type ToolPreparingEntry,
+} from "@/lib/chat/tool-preparing";
 import { AgentMark } from "@/components/chat/top-bar/chips/model-mark";
 import { MachineIcon, useMachineName } from "@/components/machines/machine-icon";
 import { useAppActivity, type AppActivity } from "@/lib/chat/run/app-activity";
@@ -191,10 +196,21 @@ export const SessionDetail = memo(function SessionDetail({ detailClickRef }: { d
 
 /** What a running chat is doing: `now` is its answer's, `activity` what the
  *  app it is answered in tells. Nothing when what runs is on another branch. */
-function doingIn(now: AssistantBlock[] | null | undefined, activity: AppActivity | undefined, compacting: boolean, text: Text): string {
-  if (!now && !compacting && activity?.state === "waiting") return activity.tasks?.[0]?.label || text("Waiting for a background task", "等待后台任务");
+function doingIn(
+  now: AssistantBlock[] | null | undefined,
+  activity: AppActivity | undefined,
+  compacting: boolean,
+  preparing: readonly ToolPreparingEntry[],
+  text: Text,
+): string {
+  if (!now && !compacting && preparing.length === 0 && activity?.state === "waiting") {
+    return activity.tasks?.[0]?.label || text("Waiting for a background task", "等待后台任务");
+  }
   const blocks = now ?? (activity && (activity.tool ? [{ type: "tool" as const, tool: activity.tool, state: "running" as const }] : []));
-  return blocks || compacting ? doingWords(doingOf(blocks ?? [], { compacting }), text) : "";
+  const unreconciled = filterUnreconciledPreparing(preparing, blocks ?? undefined);
+  return blocks || compacting || unreconciled.length > 0
+    ? doingWords(doingOf(blocks ?? [], { compacting, preparing: unreconciled }), text)
+    : "";
 }
 
 /** The clock can tick without changing a label such as "1 mo ago". */
@@ -233,13 +249,14 @@ function Details({ id, folded, low }: { id: string; folded: boolean; low: boolea
     staleTime: (query) => running || !query.state.data ? 0 : 60_000,
     retry: false,
   });
+  const preparing = useSessionToolPreparing(id, state === "working");
   const model = useModelName(conv);
   const started = running ? task?.started_at ?? data?.started_at ?? activity?.since : undefined;
   const time = useDetailTime(text, running, running ? started : conv && activityTs(conv));
   if (!conv) return null;
 
   // One that waits says that and its question; only one that works is doing something.
-  const doing = state === "working" ? doingIn(data?.now, activity, isCompacting(task), text) : "";
+  const doing = state === "working" ? doingIn(data?.now, activity, isCompacting(task), preparing, text) : "";
   const took = !running && data?.started_at && data.completed_at && data.completed_at - data.started_at >= 1
     ? text(`took ${formatElapsed(data.completed_at - data.started_at)}`, `用时 ${formatElapsed(data.completed_at - data.started_at, text)}`) : "";
   const local = !conv.machine_id || conv.machine_id === LOCAL_ID;

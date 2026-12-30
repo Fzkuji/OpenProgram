@@ -41,7 +41,7 @@ import {
   warmDraftContextBreakdown,
 } from "@/lib/chat/context-breakdown-cache";
 import { isCompacting } from "@/lib/chat/run/run-operation";
-import { contextTip, occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
+import { cacheHitSummaryOf, contextTip, occupancyOf, occupancySnapshot } from "@/lib/chat/context-occupancy";
 
 interface ContextBadgeProps {
   /** Active conversation id. The component is keyed on this so a
@@ -155,7 +155,12 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // the ring snapshot stable when only categories or another chat change.
   const selectRing = useShallow((cached: ContextBreakdown | null) => {
     const snapshot = sid ? occupancySnapshot(cached, sessionUsage, sessionWindow) : cached;
-    return { ...occupancyOf(snapshot), model: sessionUsage?.model || snapshot?.model || fallbackModel || "" };
+    const cacheSummary = sid ? cacheHitSummaryOf(sessionUsage, snapshot) : null;
+    return {
+      ...occupancyOf(snapshot),
+      model: sessionUsage?.model || snapshot?.model || fallbackModel || "",
+      cacheHitRate: cacheSummary?.rate ?? null,
+    };
   });
   const readRing = () => selectRing(sid
     ? peekContextBreakdownCache(sid, headId)
@@ -191,7 +196,13 @@ export function ContextBadge({ sessionId }: ContextBadgeProps) {
   // （measured = 上一次真实请求实测，estimated = 之后图变了按当前图重估）。
   const ringTooltip = compacting
     ? translateText("Compacting context…", "正在压缩上下文…")
-    : contextTip(occupancy, metaLine);
+    : contextTip(
+        occupancy,
+        metaLine,
+        occupancy.cacheHitRate !== null && occupancy.cacheHitRate > 0
+          ? { rate: occupancy.cacheHitRate }
+          : null,
+      );
 
   // 环形进度（Claude Code 实测：12px svg、描边 2、轨道 var(--border)、
   // 进度 var(--accent-orange)、-90° 起点）

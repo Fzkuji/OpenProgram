@@ -10,7 +10,7 @@
 <tr><th scope="row"><a href="#reasoning">Chat Completions 上保留推理</a></th><td>Pi、KimiCode、Maka</td><td>保留</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#early-stop">最后一段规则</a></th><td>ZCode、Hermes Agent、Alma</td><td>基础提示里有“读最后一段”</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#verify">验证要求</a></th><td>KimiCode、Cline CLI、Alma</td><td>基础提示要求按用户拿到的方式验证</td><td>已做</td></tr>
-<tr><th scope="row"><a href="#deferred">只给名称的工具目录</a></th><td>Oh My Pi、Grok Build、Claude Code</td><td>20 个常驻 schema</td><td>已做</td></tr>
+<tr><th scope="row"><a href="#deferred">只给名称的工具目录</a></th><td>Oh My Pi、Grok Build、Claude Code</td><td>16 个常驻 schema</td><td>已做</td></tr>
 <tr><th scope="row"><a href="#ptc">程序化工具调用</a></th><td>DeepSeek Harness、Codex CLI、Alma、Pi、OpenCode v2</td><td><code translate="no">ptc_execute</code>，按需加载</td><td>不做主工具面</td></tr>
 <tr><th scope="row"><a href="#archive">小的输出占位</a></th><td>Maka、Cline CLI、Alma</td><td>约 4 万字符直接放入</td><td>测一个更低的上限</td></tr>
 <tr><th scope="row"><a href="#profile">单次运行配置</a></th><td>Cline CLI、Maka、Hermes Agent、MiniMax Code</td><td><code translate="no">-p</code> 跑聊天组合</td><td>保持一套组合</td></tr>
@@ -63,8 +63,8 @@
 <tbody>
 <tr><th scope="row">机制</th><td>Oh My Pi 把少用的工具挂成 <code translate="no">xd://</code> 设备：提示里只列名称，<code translate="no">read</code> 取文档，<code translate="no">write</code> 运行。30 个内置工具只发 11 个 schema，成本与 Pi 相差不到一美分。Grok Build 和 Claude Code 把 MCP 工具放在搜索工具后面</td></tr>
 <tr><th scope="row">来源</th><td>Oh My Pi <code translate="no">packages/coding-agent/src/tools/xdev.ts</code>；Grok Build 用户指南的 MCP 一节</td></tr>
-<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> 按需加载工具目录中的工具。Web 默认提示快照中有 20 个常驻工具，其 schema 估计占 8,840 个 token。在本机的 918 个对话样本中，四个 MCP 元工具均未被调用，三个目标工具合计调用一次。这些工具现已改为按需加载。<code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.zh.html#measured">实测划分</a></td></tr>
-<tr><th scope="row">判断</th><td>已做，照 Oh My Pi。<code translate="no">computer_use</code>、<code translate="no">task_start</code>、<code translate="no">remind</code> 按 <code translate="no">programs/__init__.py</code> 里记录的实测理由保持常驻；快照测试会显出任何回涨</td></tr>
+<tr><th scope="row">OpenProgram</th><td><code translate="no">tool_search</code> 按需加载工具目录中的工具。Web 默认提示快照中有 16 个常驻工具，其 schema 估计占 3,773 个 token（加上 1,864 个系统提示 token 共 5,637 个）。非通用默认工具（<code translate="no">computer_use</code>、<code translate="no">list_agents</code>、<code translate="no">remind</code>、<code translate="no">open_work</code>、四个 MCP 元工具与三个目标工具）按需加载。<code translate="no">programs/__init__.py</code> · <a href="../runtime/agent-configuration/tool-toggle-management.zh.html#measured">实测划分</a></td></tr>
+<tr><th scope="row">判断</th><td>已做，照 Oh My Pi。<code translate="no">task_start</code> 保持常驻是因为每个附加 <code translate="no">task_progress</code> 参数的工具都指向它的规则，<code translate="no">chat_send</code> 以紧凑 schema 保持常驻以确保跨入口绑定的聊天在同轮次保持一致的工具数组；快照测试会显出任何回涨</td></tr>
 </tbody>
 </table>
 </details>
@@ -141,7 +141,7 @@
 <tr><th scope="row">机制</th><td>DeepSeek Harness 把每种组合的确切系统提示和工具 schema 录成测试快照，每个包都写明自己对 token 和缓存的影响</td></tr>
 <tr><th scope="row">来源</th><td>DeepSeek Harness <code translate="no">snapshots/session/*/system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code></td></tr>
 <tr><th scope="row">OpenProgram</th><td>一个契约测试为标准 Agent（固定路径和系统，没有 AGENTS.md、记忆、技能，也不算本机装了哪些外部代理命令行）构建默认网页提示和常驻 schema，与 <code translate="no">system-prompt.expected.md</code>、<code translate="no">tool-schemas.expected.json</code> 和 token 估算比对；测试文档字符串里的命令会重新生成它们。<a href="https://github.com/Fzkuji/OpenProgram/blob/main/tests/contracts/context/test_default_prompt_snapshot.py"><code translate="no">tests/contracts/context/test_default_prompt_snapshot.py</code></a></td></tr>
-<tr><th scope="row">判断</th><td>评审时可从快照差异看出 Web 默认前缀的变化。系统提示估计占 1,864 个 token，工具 schema 估计占 8,840 个。</td></tr>
+<tr><th scope="row">判断</th><td>评审时可从快照差异看出 Web 默认前缀的变化。系统提示估计占 1,864 个 token，工具 schema 估计占 3,773 个（合计 5,637 个）。</td></tr>
 </tbody>
 </table>
 </details>

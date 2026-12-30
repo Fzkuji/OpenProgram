@@ -232,6 +232,7 @@ class ProgressOperations:
             ev = self._done_events.get(job_id)
         if ev is not None:
             ev.set()
+        self._notify_job_waiters(job_id)
 
 
     def _find_session_for_job(self, job_id: str) -> shared.Optional[str]:

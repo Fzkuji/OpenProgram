@@ -17,20 +17,25 @@
 import { stepOpenByDefault } from "@/lib/prefs/transcript-view";
 import { useRowSessionId, useTranscriptViewHere } from "../list/transcript-view-scope";
 import { sendExecutionCancel } from "@/lib/execution/cancel-execution";
-import { memo, useEffect, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useState } from "react";
 import { ArrowUpRight, Check, ChevronRight, Copy, Square } from "lucide-react";
 import { SolarIcon, type SolarIconName } from "@/components/solar-icons";
 import { parseToolArgs, presentProviderSearch, presentTool, summarizeResult, type ToolTone } from "./tool-presentation";
 import { parseSearchSources, searchQuery } from "@/lib/chat/transcript/web-sources";
 import { SearchSourceList } from "../bubbles/web-sources";
 import { guiResultNote, isGuiToolCall } from "./gui-tool-view";
-import { doingOf, doingWords } from "./doing";
-import { basename, capitalise, livePhrase, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
+import { doingOf, doingWords, formatPreparingMetrics, preparingInput, preparingWords } from "./doing";
+import { basename, capitalise, inlineEditSummary, livePhrase, summarizeToolGroup, toolWords, type ToolGroupSummary } from "./tool-group-summary";
 import { useSimpleView } from "@/lib/interface-view/store";
 import { ShowAllDetails } from "@/components/interface-view/show-all-details";
-import { useChosenOpen, useOpenText } from "./step-expansion";
+import { useChosenOpen, useOpenText, useRegisterToolStrip, useStepRowId } from "./step-expansion";
 import { McpAppView } from "./mcp-app-view";
 import { useToolProgress } from "@/lib/chat/tool-progress";
+import {
+  filterUnreconciledPreparing,
+  useToolPreparing,
+  type ToolPreparingEntry,
+} from "@/lib/chat/tool-preparing";
 import { spawnFacts } from "@/lib/chat/transcript/owned-children";
 import { callNote, callWords, isCallOpen } from "@/lib/chat/transcript/model/call-state";
 import { isAgentRunning } from "@/lib/chat/transcript/model/row-status";
@@ -68,6 +73,48 @@ import { MessageTimestamp } from "../bubbles/message-actions";
 import { CodeRainIcon, CodeRainText, useCodeRainStyle } from "../../welcome/code-rain-style";
 
 export { SPAWNING_TOOL_NAMES } from "./tool-group-summary";
+
+type InlineEditDiffComponent = typeof import("./inline-edit-diff").InlineEditDiff;
+let cachedInlineEditDiff: InlineEditDiffComponent | null = null;
+let inlineEditDiffPromise: Promise<{ default: InlineEditDiffComponent }> | null = null;
+
+function loadInlineEditDiff(): Promise<{ default: InlineEditDiffComponent }> {
+  if (!inlineEditDiffPromise) {
+    inlineEditDiffPromise = import("./inline-edit-diff")
+      .then((m) => {
+        cachedInlineEditDiff = m.InlineEditDiff;
+        return { default: m.InlineEditDiff };
+      })
+      .catch((err) => {
+        inlineEditDiffPromise = null;
+        throw err;
+      });
+  }
+  return inlineEditDiffPromise;
+}
+
+const LazyInlineEditDiff = lazy(loadInlineEditDiff);
+
+function InlineEditDiffBody({
+  block,
+  sessionId,
+  assistantMsgId,
+}: {
+  block: AssistantBlock;
+  sessionId?: string;
+  assistantMsgId?: string;
+}) {
+  const { text } = useTranslation();
+  const Loaded = cachedInlineEditDiff;
+  if (Loaded) {
+    return <Loaded block={block} sessionId={sessionId} assistantMsgId={assistantMsgId} />;
+  }
+  return (
+    <Suspense fallback={<div className="tl-inline-diff-loading">{text("Loading diff…", "正在加载差异…")}</div>}>
+      <LazyInlineEditDiff block={block} sessionId={sessionId} assistantMsgId={assistantMsgId} />
+    </Suspense>
+  );
+}
 
 /** Commands go out as they are; a `load_session` goes through the managed
  *  session read, since the transcript applies only the reply to a read it
@@ -139,6 +186,7 @@ export function ExecutionStrip({
   const simple = useSimpleView();
   const [chosen, setOpen] = useChosenOpen(expansionId);
   const open = chosen ?? view !== "normal";
+  useRegisterToolStrip(open, setOpen);
   const { text } = useTranslation();
   const summary: ToolGroupSummary = typeof label === "string"
     ? { label, failed: 0, added: null, removed: null }
@@ -264,6 +312,7 @@ export function StepRow({
   stateKey,
   open: openProp,
   onOpenChange,
+  onHeadPrepare,
   dataMsgId,
   dataHeadId,
   expansionId,
@@ -306,6 +355,8 @@ export function StepRow({
   /** Inline body open state owned by the caller. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Optional warm-up hook fired on pointer enter / focus of a toggleable head. */
+  onHeadPrepare?: () => void;
   dataMsgId?: string;
   dataHeadId?: string;
 }) {
@@ -401,6 +452,8 @@ export function StepRow({
         tabIndex={toggleable ? 0 : undefined}
         onClick={toggleable ? toggle : undefined}
         onKeyDown={toggleable ? onHeadKeyDown : undefined}
+        onPointerEnter={toggleable ? onHeadPrepare : undefined}
+        onFocus={toggleable ? onHeadPrepare : undefined}
         aria-expanded={toggleable ? expanded : undefined}
         style={toggleable ? undefined : { cursor: "default" }}
       >
@@ -442,7 +495,7 @@ export function StepRow({
             钉死在视口角落变成"漂浮黑框"；全文本来就有行内展开可看。 */}
         {note ? <span className={"tl-step-note" + (noteClassName ? " " + noteClassName : "")}>{note}</span> : <span className="tl-step-note" />}
         {trailing}
-        {toggleable ? <ChevronRight className="tl-step-chev" size={14} aria-hidden="true" /> : null}
+        {toggleable ? <ChevronRight className="tl-step-chev op-disclosure-chev" size={14} aria-hidden="true" /> : null}
         <span className="tl-step-act">
           {meta}
           <Button
@@ -593,6 +646,7 @@ export const FunctionStep = memo(function FunctionStep({
   if (!block.truncated && block.result !== heldResult) setHeldResult(block.result);
   const { text } = useTranslation();
   const simple = useSimpleView();
+  const stepRowId = useStepRowId();
   useMachineNames();
   const progress = useToolProgress(sessionId, block.tool_call_id, !!running);
   const words = callWords(block);
@@ -678,6 +732,16 @@ export const FunctionStep = memo(function FunctionStep({
       />
     );
   }
+  const editSummary = !app && !kids.length ? inlineEditSummary(block, text) : null;
+  const hasInlineDiff = Boolean(editSummary?.hasDiff);
+  const reviewMsgId = block.message_id || stepRowId;
+  const targetText = view.target || editSummary?.target;
+  const editTrailing = hasInlineDiff && (editSummary!.added !== null || editSummary!.removed !== null) ? (
+    <span className="turn-files-diff is-plain tl-edit-stats" data-technical="">
+      {editSummary!.added !== null ? <span className="turn-files-stat is-add"><span>+</span>{editSummary!.added}</span> : null}
+      {editSummary!.removed !== null ? <span className="turn-files-stat is-del"><span>−</span>{editSummary!.removed}</span> : null}
+    </span>
+  ) : undefined;
   return (
     <StepRow
       icon="function"
@@ -685,7 +749,7 @@ export const FunctionStep = memo(function FunctionStep({
       glyph={view.icon}
       tone={view.tone}
       title={view.title}
-      target={view.target ? short(view.target, 72) : undefined}
+      target={targetText ? short(targetText, 72) : undefined}
       note={said ?? (result !== undefined && result !== null && result !== ""
         ? short(isGuiToolCall(name, detail.params)
           ? guiResultNote(name, decodeEscapes(String(result)), detailStatus, text, detail.params)
@@ -694,15 +758,19 @@ export const FunctionStep = memo(function FunctionStep({
       error={error}
       running={running || loadingFull}
       meta={fullNote}
+      trailing={editTrailing}
       copyText={JSON.stringify(
         { tool: name, input: block.input, result }, null, 2)}
       detail={detail}
       onOpenDetail={() => void openDetail()}
       syncDetail={!loadingFull}
+      onHeadPrepare={hasInlineDiff ? () => { void loadInlineEditDiff().catch(() => {}); } : undefined}
       inlineBody={app && !kids.length
         ? <McpAppView app={app} input={block.input} sessionId={sessionId}
             viewId={block.tool_call_id} ended={ended} />
-        : undefined}
+        : hasInlineDiff
+          ? <InlineEditDiffBody block={block} sessionId={sessionId} assistantMsgId={reviewMsgId} />
+          : undefined}
       open={app && !kids.length ? appChosen ?? true : undefined}
       onOpenChange={app && !kids.length ? setAppOpen : undefined}
       subSteps={kids.length > 0
@@ -711,6 +779,66 @@ export const FunctionStep = memo(function FunctionStep({
     />
   );
 });
+
+/** Ephemeral mid-generation tool-call or SpeculativeReadPool row: renders
+ *  live StepOrbit + ShimmerText using `presentTool` (including `unwrapToolSearch`)
+ *  and reconciles away seamlessly by `tool_call_id` once real execution starts. */
+export const PreparingStep = memo(function PreparingStep({
+  entry,
+}: {
+  entry: ToolPreparingEntry;
+}) {
+  const { text } = useTranslation();
+  const simple = useSimpleView();
+  const effectiveInput = preparingInput(entry);
+  const view = presentTool(entry.tool, effectiveInput, text);
+  const targetText = view.target || entry.target_hint;
+  const isSpeculative = entry.phase === "speculative_running";
+  const metrics = formatPreparingMetrics(entry, text);
+  const statusText = isSpeculative
+    ? text("Running…", "运行中…")
+    : entry.phase === "ready"
+      ? (metrics ? text(`Ready · ${metrics}`, `就绪 · ${metrics}`) : text("Ready", "就绪"))
+      : (metrics ? text(`Preparing · ${metrics}`, `准备中 · ${metrics}`) : text("Preparing…", "准备中…"));
+  return (
+    <StepRow
+      icon="function"
+      expansionId={`prep:${entry.tool_call_id}`}
+      glyph={view.icon}
+      tone={view.tone}
+      title={simple ? preparingWords(entry, text) : view.title}
+      target={simple ? undefined : (targetText ? short(targetText, 72) : undefined)}
+      note={<ShimmerText className="tl-agent-shimmer" text={statusText} />}
+      running
+    />
+  );
+});
+
+/** Live header label for an ExecutionStrip whose tail holds preparing or
+ *  speculatively-running calls. */
+export function preparingStripLabel(
+  entries: readonly ToolPreparingEntry[],
+  text: (en: string, zh: string) => string,
+  baseLabel?: string,
+): string {
+  if (entries.length === 0) return baseLabel ?? text("Thinking…", "思考中…");
+  let active = entries[entries.length - 1];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i].phase === "speculative_running") {
+      active = entries[i];
+      break;
+    }
+  }
+  const tail = `${preparingWords(active, text)}…`;
+  const countSuffix = entries.length > 1
+    ? text(` (${entries.length} calls)`, `（共 ${entries.length} 项）`)
+    : "";
+  const livePart = `${tail}${countSuffix}`;
+  if (!baseLabel || baseLabel === text("Thinking…", "思考中…") || baseLabel === text("Thought", "思考")) {
+    return livePart;
+  }
+  return `${baseLabel}${text(", ", "，")}${livePart.charAt(0).toLowerCase()}${livePart.slice(1)}`;
+}
 
 /** A web search the model's provider ran itself: "Searched the web: <query>",
  *  running while the provider searches, then its sources as links in the
@@ -960,10 +1088,22 @@ export function SubAgentStep({ card, expansionId }: { card: ChatMsg; expansionId
   const targetSessionId = attach.session_id || "";
   const targetHead = attach.head_id || "";
   const chatKey = targetSessionId ? subAgentChatKey(targetSessionId, subAgentKey(card)) : "";
+  const replyId = useSessionStore((state) =>
+    running && chatKey ? state.messageOrder[chatKey]?.at(-1) : undefined,
+  );
+  const subPreparing = useToolPreparing(
+    targetSessionId || undefined,
+    replyId,
+    running && Boolean(targetSessionId && replyId),
+    true,
+  );
   const doing = useSessionStore((state) => {
-    if (!running || !chatKey) return "";
-    const reply = state.rowsByView[chatKey]?.[state.messageOrder[chatKey]?.at(-1) ?? ""];
-    return reply ? doingWords(doingOf(reply.blocks ?? [], { retry: reply.retryStatus }), text) : "";
+    if (!running || !chatKey || !replyId) return "";
+    const reply = state.rowsByView[chatKey]?.[replyId];
+    if (!reply && subPreparing.length === 0) return "";
+    const blocks = reply?.blocks ?? [];
+    const unreconciled = filterUnreconciledPreparing(subPreparing, blocks);
+    return doingWords(doingOf(blocks, { retry: reply?.retryStatus, preparing: unreconciled }), text);
   });
   const startedAtMs = subAgentStartedAtMs(card);
   const nowMs = useNow(running && startedAtMs !== null ? ELAPSED_CADENCE : null, startedAtMs ?? 0);

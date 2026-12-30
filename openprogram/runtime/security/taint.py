@@ -28,6 +28,212 @@ _MAX_SCAN_VALUES = 50_000
 _EXTERNAL_TOOLS = frozenset({"web_fetch", "web_search", "event"})
 #: How ``search_knowledge`` marks a passage of a web page. Its other passages are of the owner's own files and notes.
 KNOWLEDGE_WEB_PAGE = "(web page)"
+
+
+def _lookup_registered_tool(name: str) -> Any:
+    """Look up *name* in the Program host registry without eagerly loading Programs."""
+    if not name:
+        return None
+    try:
+        from openprogram.runtime import program_host
+
+        host_fn = program_host.host
+        if not program_host.loaded() and getattr(host_fn, "__module__", "") == "openprogram.runtime.program_host":
+            return None
+        host_obj = host_fn()
+        getter = getattr(host_obj, "get", None)
+        return getter(name) if callable(getter) else None
+    except Exception:
+        return None
+
+
+def _has_mcp_separator(name: str) -> bool:
+    """Whether *name* matches OpenProgram's ``{server}__{tool}`` MCP namespace shape."""
+    if "__" not in name or name.startswith("__") or name.endswith("__"):
+        return False
+    server, _, raw = name.partition("__")
+    return bool(server and raw)
+
+
+def resolve_mcp_tool(name: str, tool: Any = None) -> Any:
+    """Return *tool* when given, else resolve a registered tool for *name* if available."""
+    if tool is not None:
+        return tool
+    clean = str(name or "").strip()
+    return _lookup_registered_tool(clean) if clean else None
+
+
+def is_mcp_tool(name: str, tool: Any = None) -> bool:
+    """Return True when *name* / *tool* identifies an MCP tool (``{server}__{tool}`` or ``mcp__*``)."""
+    clean = str(name or "").strip()
+    low = clean.lower()
+    if tool is not None:
+        if (
+            getattr(tool, "_mcp_server", None)
+            or getattr(tool, "_mcp_raw_tool_name", None)
+            or getattr(tool, "_openprogram_mcp_standalone", False)
+        ):
+            return True
+        if low.startswith("mcp__"):
+            return True
+        # Non-MCP registered Program/application tools carry _program_owner or _source_module without _mcp_server.
+        if getattr(tool, "_program_owner", None) or getattr(tool, "_source_module", None):
+            return False
+        return _has_mcp_separator(clean)
+    if not clean:
+        return False
+    if low.startswith("mcp__"):
+        return True
+    registered = _lookup_registered_tool(clean)
+    if registered is not None:
+        if (
+            getattr(registered, "_mcp_server", None)
+            or getattr(registered, "_mcp_raw_tool_name", None)
+            or getattr(registered, "_openprogram_mcp_standalone", False)
+        ):
+            return True
+        if getattr(registered, "_program_owner", None) or getattr(registered, "_source_module", None):
+            return False
+    return _has_mcp_separator(clean)
+
+
+def mcp_server_name(name: str, tool: Any = None) -> str | None:
+    """Extract the canonical MCP server name for *name* / *tool*, or ``None`` for non-MCP tools."""
+    clean = str(name or "").strip()
+    eff_tool = resolve_mcp_tool(clean, tool)
+    if eff_tool is not None:
+        srv = getattr(eff_tool, "_mcp_server", None)
+        if isinstance(srv, str) and srv.strip():
+            return srv.strip()
+    if not is_mcp_tool(clean, eff_tool):
+        return None
+    if clean.lower().startswith("mcp__"):
+        rest = clean[5:]
+        srv, _, _ = rest.partition("__")
+        return srv or None
+    srv, sep, _ = clean.partition("__")
+    return srv if (sep == "__" and srv) else None
+
+
+def mcp_raw_tool_name(name: str, tool: Any = None) -> str:
+    """Extract the raw (un-namespaced) MCP tool name from *tool* sidecars or *name*."""
+    clean = str(name or "").strip()
+    eff_tool = resolve_mcp_tool(clean, tool)
+    if eff_tool is not None:
+        raw = getattr(eff_tool, "_mcp_raw_tool_name", None)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    if clean.lower().startswith("mcp__"):
+        rest = clean[5:]
+        if "__" in rest:
+            return rest.split("__", 1)[1]
+        return rest or clean
+    if "__" in clean and is_mcp_tool(clean, eff_tool):
+        _, _, raw = clean.partition("__")
+        return raw or clean
+    return clean
+
+
+def split_allowed_tools(raw: Any) -> list[str]:
+    """Split Claude/ClawHub/OpenProgram ``allowed-tools`` declarations preserving parenthesized args.
+
+    Supports YAML lists, comma-separated strings (``Read, Grep, Bash(git:*)``), and
+    space-separated strings (``Read Grep Bash(git status)``).
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, Sequence) and not isinstance(raw, (bytes, bytearray)):
+        items = [str(item) for item in raw if item is not None]
+    else:
+        items = [str(raw)]
+
+    out: list[str] = []
+    for text in items:
+        s = str(text or "").strip()
+        if not s:
+            continue
+        # First detect whether there are commas outside parentheses/quotes.
+        has_top_comma = False
+        depth = 0
+        quote: str | None = None
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\\" and i + 1 < len(s):
+                i += 2
+                continue
+            if quote is not None:
+                if ch == quote:
+                    quote = None
+            elif ch in ("'", '"'):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            elif ch == "," and depth == 0:
+                has_top_comma = True
+                break
+            i += 1
+
+        tokens: list[str] = []
+        buf: list[str] = []
+        depth = 0
+        quote = None
+        i = 0
+        while i < len(s):
+            ch = s[i]
+            if ch == "\\" and i + 1 < len(s):
+                buf.append(s[i : i + 2])
+                i += 2
+                continue
+            if quote is not None:
+                buf.append(ch)
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch in ("'", '"') and depth == 0 and not buf:
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch in ("'", '"') and depth > 0:
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == "(":
+                depth += 1
+                buf.append(ch)
+                i += 1
+                continue
+            if ch == ")" and depth > 0:
+                depth -= 1
+                buf.append(ch)
+                i += 1
+                continue
+            if depth == 0 and (ch == "," or (not has_top_comma and ch.isspace())):
+                tok = "".join(buf).strip()
+                if tok:
+                    tokens.append(tok)
+                buf = []
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            tokens.append(tail)
+
+        for tok in tokens:
+            if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+                tok = tok[1:-1].strip()
+            if tok:
+                out.append(tok)
+    return out
 _SENSITIVE_ORIGIN_HINTS = (
     ".env",
     "id_rsa",
@@ -427,6 +633,9 @@ def inspect_tool_output(
     args: dict[str, Any] | None,
     text: str,
     data: Any = None,
+    *,
+    agent_tool: Any = None,
+    is_mcp: bool = False,
 ) -> TaintRecord | None:
     """Classify provenance, secret bearing status, and injection risk of tool output.
 
@@ -443,7 +652,8 @@ def inspect_tool_output(
     name_str = str(tool_name or "")
     is_external = (
         name_str in _EXTERNAL_TOOLS
-        or name_str.startswith("mcp__")
+        or is_mcp
+        or is_mcp_tool(name_str, agent_tool)
         or name_str.startswith("a2a_")
         or name_str == "search_knowledge" and bool(text) and f") {KNOWLEDGE_WEB_PAGE}\n" in text
     )
@@ -488,7 +698,7 @@ def inspect_tool_output(
 
 _TRUSTED_SKILL_SOURCES = frozenset({"user", "builtin"})
 _ACTIVE_SKILL_LOCK = threading.Lock()
-_ACTIVE_SKILL_ALLOWED_TOOLS: OrderedDict[str, tuple[str, frozenset[str]]] = OrderedDict()
+_ACTIVE_SKILL_ALLOWED_TOOLS: OrderedDict[str, list[tuple[str, tuple[str, ...]]]] = OrderedDict()
 
 
 def record_skill_taint(
@@ -525,7 +735,7 @@ def record_skill_taint(
 def set_active_skill_allowed_tools(
     session_id: str | None,
     skill_name: str,
-    allowed_tools: Sequence[str] | None,
+    allowed_tools: Sequence[str] | str | None,
 ) -> None:
     """Monotonically narrow active turn tool execution to ``allowed_tools`` declared by loaded skills."""
     if not session_id:
@@ -533,19 +743,18 @@ def set_active_skill_allowed_tools(
     sid = str(session_id).strip()
     if not sid:
         return
-    cleaned = frozenset(str(t).strip() for t in (allowed_tools or ()) if str(t).strip())
+    cleaned = tuple(dict.fromkeys(split_allowed_tools(allowed_tools)))
     with _ACTIVE_SKILL_LOCK:
-        existing = _ACTIVE_SKILL_ALLOWED_TOOLS.get(sid)
         if not cleaned:
             # Never widen or clear an existing mid-turn skill restriction; only turn cleanup clears it.
             return
-        if existing is not None:
-            prev_name, prev_allowed = existing
-            narrowed = prev_allowed & cleaned
-            label = f"{prev_name}+{skill_name or 'skill'}"[:128]
-            _ACTIVE_SKILL_ALLOWED_TOOLS[sid] = (label, narrowed)
+        constraints = _ACTIVE_SKILL_ALLOWED_TOOLS.get(sid)
+        entry = (str(skill_name or "skill"), cleaned)
+        if constraints is not None:
+            if entry not in constraints:
+                constraints.append(entry)
         else:
-            _ACTIVE_SKILL_ALLOWED_TOOLS[sid] = (str(skill_name or "skill"), cleaned)
+            _ACTIVE_SKILL_ALLOWED_TOOLS[sid] = [entry]
         _ACTIVE_SKILL_ALLOWED_TOOLS.move_to_end(sid)
         while len(_ACTIVE_SKILL_ALLOWED_TOOLS) > MAX_TAINT_SESSIONS:
             _ACTIVE_SKILL_ALLOWED_TOOLS.popitem(last=False)
@@ -556,11 +765,16 @@ def check_active_skill_tool_allowed(
     tool_name: str,
     *,
     canonical_name: str | None = None,
-    runs: str | None = None,
+    runs: str | tuple[str, ...] | list[str] | None = None,
+    args: dict[str, Any] | None = None,
+    outer_allows: bool = True,
 ) -> str | None:
     """Return refusal reason when active skill ``allowed_tools`` blocks *tool_name*, else None.
 
-    ``runs`` is the tool a call of this one runs; either on the list is enough.
+    ``runs`` is the tool (or chained sequence of tools) a call of this one runs;
+    any allowed hop is enough unless ``outer_allows=False`` (generic proxy such as
+    ``tool_search(call=...)``), where only the inner ``runs`` hops can satisfy
+    ``allowed_tools``.
     """
     if not session_id:
         return None
@@ -568,21 +782,30 @@ def check_active_skill_tool_allowed(
     if not sid:
         return None
     with _ACTIVE_SKILL_LOCK:
-        entry = _ACTIVE_SKILL_ALLOWED_TOOLS.get(sid)
-    if entry is None:
+        constraints = list(_ACTIVE_SKILL_ALLOWED_TOOLS.get(sid) or ())
+    if not constraints:
         return None
-    skill_name, allowed = entry
     raw = str(tool_name or "").strip()
     can = str(canonical_name or "").strip()
+    raw_runs = (runs,) if isinstance(runs, str) else tuple(runs or ())
+    runs_list = [str(item or "").strip() for item in raw_runs if str(item or "").strip()]
     # Always allow loading another skill so the model can switch or clear skill scope.
-    if raw == "skill" or can == "skill":
+    if raw == "skill" or can == "skill" or "skill" in runs_list:
         return None
-    candidates = {raw, can, str(runs or "").strip()} - {""}
-    for cand in candidates:
-        if cand in allowed:
-            return None
-        # Also allow mcp__* prefix or base match when declared verbatim.
-    return f"tool {can or raw!r} is outside active skill {skill_name!r} allowed_tools {sorted(allowed)!r}"
+    candidates = set(runs_list) if (runs_list and not outer_allows) else ({raw, can, *runs_list} - {""})
+    from openprogram.runtime import permission_link
+
+    call_args = dict(args) if isinstance(args, dict) else {}
+    shown = runs_list[-1] if (runs_list and not outer_allows) else (can or raw)
+    for skill_name, allowed in constraints:
+        matched = False
+        for cand in candidates:
+            if permission_link.skill_rules_allow(allowed, cand, call_args):
+                matched = True
+                break
+        if not matched:
+            return f"tool {shown!r} is outside active skill {skill_name!r} allowed_tools {sorted(allowed)!r}"
+    return None
 
 
 def clear_active_skill_allowed_tools(session_id: str | None) -> None:
@@ -602,9 +825,14 @@ __all__ = [
     "clear_session_taint",
     "inherit_session_taint",
     "inspect_tool_output",
+    "is_mcp_tool",
+    "mcp_raw_tool_name",
+    "mcp_server_name",
     "propagate_child_taint_to_parent",
     "record_skill_taint",
     "record_taint",
+    "resolve_mcp_tool",
     "session_taint",
     "set_active_skill_allowed_tools",
+    "split_allowed_tools",
 ]

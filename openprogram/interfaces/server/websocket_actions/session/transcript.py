@@ -350,20 +350,37 @@ def splice_compaction_event_rows(
              if m.get("id") and m.get("id") not in cover_set),
             0,
         )
-        inserts.append((fold, {
+        content = src.get("content") or n.get("preview") or ""
+        if not content:
+            from openprogram.runtime.context.compaction.epoch import is_epoch_v2, render_epoch_v2
+
+            if is_epoch_v2(src):
+                content = render_epoch_v2(src, epoch_id=str(n["id"]))
+        tokens_before = src.get("tokens_before")
+        if not isinstance(tokens_before, int):
+            tokens_before = n.get("tokens_before")
+        tokens_after = src.get("tokens_after")
+        if not isinstance(tokens_after, int):
+            tokens_after = n.get("tokens_after")
+        card_row: dict = {
             "id": f"{n['id']}_card",
             "role": "system",
             "kind": "compaction",
             "slot": "card",
             "summarised_count": n_cov,
             "covers_ids": covers,
-            "content": src.get("content") or n.get("preview") or "",
+            "content": content,
             "timestamp": (
                 src.get("compacted_at") or n.get("compacted_at")
                 or n.get("created_at") or src.get("created_at")
                 or src.get("timestamp")
             ),
-        }))
+        }
+        if isinstance(tokens_before, int):
+            card_row["tokens_before"] = tokens_before
+        if isinstance(tokens_after, int):
+            card_row["tokens_after"] = tokens_after
+        inserts.append((fold, card_row))
 
     if not inserts:
         return shown

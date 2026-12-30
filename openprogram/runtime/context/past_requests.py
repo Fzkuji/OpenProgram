@@ -25,7 +25,7 @@ from openprogram.state.store.session.conversation import Conversation
 #: Between the id of a reply and the part its round begins at.
 _AT = "@"
 #: What stands in a reply beside the answers of the model.
-_NOT_SAID = frozenset({"view", "file", "steer"})
+_NOT_SAID = frozenset({"view", "file", "steer", "note"})
 
 
 def round_starts(db: sqlite3.Connection, n: int) -> list[int]:

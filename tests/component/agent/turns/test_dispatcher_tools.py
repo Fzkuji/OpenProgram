@@ -1114,6 +1114,7 @@ def test_agent_spawn_bypass_hard_constraint_is_installed_in_dispatcher(
 def test_discovered_schema_survives_next_chat_turn_but_not_other_session(
     tmp_db, collector, fresh_registry, monkeypatch,
 ):
+    monkeypatch.setenv("OPENPROGRAM_DEFERRED_TOOL_PROXY", "off")
     fresh_registry.register(tool_search)
 
     @function(name="weekly_probe", description="A report", defer=True)

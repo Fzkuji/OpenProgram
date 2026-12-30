@@ -80,7 +80,11 @@ export async function setDraftAgent(key: string, agentId: string): Promise<void>
 const pendingModelRequests = new WeakMap<AgentConversationIntent, object>();
 
 /** Candidate model selection remains local until the first chat acknowledgement. */
-export async function updatePendingAgentModel(key: string, model: { provider: string; id: string }): Promise<boolean> {
+export async function updatePendingAgentModel(
+  key: string,
+  model: { provider: string; id: string },
+  thinkingEffort?: string,
+): Promise<boolean> {
   const before = useSessionStore.getState().composerSettingsBySession[key]?.agentInvocation;
   if (!before) return false;
   const request = {};
@@ -97,6 +101,13 @@ export async function updatePendingAgentModel(key: string, model: { provider: st
   // An operation that began on an Agent draft is always handled locally,
   // including stale responses and closed tabs. Never fall back to /api/model.
   if (pendingModelRequests.get(before) !== request || settings?.agentInvocation !== before) return true;
+  if (thinkingEffort) {
+    store.setComposerSettings({
+      agentInvocation: { ...before, model, resolvedModel: model, thinkingEffort, ...details },
+      thinking: thinkingEffort,
+    }, key);
+    return true;
+  }
   if (settings.thinking && !details.thinkingLevels.includes(settings.thinking)) {
     // The picker is an explicit user action; do not silently rewrite effort.
     const zh = document.documentElement.lang.startsWith("zh");

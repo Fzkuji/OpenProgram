@@ -44,7 +44,7 @@ What the boundary is for every platform backend that enforces the whole policy:
 - **`credential_proxy.py`** — Zero-secret-exposure credential placeholder injection & egress exfiltration guard
 - **`native_isolation.py`** — Kernel isolation without a container: Linux Landlock (ABI v1–v5), and the Windows Job Object
 - **`network_policy.py`** — Destination policy and declarative egress evaluator for managed sandboxes
-- **`network_runner.py`** — Per-command authenticated HTTP proxy with a proxy-only macOS child sandbox
+- **`network_runner.py`** — Per-command authenticated HTTP proxy with OS proxy-only child sandboxes
 - **`protected_writes.py`** — Writes a sandboxed command may never make, whatever its writable roots
 - **`recoverable_delete.py`** — Recoverable deletion for agent commands, kept per run
 - **`remote_delete.py`** — Recoverable deletion on a machine reached over SSH or in a Docker container

@@ -610,3 +610,56 @@ def test_a_piece_that_could_not_be_written_is_added_once(store, monkeypatch):
     tap(_frame({"type": "text", "text": " three"}))
     assert _stored_blocks(store)[-1]["text"] == "one two three"
     assert _as_reloaded(store).output == "one two three"
+
+
+def test_stream_tap_drawn_indices_and_ids_skip_unshown_encrypted_thinking(store):
+    """Empty thinking blocks (encrypted reasoning without summary) are omitted by
+    ``project_blocks``. ``stream_tap`` must count drawn blocks so text frames and
+    ``text_end`` citations match the projected array instead of shifting onto a
+    later tool call."""
+    from openprogram.interfaces.server.transcript.blocks import assign_block_ids, project_blocks
+
+    sent = []
+    tap = _tap(store, sent.append)
+    # Round 1 settles with an encrypted-only empty thinking block before text + tools.
+    tap.settle([
+        {"type": "thinking", "text": "", "signature": '{"type":"reasoning","encrypted_content":"abc"}'},
+        {"type": "text", "text": "first note"},
+        {"type": "tool", "tool": "bash", "tool_call_id": "c1", "input": "{}"},
+        {"type": "tool", "tool": "read", "tool_call_id": "c2", "input": "{}"},
+    ])
+    # Round 2 runs provider web searches, then streams text + citations.
+    tap(_frame({"type": "tool_use", "tool": "web_search", "tool_call_id": "ws1", "input": "{}", "provider_executed": True}))
+    tap(_frame({"type": "tool_result", "tool": "web_search", "tool_call_id": "ws1", "result": "ok", "provider_executed": True}))
+    tap(_frame({"type": "tool_use", "tool": "web_search", "tool_call_id": "ws2", "input": "{}", "provider_executed": True}))
+    tap(_frame({"type": "tool_result", "tool": "web_search", "tool_call_id": "ws2", "result": "ok", "provider_executed": True}))
+    tap(_frame({"type": "text", "text": "verified"}))
+    tap(_frame({"type": "text_end", "citations": [{"url": "https://example.invalid/p", "title": "Paper"}]}))
+
+    projected, _, _ = project_blocks("u_reply", tap.blocks)
+    assign_block_ids(projected)
+    expected_idx = next(i for i, b in enumerate(projected) if b["type"] == "text" and b["text"] == "verified")
+    expected_id = projected[expected_idx]["id"]
+
+    text_frame = next(e["data"] for e in sent if e["data"]["event"]["type"] == "text")
+    cite_frame = next(e["data"] for e in sent if e["data"]["event"]["type"] == "text_end")
+    assert text_frame["item_index"] == expected_idx == 5
+    assert text_frame["item_id"] == expected_id == "text:1"
+    assert cite_frame["item_id"] == expected_id == "text:1"
+
+
+def test_block_item_id_ignores_unshown_empty_thinking_between_drawn_blocks():
+    from openprogram.interfaces.server.transcript.blocks import assign_block_ids, project_blocks
+
+    blocks = [
+        {"type": "thinking", "text": "", "signature": "enc-0"},
+        {"type": "text", "text": "a"},
+        {"type": "thinking", "text": "", "signature": "enc-1"},
+        {"type": "text", "text": "b"},
+        {"type": "thinking", "text": "real thought"},
+    ]
+    projected, _, _ = project_blocks("r", blocks)
+    assign_block_ids(projected)
+    drawn_ids = [b["id"] for b in projected]
+    tap_ids = [block_item_id(blocks, i) for i, b in enumerate(blocks) if b.get("text")]
+    assert tap_ids == drawn_ids == ["text:0", "text:0.1", "thinking:0"]

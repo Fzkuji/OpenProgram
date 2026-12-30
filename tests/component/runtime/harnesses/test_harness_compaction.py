@@ -243,6 +243,7 @@ def test_codex_native_compact_failure_emits_compaction_failed(codex_env):
 def test_codex_native_compact_forks_branch_without_mutating_parent(codex_env):
     db = codex_env.sessions
     last = _seed_messages(db, "s1", count=4)
+    codex_env.tracker.record_turn("s1", usage={"context_tokens": 60_000, "input_tokens": 60_000, "output_tokens": 500})
     # Parent branch "main" holds thread-parent; active branch "b2" forks from it.
     handoff.write_record(db, "s1", "codex-harness", "main", {
         "thread_id": "thread-parent",
@@ -269,6 +270,7 @@ def test_codex_native_compact_forks_branch_without_mutating_parent(codex_env):
     res = title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
 
     assert res["native_harness"] is True
+    assert res["tokens_before"] == 60_000
     assert res["tokens_after"] == 12_000
     assert len(codex_env.log("in", "thread/fork")) == 1
     compacts = codex_env.log("in", "thread/compact/start")
@@ -279,6 +281,78 @@ def test_codex_native_compact_forks_branch_without_mutating_parent(codex_env):
     assert records["main"]["thread_id"] == "thread-parent"
     assert records["b2"]["thread_id"] == compacts[0]["params"]["threadId"]
     assert records["b2"]["seen"] == last
+
+
+def test_codex_native_compact_unseeded_usage_accepts_codex_tokens_after_above_local_estimate(codex_env):
+    db = codex_env.sessions
+    last = _seed_messages(db, "s1", count=4)
+    branch_id = db.get_session("s1")["active_branch_id"]
+    db.update_session("s1", provider_override="codex-harness", model_override="gpt-fake")
+    handoff.write_record(db, "s1", "codex-harness", branch_id, {
+        "thread_id": "thread-unseeded",
+        "seen": last,
+    })
+    # No prior _usage recorded: tokens_before falls back to OpenProgram's local
+    # estimate, which may be smaller than Codex's own compacted prompt size.
+    codex_env.script([[
+        {"send": {"method": "thread/compacted", "params": {
+            "threadId": "$THREAD", "turnId": "$TURN",
+        }}},
+        {"send": {"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "$THREAD", "turnId": "$TURN",
+            "tokenUsage": {"last": {"inputTokens": 25_000, "outputTokens": 0}, "modelContextWindow": 272_000},
+        }}},
+    ]])
+
+    events: list[dict] = []
+    res = title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
+
+    assert res["native_harness"] is True
+    assert res["tokens_before"] < 25_000
+    assert res["tokens_after"] == 25_000
+    frames = [e["data"] for e in events if e.get("type") == "chat_response"]
+    usage_frames = [f for f in frames if f["type"] == "context_usage"]
+    assert len(usage_frames) == 1
+    assert usage_frames[0]["context_tokens"] == 25_000
+    assert frames[-1]["type"] == "compaction_finished"
+    assert frames[-1]["tokens_after"] == 25_000
+    assert codex_env.tracker.get("s1").last_prompt_tokens == 25_000
+
+
+def test_codex_native_compact_seeded_usage_ignores_non_shrinking_token_update(codex_env):
+    db = codex_env.sessions
+    last = _seed_messages(db, "s1", count=4)
+    branch_id = db.get_session("s1")["active_branch_id"]
+    db.update_session("s1", provider_override="codex-harness", model_override="gpt-fake")
+    codex_env.tracker.record_turn("s1", usage={"context_tokens": 60_000, "input_tokens": 60_000, "output_tokens": 500})
+    handoff.write_record(db, "s1", "codex-harness", branch_id, {
+        "thread_id": "thread-stale",
+        "seen": last,
+    })
+    # When recorded Codex usage exists, a non-shrinking tokenUsage update is
+    # treated as stale pre-compaction usage and ignored.
+    codex_env.script([[
+        {"send": {"method": "thread/compacted", "params": {
+            "threadId": "$THREAD", "turnId": "$TURN",
+        }}},
+        {"send": {"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "$THREAD", "turnId": "$TURN",
+            "tokenUsage": {"last": {"inputTokens": 60_000, "outputTokens": 0}, "modelContextWindow": 272_000},
+        }}},
+    ]])
+
+    events: list[dict] = []
+    res = title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
+
+    assert res["native_harness"] is True
+    assert res["tokens_before"] == 60_000
+    assert res["tokens_after"] == 0
+    frames = [e["data"] for e in events if e.get("type") == "chat_response"]
+    assert not any(f["type"] == "context_usage" for f in frames)
+    assert frames[-1]["type"] == "compaction_finished"
+    assert frames[-1]["tokens_before"] == 60_000
+    assert frames[-1]["tokens_after"] == 0
+    assert codex_env.tracker.get("s1").compaction_count >= 1
 
 
 def test_codex_gateway_model_without_thread_falls_back_to_dag_and_resets_branch(
@@ -414,3 +488,32 @@ def test_codex_compacts_no_thread_while_settings_of_the_folder_wait(codex_env, m
     title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
     [failed] = [e["data"] for e in events if e.get("data", {}).get("type") == "compaction_failed"]
     assert ".codex/config.toml" in str(failed) and not codex_env.log("in", "thread/resume")
+
+
+def test_codex_native_compact_active_writer_lock_preserves_thread_binding(codex_env, monkeypatch):
+    from openprogram.runtime.harnesses.codex import engine
+
+    monkeypatch.setattr(engine, "RESUME_RETRY_DELAYS", (0.01,))
+    db = codex_env.sessions
+    last = _seed_messages(db, "s1", count=4)
+    branch_id = db.get_session("s1")["active_branch_id"]
+    db.update_session("s1", provider_override="codex-harness", model_override="gpt-fake")
+    handoff.write_record(db, "s1", "codex-harness", branch_id, {
+        "thread_id": "thread-locked",
+        "seen": last,
+        "own_turns": ["turn-prev"],
+    })
+    monkeypatch.setenv("FAKE_CODEX_RESUME_ERROR", "thread thread-locked already has an active writer")
+
+    events: list[dict] = []
+    res = title_module.trigger_compaction("s1", agent_id="main", on_event=events.append)
+
+    assert res["native_harness"] is True
+    assert "active writer lock" in res["error"]
+    failed = [e["data"] for e in events if e["data"].get("type") == "compaction_failed"]
+    assert len(failed) == 1
+    # Must NOT fall back to DAG compaction or reset_branch (which would wipe thread_id).
+    rec = handoff.read_records(db, "s1", "codex-harness")[branch_id]
+    assert rec["thread_id"] == "thread-locked"
+    assert rec["seen"] == last
+    assert not rec.get("compacted")

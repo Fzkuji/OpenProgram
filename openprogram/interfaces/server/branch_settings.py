@@ -19,6 +19,138 @@ def branch_target(body: dict) -> dict:
     return {"branch_id": None, **branch_guard(body)}
 
 
+def _active_epoch_lacks_effort_baseline(
+    db,
+    session_id: str,
+    branch_id: str | None,
+    row: dict,
+) -> bool:
+    """Whether the target branch's active uncompacted epoch cannot use a
+    mid-conversation effort delta on the next turn (either because an earlier
+    completed turn lacked ``turn_effort``, or because the latest completed turn
+    ran with thinking ``off``).
+
+    Mirrors ``anthropic._resolve_mid_conversation_effort`` using only the
+    lightweight branch outline (no log reads). Empty sessions and newly
+    compacted epochs return ``False``.
+    """
+    in_effect_fn = getattr(db, "history_in_effect", None)
+    outline_fn = getattr(db, "get_branch_outline", None)
+    if not callable(in_effect_fn) and not callable(outline_fn):
+        return False
+    head_id = None
+    if branch_id:
+        ref = (row.get("branch_refs") or {}).get(branch_id)
+        if isinstance(ref, dict):
+            head_id = ref.get("head_id")
+    if not head_id:
+        head_id = row.get("head_id")
+    if not head_id:
+        return False
+    if callable(in_effect_fn):
+        nodes = in_effect_fn(session_id, head_id=head_id) or []
+    else:
+        nodes = outline_fn(session_id, head_msg_id=head_id) or []
+    start = 0
+    for idx, entry in enumerate(nodes):
+        if not isinstance(entry, dict):
+            continue
+        if (
+            entry.get("token_model") == "context/summary"
+            or entry.get("name") == "context/summary"
+            or "covers_ids" in entry
+        ):
+            start = idx + 1
+    baseline_seen = False
+    seen_assistant = False
+    turn_has_user = False
+    turn_has_effort = False
+    for entry in nodes[start:]:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("display") == "root" or entry.get("id") == "ROOT":
+            continue
+        role = entry.get("role")
+        if role == "assistant":
+            if not baseline_seen and turn_has_user and not turn_has_effort:
+                return True
+            seen_assistant = True
+            turn_has_user = False
+            turn_has_effort = False
+            continue
+        if role != "user":
+            continue
+        if entry.get("function") == "attach" or entry.get("synthetic_note"):
+            continue
+        turn_has_user = True
+        raw_effort = entry.get("turn_effort")
+        if isinstance(raw_effort, str) and raw_effort.strip():
+            norm = raw_effort.strip().lower()
+            if norm in ("off", "none"):
+                baseline_seen = False
+                turn_has_effort = True
+            else:
+                baseline_seen = True
+                turn_has_effort = True
+    return seen_assistant and not baseline_seen
+
+
+def _expects_effort_prefix_break(
+    db,
+    session_id: str,
+    branch_id: str | None,
+    before_cfg: dict,
+    row: dict,
+    new_effort: object,
+) -> bool:
+    """Whether switching ``thinking_effort`` will mutate top-level request
+    settings and break the cached prefix.
+
+    First-party Anthropic adaptive-thinking models deliver active-to-active
+    effort switches via mid-conversation ``role: "system"`` turns without
+    mutating top-level ``output_config.effort`` (the adapter announces
+    ``effort_switch`` itself if the endpoint rejects the beta with HTTP 400).
+    """
+    before_effort = before_cfg.get("thinking_effort")
+    if before_effort == new_effort:
+        return False
+    new_norm = str(new_effort or "").strip().lower()
+    before_norm = str(before_effort or "").strip().lower()
+    if not new_norm or new_norm in ("off", "none") or before_norm in ("off", "none"):
+        return True
+    try:
+        from openprogram.models.providers.catalog.models import get_model
+        from openprogram.state.store.session.branch_config import config_for_branch
+
+        effective = (
+            {**row, **config_for_branch(row, branch_id)}
+            if branch_id and branch_id != row.get("active_branch_id")
+            else row
+        )
+        provider = effective.get("provider_override")
+        model_id = effective.get("model_override")
+        if not provider or not model_id:
+            settings = resolved_settings(session_id, branch_id)
+            vals = settings.get("values") or {}
+            provider = provider or vals.get("provider")
+            model_id = model_id or vals.get("model")
+        if not isinstance(provider, str) or not isinstance(model_id, str):
+            return True
+        if provider != "anthropic":
+            return True
+        model = get_model(provider, model_id)
+        if model is None:
+            return True
+        from openprogram.models.providers.adapters.anthropic.anthropic import (
+            supports_mid_conversation_effort,
+        )
+        if not supports_mid_conversation_effort(model):
+            return True
+        return _active_epoch_lacks_effort_baseline(db, session_id, branch_id, row)
+    except Exception:
+        return True
+
+
 def write_branch_settings(session_id: str, body: dict, values: dict) -> tuple[dict, bool]:
     """Write settings onto the request's branch; ``(row, selected)``.
 
@@ -30,12 +162,19 @@ def write_branch_settings(session_id: str, body: dict, values: dict) -> tuple[di
     db = default_db()
     target = branch_target(body)
     branch_id = target.pop("branch_id")
+    before_row = db.get_session(session_id) or {}
+    before_cfg = (
+        {**before_row, **config_for_branch(before_row, branch_id)}
+        if branch_id else before_row
+    )
     db.update_branch_config(session_id, branch_id, values, **target)
-    if "thinking_effort" in values:
+    row = db.get_session(session_id) or {}
+    if "thinking_effort" in values and _expects_effort_prefix_break(
+        db, session_id, branch_id, before_cfg, row, values["thinking_effort"],
+    ):
         # The branch's next request changes its effort on purpose.
         from openprogram.models.usage.prefix_fingerprint import expect_break
         expect_break(session_id, "effort_switch")
-    row = db.get_session(session_id) or {}
     selected = not branch_id or branch_id == row.get("active_branch_id")
     if selected:
         row = refresh_mirror(session_id)
@@ -114,7 +253,11 @@ def commit_model(session_id: str, body: dict, provider: str, model: str, conv: d
     target = branch_target(body)
     named = target.pop("branch_id")
     from openprogram.runtime.harnesses import HARNESS_IDS
-    values = {"provider_override": provider, "model_override": model}
+    values: dict[str, object] = {"provider_override": provider, "model_override": model}
+    # Optional atomic thinking effort pick alongside the model (e.g. from a model submenu).
+    raw_effort = body.get("thinking_effort")
+    if isinstance(raw_effort, str) and raw_effort.strip():
+        values["thinking_effort"] = raw_effort.strip()
     # The engine follows the model: a harness's model runs in that harness,
     # any other model in OpenProgram's own loop.
     values.update({"harness": HARNESS_IDS[provider]} if provider in HARNESS_IDS

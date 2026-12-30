@@ -194,7 +194,14 @@ class ProgramContext:
         self._record("events", event_type)
         return self.effect(dispose, f"on {event_type}")
 
-    def gate(self, event_type: str, handler: Callable[[Event], Any]) -> Callable[[], None]:
+    def gate(
+        self,
+        event_type: str,
+        handler: Callable[[Event], Any],
+        *,
+        fail_closed: bool = False,
+        priority: int = 100,
+    ) -> Callable[[], None]:
         """Take part in a gate event: return a reason to deny, else ``None``."""
         self._spec(event_type, "gate")
 
@@ -203,12 +210,20 @@ class ProgramContext:
                 verdict = handler(event)
             except ToolGateDenied as exc:
                 return str(exc) or f"denied by plugin {self.name}"
-            except Exception as exc:  # noqa: BLE001 — fail open, like every gate
+            except Exception as exc:  # noqa: BLE001 — fail open unless fail_closed
+                if fail_closed:
+                    raise
                 self.log.warning("gate for %s raised %s: %s", event_type, type(exc).__name__, exc)
                 return None
             return str(verdict) if verdict else None
 
-        dispose = get_event_bus().subscribe_gate(event_type, decide, name=f"plugin:{self.name}")
+        dispose = get_event_bus().subscribe_gate(
+            event_type,
+            decide,
+            name=f"plugin:{self.name}",
+            fail_closed=fail_closed,
+            priority=priority,
+        )
         self._record("gates", event_type)
         return self.effect(dispose, f"gate {event_type}")
 
@@ -281,6 +296,26 @@ class ProgramContext:
         register_plugin_skills(name, self.path(directory))
         self._record("skills", str(directory))
         return self.effect(lambda: unregister_plugin_skills(name), "skills")
+
+    def output_style(self, name: str, text: str) -> Callable[[], None]:
+        """Register a named output style for the lifetime of this plugin/context."""
+        from openprogram.state.output_style import (
+            BUILTIN_STYLES,
+            DEFAULT_STYLE,
+            register_plugin_style,
+            unregister_plugin_style,
+        )
+
+        style_name = str(name or "").strip()
+        body = str(text or "").strip()
+        if not style_name or style_name == DEFAULT_STYLE or style_name in BUILTIN_STYLES or not body:
+            raise ValueError(f"invalid output style {name!r}")
+        register_plugin_style(self.name, style_name, body)
+        self._record("outputStyles", style_name)
+        return self.effect(
+            lambda s=style_name: unregister_plugin_style(self.name, s),
+            f"outputStyle {style_name}",
+        )
 
     # MCP, providers
 

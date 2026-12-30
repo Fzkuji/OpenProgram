@@ -42,10 +42,12 @@ BEHAVIOURS = frozenset({
     "record_message",
     "record_failed_request",
     "record_route_switch",
+    "rolling_spend_events",
     # A Goal's durable request receipt, and the prompt-cache check.
     "begin_request",
     "check_request",
     "settle_check",
+    "expect_break",
 })
 
 
@@ -131,6 +133,11 @@ def record_route_switch(**fields: Any) -> None:
     _call("record_route_switch", None, **fields)
 
 
+def rolling_spend_events(since_ts: float) -> list[dict[str, Any]]:
+    """Persisted spend rows since ``since_ts`` (Unix seconds) for spend-breaker hydration."""
+    return _call("rolling_spend_events", [], since_ts)
+
+
 def begin_request(model: Any, options: Any, **kwargs: Any) -> Any:
     """The Goal's durable receipt for this request, or None when no Goal bounds it."""
     return _call("begin_request", None, model, options, **kwargs)
@@ -144,6 +151,11 @@ def check_request(request: Any) -> Any:
 def settle_check(check: Any, usage: Any) -> Any:
     """Add what the reply's usage says to ``check``."""
     return _call("settle_check", check, check, usage)
+
+
+def expect_break(session_id: Optional[str], cause: str) -> None:
+    """Announce an intentional prefix break on ``session_id`` (or current lane)."""
+    _call("expect_break", None, session_id, cause)
 
 
 __all__ = sorted(BEHAVIOURS | {"BEHAVIOURS", "register"})  # noqa: PLE0605 - sorted() builds a list; every name is defined above

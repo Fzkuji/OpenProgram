@@ -16,13 +16,9 @@ from openprogram.programs._host.runtime import function
 NAME = "remind"
 
 DESCRIPTION = (
-    "Set a reminder at a specific time, or schedule yourself to act later. Use it when "
-    "the user asks to be reminded, or when something should happen later (\"tomorrow at "
-    "9, check the CI\"). By default the user gets a notification with `message` and "
-    "it is posted to this conversation's chat channel; with wake_agent=true a turn "
-    "starts here at that time with `message` as its instruction, so you do the work "
-    "then. Give exactly one of at, in_minutes, or cron. Times without a timezone are "
-    "the user's local time. List or cancel reminders with the scheduler tool."
+    "Set a reminder or scheduled agent wake-up (`wake_agent=true` starts a turn here with `message`). "
+    "Pass exactly one of `at`, `in_minutes`, or `cron` (local time if no timezone). "
+    "Use `scheduler` to list or cancel reminders."
 )
 
 PARAMETERS: dict[str, Any] = {
@@ -30,23 +26,23 @@ PARAMETERS: dict[str, Any] = {
     "properties": {
         "message": {
             "type": "string",
-            "description": "What to remind the user of, or, with wake_agent, what you will do then.",
+            "description": "Reminder text, or instruction when wake_agent=true.",
         },
         "at": {
             "type": "string",
-            "description": "When, once: \"HH:MM\" (next occurrence), \"YYYY-MM-DD HH:MM\", or ISO 8601.",
+            "description": "One-time target: \"HH:MM\", \"YYYY-MM-DD HH:MM\", or ISO 8601.",
         },
         "in_minutes": {
             "type": "number",
-            "description": "When, once: this many minutes from now.",
+            "description": "One-time offset in minutes from now.",
         },
         "cron": {
             "type": "string",
-            "description": "Repeat on a five-field cron expression in local time, e.g. \"0 9 * * 1-5\".",
+            "description": "5-field local cron expression (e.g. \"0 9 * * 1-5\").",
         },
         "wake_agent": {
             "type": "boolean",
-            "description": "Start a turn in this conversation at that time so you act on `message`.",
+            "description": "Start a turn here at the scheduled time to act on `message`.",
         },
     },
     "required": ["message"],

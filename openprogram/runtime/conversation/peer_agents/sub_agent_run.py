@@ -849,6 +849,7 @@ def run_agent_turn_async(
     tool_call_id: Optional[str] = None,
     chain_ancestors: Optional[list[str]] = None,
     model_override: Optional[str] = None,
+    profile_snapshot: Optional[dict[str, Any]] = None,
     source: str = "agent_spawn",
 ) -> str:
     """Submit an agent turn to the job runner, return ``job_id``.
@@ -900,5 +901,6 @@ def run_agent_turn_async(
         tool_call_id=tool_call_id,
         chain_ancestors=chain_ancestors,
         model_override=model_override,
+        profile_snapshot=profile_snapshot,
         source=source,
     )

@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import os
 
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.state import one_reading, permission_state, read_once
 from openprogram.state.worktree.context import current_worktree_path
 
@@ -238,6 +239,7 @@ def wrap_live_permission(tool, request, on_event):
     A safe-point suspension leaves at most one pending wrapper per tool.
     Continuation rebuilds it using the latest confirmed policy.
     """
+    from openprogram.runtime.events.hook_protocol import bind_call_hook_directives
     from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
     pending_by_call: OrderedDict[str, tuple] = OrderedDict()
     # The desktop operations whose macOS grants this turn has found: its first
@@ -258,7 +260,8 @@ def wrap_live_permission(tool, request, on_event):
         reviewed_args = copy.deepcopy(args)
         working_dir = current_worktree_path() or os.getcwd()
         inner = wrap_with_approval(tool, snapshot, on_event, _live=False, _access_found=access_found)
-        await inner._permission_preflight(call_id, reviewed_args, operation_id=operation_id)
+        with bind_call_hook_directives(tool, str(call_id)):
+            await inner._permission_preflight(call_id, reviewed_args, operation_id=operation_id)
         _put_pending(str(call_id), (call_id, inner, reviewed_args, snapshot, working_dir))
 
     def manifest(call_id, args):
@@ -273,7 +276,8 @@ def wrap_live_permission(tool, request, on_event):
             inner = wrap_with_approval(tool, snapshot, on_event, _live=False, _access_found=access_found)
             import copy
             _put_pending(ckey, (call_id, inner, copy.deepcopy(args), snapshot, current_worktree_path() or os.getcwd()))
-        return inner._interaction_manifest(call_id, args)
+        with bind_call_hook_directives(tool, ckey):
+            return inner._interaction_manifest(call_id, args)
 
     async def execute(call_id, args, cancel, on_update):
         ckey = str(call_id)
@@ -281,27 +285,28 @@ def wrap_live_permission(tool, request, on_event):
         if existing is None or existing[0] != call_id:
             await preflight(call_id, args)
         operation = pending_by_call.pop(ckey, None)
-        if operation is not None and operation[0] == call_id:
-            current = current_permission_request(request)
-            stale = operation[2] != args or operation[4] != (current_worktree_path() or os.getcwd())
-            if not stale and policy_changed(operation[3], current, tool.name, args):
-                # The policy moved while this operation waited (the owner switched
-                # mode during an approval, say). The review stands only where the
-                # policy now allows the call outright; anything else reviews anew.
-                from openprogram.runtime.permissions.policy import permission_decision
-                from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
-                stale = permission_decision(tool, current, args).outcome != "allow"
-                if not stale:
-                    operation = (*operation[:1],
-                                 wrap_with_approval(tool, current, on_event, _live=False,
-                                                    _access_found=access_found),
-                                 *operation[2:])
-            if stale:
-                from openprogram.runtime.permissions import refusal
-                return refusal.tool_result(refusal.stale(
-                    "PERMISSION_REVIEW_STALE", "Permission policy or arguments changed during review; submit a new operation."))
-            inner = operation[1]
-        return await inner.execute(call_id, args, cancel, on_update)
+        with bind_call_hook_directives(tool, ckey):
+            if operation is not None and operation[0] == call_id:
+                current = current_permission_request(request)
+                stale = operation[2] != args or operation[4] != (current_worktree_path() or os.getcwd())
+                if not stale and policy_changed(operation[3], current, tool.name, args):
+                    # The policy moved while this operation waited (the owner switched
+                    # mode during an approval, say). The review stands only where the
+                    # policy now allows the call outright; anything else reviews anew.
+                    from openprogram.runtime.permissions.policy import permission_decision
+                    from openprogram.runtime.permissions.approvals.approval import wrap_with_approval
+                    stale = permission_decision(tool, current, args).outcome != "allow"
+                    if not stale:
+                        operation = (*operation[:1],
+                                     wrap_with_approval(tool, current, on_event, _live=False,
+                                                        _access_found=access_found),
+                                     *operation[2:])
+                if stale:
+                    from openprogram.runtime.permissions import refusal
+                    return refusal.tool_result(refusal.stale(
+                        "PERMISSION_REVIEW_STALE", "Permission policy or arguments changed during review; submit a new operation."))
+                inner = operation[1]
+            return await inner.execute(call_id, args, cancel, on_update)
 
     def visible():
         from openprogram.runtime import program_host
@@ -330,6 +335,7 @@ def wrap_live_permission(tool, request, on_event):
 
     wrapped._permission_visible = visible
     wrapped._permission_epoch_visible = epoch_visible
+    wrapped._unwrapped_tool = tool
     wrapped._permission_managed = True
     wrapped.execute = execute
     wrapped._permission_preflight = preflight
@@ -382,8 +388,8 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
             request = SimpleNamespace(**req_values)
         current = current_permission_request(request)
         version = getattr(current, "_permission_version", 0)
-        if wait.request.get("approval_reason") == "PLAN_EXIT":
-            # Leaving Plan by the selector approves no plan: only the owner's answer does.
+        if wait.request.get("approval_reason") in {"PLAN_EXIT", "HOOK_ASK"}:
+            # Leaving Plan or answering a PreToolUse hook ask needs the owner's own answer.
             continue
         if force:
             # Only the owner at this machine: a chat turn's stored tier dates
@@ -392,13 +398,22 @@ async def reconcile_permission_waits(session_id: str, *, service=None, force: bo
                 continue
         elif version <= wait.request.get("permission_version", 0):
             continue
-        tool = SimpleNamespace(name=wait.request.get("tool"), _accept_edits_safe=wait.request.get("accept_edits_safe", False))
+        wait_tool_name = str(wait.request.get("tool") or "")
+        wait_args = dict(wait.request.get("args") or {})
+        expected_runs = wait.request.get("runs")
+        tool = SimpleNamespace(name=wait_tool_name, _accept_edits_safe=wait.request.get("accept_edits_safe", False))
+        unresolved_runs = False
         with facts().bind_execution(execution.execution_id):
             token = set_worktree(wait.request.get("working_dir"))
             try:
-                decision = permission_decision(tool, current, dict(wait.request.get("args") or {})).outcome
+                if expected_runs and tool_profiles.call_names(wait_tool_name, wait_args)[-1] != str(expected_runs):
+                    unresolved_runs = True
+                else:
+                    decision = permission_decision(tool, current, wait_args).outcome
             finally:
                 reset_worktree(token)
+        if unresolved_runs:
+            continue
         if decision != "allow" and (force or not (decision == "auto" and wait.request.get("approval_reason") == "MODE_APPROVAL")):
             continue
         try:

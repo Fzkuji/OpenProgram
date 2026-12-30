@@ -151,9 +151,9 @@
 <table class="stack">
 <thead><tr><th scope="col">触发</th><th scope="col">调用</th><th scope="col">效果</th></tr></thead>
 <tbody>
-<tr><th scope="row">一个回合结束</th><td><code translate="no">write()</code></td><td><code translate="no">memory.writer.trigger</code> 为 <code translate="no">compaction</code>（默认）时：对话上下文被压缩之前不写，之后每个回合写一批 32,000 Token，直到写完。为 <code translate="no">tokens</code> 时：写入达到 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000、32,000）的最前面若干回合</td></tr>
+<tr><th scope="row">一个回合结束</th><td><code translate="no">write()</code></td><td><code translate="no">memory.writer.trigger</code> 为 <code translate="no">auto</code>（默认）时：上下文被压缩（每批 32,000 Token）、积累 <code translate="no">memory.writer.trigger_turns</code>（默认 12，约 6 轮问答）条实质未写入消息，或达到 <code translate="no">memory.writer.trigger_tokens</code> 时写入。为 <code translate="no">compaction</code> 时只等压缩；为 <code translate="no">tokens</code> 时写入达到 <code translate="no">memory.writer.trigger_tokens</code>（8,000、默认 16,000、32,000）的最前面若干回合</td></tr>
 <tr><th scope="row">导入的回合</th><td><code translate="no">_records()</code></td><td>从其他工具的历史导入的回合（<code translate="no">source</code> 为 <code translate="no">import</code>）不作为来源，除非打开 <code translate="no">memory.writer.imported_sessions</code>（默认关闭）。30 天里它们约占全部写入的九成。</td></tr>
-<tr><th scope="row">空闲达到 <code translate="no">memory.writer.idle_minutes</code>（默认 360 分钟；到空闲时查看，两次最多隔 5 分钟）</th><td><code translate="no">write(force=True)</code></td><td>重复到写完，无论多少；watcher 退出时把会话标记为已处理</td></tr>
+<tr><th scope="row">空闲达到 <code translate="no">memory.writer.idle_minutes</code>（默认 20 分钟；到空闲时查看，两次最多隔 5 分钟）</th><td><code translate="no">write(force=True)</code></td><td>重复到写完，自动跳过单轮寒暄不调用模型；watcher 退出时把会话标记为已处理</td></tr>
 <tr><th scope="row">每次 watcher 扫描之后</th><td><code translate="no">organize_after_scan()</code></td><td>整理写入达到阈值的每份记忆；见<a href="#why-the-nightly-reorganize-exists">整理</a></td></tr>
 <tr><th scope="row">每天本地 03:00</th><td><code translate="no">reorganize()</code></td><td>归档笔记、拆分超限文件、整理改动过的内容。上次整理之后没有 Topic 改动、也没有遗留文件时，返回 <code translate="no">unchanged</code>，不调用模型</td></tr>
 </tbody>
@@ -312,9 +312,10 @@
 <table class="stack fixed">
 <thead><tr><th scope="col"><code translate="no">memory.retrieval.method</code></th><th scope="col">排序</th></tr></thead>
 <tbody>
+<tr><th scope="row"><code translate="no">auto</code>（默认）</th><td>本机 ONNX 嵌入可用时自动启用 BM25 + 向量混合检索，否则回退到 BM25 + 中日韩分词</td></tr>
 <tr><th scope="row"><code translate="no">agent</code></th><td>无自动检索；模型自己用工具</td></tr>
-<tr><th scope="row"><code translate="no">bm25</code>（默认）</th><td>Topic 块上的关键词排序</td></tr>
-<tr><th scope="row"><code translate="no">embedding</code></th><td>余弦相似度，本地 sentence-transformer</td></tr>
+<tr><th scope="row"><code translate="no">bm25</code></th><td>Topic 块上的关键词排序</td></tr>
+<tr><th scope="row"><code translate="no">embedding</code></th><td>余弦相似度，本机 ONNX 编码器（可通过 <code translate="no">memory.retrieval.embedding_model</code> 配置）</td></tr>
 <tr><th scope="row"><code translate="no">hybrid</code></th><td>两者合并</td></tr>
 </tbody>
 </table>

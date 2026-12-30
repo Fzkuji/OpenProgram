@@ -52,6 +52,9 @@ export type {
   PendingDecision,
   RetryStatus,
   RunningTask,
+  ToolPreparingEntry,
+  ToolPreparingEvent,
+  ToolPreparingPhase,
   TreeNode,
 } from "./types";
 import type {
@@ -207,6 +210,9 @@ interface ConvState {
     output?: number;
     cache_read?: number;
     cache_create?: number;
+    cache_read_total?: number;
+    cache_hit_rate?: number | null;
+    last_turn_hit_rate?: number | null;
     /** 最后一次 API 调用的 prompt 体积（input+cache_read）≈ 当前上下文占用。 */
     context?: number;
     /** 服务端算好的"此刻占用" —— 圆环和 /context 面板同读这一个数，
@@ -231,6 +237,9 @@ interface ConvState {
       output?: number;
       cache_read?: number;
       cache_create?: number;
+      cache_read_total?: number;
+      cache_hit_rate?: number | null;
+      last_turn_hit_rate?: number | null;
       context?: number;
       total_used?: number;
       basis?: string | null;
@@ -916,6 +925,9 @@ export const useSessionStore = createWithEqualityFn<ConvState>(joined((set) => (
             output: chat.output,
             cache_read: chat.cache_read,
             cache_create: chat.cache_create,
+            cache_read_total: chat.cache_read_total,
+            cache_hit_rate: chat.cache_hit_rate,
+            last_turn_hit_rate: chat.last_turn_hit_rate,
             context: chat.context,
             total_used: chat.total_used,
             basis: chat.basis,

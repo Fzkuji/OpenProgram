@@ -270,6 +270,21 @@ def test_an_app_model_name_maps_onto_agys_own():
     assert agy.model_arg("flash_lite", listed) == "gemini-3-flash-lite"
     assert agy.model_arg("default", listed) is None and agy.model_arg("gpt-9", listed) is None
 
+    grouped = agy._parse_models(
+        "* gemini-4-neon-high\n"
+        "  gemini-4-neon-low\n"
+        "  gemini-4-neon-xhigh\n"
+        "  gemini-pro-orchestrator\n"
+        "  gemini-pro-orchestrator-neon\n"
+    )
+    assert [m["id"] for m in grouped] == ["gemini-4-neon", "gemini-pro-orchestrator"]
+    assert grouped[0]["default"] is True and grouped[0]["efforts"] == ["low", "high", "xhigh"]
+    assert agy.model_and_effort("gemini-4-neon", grouped, effort="xhigh") == ("gemini-4-neon-xhigh", None)
+    assert agy.model_and_effort("gemini-pro-orchestrator-neon", grouped, effort="high") == ("gemini-pro-orchestrator-neon", None)
+    assert agy.model_and_effort("gemini-3-pro", listed, effort="high") == ("gemini-3-pro", "high")
+    argv = agy.turn_args("/bin/agy", "hi", model="gemini-3-pro", effort="high")
+    assert argv[argv.index("--effort") + 1] == "high"
+
 
 def test_on_windows_agy_cmd_is_found(tmp_path, monkeypatch):
     from openprogram.runtime.harnesses.antigravity import agy

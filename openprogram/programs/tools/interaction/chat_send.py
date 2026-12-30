@@ -24,20 +24,9 @@ from openprogram.programs._host.runtime import ToolReturn, function
 from openprogram.runtime.execution.projections.foreground import CHANNEL_SOURCES
 
 _DESCRIPTION = (
-    "Post a message to the chat this conversation is in (Telegram, Discord, "
-    "Slack or WeChat).\n"
-    "\n"
-    "- A user message that starts with `[room event]` was said in a group "
-    "without addressing you. Your final reply to it is NOT posted; this tool "
-    "is the only way to speak in the room. Call it only when you have "
-    "something the people there would want: an answer to a question you can "
-    "settle, a correction, something they asked you earlier. Otherwise do "
-    "not call it, and end the turn with a few words noting why you stayed "
-    "quiet.\n"
-    "- In any other turn your final reply is posted automatically. Use this "
-    "tool only for a short note before long work; never repeat the reply "
-    "through it.\n"
-    "- Write as a chat message: short, no headings. At most 5 calls per turn."
+    "Post a short chat message (no headings; <=5 calls/turn) to the active channel (Telegram/Discord/Slack/WeChat). "
+    "On `[room event]` turns your final reply is NOT posted — call this only if the room needs a reply, else stay quiet. "
+    "On addressed turns your final reply posts automatically — use this only for brief progress notes, never to repeat the reply."
 )
 
 

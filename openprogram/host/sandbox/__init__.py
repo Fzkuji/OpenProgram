@@ -406,7 +406,7 @@ def _resolve_configured_policy(
     sb = _config_section()
     if session_enabled is not True and not _config_mode_on(sb):
         if not (
-            sys.platform == "darwin"
+            (sys.platform == "darwin" or sys.platform.startswith("linux"))
             and sb.get("mode") == MODE_AUTO
             and sb.get("network_domains") is not None
         ):
@@ -1202,14 +1202,28 @@ def wrap_command(command: str, cwd: str,
         policy = SandboxPolicy()
     cwd = os.path.realpath(cwd)
     if policy.network and policy.network_domains is not None:
-        if sys.platform != "darwin":
-            raise SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
+        if sys.platform == "darwin":
+            pass
+        elif sys.platform.startswith("linux"):
+            bwrap_err = bubblewrap_unavailable_reason()
+            if bwrap_err is not None:
+                raise SandboxUnavailable(
+                    f"network domain restrictions on Linux require bubblewrap: {bwrap_err}"
+                )
+        else:
+            raise SandboxUnavailable(
+                "network domain restrictions require macOS Seatbelt or Linux bubblewrap proxy confinement"
+            )
         payload = dict(command=command, cwd=cwd, policy=policy_to_dict(policy),
                        private_tmp=private_tmp, allow_subprocesses=allow_subprocesses,
                        host_process_info=policy.host_process_info,
                        host_services=policy.host_services,
                        read_only_roots=list(read_only_roots))
-        return ([sys.executable, "-I", "-m", "openprogram.host.sandbox.network_runner", json.dumps(payload)], False)
+        argv = [sys.executable, "-I", "-m", "openprogram.host.sandbox.network_runner", json.dumps(payload)]
+        if sys.platform.startswith("linux"):
+            record = _watch_repository(cwd, policy)
+            return (_watched(argv, record), False)
+        return (argv, False)
     if sys.platform == "darwin":
         profile = _seatbelt_profile(cwd, policy, private_tmp=private_tmp,
                                     allow_subprocesses=allow_subprocesses)
@@ -1266,7 +1280,9 @@ def limit_writes(command: str | list[str], cwd: str, policy: SandboxPolicy) -> t
     network are not limited (see ``windows_write_limit``).
     """
     if policy.network_domains is not None:
-        raise SandboxUnavailable("network domain restrictions require macOS Seatbelt proxy confinement")
+        raise SandboxUnavailable(
+            "network domain restrictions require macOS Seatbelt or Linux bubblewrap proxy confinement"
+        )
     reason = write_limit_reason()
     if reason is not None:
         raise SandboxUnavailable(f"the Windows sandbox cannot run here: {reason}")
@@ -1482,8 +1498,46 @@ def _seatbelt_profile(cwd: str, policy: SandboxPolicy, *, private_tmp: bool = Fa
     return "\n".join(lines) + "\n"
 
 
+#: Fixed inside-sandbox mount path under ``--tmpfs /tmp`` for the bind-mounted
+#: host ``DomainProxy`` Unix Domain Socket on Linux ``bwrap --unshare-net``.
+#: Mounting at a fixed path inside the fresh private tmpfs avoids collisions
+#: with ``deny_read`` or non-``/tmp`` ``$TMPDIR`` and hides host temp layout.
+SANDBOX_PROXY_SOCKET_MOUNT = "/tmp/.openprogram-proxy.sock"
+
+
+def _sandbox_python_executable(policy: SandboxPolicy) -> str:
+    """Choose a Python 3 interpreter reachable inside Linux bwrap."""
+    candidates: list[str] = []
+    if sys.executable:
+        candidates.append(sys.executable)
+    for name in ("python3", "python"):
+        found = shutil.which(name)
+        if found and found not in candidates:
+            candidates.append(found)
+    tmp_real = os.path.realpath("/tmp").rstrip("/") + "/"
+
+    def _in_tmp(path: str) -> bool:
+        return path.startswith(tmp_real) or path.startswith("/tmp/")
+
+    for cand in candidates:
+        real = os.path.realpath(cand)
+        if read_is_denied(real, policy):
+            continue
+        cand_abs = os.path.abspath(cand)
+        if not read_is_denied(cand_abs, policy) and not _in_tmp(cand_abs) and not _in_tmp(real):
+            return cand
+        if not _in_tmp(real):
+            return real
+    return sys.executable
+
+
 def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
-                read_only_roots: tuple[str, ...] = ()) -> list[str]:
+                read_only_roots: tuple[str, ...] = (),
+                proxy_socket: str | None = None,
+                proxy_bridge_argv: tuple[str, ...] | list[str] | None = None) -> list[str]:
+    if policy.network and policy.network_domains is not None:
+        if not proxy_socket or not isinstance(proxy_socket, str):
+            raise SandboxUnavailable("network domain policy requires a managed proxy")
     args = [
         "bwrap",
         "--new-session",       # bubblewrap documents this as the TIOCSTI guard
@@ -1500,7 +1554,7 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
         # same-uid process is killable. Escalated policy trades that for
         # working ps/lsof — consistent with "hard-constraints-only".
         args.insert(3, "--unshare-pid")
-    if not policy.network:
+    if not policy.network or policy.network_domains is not None or proxy_socket is not None:
         args.append("--unshare-net")
     # tmpfs first. The other order lets `--tmpfs /tmp` cover a working
     # directory under /tmp, and the workspace silently vanishes — which is
@@ -1553,7 +1607,22 @@ def _bwrap_args(command: str, cwd: str, policy: SandboxPolicy, *,
         for sock in (*_LINUX_DAEMON_SOCKETS, *_blocked_daemon_sockets(policy)):
             if os.path.exists(sock):
                 args += ["--ro-bind", "/dev/null", sock]
-    args += ["--", "/bin/bash", "-c", command]
+    if proxy_socket is not None:
+        real_sock = os.path.realpath(proxy_socket)
+        args += ["--bind", real_sock, SANDBOX_PROXY_SOCKET_MOUNT]
+        if proxy_bridge_argv is not None:
+            args += ["--", *proxy_bridge_argv]
+        else:
+            from .network_runner import linux_proxy_bridge_argv
+
+            bridge_argv = linux_proxy_bridge_argv(
+                SANDBOX_PROXY_SOCKET_MOUNT,
+                ("/bin/bash", "-c", command),
+                python_executable=_sandbox_python_executable(policy),
+            )
+            args += ["--", *bridge_argv]
+    else:
+        args += ["--", "/bin/bash", "-c", command]
     return args
 
 

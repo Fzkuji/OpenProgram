@@ -8,6 +8,8 @@ Review both the organization and the current usefulness of the Topic memory. Add
 
 When `topics/core.md` is listed, keep only preferences, identity facts, long-term goals, and mandatory rules that are useful across most future interactions. Move project-specific material out of `topics/core.md` into its project Topic when it remains useful; delete it when the current Topic state or project files already provide the answer. A paragraph being outside the rendered token budget is not a reason to retain it in the Core master.
 
+When a "Recall & citation usage" section is provided below, use it to prioritize: keep frequently recalled or cited facts active, keep their subjects prominent in `MEMORY.md`, and promote durable cross-session preferences or rules into `topics/core.md` (preserving their block IDs and evidence footnotes). For stale blocks older than 30 days with zero recalls, demote them out of `topics/core.md` into a subject Topic or delete them when they are obsolete.
+
 Fix every filing problem the workspace structure lists, with the Move tool. A move changes no byte of a file, and the Runtime rewrites the links and the `MEMORY.md` paths that pointed at the old place, so regrouping never needs a file rewritten.
 
 Split every file the workspace structure marks as over the limit into the directory named beside it, one file per part named for what it holds, grouped into deeper directories where the parts have parts. Write each new file in one call with its paragraphs, their trailing IDs and their footnote definitions copied exactly, then remove the original file with Delete. Merge a part file back into its parent when it holds only a paragraph or two.

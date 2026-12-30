@@ -247,8 +247,8 @@ def test_hold_reactive_bypass_manual_clear_across_branches_and_no_failed_event(t
         store.create_session("s_h", "main")
         for i in range(4):
             prev = f"a{i - 1}" if i > 0 else "ROOT"
-            store.append_message("s_h", {"id": f"u{i}", "role": "user", "content": "turn " * 50, "predecessor": prev})
-            store.append_message("s_h", {"id": f"a{i}", "role": "assistant", "content": "ans " * 50, "predecessor": f"u{i}", "status": "done"})
+            store.append_message("s_h", {"id": f"u{i}", "role": "user", "content": "turn " * 250, "predecessor": prev})
+            store.append_message("s_h", {"id": f"a{i}", "role": "assistant", "content": "ans " * 250, "predecessor": f"u{i}", "status": "done"})
         store.set_head("s_h", "a3")
 
         monkeypatch.setattr("openprogram.runtime.context.session_database.default_db", lambda: store)

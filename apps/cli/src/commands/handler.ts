@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { BackendClient } from '../ws/client.js';
 import type { ForkPayload, RetryPayload, SteerPayload } from '../ws/wire.generated.js';
-import type { PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
+import type { FastCapability, PermissionMode, PickerKind, ThinkingEffort } from '../screens/repl/types.js';
+import { ALL_THINKING_EFFORTS } from '../screens/repl/types.js';
 import { allSlashCommands } from './registry.js';
 import { padCells } from '../theme/paint.js';
 import { stringWidth } from '../runtime/ink/stringWidth.js';
@@ -42,8 +43,18 @@ export interface SlashContext {
   /** Toggle (or set) the "tools-on" flag passed with the next chat turn. */
   /** Current thinking budget shown on the bottom bar and sent with chat turns. */
   currentThinkingEffort?: ThinkingEffort;
+  /** Thinking levels advertised by the active model (undefined = fallback to all levels). */
+  availableThinkingEfforts?: readonly ThinkingEffort[];
   /** Set the thinking budget for subsequent chat turns. */
   setThinkingEffort?: (effort: ThinkingEffort) => void;
+  /** Whether fast mode (service_tier="priority") is currently active. */
+  fastMode?: boolean;
+  /** Route-aware fast capability from openprogram/models/providers/settings/fast.py. */
+  fastCapability?: FastCapability;
+  /** Whether the active model/route supports fast mode (undefined = unknown/unloaded). */
+  fastSupported?: boolean;
+  /** Enable or disable fast mode (wired to session service_tier). */
+  setFastMode?: (enabled: boolean) => void;
   /** Current permission tier shown on the bottom bar and sent with chat turns. */
   currentPermissionMode?: PermissionMode;
   /** `/model TEXT`: Auto, provider/model, or the id or name of an enabled model. */
@@ -65,6 +76,11 @@ export interface SlashContext {
   currentAgent?: string;
   currentModel?: string;
   currentConversation?: string;
+  currentBranchId?: string | null;
+  /** Optional explicit working directory (e.g. active worktree) for /diff. */
+  activeWorkingDir?: string;
+  /** Switch the TUI to another conversation (used by /fork). */
+  openConversation?: (sessionId: string, notice?: string) => void;
   submitExecutionCommand?: (...command: ExecutionRequest) => boolean;
   /**
    * Tell the REPL that the *next* ``session_aliases`` envelope should
@@ -182,16 +198,53 @@ const ALIASES: Record<string, string> = {
   permission: 'permissions',
 };
 
-export const THINKING_EFFORTS: ThinkingEffort[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+export const THINKING_EFFORTS: ThinkingEffort[] = [...ALL_THINKING_EFFORTS];
 
 const normalizeThinkingEffort = (raw: string): ThinkingEffort | null => {
   const v = raw.toLowerCase();
   if (v === 'min') return 'minimal';
   if (v === 'med') return 'medium';
   if (v === 'xhi' || v === 'x-high' || v === 'extra-high') return 'xhigh';
+  if (v === 'maximum') return 'max';
+  if (v === 'persist') return 'persistent';
   if ((THINKING_EFFORTS as string[]).includes(v)) return v as ThinkingEffort;
   return null;
 };
+
+const fastUnsupportedReason = (cap?: FastCapability): string => {
+  if (cap?.status === 'unsupported') {
+    const src = cap.source ? ` (${cap.source})` : '';
+    return tr(
+      `Fast mode is disabled for this model/route${src}.`,
+      `当前模型/线路已禁用高速模式${src}。`,
+    );
+  }
+  const src = cap?.source ? ` (${cap.source})` : '';
+  return tr(
+    `Fast mode is not supported or verified for this model/route${src}.`,
+    `当前模型/线路不支持或尚未验证高速模式${src}。`,
+  );
+};
+
+async function resolveDiffCwd(ctx: SlashContext): Promise<string | undefined> {
+  if (ctx.activeWorkingDir) return ctx.activeWorkingDir;
+  const conv = ctx.currentConversation;
+  if (!conv) return undefined;
+  try {
+    const response = await backendFetch(
+      `${backendBase()}/api/project-commands?session_id=${encodeURIComponent(conv)}`,
+      { signal: AbortSignal.timeout(3_000) },
+    );
+    if (!response.ok) return undefined;
+    const data = await response.json().catch(() => ({})) as { folder?: unknown };
+    if (typeof data.folder === 'string' && data.folder.trim()) {
+      return data.folder.trim();
+    }
+  } catch {
+    /* fall back to CLI process cwd */
+  }
+  return undefined;
+}
 
 const PERMISSION_MODE_NAMES = ['bypass', 'auto', 'manual', 'plan'];
 
@@ -268,15 +321,67 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     }
 
     case 'fork': {
-      if (args.length !== 3) {
-        ctx.pushSystem(tr('Usage: /fork <checkpoint-id> <manifest-id> <proof-hash>', '用法：/fork <checkpoint-id> <manifest-id> <proof-hash>'));
+      // Explicit execution fork subcommand:
+      //   /fork execution <checkpoint-id> <manifest-id> <proof-hash>
+      if (args[0]?.toLowerCase() === 'execution') {
+        if (args.length !== 4) {
+          ctx.pushSystem(tr(
+            'Usage: /fork execution <checkpoint-id> <manifest-id> <proof-hash>',
+            '用法：/fork execution <checkpoint-id> <manifest-id> <proof-hash>',
+          ));
+          return true;
+        }
+        if (!ctx.submitExecutionCommand?.('fork', {
+          checkpoint_id: args[1]!, manifest_id: args[2]!, proof_hash: args[3]!,
+        })) {
+          ctx.pushSystem(tr('Fork unavailable: no current execution version.', '无法使用 fork：没有当前执行版本。'));
+        }
         return true;
       }
-      if (!ctx.submitExecutionCommand?.('fork', {
-        checkpoint_id: args[0]!, manifest_id: args[1]!, proof_hash: args[2]!,
-      })) {
-        ctx.pushSystem(tr('Fork unavailable: no current execution version.', '无法使用 fork：没有当前执行版本。'));
+      // Backward-compatible 3-arg execution fork when an execution version is active.
+      if (args.length === 3 && ctx.submitExecutionCommand) {
+        if (ctx.submitExecutionCommand('fork', {
+          checkpoint_id: args[0]!, manifest_id: args[1]!, proof_hash: args[2]!,
+        })) {
+          return true;
+        }
+        if (!ctx.currentConversation) {
+          ctx.pushSystem(tr('Fork unavailable: no current execution version.', '无法使用 fork：没有当前执行版本。'));
+          return true;
+        }
       }
+      // Default ergonomic conversation fork: /fork [name]
+      const conv = ctx.currentConversation;
+      if (!conv) {
+        ctx.pushSystem(tr('No active conversation to fork.', '没有可分支的活动对话。'));
+        return true;
+      }
+      const title = args.join(' ').trim() || undefined;
+      void backendFetch(`${backendBase()}/api/chat/branch_session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: conv,
+          ...(title ? { title } : {}),
+          ...(ctx.currentBranchId ? { branch_id: ctx.currentBranchId } : {}),
+        }),
+      })
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({})) as {
+            ok?: boolean; new_session_id?: string; title?: string; error?: string;
+          };
+          if (!response.ok || !data.ok || !data.new_session_id) {
+            throw new Error(data.error || `HTTP ${response.status}`);
+          }
+          const label = data.title ? `${data.new_session_id} (${data.title})` : data.new_session_id;
+          const notice = tr(`Forked conversation → ${label}`, `已创建对话分支 → ${label}`);
+          if (ctx.openConversation) {
+            ctx.openConversation(data.new_session_id, notice);
+          } else {
+            ctx.pushSystem(notice);
+          }
+        })
+        .catch((error) => ctx.pushSystem(tr(`Fork failed: ${requestError(error)}`, `创建分支失败：${requestError(error)}`)));
       return true;
     }
 
@@ -452,13 +557,71 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         ctx.openPicker('effort');
         return true;
       }
+      const allowed = ctx.availableThinkingEfforts !== undefined
+        ? (ctx.availableThinkingEfforts.length > 0 ? ctx.availableThinkingEfforts : (['off'] as readonly ThinkingEffort[]))
+        : THINKING_EFFORTS;
       const effort = normalizeThinkingEffort(args[0]!);
       if (!effort) {
-        ctx.pushSystem(tr(`Unknown effort '${args[0]}'. Use one of: ${THINKING_EFFORTS.join(', ')}`, `未知的思考强度“${args[0]}”。可用值：${THINKING_EFFORTS.join(', ')}`));
+        ctx.pushSystem(tr(
+          `Unknown effort '${args[0]}'. Use one of: ${allowed.join(', ')}`,
+          `未知的思考强度“${args[0]}”。可用值：${allowed.join(', ')}`,
+        ));
+        return true;
+      }
+      if (ctx.availableThinkingEfforts !== undefined && !allowed.includes(effort)) {
+        ctx.pushSystem(
+          ctx.availableThinkingEfforts.length === 0
+            ? tr(
+              `The active model does not support thinking effort '${effort}' (only off).`,
+              `当前模型不支持思考强度“${effort}”（仅支持 off）。`,
+            )
+            : tr(
+              `Effort '${effort}' is not supported by the active model. Supported: ${allowed.join(', ')}`,
+              `当前模型不支持思考强度“${effort}”。可用值：${allowed.join(', ')}`,
+            ),
+        );
         return true;
       }
       ctx.setThinkingEffort(effort);
       ctx.pushSystem(tr(`Thinking effort set to ${effort}.`, `思考强度已设为 ${effort}。`));
+      return true;
+    }
+
+    case 'fast': {
+      if (!ctx.setFastMode) {
+        ctx.pushSystem(tr('/fast is not available in this screen.', '此界面不能使用 /fast。'));
+        return true;
+      }
+      const rawArg = (args[0] ?? '').toLowerCase();
+      if (rawArg === 'status') {
+        const state = ctx.fastMode ? tr('on (priority)', '开（priority）') : tr('off', '关');
+        const cap = ctx.fastCapability?.status
+          ? ` · ${ctx.fastCapability.status}${ctx.fastCapability.source ? ` (${ctx.fastCapability.source})` : ''}`
+          : '';
+        ctx.pushSystem(tr(`Fast mode: ${state}${cap}`, `高速模式：${state}${cap}`));
+        return true;
+      }
+      let next: boolean;
+      if (!rawArg) {
+        next = !ctx.fastMode;
+      } else if (['on', 'true', '1', 'priority', 'enable'].includes(rawArg)) {
+        next = true;
+      } else if (['off', 'false', '0', 'default', 'standard', 'disable'].includes(rawArg)) {
+        next = false;
+      } else {
+        ctx.pushSystem(tr('Usage: /fast [on|off|status]', '用法：/fast [on|off|status]'));
+        return true;
+      }
+      if (next && ctx.fastSupported === false) {
+        ctx.pushSystem(fastUnsupportedReason(ctx.fastCapability));
+        return true;
+      }
+      ctx.setFastMode(next);
+      ctx.pushSystem(
+        next
+          ? tr('Fast mode enabled (service_tier: priority).', '已开启高速模式（service_tier: priority）。')
+          : tr('Fast mode disabled.', '已关闭高速模式。'),
+      );
       return true;
     }
 
@@ -715,33 +878,44 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
     }
 
     case 'diff': {
-      // Show the working-tree diff. Spawn git, capture stdout, render as
-      // a system note. Bounded — too long renders a (+N more) tail.
-      try {
-        const range = args.join(' ') || '';
-        import('child_process').then(({ spawnSync }) => {
-          const out = spawnSync('git', range ? ['diff', range] : ['diff'], {
-            encoding: 'utf8',
-            maxBuffer: 1024 * 1024,
-          });
-          if (out.status !== 0 && (out.stderr ?? '').trim()) {
-            ctx.pushSystem(`git diff: ${out.stderr}`);
-            return;
-          }
-          const text = (out.stdout ?? '').trimEnd();
-          if (!text) {
-            ctx.pushSystem(tr('No working-tree changes.', '工作树没有更改。'));
-            return;
-          }
-          const lines = text.split('\n');
-          const cap = 400;
-          const shown = lines.slice(0, cap).join('\n');
-          const tail = lines.length > cap ? tr(`\n… (+${lines.length - cap} more lines)`, `\n…（另有 ${lines.length - cap} 行）`) : '';
-          ctx.pushSystem(`${shown}${tail}`);
+      // Show the working-tree diff in the active worktree / project folder.
+      // Pass each tokenized argument individually so flags like `/diff --stat HEAD~1` work.
+      void resolveDiffCwd(ctx)
+        .then((cwd) => {
+          execFile(
+            'git',
+            ['diff', ...args],
+            {
+              ...(cwd ? { cwd } : {}),
+              encoding: 'utf8',
+              maxBuffer: 1024 * 1024,
+              timeout: 15_000,
+            },
+            (error, stdout, stderr) => {
+              if (error && (stderr ?? '').trim()) {
+                ctx.pushSystem(`git diff: ${stderr.trim()}`);
+                return;
+              }
+              if (error && !(stdout ?? '').trim()) {
+                ctx.pushSystem(tr(`/diff failed: ${error.message}`, `/diff 失败：${error.message}`));
+                return;
+              }
+              const text = (stdout ?? '').trimEnd();
+              if (!text) {
+                ctx.pushSystem(tr('No working-tree changes.', '工作树没有更改。'));
+                return;
+              }
+              const lines = text.split('\n');
+              const cap = 400;
+              const shown = lines.slice(0, cap).join('\n');
+              const tail = lines.length > cap ? tr(`\n… (+${lines.length - cap} more lines)`, `\n…（另有 ${lines.length - cap} 行）`) : '';
+              ctx.pushSystem(`${shown}${tail}`);
+            },
+          );
+        })
+        .catch((e) => {
+          ctx.pushSystem(tr(`/diff failed: ${requestError(e)}`, `/diff 失败：${requestError(e)}`));
         });
-      } catch (e) {
-        ctx.pushSystem(tr(`/diff failed: ${(e as Error).message}`, `/diff 失败：${(e as Error).message}`));
-      }
       return true;
     }
 

@@ -363,6 +363,8 @@ class _Relay:
         # Called with that identity each time the Worker gives it.
         self.on_server = on_server
         self.ending = EndingWait()
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
 
     # -- helpers -----------------------------------------------------------
 
@@ -951,10 +953,9 @@ class _Relay:
             if what == "stream_event":
                 event = data.get("event")
                 if isinstance(event, dict):
-                    if self.on_text is not None and event.get("type") == "text":
-                        from openprogram.state.messages.reply_text import stream_text
-                        self.on_text(stream_text(event))
-                    elif (self.on_notice is not None
+                    if self.on_text is not None and (piece := self._stream_text.event(event)):
+                        self.on_text(piece)
+                    if (self.on_notice is not None
                             and event.get("type") == "retry" and event.get("reason") == "credential"
                             and isinstance(event.get("credential"), dict) and event["credential"].get("to")):
                         self.on_notice(event["credential"])
@@ -964,6 +965,8 @@ class _Relay:
                 if self.on_status is not None:
                     self.on_status("waiting", str(data.get("reason") or what), data)
             elif what == "result":
+                if self.on_text is not None and (tail := self._stream_text.flush()):
+                    self.on_text(tail)
                 if self.status in _STOPPING_STATUSES:
                     # A stop from elsewhere (the Web UI's stop button): the
                     # worker still sends the result frame, with the partial
@@ -1223,6 +1226,12 @@ def run_turn_via_worker(
     permission_mode: str | None = None,
     branch_id: str | None = None,
     no_web: bool = False,
+    max_turns: int | None = None,
+    max_budget_usd: float | None = None,
+    fallback_models: list[str] | None = None,
+    allowed_tools: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+    append_system_prompt: str | None = None,
     on_ack: Callable[[dict], None] | None = None,
     on_notice: Callable[[dict], None] | None = None,
     on_stream_event: Callable[[dict], None] | None = None,
@@ -1300,6 +1309,24 @@ def run_turn_via_worker(
     if no_web:
         # ``--no-web`` (``handshake`` ``no_web``): no web tool this turn.
         command["turn_no_web"] = True
+    if max_turns is not None:
+        command["turn_max_turns"] = int(max_turns)
+    if max_budget_usd is not None:
+        command["turn_max_budget_usd"] = float(max_budget_usd)
+    if fallback_models:
+        command["turn_fallback_models"] = (
+            [fallback_models] if isinstance(fallback_models, str) else list(fallback_models)
+        )
+    if allowed_tools is not None:
+        command["turn_allowed_tools"] = (
+            [allowed_tools] if isinstance(allowed_tools, str) else list(allowed_tools)
+        )
+    if disallowed_tools is not None:
+        command["turn_disallowed_tools"] = (
+            [disallowed_tools] if isinstance(disallowed_tools, str) else list(disallowed_tools)
+        )
+    if append_system_prompt:
+        command["turn_append_system_prompt"] = str(append_system_prompt)
     if branch_id:
         command["branch_id"] = branch_id
     if project_id:

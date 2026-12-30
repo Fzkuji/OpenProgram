@@ -98,16 +98,83 @@ def _core_chunks(text: str) -> list[tuple[str, str | None]]:
     return chunks
 
 
-def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
+def _is_heading_chunk(chunk: str) -> bool:
+    return all(line.startswith("#") for line in chunk.splitlines() if line.strip())
+
+
+def _select_chunks_by_usage(
+    measured: list[tuple[str, str | None, int]],
+    budget_tokens: int,
+    usage_scores: dict[str, float],
+) -> tuple[list[tuple[str, int]], list[str], int]:
+    """Select overflow ``core.md`` chunks prioritizing higher recall/citation utility.
+
+    Preserves each kept paragraph's parent heading chain and renders selected
+    chunks back in original file order for prompt-cache stability.
+    """
+    heading_level_re = re.compile(r"^(#{1,6})\s")
+    active_headings: list[tuple[int, int]] = []  # (level, chunk_index)
+    parent_headings: dict[int, tuple[int, ...]] = {}
+    block_indices: list[int] = []
+    for index, (chunk, block_id, _size) in enumerate(measured):
+        if _is_heading_chunk(chunk):
+            first_line = next((line for line in chunk.splitlines() if line.strip()), "")
+            match = heading_level_re.match(first_line)
+            level = len(match.group(1)) if match else 1
+            active_headings = [
+                (lvl, idx) for lvl, idx in active_headings if lvl < level
+            ]
+            active_headings.append((level, index))
+        else:
+            parent_headings[index] = tuple(idx for _lvl, idx in active_headings)
+            block_indices.append(index)
+
+    ranked_blocks = sorted(
+        block_indices,
+        key=lambda idx: (
+            -float(usage_scores.get(measured[idx][1] or "", 0.0)),
+            idx,
+        ),
+    )
+    selected: set[int] = set()
+    tokens = 0
+    for idx in ranked_blocks:
+        needed = [h for h in parent_headings.get(idx, ()) if h not in selected] + [idx]
+        added_tokens = sum(measured[item][2] for item in needed)
+        if tokens + added_tokens > budget_tokens:
+            continue
+        selected.update(needed)
+        tokens += added_tokens
+
+    kept = [
+        (measured[idx][0], measured[idx][2])
+        for idx in sorted(selected)
+    ]
+    dropped = [
+        measured[idx][1]
+        for idx in block_indices
+        if idx not in selected and measured[idx][1]
+    ]
+    return kept, dropped, tokens
+
+
+def render_core_block(
+    memory_dir: Path,
+    *,
+    budget_tokens: int,
+    usage_scores: dict[str, float] | None = None,
+) -> CoreBlock:
     """Rebuild the core section of ``MEMORY.md`` from ``topics/core.md``
     under a token budget.
 
-    The budget is a rendering limit, not a gate. Paragraphs go in in file
-    order until the next one does not fit; what is left out stays in the
-    master, still indexed and still reachable by search, so leaving a
-    paragraph out costs visibility and nothing else. Anyone who wants a
-    paragraph always visible moves it earlier in the master, which is an
-    ordinary edit. What is left out is reported through ``dropped``.
+    The budget is a rendering limit, not a gate. When everything fits,
+    paragraphs render in file order. When ``topics/core.md`` exceeds the
+    budget and recall/citation usage scores exist for its blocks, higher-utility
+    blocks are prioritized into the budget (rendered in original file order) so
+    actively useful facts stay promoted while stale overflow blocks drop first
+    (remaining indexed and searchable in ``topics/core.md``). Without usage
+    scores, paragraphs go in in file order until the next one does not fit.
+    What is left out is reported through ``dropped``.
     """
     from openprogram.state.tokenizer import o200k
 
@@ -124,23 +191,50 @@ def render_core_block(memory_dir: Path, *, budget_tokens: int) -> CoreBlock:
         )
     )
     encoding = o200k()
-    kept: list[tuple[str, int]] = []
-    dropped: list[str] = []
-    tokens = 0
-    for index, (chunk, block_id) in enumerate(chunks):
-        size = len(encoding.encode(chunk, disallowed_special=()))
-        if tokens + size > budget_tokens:
-            dropped.extend(
-                value for _chunk, value in chunks[index:] if value
-            )
-            break
-        kept.append((chunk, size))
-        tokens += size
-    # A heading the budget cut off from everything under it heads nothing.
-    while kept and all(
-        line.startswith("#") for line in kept[-1][0].splitlines() if line.strip()
-    ):
-        tokens -= kept.pop()[1]
+    measured = [
+        (chunk, block_id, len(encoding.encode(chunk, disallowed_special=())))
+        for chunk, block_id in chunks
+    ]
+    total_tokens = sum(size for _chunk, _bid, size in measured)
+    resolved_scores: dict[str, float] = {}
+    if total_tokens > budget_tokens:
+        if usage_scores is not None:
+            resolved_scores = usage_scores
+        else:
+            try:
+                from . import recall_usage
+
+                resolved_scores = recall_usage.block_utilities(memory_dir)
+            except Exception:  # noqa: BLE001
+                resolved_scores = {}
+
+    has_core_usage = bool(
+        resolved_scores
+        and any(
+            resolved_scores.get(block_id, 0.0) > 0.0
+            for _chunk, block_id, _size in measured
+            if block_id
+        )
+    )
+    if total_tokens > budget_tokens and has_core_usage:
+        kept, dropped, tokens = _select_chunks_by_usage(
+            measured, budget_tokens, resolved_scores,
+        )
+    else:
+        kept = []
+        dropped = []
+        tokens = 0
+        for index, (chunk, _block_id, size) in enumerate(measured):
+            if tokens + size > budget_tokens:
+                dropped.extend(
+                    value for _chunk, value, _sz in measured[index:] if value
+                )
+                break
+            kept.append((chunk, size))
+            tokens += size
+        # A heading the budget cut off from everything under it heads nothing.
+        while kept and _is_heading_chunk(kept[-1][0]):
+            tokens -= kept.pop()[1]
     from . import memory_guide
 
     text = "\n\n".join(chunk for chunk, _size in kept).strip()

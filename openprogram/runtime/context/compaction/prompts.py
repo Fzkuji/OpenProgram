@@ -105,6 +105,79 @@ NUDGE = (
 )
 
 
+CLM_WORKING_STATE_SYSTEM_PROMPT = (
+    "You are writing the working-context summary for an Epoch v2 context "
+    "checkpoint that the same agent will continue from. Output concise, "
+    "specific plain Markdown data only: include exact file paths, IDs, "
+    "commands, error messages, and verified vs. unverified values. Do NOT "
+    "emit XML zone wrapper tags (<epoch-header>, <verified-owner-directives>, "
+    "<pinned-evidence>, <working-context>, <restored-state>, "
+    "<epoch-archive-index>): the runtime attaches those verified zones "
+    "separately. Do NOT add preamble or commentary. "
+    + SUMMARY_RULES
+)
+
+
+CLM_WORKING_STATE_PROMPT = (
+    "Summarise the conversation in the source as the working-context body "
+    "of an Epoch v2 checkpoint. When a <previous-summary> or <staged-notes> "
+    "block is given, write one summary that supersedes it: preserve every "
+    "still-valid fact, decision, constraint, and RULED OUT (do not retry) "
+    "path with its failure reason, drop what is stale, and treat newer "
+    "messages as authoritative where they disagree.\n"
+    "\n"
+    "Output plain Markdown data only. Do NOT wrap your reply in "
+    "<working-context>, <epoch-header>, <verified-owner-directives>, "
+    "<pinned-evidence>, <restored-state>, or <epoch-archive-index> tags.\n"
+    "\n"
+    "Use exactly these sections, each as a `## ` heading, in this order:\n"
+    "\n"
+    "## User intent\nThe user's overall goal in one or two sentences.\n"
+    "## All user messages\nEvery message the user sent, in order, one per "
+    "line, near-verbatim. Mark cancelled, withdrawn, or replaced requests "
+    "and stopped replies.\n"
+    "## Decisions and constraints\nEvery instruction, preference, constraint, "
+    "decision, verified fact, and RULED OUT (do not retry) attempt with its "
+    "exact reason.\n"
+    "## Completed work\nFiles created or changed, commands run, and observed "
+    "findings with exact paths, IDs, and values.\n"
+    "## Current work\nWhat was being done right before this epoch.\n"
+    "## Next step\nThe concrete next step, if any, with the user's most "
+    "recent request quoted word for word.\n"
+    "## Relevant files\nPaths that matter for continuing, one per line.\n"
+    "\n"
+    "Leave out the system prompt, AGENTS.md, guides, memory, and restored "
+    "plans/todos/jobs: the runtime sends their current verified versions "
+    "separately. Write \"None\" under a section with nothing to say."
+)
+
+
+CLM_FORK_WORKING_STATE_PROMPT = (
+    "[Context compaction] This message comes from the system, not from "
+    "the user. Do not call tools and do not continue the task: write the "
+    "Epoch v2 working-context summary below. \"The source\" is the whole "
+    "conversation above this message. Leave this message out of every "
+    "section: it is not one of the user's messages, and the user's most "
+    "recent request is the last user message before it.\n\n"
+    + CLM_WORKING_STATE_PROMPT
+)
+
+
+CLM_INTRA_TURN_SUMMARY_PROMPT = (
+    "Summarise the completed tool-loop rounds of this active turn as concise "
+    "plain Markdown working-context data for an intra-turn Epoch v2 "
+    "checkpoint. The latest active round(s) remain verbatim immediately after "
+    "this checkpoint, and raw tool outputs remain archived in session "
+    "storage. Carry forward every staged note, active goal, verified finding "
+    "with exact paths/IDs/commands/values, observed error, and RULED OUT "
+    "(do not retry) attempt so the agent does not repeat completed work. "
+    "Do NOT wrap your output in XML zone headers (<epoch-header>, "
+    "<verified-owner-directives>, <pinned-evidence>, <working-context>, "
+    "<restored-state>, <epoch-archive-index>). "
+    + SUMMARY_RULES
+)
+
+
 def missing_sections(text: str) -> list[str]:
     """The required section headings ``text`` does not have."""
     lowered = text.lower()
@@ -115,4 +188,6 @@ __all__ = [
     "SUMMARY_RULES", "SYSTEM_PROMPT", "SUMMARY_SECTIONS", "SUMMARY_PROMPT",
     "FORK_SUMMARY_PROMPT",
     "NUDGE", "missing_sections",
+    "CLM_WORKING_STATE_SYSTEM_PROMPT", "CLM_WORKING_STATE_PROMPT",
+    "CLM_FORK_WORKING_STATE_PROMPT", "CLM_INTRA_TURN_SUMMARY_PROMPT",
 ]

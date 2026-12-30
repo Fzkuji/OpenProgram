@@ -51,6 +51,7 @@ const SearchInput = React.forwardRef<HTMLInputElement, SearchInputProps>(
         <SearchIcon size={14} className="shrink-0 text-text-secondary" ref={searchRef} aria-hidden="true" />
         <input
           ref={innerRef}
+          type="text"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}

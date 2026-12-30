@@ -133,3 +133,21 @@ def test_a_look_that_fails_says_why(monkeypatch):
     for path in ("/api/app-import", "/api/app-import/history"):
         answer = client.get(path)
         assert (answer.status_code, answer.json()) == (500, {"error": "PermissionError: config.toml"})
+
+
+def test_project_setting_import_announces_project_and_rule_updates(monkeypatch):
+    from types import SimpleNamespace
+
+    from openprogram.interfaces.server.websocket_actions import project as project_ws
+    from openprogram.interfaces.server.websocket_actions.session import permission_rules as rules_ws
+    from openprogram.operations.app_import import writers
+
+    projects_notified = []
+    broadcasts = []
+    monkeypatch.setattr(project_ws, "_projects_changed", lambda: projects_notified.append(True))
+    monkeypatch.setattr(rules_ws, "_broadcast_permission_rules", lambda pid, is_global=False: broadcasts.append((pid, is_global)))
+    monkeypatch.setattr(writers, "project_at", lambda folder: SimpleNamespace(id="proj-1") if folder == "/work/app" else None)
+
+    routes._announce([{"kind": "setting", "status": "added", "folder": "/work/app"}])
+    assert projects_notified == [True]
+    assert broadcasts == [("", True), ("proj-1", False)]

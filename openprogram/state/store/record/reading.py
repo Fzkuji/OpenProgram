@@ -307,7 +307,7 @@ def sent(found: list[Part], states: dict[int, tuple[str, str | None]]) -> list[P
     for part in found:
         if part.type == "round":
             if part.attrs.get("failed"):
-                kept[round_from:] = [part for part in kept[round_from:] if part.type == "steer"]
+                kept[round_from:] = [part for part in kept[round_from:] if part.type in ("steer", "note")]
                 continue
             kept.append(part)
             round_from = len(kept)

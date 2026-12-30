@@ -831,7 +831,9 @@ def _conversation_allowed_for_actor(
 # Turn
 # ---------------------------------------------------------------------------
 
-def _turn_stream_event(frame: Any, session_id: str, own_ids: frozenset) -> tuple[str, Any] | None:
+def _turn_stream_event(
+    frame: Any, session_id: str, own_ids: frozenset, *, stream_text: Any = None,
+) -> tuple[str, Any] | None:
     """Extract typed stream delta (``text``, ``thinking``, or ``tool_call``) for one turn frame."""
     if not isinstance(frame, dict) or frame.get("type") != "chat_response":
         return None
@@ -843,10 +845,15 @@ def _turn_stream_event(frame: Any, session_id: str, own_ids: frozenset) -> tuple
     event = data.get("event") or {}
     etype = event.get("type")
     if etype == "text":
-        from openprogram.state.messages.reply_text import stream_text
-
-        txt = stream_text(event)
+        if stream_text is not None:
+            txt = stream_text.event(event)
+        else:
+            from openprogram.state.messages.reply_text import stream_text as _stream_text
+            txt = _stream_text(event)
         return ("text", txt) if txt else None
+    if etype == "retry" and stream_text is not None:
+        tail = stream_text.event(event)
+        return ("text", tail) if tail else None
     if etype in {"thinking", "reasoning"}:
         delta = event.get("thinking") or event.get("text") or event.get("delta")
         return ("thinking", delta) if isinstance(delta, str) and delta else None
@@ -894,6 +901,8 @@ class TurnRun:
         self.last_usage: dict[str, Any] = {}
         self.last_final_text: str = ""
         self.last_error: str | None = None
+        from openprogram.state.messages.reply_text import StreamText
+        self._stream_text = StreamText()
 
     def _put(self, item: tuple[str, Any]) -> None:
         if self.left:
@@ -905,11 +914,17 @@ class TurnRun:
             self.left = True
 
     def on_event(self, frame: dict) -> None:
-        parsed = _turn_stream_event(frame, self.session_id, self.own_ids)
+        parsed = _turn_stream_event(
+            frame, self.session_id, self.own_ids, stream_text=self._stream_text,
+        )
         if parsed is not None:
+            if parsed[0] == "tool_call" and (tail := self._stream_text.flush()):
+                self._put(("text", tail))
             self._put(parsed)
 
     def on_done(self, result: Any) -> None:
+        if tail := self._stream_text.flush():
+            self._put(("text", tail))
         raw_usage = getattr(result, "usage", None)
         if isinstance(raw_usage, dict):
             self.last_usage = dict(raw_usage)

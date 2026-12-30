@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping
 
+from openprogram.runtime.permissions import tool_profiles
 from openprogram.runtime.permissions.identity import page_script
 from openprogram.runtime.permissions.policy import keeps_screen_review, one_shot_approval
 from openprogram.runtime.permissions.site_rules import PAYMENT, SIGN_IN
@@ -31,13 +32,30 @@ def _tool(request: Mapping[str, Any]) -> tuple[str, bool]:
     return plain, plain != name
 
 
+def _effective(request: Mapping[str, Any]) -> tuple[str, dict[str, Any], bool]:
+    """The effective target tool name, its arguments, and whether it asks to leave the sandbox."""
+    tool, outside = _tool(request)
+    raw_args = request.get("shown_args") or request.get("args") or {}
+    args = dict(raw_args) if isinstance(raw_args, Mapping) else {}
+    unwrapped = tool_profiles.unwrap_proxy(tool, args)
+    if unwrapped is not None:
+        return unwrapped[1], dict(unwrapped[2]), outside
+    runs = str(request.get("runs") or "").strip()
+    if runs and runs != tool:
+        inner = args.get("arguments")
+        if tool == "tool_search" and isinstance(inner, Mapping):
+            return runs, dict(inner), outside
+        return runs, args, outside
+    return tool, args, outside
+
+
 def heading(request: Mapping[str, Any]) -> tuple[str, str]:
     """What is asked."""
     tool, outside = _tool(request)
     name = str(request.get("runs") or tool)
     if outside:
         return "Run this command outside the sandbox?", "允许在沙箱外执行这条命令？"
-    if tool == PLAN:
+    if name == PLAN:
         return "Approve this plan?", "批准这个计划？"
     if tool == MORE_ACCESS:
         return "Allow more access?", "允许额外权限？"
@@ -69,8 +87,9 @@ def reasons(request: Mapping[str, Any]) -> tuple[str, str]:
         said.append((f"Allowing it for this conversation also lets it write to {root}",
                      f"允许此对话后，它还可以写入 {root}"))
     rules = request.get("kept_rules")
+    eff_tool, _eff_args, _ = _effective(request)
     # The card of a screen names the application, the screen or the browser itself.
-    if rules and not keeps_screen_review(tool):
+    if rules and not keeps_screen_review(eff_tool):
         shown = [raw.replace("\x1e", ", ") for raw in rules]
         listed = "\n".join(raw if len(raw) <= 300 else f"{raw[:300]}…" for raw in shown)
         said.append((f"Allowed for this conversation or always, this is what is no longer asked about:\n{listed}",
@@ -81,13 +100,20 @@ def reasons(request: Mapping[str, Any]) -> tuple[str, str]:
 def detail(request: Mapping[str, Any]) -> str:
     """What would run: the tool and its arguments, a long text with its middle left out, or the plan as written."""
     tool, outside = _tool(request)
+    eff_tool, eff_args, _ = _effective(request)
     args = request.get("shown_args") or request.get("args") or {}
-    if tool == PLAN:
-        return str(args.get("plan") or request.get("detail") or "")
+    if eff_tool == PLAN:
+        plan_text = eff_args.get("plan") or (args.get("plan") if isinstance(args, Mapping) else None)
+        return str(plan_text or request.get("detail") or "")
     if outside:
         args = {key: args[key] for key in ("command", "workdir") if args.get(key)}
     body = json.dumps(args, ensure_ascii=False, indent=2, default=str) if args else ""
-    if len(body) > 2000 and tool != "self_update" and not one_shot_approval(tool, args) and not page_script(tool, args):
+    if (
+        len(body) > 2000
+        and eff_tool != "self_update"
+        and not one_shot_approval(eff_tool, eff_args)
+        and not page_script(eff_tool, eff_args)
+    ):
         body = f"{body[:1200]}\n[…]\n{body[-600:]}"
     return f"{tool}\n{body}".rstrip()
 
@@ -99,7 +125,7 @@ def card_fields(request: Mapping[str, Any]) -> dict[str, Any]:
         "prompt": prompt[0], "prompt_zh": prompt[1], "reason": reason[0], "reason_zh": reason[1],
         "options": ["Allow", "Deny"], "options_zh": ["允许", "拒绝"], "detail": detail(request),
         # A plan is shown as written and not a second time as an argument.
-        **({"shown_args": {}} if _tool(request)[0] == PLAN else {}),
+        **({"shown_args": {}} if _effective(request)[0] == PLAN else {}),
     }
 
 

@@ -218,8 +218,8 @@ def _repo_code_graph_impl(
 @function(
     name="repo_code_graph",
     description=(
-        "Query the incremental AST symbol table, import map, call graph, and semantic code search for a repository "
-        "(actions: search_symbols, hybrid_search, semantic_search, find_references, call_graph, impact_analysis, refresh)."
+        "Query the incremental AST symbol table, import map, call graph, semantic code search, and PageRank repo map "
+        "(actions: search_symbols, hybrid_search, semantic_search, find_references, call_graph, impact_analysis, refresh, repo_map)."
     ),
     toolset=["core"],
     path_params={"root": "read"},

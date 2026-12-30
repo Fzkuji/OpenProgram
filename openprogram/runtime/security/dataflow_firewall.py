@@ -8,7 +8,13 @@ import re
 from typing import Any, Literal, Mapping
 from urllib.parse import unquote_plus
 
-from openprogram.runtime.security.taint import TaintSummary, session_taint
+from openprogram.runtime.security.taint import (
+    TaintSummary,
+    is_mcp_tool,
+    mcp_raw_tool_name,
+    resolve_mcp_tool,
+    session_taint,
+)
 from openprogram.state.safeguards.taint_ledger import (
     TIER_RANK,
     TaintSinkPolicy,
@@ -102,9 +108,11 @@ def classify_sink(
     targets = [path.lower().replace("\\", "/") for path in written_targets(name, args)]
     if any(hint in path for path in targets for hint in _SENSITIVE_WRITE_HINTS):
         return "file_write_external"
-    if name.startswith("mcp__"):
-        sends = bool(getattr(agent_tool, "_sends_on_behalf", False))
-        annotations = getattr(agent_tool, "_mcp_annotations", None) or getattr(agent_tool, "annotations", None)
+    raw_name = str(tool_name or "").strip()
+    eff_tool = resolve_mcp_tool(raw_name, agent_tool)
+    if is_mcp_tool(raw_name, eff_tool):
+        sends = bool(getattr(eff_tool, "_sends_on_behalf", False))
+        annotations = getattr(eff_tool, "_mcp_annotations", None) or getattr(eff_tool, "annotations", None)
         ro_hint = (
             annotations.get("readOnlyHint")
             if isinstance(annotations, Mapping)
@@ -115,7 +123,7 @@ def classify_sink(
             if isinstance(annotations, Mapping)
             else getattr(annotations, "destructiveHint", None)
         )
-        short_tool = name.split("__", 2)[-1]
+        short_tool = mcp_raw_tool_name(raw_name, eff_tool).lower()
         is_readonly = (ro_hint is True and not destructive_hint and not sends) or (
             _READ_PREFIX_RE.match(short_tool) and ro_hint is not False and not destructive_hint and not sends
         )

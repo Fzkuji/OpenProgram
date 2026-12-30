@@ -254,11 +254,13 @@ def test_remind_tool_explains_bad_times(scheduler_env, in_conversation, monkeypa
     assert reply.startswith("Error") and error in reply
 
 
-def test_remind_is_resident_and_needs_schedule_create():
+def test_remind_is_deferred_default_and_needs_schedule_create():
     from openprogram.runtime.permissions.tool_authority import capability_for_tool
-    from openprogram.programs import RESIDENT_TOOLS
+    from openprogram.programs import DEFAULT_TOOLS, DEFERRED_DEFAULT_TOOLS, RESIDENT_TOOLS
 
-    assert "remind" in RESIDENT_TOOLS
+    assert "remind" in DEFAULT_TOOLS
+    assert "remind" in DEFERRED_DEFAULT_TOOLS
+    assert "remind" not in RESIDENT_TOOLS
     assert capability_for_tool("remind", {}) == "schedule.create"
 
 

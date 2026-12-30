@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Mapping
 import contextlib
 from dataclasses import dataclass
 import json
@@ -17,7 +18,7 @@ from openprogram.runtime.tool_calls.resources import local_path, remote_path, wr
 from openprogram.runtime.tool_calls.threads import run_in_thread
 from openprogram.state.worktree.context import current_worktree_path
 
-_PATH_ARG_KEYS = ("path", "file_path", "target", "directory", "root", "file", "cwd")
+_PATH_ARG_KEYS = ("path", "file_path", "target", "directory", "root", "file", "cwd", "workdir")
 _MUTATING_TOOLS = frozenset({
     "edit",
     "write",
@@ -43,8 +44,40 @@ def _is_cross_file_semantic_tool(name: str) -> bool:
     return norm.startswith("lsp_") or norm in _CROSS_FILE_SEMANTIC_TOOLS
 
 
-def is_mutating_tool(name: str) -> bool:
-    return str(name or "").strip().lower() in _MUTATING_TOOLS
+def _proxy_target(name: str, args: Any) -> tuple[str, Any] | None:
+    """Resolve a generic proxy call (e.g. ``tool_search(call=..., arguments=...)``) to its target."""
+    if not isinstance(args, Mapping):
+        return None
+    from openprogram.runtime.permissions import tool_profiles
+
+    unwrapped = tool_profiles.unwrap_proxy(name, args)
+    if unwrapped is None:
+        return None
+    return unwrapped[1], unwrapped[2]
+
+
+def _is_direct_mutating(name: str, args: Any = None) -> bool:
+    norm = str(name or "").strip().lower()
+    if norm not in _MUTATING_TOOLS:
+        return False
+    if norm == "bash" and isinstance(args, Mapping):
+        from openprogram.runtime.permissions.rule import bash_reads_only
+
+        return not bash_reads_only(args)
+    return True
+
+
+def is_mutating_tool(name: str, args: Any = None) -> bool:
+    if _is_direct_mutating(name, args):
+        return True
+    if not isinstance(args, Mapping):
+        return False
+    from openprogram.runtime.permissions import tool_profiles
+
+    for step, step_args in tool_profiles.named_call_steps(name, args):
+        if _is_direct_mutating(step.tool.name, step_args):
+            return True
+    return False
 
 
 def _canonical_args(args: Any) -> str:
@@ -407,10 +440,23 @@ class SessionToolResultCache:
     ) -> int:
         if not session_id:
             return 0
-        if not force and not is_mutating_tool(tool_name):
+        target = _proxy_target(tool_name, args)
+        if target is not None:
+            tool_name, args = target
+        if not force and not is_mutating_tool(tool_name, args):
             return 0
         if str(tool_name or "").strip().lower() in _SESSION_WIDE_MUTATORS:
             return self.invalidate_session(session_id)
+        if isinstance(args, Mapping):
+            from openprogram.runtime.permissions import tool_profiles
+
+            steps = tool_profiles.named_call_steps(tool_name, args)
+            for step, step_args in steps:
+                if _is_direct_mutating(step.tool.name, step_args):
+                    if str(step.tool.name or "").strip().lower() in _SESSION_WIDE_MUTATORS:
+                        return self.invalidate_session(session_id)
+                    tool_name, args = step.tool.name, step_args
+                    break
         paths = _extract_paths(args)
         if not paths:
             return self.invalidate_session(session_id)

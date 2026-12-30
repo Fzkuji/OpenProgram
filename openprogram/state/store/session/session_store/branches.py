@@ -296,6 +296,20 @@ class BranchesOperations:
         pair = self._open(session_id)
         return [] if pair is None else branch_ids(pair[1], session_id, head_msg_id)
 
+    def count_branch_user_turns(
+        self,
+        session_id: str,
+        ids: shared.Optional[list[str]] = None,
+        head_msg_id: shared.Optional[str] = None,
+    ) -> int:
+        """Count visible non-runtime user messages on the selected branch without hydrating payloads."""
+        pair = self._open(session_id)
+        if pair is None:
+            return 0
+        idx = pair[1]
+        branch = branch_ids(idx, session_id, head_msg_id) if ids is None else ids
+        return idx.count_user_turns(branch)
+
     def _branch_nodes(self, session_id, head_msg_id):
         pair = self._open(session_id)
         return [] if pair is None else branch_nodes(pair[1], session_id, head_msg_id)

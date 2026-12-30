@@ -77,15 +77,23 @@ def test_the_fork_sends_the_last_request_again_with_the_prompt(monkeypatch):
     assert options.max_tokens == 20_000
 
 
-@pytest.mark.parametrize("model_id, reasoning, output", [
-    ("claude-opus-5-6", "high", 36_000),   # part of what Claude caches
-    ("claude-haiku-4-5", None, 20_000),    # a budget follows the output cap, so it would differ
-    ("m", None, 20_000),
+@pytest.mark.parametrize("model_updates, sent_reasoning, expected_reasoning, output", [
+    ({"id": "claude-opus-5-6", "api": "anthropic-messages", "provider": "anthropic"}, "high", "high", 36_000),
+    ({"id": "claude-haiku-4-5", "api": "anthropic-messages", "provider": "anthropic"}, "high", None, 20_000),
+    ({"id": "m", "reasoning": False}, "high", None, 20_000),
+    # OpenAI Responses, OpenAI Codex, and xAI reasoning models mirror effort strings.
+    ({"id": "gpt-6.1-terra", "api": "openai-responses", "provider": "openai", "reasoning": True}, "high", "high", 36_000),
+    ({"id": "gpt-6.1-terra", "api": "openai-responses", "provider": "openai", "reasoning": True}, "off", "off", 20_000),
+    ({"id": "gpt-5.5", "api": "openai-codex", "provider": "openai-codex", "reasoning": True}, "xhigh", "xhigh", 36_000),
+    ({"id": "grok-4.5", "api": "openai-responses", "provider": "xai-subscription", "reasoning": True}, "high", "high", 36_000),
+    ({"id": "grok-4", "api": "openai-completions", "provider": "xai", "reasoning": True}, "medium", "medium", 36_000),
 ])
-def test_the_fork_keeps_the_thinking_the_cache_was_written_with(monkeypatch, model_id, reasoning, output):
+def test_the_fork_keeps_the_thinking_the_cache_was_written_with(
+    monkeypatch, model_updates, sent_reasoning, expected_reasoning, output,
+):
     from openprogram.models.providers.types import SimpleStreamOptions
 
-    model, sent = MODEL.model_copy(update={"id": model_id}), []
+    model, sent = MODEL.model_copy(update=model_updates), []
 
     async def reply(_model, _context, options):
         sent.append(options)
@@ -93,27 +101,50 @@ def test_the_fork_keeps_the_thinking_the_cache_was_written_with(monkeypatch, mod
                                 provider=model.provider, model=model.id, timestamp=0)
 
     install_summary_reply(monkeypatch, reply)
-    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(reasoning="high"))
+    fork.remember_request("c", "u1", model, _request(), SimpleStreamOptions(reasoning=sent_reasoning))
     source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
     asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
                                        max_tokens=20_000, cancel_event=None))
-    assert (sent[0].reasoning, sent[0].max_tokens) == (reasoning, output)
+    assert (sent[0].reasoning, sent[0].max_tokens) == (expected_reasoning, output)
 
 
-@pytest.mark.parametrize("api, sent_with, repeated", [
-    ("anthropic-messages", {"web_search": True, "service_tier": "priority", "tool_choice": "none",
-                            "parallel_tool_calls": False},
+@pytest.mark.parametrize("model_updates, sent_with, repeated", [
+    ({"api": "anthropic-messages", "provider": "anthropic"},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "none", "parallel_tool_calls": False},
      {"web_search": True, "service_tier": "priority", "tool_choice": "none", "parallel_tool_calls": False}),
-    # The speed is no part of what OpenAI caches: the summary does not pay for it.
-    ("openai-responses", {"web_search": True, "service_tier": "priority"}, {"web_search": True, "service_tier": None}),
-    # A forced tool call would leave no room for the summary.
-    ("anthropic-messages", {"tool_choice": "required"}, {"tool_choice": None}),
-    ("anthropic-messages", {}, {"web_search": None, "service_tier": None, "tool_choice": None}),
+    # OpenAI Responses, Codex, and xAI mirror tool_choice, parallel_tool_calls,
+    # cache_retention, web_search, and session_id (prompt_cache_key), while
+    # omitting service_tier (speed is not part of OpenAI's cached prefix).
+    ({"api": "openai-responses", "provider": "openai"},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "auto", "parallel_tool_calls": False,
+      "cache_retention": "long", "session_id": "custom-cache-key"},
+     {"web_search": True, "service_tier": None, "tool_choice": "auto", "parallel_tool_calls": False,
+      "cache_retention": "long", "session_id": "custom-cache-key"}),
+    ({"api": "openai-codex", "provider": "openai-codex"},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "auto", "parallel_tool_calls": False,
+      "session_id": "codex-conv-1"},
+     {"web_search": True, "service_tier": None, "tool_choice": "auto", "parallel_tool_calls": False,
+      "session_id": "codex-conv-1"}),
+    ({"api": "openai-completions", "provider": "xai"},
+     {"service_tier": "priority", "tool_choice": "none", "parallel_tool_calls": False},
+     {"service_tier": None, "tool_choice": "none", "parallel_tool_calls": False}),
+    ({"api": "openai-responses", "provider": "xai-subscription"},
+     {"web_search": True, "service_tier": "priority", "tool_choice": "auto", "parallel_tool_calls": False},
+     {"web_search": True, "service_tier": None, "tool_choice": "auto", "parallel_tool_calls": False}),
+    # A forced tool call would leave no room for the summary on any wire.
+    ({"api": "anthropic-messages", "provider": "anthropic"}, {"tool_choice": "required"}, {"tool_choice": None}),
+    ({"api": "openai-responses", "provider": "openai"}, {"tool_choice": "required"}, {"tool_choice": None}),
+    ({"api": "openai-codex", "provider": "openai-codex"},
+     {"tool_choice": {"type": "function", "name": "read"}}, {"tool_choice": None}),
+    ({"api": "anthropic-messages", "provider": "anthropic"}, {},
+     {"web_search": None, "service_tier": None, "tool_choice": None}),
 ])
-def test_the_fork_repeats_the_options_that_are_part_of_the_cached_prefix(monkeypatch, api, sent_with, repeated):
+def test_the_fork_repeats_the_options_that_are_part_of_the_cached_prefix(
+    monkeypatch, model_updates, sent_with, repeated,
+):
     from openprogram.models.providers.types import SimpleStreamOptions
 
-    model, sent = MODEL.model_copy(update={"api": api}), []
+    model, sent = MODEL.model_copy(update=model_updates), []
 
     async def reply(_model, _context, options):
         sent.append(options)
@@ -126,6 +157,111 @@ def test_the_fork_repeats_the_options_that_are_part_of_the_cached_prefix(monkeyp
     asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
                                        max_tokens=20_000, cancel_event=None))
     assert {name: getattr(sent[0], name) for name in repeated} == repeated
+
+
+def test_fork_source_respects_provider_cache_ttl_freshness(monkeypatch):
+    """A remembered request past its provider's declared cache TTL (or sent
+    with cache_retention='none') is skipped; cache refreshes via touch_cache
+    or active prompt_cache_refresh keep warm caches fork-eligible."""
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    anthropic_model = MODEL.model_copy(update={
+        "id": "claude-opus-5-6", "api": "anthropic-messages", "provider": "anthropic",
+    })
+    clock = [10_000.0]
+    refresh_enabled = [False]
+    monkeypatch.setattr(fork.time, "time", lambda: clock[0])
+    monkeypatch.setattr(
+        "openprogram.state.settings.setting_value",
+        lambda key, *_a, **_k: refresh_enabled[0] if key == "models.prompt_cache_refresh" else None,
+    )
+
+    # Without prompt_cache_refresh: strict 300s TTL on short Anthropic cache.
+    fork.remember_request("c", "u1", anthropic_model, _request(), SimpleStreamOptions(cache_retention="short"))
+    clock[0] = 10_299.0
+    assert fork.fork_source("c", ("u1",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is not None
+    clock[0] = 10_301.0
+    assert fork.fork_source("c", ("u1",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+
+    # touch_cache restarts the 300s TTL from refreshed_at without mutating sent_at.
+    assert fork.touch_cache("c", "u1", refreshed_at=10_270.0) is True
+    assert fork.last_request("c", "u1").sent_at == 10_000.0
+    clock[0] = 10_569.0  # 299s after refresh -> fresh
+    assert fork.fork_source("c", ("u1",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is not None
+    clock[0] = 10_571.0  # 301s after refresh -> stale
+    assert fork.fork_source("c", ("u1",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+
+    # With prompt_cache_refresh enabled (and no explicit touch_cache yet):
+    # warm cache stays fork-eligible past 5m up to the 30m refresh window.
+    refresh_enabled[0] = True
+    clock[0] = 15_000.0
+    fork.remember_request("c", "u1b", anthropic_model, _request(), SimpleStreamOptions(cache_retention="short"))
+    clock[0] = 15_360.0  # 6m -> still eligible while refresh may keep it warm
+    assert fork.fork_source("c", ("u1b",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is not None
+    clock[0] = 16_801.0  # > 30m -> expired
+    assert fork.fork_source("c", ("u1b",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+
+    # Explicit 1h cache_retention="long" stays fresh past 5m and expires past 1h.
+    refresh_enabled[0] = False
+    clock[0] = 20_000.0
+    fork.remember_request("c", "u2", anthropic_model, _request(), SimpleStreamOptions(cache_retention="long"))
+    clock[0] = 20_600.0
+    assert fork.fork_source("c", ("u2",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is not None
+    clock[0] = 23_601.0
+    assert fork.fork_source("c", ("u2",), anthropic_model, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+
+    # Explicit cache_retention="none" disables forking on any provider.
+    clock[0] = 30_000.0
+    fork.remember_request("c", "u3", MODEL, _request(), SimpleStreamOptions(cache_retention="none"))
+    assert fork.fork_source("c", ("u3",), MODEL, prompt=SUMMARY_PROMPT, output_tokens=20_000) is None
+
+
+def test_openai_responses_fork_wire_params_match_original_prefix(monkeypatch):
+    """End-to-end wire check: openai-responses fork preserves reasoning,
+    tool_choice, parallel_tool_calls, prompt_cache_retention, and prompt_cache_key,
+    while omitting priority service_tier so summaries do not pay 2x speed pricing."""
+    from openprogram.models.providers.adapters.openai_responses.openai_responses import _build_params
+    from openprogram.models.providers.types import SimpleStreamOptions
+
+    model = MODEL.model_copy(update={
+        "id": "gpt-6.1-terra", "api": "openai-responses", "provider": "openai", "reasoning": True,
+    })
+    orig_ctx = _request()
+    orig_opts = SimpleStreamOptions(
+        reasoning="high",
+        service_tier="priority",
+        tool_choice="auto",
+        parallel_tool_calls=False,
+        cache_retention="long",
+        session_id="sess-cache-42",
+    )
+    orig_wire = _build_params(model, orig_ctx, {
+        **orig_opts.model_dump(),
+        "reasoning_effort": "high",
+    })
+
+    captured: list = []
+
+    async def reply(_model, context, options):
+        captured.append((context, options))
+        return AssistantMessage(content=[TextContent(text=sectioned())], api=model.api,
+                                provider=model.provider, model=model.id, timestamp=0)
+
+    install_summary_reply(monkeypatch, reply)
+    fork.remember_request("c", "u1", model, orig_ctx, orig_opts)
+    source = fork.fork_source("c", ("u1",), model, prompt=SUMMARY_PROMPT, output_tokens=20_000)
+    assert source is not None
+    asyncio.run(fork.summarize_by_fork(source, model, prompt=SUMMARY_PROMPT, nudge=NUDGE,
+                                       max_tokens=20_000, cancel_event=None))
+    fork_ctx, fork_opts = captured[0]
+    fork_wire = _build_params(model, fork_ctx, {
+        **fork_opts.model_dump(),
+        "reasoning_effort": fork_opts.reasoning,
+    })
+    for key in ("prompt_cache_key", "prompt_cache_retention", "reasoning",
+                "tool_choice", "parallel_tool_calls", "tools"):
+        assert fork_wire.get(key) == orig_wire.get(key), f"wire field {key!r} drifted on fork"
+    assert fork_wire.get("service_tier") is None
 
 
 @pytest.mark.parametrize("case", ["other model", "too big", "off the chain"])
@@ -176,6 +312,7 @@ def test_an_overflow_recovery_never_forks(tmp_path, monkeypatch):
     monkeypatch.setattr("openprogram.runtime.context.compaction.fork.summarize_by_fork", forked)
     # Nothing is written, so both compactions read the same chain.
     monkeypatch.setattr(engine.persister, "insert_summary_node", lambda *_a, **_k: None)
+    monkeypatch.setattr(engine.persister, "insert_epoch_node", lambda *_a, **_k: None)
     asyncio.run(engine.compact(agent=None, session_id="c", model=MODEL, keep_recent_tokens=10,
                                trigger="reactive"))
     asyncio.run(engine.compact(agent=None, session_id="c", model=MODEL, keep_recent_tokens=10,

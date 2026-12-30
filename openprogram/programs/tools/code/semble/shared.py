@@ -57,6 +57,13 @@ def get_repo_code_index(root: str | Path, *, refresh: bool = True):
     return get_pooled_repo_index(root, refresh=refresh)
 
 
+def warm_repo_code_index(root: str | Path, *, debounce_s: float | None = None, force: bool = False) -> bool:
+    """Schedule a non-blocking background ``RepoCodeIndex`` warm for an eligible project."""
+    from openprogram.state.code_index_warmup import schedule_repo_index_warmup
+
+    return schedule_repo_index_warmup(root, debounce_s=debounce_s, force=force)
+
+
 def clear_repo_code_index_cache() -> None:
     """Close and evict cached :class:`RepoCodeIndex` connections."""
     from openprogram.programs.tools.code.repo_index import close_pooled_repo_indices

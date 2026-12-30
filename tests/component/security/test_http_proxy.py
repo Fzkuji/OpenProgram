@@ -324,3 +324,48 @@ def test_self_update_build_env_follows_system_proxy(proxy_env, tmp_path):
     env = build._base_environment(layout)
     assert env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
     assert env["NO_PROXY"] == "127.0.0.1,localhost"
+
+
+def test_socks_scheme_and_macos_scproxy_socks_slot_normalize_to_socks5(proxy_env):
+    import urllib.request
+
+    import httpx
+
+    from openprogram.host.security import http_proxy
+
+    # 1. Explicit ALL_PROXY=socks://... normalizes to socks5:// so httpx.Proxy accepts it.
+    proxy_env.setenv("ALL_PROXY", "socks://127.0.0.1:7890")
+    mounts = get_proxy_mounts()
+    assert mounts["all://"] == "socks5://127.0.0.1:7890"
+    assert httpx.Proxy(http_proxy.proxy_for_url("https://studio.tail1.ts.net")).url == httpx.URL("socks5://127.0.0.1:7890")
+    assert http_proxy.subprocess_proxy_env()["ALL_PROXY"] == "socks5://127.0.0.1:7890"
+
+    # 2. Explicit OPENPROGRAM_PROXY_URL=socks://... normalizes to socks5:// as well.
+    proxy_env.delenv("ALL_PROXY")
+    proxy_env.setenv("OPENPROGRAM_PROXY_URL", "SOCKS://127.0.0.1:7892")
+    assert http_proxy.proxy_for_url("https://studio.tail1.ts.net") == "socks5://127.0.0.1:7892"
+    assert http_proxy.subprocess_proxy_env()["ALL_PROXY"] == "socks5://127.0.0.1:7892"
+    proxy_env.delenv("OPENPROGRAM_PROXY_URL")
+
+    # 3. macOS _scproxy returns 'socks': 'http://127.0.0.1:7890' when only SOCKS proxy is enabled.
+    proxy_env.setenv("NO_PROXY", "127.0.0.1,localhost,::1")
+    for raw_socks in ("http://127.0.0.1:7890", "socks://127.0.0.1:7890", "127.0.0.1:7890"):
+        proxy_env.setattr(
+            urllib.request,
+            "getproxies_macosx_sysconf",
+            lambda value=raw_socks: {"socks": value},
+            raising=False,
+        )
+        resolved = http_proxy.proxy_for_url("https://studio.tail1.ts.net")
+        assert resolved == "socks5://127.0.0.1:7890"
+        assert httpx.Proxy(resolved).url == httpx.URL("socks5://127.0.0.1:7890")
+        assert http_proxy.subprocess_proxy_env()["ALL_PROXY"] == "socks5://127.0.0.1:7890"
+
+    # 4. When http/https are set alongside macOS 'socks', http/https win.
+    proxy_env.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890", "socks": "http://127.0.0.1:7891"},
+        raising=False,
+    )
+    assert http_proxy.proxy_for_url("https://studio.tail1.ts.net") == "http://127.0.0.1:7890"

@@ -165,7 +165,13 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
                               run=None, effort: str | None = None,
                               permission_mode: str | None = None,
                               branch_id: str | None = None, stream=None,
-                              no_web: bool = False, private: bool = False) -> None:
+                              no_web: bool = False, private: bool = False,
+                              max_turns: int | None = None,
+                              max_budget_usd: float | None = None,
+                              fallback_models: list[str] | None = None,
+                              allowed_tools: list[str] | None = None,
+                              disallowed_tools: list[str] | None = None,
+                              append_system_prompt: str | None = None) -> None:
     """Run one ``--print`` turn on the worker and print what came back.
 
     The reply prints as text, or as one JSON line when a response format
@@ -247,6 +253,12 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
             reply_deadline=run.reply_deadline if run is not None else None,
             model=model, project_id=project_id, effort=effort,
             permission_mode=permission_mode, branch_id=branch_id, no_web=no_web,
+            **({"max_turns": max_turns} if max_turns is not None else {}),
+            **({"max_budget_usd": max_budget_usd} if max_budget_usd is not None else {}),
+            **({"fallback_models": fallback_models} if fallback_models else {}),
+            **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+            **({"disallowed_tools": disallowed_tools} if disallowed_tools is not None else {}),
+            **({"append_system_prompt": append_system_prompt} if append_system_prompt else {}),
             # No one answers a --print run, terminal or not: the worker
             # refuses what would ask, as the in-process run does.
             non_interactive=True,
@@ -330,6 +342,14 @@ def _print_oneshot_via_worker(endpoint, session_id: str, text: str, *,
         _tell(run, tr("[warning] the Worker is older than this command and ran the turn with "
                       "its web tools; use --standalone for a turn without them",
                       "[警告] Worker 比此命令旧，这一轮仍带有网页工具；用 --standalone 可以不带网页工具运行"))
+    if (any((max_turns is not None, max_budget_usd is not None, bool(fallback_models),
+             allowed_tools is not None, disallowed_tools is not None,
+             bool(append_system_prompt)))
+            and turn.worker_capabilities
+            and "turn_print_controls" not in turn.worker_capabilities):
+        _tell(run, tr("[warning] the Worker is older than this command and ignored the per-turn "
+                      "limits/filters; use --standalone to enforce them locally",
+                      "[警告] Worker 比此命令旧，忽略了本轮的限制和过滤选项；用 --standalone 可在本机强制执行"))
     if run is not None:
         run.ended = _print_turn.ENDED_COMPLETED
         run.tool_calls = turn.tool_calls
@@ -487,7 +507,13 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
                               effort: str | None = None,
                               permission_mode: str | None = None,
                               target=None, project_binding: bool = True,
-                              no_web: bool = False, stream=None) -> None:
+                              no_web: bool = False, stream=None,
+                              max_turns: int | None = None,
+                              max_budget_usd: float | None = None,
+                              fallback_models: list[str] | None = None,
+                              allowed_tools: list[str] | None = None,
+                              disallowed_tools: list[str] | None = None,
+                              append_system_prompt: str | None = None) -> None:
     """Run one ``--print`` turn in this process and print its reply.
 
     A slash command is taken as the Worker takes it
@@ -588,6 +614,12 @@ def _print_oneshot_in_process(session_id: str, text: str, *, response_format=Non
             response_format=response_format, run=run,
             permission_mode=permission_mode, target=target,
             project_binding=project_binding, no_web=no_web,
+            **({"max_turns": max_turns} if max_turns is not None else {}),
+            **({"max_budget_usd": max_budget_usd} if max_budget_usd is not None else {}),
+            **({"fallback_models": fallback_models} if fallback_models else {}),
+            **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+            **({"disallowed_tools": disallowed_tools} if disallowed_tools is not None else {}),
+            **({"append_system_prompt": append_system_prompt} if append_system_prompt else {}),
             on_event=_on_event if stream is not None or progress is not None else None,
             on_stop=progress.stopping if progress is not None else None,
             on_admitted=stream.init if stream is not None else None,
@@ -671,16 +703,42 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                       permission_mode: str | None = None, continue_last: bool = False,
                       new_session_id: str | None = None, at: str | None = None,
                       no_project_binding: bool = False, no_web: bool = False,
-                      wait_timeout: float | None = None, private: bool = False) -> None:
+                      wait_timeout: float | None = None, private: bool = False,
+                      max_turns: int | None = None,
+                      max_budget_usd: float | None = None,
+                      fallback_models: list[str] | str | None = None,
+                      allowed_tools: list[str] | str | None = None,
+                      disallowed_tools: list[str] | str | None = None,
+                      append_system_prompt: str | None = None) -> None:
     from openprogram.interfaces.cli.print_mode import print_events, print_progress
     from openprogram.interfaces.cli.print_mode import print_turn as _print_turn
     from openprogram.interfaces.cli.print_mode.print_session import PrintSessionError, resolve_target
     from openprogram.interfaces.cli.print_mode.worker_turn import resolve_worker
 
+    max_turns = _print_turn.validate_max_turns(max_turns)
+    max_budget_usd = _print_turn.validate_max_budget_usd(max_budget_usd)
+    parsed_fallbacks = (
+        _print_turn.parse_fallback_models(fallback_models)
+        if fallback_models is not None else None
+    )
+    parsed_allowed = (
+        _print_turn.parse_tool_list(allowed_tools, flag="--allowed-tools")
+        if allowed_tools is not None else None
+    )
+    parsed_disallowed = (
+        _print_turn.parse_tool_list(disallowed_tools, flag="--disallowed-tools")
+        if disallowed_tools is not None else None
+    )
+    append_system_prompt = _print_turn.validate_append_system_prompt(append_system_prompt)
     fmt = output_format or "text"
     run = _print_turn.PrintRun(session_id=session_id or "", model=model, effort=effort,
                                permission_mode=permission_mode,
-                               output_format=fmt, no_web=no_web, private=private)
+                               output_format=fmt, no_web=no_web, private=private,
+                               max_turns=max_turns, max_budget_usd=max_budget_usd,
+                               fallback_models=parsed_fallbacks,
+                               allowed_tools=parsed_allowed,
+                               disallowed_tools=parsed_disallowed,
+                               append_system_prompt=append_system_prompt)
     stream = (print_events.Stream(partial=include_partial_messages)
               if fmt == "stream-json" else None)
     run.progress = print_progress.for_run(run, answer=response_format is None)
@@ -701,11 +759,14 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
             if run.progress is not None:
                 run.progress.start(project=print_progress.project_name(
                     target, bound=not no_project_binding))
-            if model:
+            for requested_model in (
+                *([model] if model else ()),
+                *(parsed_fallbacks or ()),
+            ):
                 try:
-                    _print_turn.use_model(model)
+                    _print_turn.use_model(requested_model)
                 except _print_turn.ModelUnavailableError as exc:
-                    provider = model.partition("/")[0]
+                    provider = requested_model.partition("/")[0]
                     run.error = str(exc)
                     run.error_kind = exc.kind
                     if run.progress is not None:
@@ -758,6 +819,14 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                     with side_work.held():
                         _compact(run, session_id, compact, endpoint=None)
                 return
+            extra_controls = {
+                **({"max_turns": max_turns} if max_turns is not None else {}),
+                **({"max_budget_usd": max_budget_usd} if max_budget_usd is not None else {}),
+                **({"fallback_models": parsed_fallbacks} if parsed_fallbacks else {}),
+                **({"allowed_tools": parsed_allowed} if parsed_allowed is not None else {}),
+                **({"disallowed_tools": parsed_disallowed} if parsed_disallowed is not None else {}),
+                **({"append_system_prompt": append_system_prompt} if append_system_prompt else {}),
+            }
             if endpoint is not None:
                 run.transport = _print_turn.TRANSPORT_WORKER
                 project_id = None
@@ -770,6 +839,7 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                     model=model, project_id=project_id, run=run, effort=effort,
                     permission_mode=permission_mode, branch_id=target.branch_id,
                     stream=stream, no_web=no_web, **({"private": True} if private else {}),
+                    **extra_controls,
                 )
                 return
             run.transport = _print_turn.TRANSPORT_IN_PROCESS
@@ -780,7 +850,7 @@ def _run_oneshot_held(session_id: str | None, text: str, *, new_session: bool,
                     session_id, text, response_format=response_format, model=model,
                     run=run, effort=effort, permission_mode=permission_mode,
                     target=target, project_binding=not no_project_binding,
-                    no_web=no_web, stream=stream,
+                    no_web=no_web, stream=stream, **extra_controls,
                 )
     finally:
         # A stopped run's command is on its way out: from here until the

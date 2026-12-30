@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { createHistoryFragmentDecoder } from '../../../web/lib/chat/transcript/model/history-fragments.ts';
 import type { WireTurn } from '../../../web/lib/chat/transcript/model/history-window.ts';
 import type { Since, TranscriptUpdate, Window } from '../../../web/lib/chat/transcript/model/wire-types.generated.ts';
+import type { ThinkingEffort } from '../screens/repl/types.js';
 import { language } from '../i18n.js';
 import { backendAuthHeaders, isBackendUrl, renewBackendToken } from '../utils/backend.js';
 import type {
@@ -379,7 +380,8 @@ export interface SessionLoadedEnvelope {
     external_permission_preset?: string;
     settings?: {
       tools_override?: string[] | null;
-      thinking_effort?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | null;
+      thinking_effort?: ThinkingEffort | null;
+      service_tier?: string | null;
       permission_mode?: PermissionMode | null;
       permission_version?: number;
     };

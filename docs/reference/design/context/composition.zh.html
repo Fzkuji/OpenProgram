@@ -161,9 +161,9 @@ Also writable: {dirs}
 <tbody>
 <tr><th scope="row">哪些名字</th><td>以代码形式写出的：连写的词（<code translate="no">load_user</code>、<code translate="no">UserStore</code>）、调用（<code translate="no">load()</code>），或写在类或模块之后的名字（<code translate="no">UserStore.load</code>）。最多八个。消息里提到的文件用来区分同名定义；仍有三处以上定义的名字不显示。</td></tr>
 <tr><th scope="row">显示什么</th><td>最多四个定义、1,800 个字符：名字、路径、行号、签名。文件在索引之后改过时，行号取自文件现在的内容；已不存在的定义不显示。</td></tr>
-<tr><th scope="row">在哪里找</th><td>对话所属项目或当前工作树已有的索引；不为一轮新建索引。所有者的读取限制、沙箱和密钥检查都适用。读取被拦截或召回查询为空时不显示。</td></tr>
+<tr><th scope="row">在哪里找</th><td>对话所属项目或当前工作树已有的索引。符合条件的代码项目尚无索引时，会在后台以防抖、单飞、受规模上限约束的方式异步构建，不阻塞当前轮次（跳过主目录、临时目录、状态目录、系统目录及非项目目录，遵守 <code translate="no">.gitignore</code>，并在停机时取消）。所有者的读取限制、沙箱和密钥检查都适用。读取被拦截或召回查询为空时不显示。</td></tr>
 <tr><th scope="row">失败</th><td>这一轮在没有它的情况下继续，日志的写法与<a href="../memory/overview.zh.html#search-index">召回</a>相同</td></tr>
-<tr><th scope="row">设置</th><td>默认开启。<code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0</code> 关闭。</td></tr>
+<tr><th scope="row">设置</th><td>默认开启。<code translate="no">OPENPROGRAM_PROACTIVE_CODE_PREFETCH=0</code> 同时关闭预取与自动预热；<code translate="no">OPENPROGRAM_AUTO_WARM_CODE_INDEX=0</code> 仅关闭后台自动预热。</td></tr>
 </tbody>
 </table>
 <table class="stack fixed">

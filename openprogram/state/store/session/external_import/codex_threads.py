@@ -42,6 +42,28 @@ OPENPROGRAM_ORIGINATOR = "OpenProgram"
 RECENT_SECONDS = 60.0
 
 
+@dataclass(frozen=True)
+class ProjectInfo:
+    """A local project registered in Codex, with its workspace roots in order."""
+    id: str
+    name: str
+    roots: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        return {"id": self.id, "name": self.name, "roots": list(self.roots)}
+
+    @classmethod
+    def from_dict(cls, data: object) -> Optional["ProjectInfo"]:
+        if not isinstance(data, dict):
+            return None
+        pid = str(data.get("id") or "").strip()
+        name = str(data.get("name") or "").strip()
+        roots = tuple(str(r).strip() for r in (data.get("roots") or ()) if isinstance(r, str) and r.strip())
+        if not pid and not roots:
+            return None
+        return cls(id=pid, name=name, roots=roots)
+
+
 @dataclass
 class Thread:
     id: str
@@ -52,6 +74,8 @@ class Thread:
     provider: str
     updated_at: float
     originator: str
+    project: Optional[ProjectInfo] = None
+    projectless: bool = False
 
 
 def state_db(home: Path) -> Optional[Path]:
@@ -71,6 +95,366 @@ def _connect(path: Path, write: bool = False) -> sqlite3.Connection:
     return connection
 
 
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+
+
+def _resolved_path(raw: str) -> Optional[Path]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return Path(text).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return Path(os.path.normpath(os.path.expanduser(text)))
+
+
+def _worktree_repo(cwd: str, home: Path) -> Optional[Path]:
+    """Resolve a Codex git worktree path under ``<home>/worktrees/`` to its main repository root."""
+    target = _resolved_path(cwd)
+    if target is None:
+        return None
+    roots = []
+    for candidate in (home / "worktrees", Path.home() / ".codex" / "worktrees"):
+        resolved = _resolved_path(str(candidate))
+        if resolved is not None and resolved not in roots:
+            roots.append(resolved)
+    wt_root = next((r for r in roots if target == r or r in target.parents), None)
+    if wt_root is None:
+        return None
+    for folder in (target, *target.parents):
+        if folder == wt_root or folder == folder.parent:
+            break
+        dotgit = folder / ".git"
+        if not dotgit.is_file():
+            continue
+        try:
+            first = dotgit.read_text(encoding="utf-8", errors="replace").splitlines()[0].strip()
+        except (OSError, IndexError):
+            continue
+        if not first.lower().startswith("gitdir:"):
+            continue
+        raw_gitdir = first.split(":", 1)[1].strip()
+        if not raw_gitdir:
+            continue
+        gitdir = Path(raw_gitdir).expanduser()
+        if not gitdir.is_absolute():
+            gitdir = folder / gitdir
+        gitdir = _resolved_path(str(gitdir))
+        if gitdir is None:
+            continue
+        commondir = gitdir / "commondir"
+        if commondir.is_file():
+            try:
+                rel = commondir.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                rel = ""
+            if rel:
+                common = Path(rel).expanduser()
+                if not common.is_absolute():
+                    common = gitdir / common
+                common = _resolved_path(str(common))
+                if common is not None and common.name == ".git" and common.parent.is_dir():
+                    return common.parent
+        if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+            repo = gitdir.parent.parent.parent
+            if repo.is_dir():
+                return repo
+    return None
+
+
+def _read_state_projects(connection: sqlite3.Connection) -> tuple[dict[str, ProjectInfo], dict[str, str], list[str]]:
+    """Read Codex projects, their roots, and legacy idempotency key mappings from ``state_<n>.sqlite``."""
+    tables = _tables(connection)
+    order: list[str] = []
+    names: dict[str, str] = {}
+    if "projects" in tables:
+        cols = _columns(connection, "projects")
+        if {"id", "name"} <= cols:
+            order_sql = "ORDER BY position, id" if "position" in cols else "ORDER BY id"
+            for row in connection.execute(f"SELECT id, name FROM projects {order_sql}"):
+                pid = str(row["id"] or "").strip()
+                if pid:
+                    names[pid] = str(row["name"] or "").strip()
+                    order.append(pid)
+    roots_by_project: dict[str, list[str]] = {}
+    if "project_roots" in tables:
+        cols = _columns(connection, "project_roots")
+        if {"project_id", "path"} <= cols:
+            order_sql = "ORDER BY project_id, position" if "position" in cols else "ORDER BY project_id"
+            for row in connection.execute(f"SELECT project_id, path FROM project_roots {order_sql}"):
+                pid = str(row["project_id"] or "").strip()
+                path = str(row["path"] or "").strip()
+                if pid and path:
+                    roots_by_project.setdefault(pid, []).append(path)
+    legacy_map: dict[str, str] = {}
+    if "project_idempotency_keys" in tables:
+        cols = _columns(connection, "project_idempotency_keys")
+        if {"key", "project_id"} <= cols:
+            for row in connection.execute("SELECT key, project_id FROM project_idempotency_keys"):
+                legacy = str(row["key"] or "").strip()
+                pid = str(row["project_id"] or "").strip()
+                if legacy and pid:
+                    legacy_map[legacy] = pid
+    projects_by_id: dict[str, ProjectInfo] = {}
+    for pid in dict.fromkeys((*order, *roots_by_project.keys())):
+        roots = tuple(dict.fromkeys(roots_by_project.get(pid, ())))
+        projects_by_id[pid] = ProjectInfo(id=pid, name=names.get(pid, ""), roots=roots)
+    return projects_by_id, legacy_map, order
+
+
+_GLOBAL_STATE_KEYS = (
+    "local-projects",
+    "app-server-project-id-by-legacy-project-id-by-host",
+    "thread-project-assignments",
+    "projectless-thread-ids",
+    "sidebar-project-thread-orders",
+    "thread-workspace-root-hints",
+    "project-order",
+)
+
+
+def _read_global_state(home: Path) -> dict[str, object]:
+    """Read Codex desktop global state settings (SQLite primary, JSON fallback), read-only."""
+    db = home / ".codex-global-state.sqlite"
+    if db.is_file():
+        marks = ",".join("?" for _ in _GLOBAL_STATE_KEYS)
+        try:
+            with closing(_connect(db)) as connection:
+                if "settings" in _tables(connection):
+                    rows = connection.execute(
+                        f"SELECT key, value FROM settings WHERE scope = 'global' "
+                        f"AND (key IN ({marks}) OR key LIKE 'electron-owner-value:thread-workspace-root-hints:%')",
+                        _GLOBAL_STATE_KEYS,
+                    ).fetchall()
+                    out: dict[str, object] = {}
+                    for row in rows:
+                        try:
+                            out[row["key"]] = json.loads(row["value"])
+                        except (TypeError, ValueError):
+                            continue
+                    return out
+        except sqlite3.Error as exc:
+            _log.debug("Codex global state sqlite not read from %s: %s", db, exc)
+    json_path = home / ".codex-global-state.json"
+    if json_path.is_file():
+        try:
+            doc = json.loads(json_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(doc, dict):
+                return {k: v for k, v in doc.items()
+                        if k in _GLOBAL_STATE_KEYS or k.startswith("electron-owner-value:thread-workspace-root-hints:")}
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def _read_codex_catalog(home: Path) -> dict[str, dict[str, object]]:
+    """Read local thread display titles and project assignments from ``<home>/sqlite/codex.db``."""
+    db = home / "sqlite" / "codex.db"
+    if not db.is_file():
+        return {}
+    try:
+        with closing(_connect(db)) as connection:
+            tables = _tables(connection)
+            if "local_thread_catalog" not in tables:
+                return {}
+            cols = _columns(connection, "local_thread_catalog")
+            if not {"host_id", "thread_id", "display_title"} <= cols:
+                return {}
+            local_hosts: list[str] = []
+            if "local_thread_catalog_hosts" in tables:
+                hcols = _columns(connection, "local_thread_catalog_hosts")
+                if {"host_id", "host_kind"} <= hcols:
+                    local_hosts = [
+                        str(r["host_id"]) for r in connection.execute(
+                            "SELECT host_id FROM local_thread_catalog_hosts WHERE host_kind = 'local'"
+                        ) if r["host_id"]
+                    ]
+            if not local_hosts:
+                local_hosts = ["local"]
+            select_cols = ["thread_id", "display_title"]
+            for opt in ("cwd", "project_id", "missing_candidate", "pending_observed_title"):
+                if opt in cols:
+                    select_cols.append(opt)
+            marks = ",".join("?" for _ in local_hosts)
+            rows = connection.execute(
+                f"SELECT {', '.join(select_cols)} FROM local_thread_catalog WHERE host_id IN ({marks})",
+                local_hosts,
+            ).fetchall()
+            out: dict[str, dict[str, object]] = {}
+            for row in rows:
+                if "missing_candidate" in cols and row["missing_candidate"]:
+                    continue
+                tid = str(row["thread_id"] or "").strip()
+                if not tid:
+                    continue
+                out[tid] = {
+                    "display_title": str(row["display_title"] or "").strip(),
+                    "cwd": str(row["cwd"]).strip() if "cwd" in cols and row["cwd"] else None,
+                    "project_id": str(row["project_id"]).strip() if "project_id" in cols and row["project_id"] else None,
+                    "pending_observed_title": bool(row["pending_observed_title"]) if "pending_observed_title" in cols else False,
+                }
+            return out
+    except sqlite3.Error as exc:
+        _log.debug("Codex catalog db not read from %s: %s", db, exc)
+        return {}
+
+
+def _merge_projects(
+    home: Path,
+    state_projects: dict[str, ProjectInfo],
+    state_legacy: dict[str, str],
+    global_state: dict[str, object],
+) -> tuple[dict[str, ProjectInfo], dict[str, str], list[ProjectInfo]]:
+    """Combine project definitions from ``state_<n>.sqlite`` and ``.codex-global-state.sqlite``."""
+    legacy_to_project = dict(state_legacy)
+    by_host = global_state.get("app-server-project-id-by-legacy-project-id-by-host")
+    if isinstance(by_host, dict):
+        exact_keys = {f"local:{home}", f"local:{_resolved_path(str(home)) or home}"}
+        # First apply general local host entries, then prefer exact home match.
+        for host_key, mapping in by_host.items():
+            if not isinstance(mapping, dict):
+                continue
+            if host_key == "local" or (isinstance(host_key, str) and host_key.startswith("local:") and host_key not in exact_keys):
+                for legacy_id, canonical_id in mapping.items():
+                    if isinstance(legacy_id, str) and isinstance(canonical_id, str) and legacy_id and canonical_id:
+                        legacy_to_project.setdefault(legacy_id, canonical_id)
+        for host_key in exact_keys:
+            mapping = by_host.get(host_key)
+            if isinstance(mapping, dict):
+                for legacy_id, canonical_id in mapping.items():
+                    if isinstance(legacy_id, str) and isinstance(canonical_id, str) and legacy_id and canonical_id:
+                        legacy_to_project[legacy_id] = canonical_id
+
+    projects_by_id = dict(state_projects)
+    local_projects = global_state.get("local-projects")
+    local_order: list[str] = []
+    if isinstance(local_projects, dict):
+        raw_order = global_state.get("project-order")
+        ordered_keys = [k for k in raw_order if isinstance(k, str) and k in local_projects] if isinstance(raw_order, list) else []
+        ordered_keys += [k for k in local_projects if k not in ordered_keys]
+        for raw_key in ordered_keys:
+            entry = local_projects.get(raw_key)
+            if not isinstance(entry, dict):
+                continue
+            raw_id = str(entry.get("id") or raw_key).strip()
+            if not raw_id:
+                continue
+            canonical_id = legacy_to_project.get(raw_id, raw_id)
+            name = str(entry.get("name") or "").strip()
+            roots = tuple(dict.fromkeys(
+                str(r).strip() for r in (entry.get("rootPaths") or ()) if isinstance(r, str) and r.strip()
+            ))
+            existing = projects_by_id.get(canonical_id)
+            if existing is None:
+                projects_by_id[canonical_id] = ProjectInfo(id=canonical_id, name=name, roots=roots)
+            elif not existing.roots and roots:
+                projects_by_id[canonical_id] = ProjectInfo(
+                    id=canonical_id, name=existing.name or name, roots=roots,
+                )
+            local_order.append(canonical_id)
+
+    ordered: list[ProjectInfo] = []
+    seen: set[str] = set()
+    for pid in (*state_projects.keys(), *local_order):
+        if pid not in seen and pid in projects_by_id:
+            seen.add(pid)
+            ordered.append(projects_by_id[pid])
+    return projects_by_id, legacy_to_project, ordered
+
+
+def _match_project_by_path(
+    path_str: Optional[str],
+    projects_list: list[ProjectInfo],
+    home: Path,
+    home_dir: Optional[Path],
+) -> Optional[ProjectInfo]:
+    if not path_str:
+        return None
+    target = _worktree_repo(path_str, home) or _resolved_path(path_str)
+    if target is None:
+        return None
+    best: Optional[ProjectInfo] = None
+    best_depth = -1
+    for project in projects_list:
+        for raw_root in project.roots:
+            root = _resolved_path(raw_root)
+            if root is None:
+                continue
+            if home_dir is not None and root == home_dir:
+                if target == home_dir and len(root.parts) > best_depth:
+                    best, best_depth = project, len(root.parts)
+            elif (target == root or root in target.parents) and len(root.parts) > best_depth:
+                best, best_depth = project, len(root.parts)
+    return best
+
+
+def _resolve_title(
+    thread_id: str,
+    state_name: str,
+    state_title: str,
+    index_titles: dict[str, str],
+    catalog_entry: Optional[dict[str, object]],
+) -> str:
+    """Resolve the canonical display title Codex shows for a thread."""
+    cat_title = str(catalog_entry.get("display_title") or "").strip() if catalog_entry else ""
+    if catalog_entry and catalog_entry.get("pending_observed_title") and cat_title:
+        return cat_title
+    if state_name:
+        return state_name
+    idx_title = (index_titles.get(thread_id) or "").strip()
+    if idx_title:
+        return idx_title
+    if cat_title:
+        return cat_title
+    return state_title
+
+
+def _extract_assignments(global_state: dict[str, object]) -> tuple[dict[str, str], set[str], dict[str, str], dict[str, str]]:
+    """Extract thread-project assignments, projectless ids, sidebar project orders, and workspace root hints."""
+    assignments: dict[str, str] = {}
+    raw_assignments = global_state.get("thread-project-assignments")
+    if isinstance(raw_assignments, dict):
+        for tid, info in raw_assignments.items():
+            if not isinstance(tid, str) or not isinstance(info, dict):
+                continue
+            kind = info.get("projectKind")
+            if kind not in (None, "", "local"):
+                continue
+            pid = str(info.get("projectId") or "").strip()
+            if pid:
+                assignments[tid] = pid
+
+    raw_projectless = global_state.get("projectless-thread-ids")
+    projectless = {str(tid) for tid in raw_projectless if isinstance(tid, str) and tid} if isinstance(raw_projectless, list) else set()
+
+    sidebar_by_thread: dict[str, str] = {}
+    raw_orders = global_state.get("sidebar-project-thread-orders")
+    if isinstance(raw_orders, dict):
+        for raw_pid, info in raw_orders.items():
+            if not isinstance(raw_pid, str) or not isinstance(info, dict):
+                continue
+            tids = info.get("threadIds")
+            if not isinstance(tids, list):
+                continue
+            for tid in tids:
+                if isinstance(tid, str) and tid and tid not in sidebar_by_thread:
+                    sidebar_by_thread[tid] = raw_pid
+
+    ws_hints: dict[str, str] = {}
+    for key, value in global_state.items():
+        if (key == "thread-workspace-root-hints" or key.startswith("electron-owner-value:thread-workspace-root-hints:")) and isinstance(value, dict):
+            for tid, root in value.items():
+                if isinstance(tid, str) and isinstance(root, str) and tid and root.strip():
+                    ws_hints.setdefault(tid, root.strip())
+
+    return assignments, projectless, sidebar_by_thread, ws_hints
+
+
 def threads(home: Path) -> list[Thread]:
     """The person's Codex conversations, newest first: not archived, started
     in the app or the terminal. (``has_user_event`` is not kept up to date
@@ -79,8 +463,58 @@ def threads(home: Path) -> list[Thread]:
     return result[0] if result is not None else []
 
 
-def listing(home: Path) -> Optional[tuple[list[Thread], set[str]]]:
-    """Visible and archived threads from the same catalogue read, or None if unavailable."""
+def projects(home: Path) -> list[ProjectInfo]:
+    """Every local project registered in Codex, in Codex's display order."""
+    result = catalog(home)
+    if result is not None:
+        return result[2]
+    global_state = _read_global_state(home)
+    _by_id, _legacy, ordered = _merge_projects(home, {}, {}, global_state)
+    return ordered
+
+
+def canonical_titles(home: Path) -> dict[str, str]:
+    """Canonical display titles across ``state_<n>.sqlite``, ``session_index.jsonl``, and ``sqlite/codex.db``."""
+    from .codex import session_index_titles
+
+    index_titles = session_index_titles(home)
+    catalog_rows = _read_codex_catalog(home)
+    titles: dict[str, str] = {}
+    for tid, entry in catalog_rows.items():
+        cat_title = str(entry.get("display_title") or "").strip()
+        if cat_title:
+            titles[tid] = cat_title
+    for tid, idx_title in index_titles.items():
+        if idx_title:
+            titles[tid] = idx_title
+    db = state_db(home)
+    if db is not None:
+        try:
+            with closing(_connect(db)) as connection:
+                cols = _columns(connection, "threads")
+                if "id" in cols:
+                    name_expr = "name" if "name" in cols else "NULL AS name"
+                    title_expr = "title" if "title" in cols else "'' AS title"
+                    for row in connection.execute(f"SELECT id, {name_expr}, {title_expr} FROM threads"):
+                        tid = str(row["id"] or "").strip()
+                        if not tid:
+                            continue
+                        resolved = _resolve_title(
+                            tid,
+                            str(row["name"] or "").strip(),
+                            str(row["title"] or "").strip(),
+                            index_titles,
+                            catalog_rows.get(tid),
+                        )
+                        if resolved:
+                            titles[tid] = resolved
+        except sqlite3.Error as exc:
+            _log.debug("Codex titles not read from %s: %s", db, exc)
+    return titles
+
+
+def catalog(home: Path) -> Optional[tuple[list[Thread], set[str], list[ProjectInfo]]]:
+    """Visible threads, archived thread ids, and local Codex projects from one read, or None if unavailable."""
     db = state_db(home)
     if db is None:
         return None
@@ -89,28 +523,83 @@ def listing(home: Path) -> Optional[tuple[list[Thread], set[str]]]:
         with closing(_connect(db)) as connection:
             # Avoid loading or sorting the text of archived threads on every pass.
             connection.execute("BEGIN")
+            cols = _columns(connection, "threads")
+            name_expr = "name" if "name" in cols else "NULL AS name"
+            updated_ms_expr = "updated_at_ms" if "updated_at_ms" in cols else "NULL AS updated_at_ms"
+            originator_expr = "originator" if "originator" in cols else "'' AS originator"
+            project_expr = "project_id" if "project_id" in cols else "NULL AS project_id"
             rows = connection.execute(
-                f"SELECT id, rollout_path, cwd, title, name, model, model_provider, updated_at,"
-                f" updated_at_ms, originator FROM threads WHERE archived = 0"
+                f"SELECT id, rollout_path, cwd, title, {name_expr}, model, model_provider, updated_at,"
+                f" {updated_ms_expr}, {originator_expr}, {project_expr} FROM threads WHERE archived = 0"
                 f" AND source IN ({marks}) ORDER BY updated_at DESC", INTERACTIVE_SOURCES).fetchall()
             archived = _archived(connection)
+            state_projects, state_legacy, _state_order = _read_state_projects(connection)
     except sqlite3.Error as exc:
         _log.info("Codex threads not read from %s: %s", db, exc)
         return None
+
+    from .codex import rollout_file, session_index_titles
+
+    global_state = _read_global_state(home)
+    catalog_rows = _read_codex_catalog(home)
+    index_titles = session_index_titles(home)
+    projects_by_id, legacy_to_project, ordered_projects = _merge_projects(
+        home, state_projects, state_legacy, global_state,
+    )
+    assignments, projectless_ids, sidebar_by_thread, ws_hints = _extract_assignments(global_state)
+    home_dir = _resolved_path(str(Path.home()))
+
+    def resolve_project(raw_pid: Optional[str]) -> Optional[ProjectInfo]:
+        if not raw_pid:
+            return None
+        canonical = legacy_to_project.get(raw_pid, raw_pid)
+        return projects_by_id.get(canonical) or projects_by_id.get(raw_pid)
+
     found = []
     for row in rows:
-        from .codex import rollout_file
         path = rollout_file(Path(row["rollout_path"] or "")) if row["rollout_path"] else None
-        if not row["id"] or path is None:
+        tid = str(row["id"] or "").strip()
+        if not tid or path is None:
             continue
+        cat_entry = catalog_rows.get(tid)
+        cwd = (row["cwd"] or (cat_entry.get("cwd") if cat_entry else None) or None)
+        title = _resolve_title(
+            tid,
+            str(row["name"] or "").strip(),
+            str(row["title"] or "").strip(),
+            index_titles,
+            cat_entry,
+        )
+        explicit_pid = (
+            (str(row["project_id"]).strip() if row["project_id"] else None)
+            or (str(cat_entry.get("project_id")).strip() if cat_entry and cat_entry.get("project_id") else None)
+            or assignments.get(tid)
+            or (None if tid in projectless_ids else sidebar_by_thread.get(tid))
+        )
+        project = resolve_project(explicit_pid)
+        is_projectless = project is None and tid in projectless_ids
+        if project is None and not is_projectless and ordered_projects:
+            project = (
+                _match_project_by_path(cwd, ordered_projects, home, home_dir)
+                or _match_project_by_path(ws_hints.get(tid), ordered_projects, home, home_dir)
+            )
         updated = (row["updated_at_ms"] or 0) / 1000 or float(row["updated_at"] or 0)
         found.append(Thread(
-            id=row["id"], path=path, cwd=row["cwd"] or None,
-            title=(row["name"] or row["title"] or "").strip(), model=row["model"] or "",
+            id=tid, path=path, cwd=cwd,
+            title=title, model=row["model"] or "",
             provider=row["model_provider"] or "openai", updated_at=updated,
             originator=row["originator"] or "",
+            project=project, projectless=is_projectless,
         ))
-    return found, archived
+    return found, archived, ordered_projects
+
+
+def listing(home: Path) -> Optional[tuple[list[Thread], set[str]]]:
+    """Visible and archived threads from the same catalogue read, or None if unavailable."""
+    result = catalog(home)
+    if result is None:
+        return None
+    return result[0], result[1]
 
 
 def _archived(connection: sqlite3.Connection) -> set[str]:

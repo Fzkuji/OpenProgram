@@ -14,13 +14,14 @@
  * as a card (the line gets a dot at its end) until the pane sends all of
  * them. Findings of Review with agent sit under their lines the same way.
  * The same line opens the whole file at it, here or in the code editor.
- * Only the line under the pointer or with the focus renders its buttons, so
- * long diffs do not carry controls per line. Keys on a focused line: Enter
- * or C comments, F shows the file, E opens the editor.
+ * Line buttons reveal via pure CSS `:hover` / `:focus-within`, so pointer
+ * movement across large diffs triggers zero React re-renders. Keys on a
+ * focused line: Enter or C comments, F shows the file, E opens the editor.
  */
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { FileText, MessageSquarePlus, Minus, Plus, SquareCode, Undo2 } from "lucide-react";
 
+import { renderDiffCode, useDiffHighlights } from "@/components/chat/messages/turn-files/use-diff-highlight";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { HoverTip } from "@/components/ui/tooltip";
@@ -33,6 +34,7 @@ const lineKey = (side: "old" | "new", line: number) => `${side}:${line}`;
 
 export function ReviewDiff({
   diff,
+  filePath,
   continued,
   op,
   onRevertHunk,
@@ -51,6 +53,8 @@ export function ReviewDiff({
   onFixFinding,
 }: {
   diff: string;
+  /** File path or filename for lazy syntax highlighting by extension. */
+  filePath?: string;
   /** The page begins inside a hunk of the page before it. */
   continued?: boolean;
   op?: string;
@@ -79,8 +83,18 @@ export function ReviewDiff({
   const { text } = useTranslation();
   const rows = useMemo(() => reviewRows(diff), [diff]);
   const hunks = useMemo(() => reviewHunks(diff, op, continued), [diff, op, continued]);
-  const [hovered, setHovered] = useState(-1);
-  const [focusedLine, setFocusedLine] = useState(-1);
+  const hunkIndexByRow = useMemo(() => {
+    const map = new Map<number, number>();
+    let at = -1;
+    for (let i = 0; i < rows.length; i += 1) {
+      if (rows[i].kind === "hunk") {
+        at += 1;
+        map.set(i, at);
+      }
+    }
+    return map;
+  }, [rows]);
+  const { wordHighlights, syntaxByRow } = useDiffHighlights(rows, filePath, diff);
   const [commenting, setCommenting] = useState(-1);
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
@@ -185,15 +199,13 @@ export function ReviewDiff({
     />
   );
 
-  let hunkIndex = -1;
   return (
-    <div className={`${styles.diff} ${columns}`} onMouseLeave={() => setHovered(-1)}>
+    <div className={`${styles.diff} ${columns}`}>
       {placed.loose.map(findingCard)}
       {rows.map((row, index) => {
         if (row.kind === "hunk") {
-          hunkIndex += 1;
-          const hunk = hunks[hunkIndex];
-          const at = hunkIndex;
+          const at = hunkIndexByRow.get(index) ?? -1;
+          const hunk = at >= 0 ? hunks[at] : undefined;
           const range = hunkRange(row.text);
           const canStage = staging && onStageHunk && hunk?.stageable;
           const canRevert = onRevertHunk && hunk?.revertible;
@@ -268,6 +280,8 @@ export function ReviewDiff({
           return <div key={index} className={styles.note}>{row.text.replace(/^\\\s*/, "")}</div>;
         }
         const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : "";
+        const code = row.text.slice(1);
+        const markClass = row.kind === "add" ? styles.wordAdd : row.kind === "del" ? styles.wordDel : "";
         const { side, line } = rowLine(row);
         const key = lineKey(side, line);
         const lineComments = placed.commentsAt.get(key) ?? [];
@@ -277,16 +291,12 @@ export function ReviewDiff({
             <div
               className={`${styles.line} ${styles[row.kind] ?? ""}`}
               tabIndex={lineActions ? 0 : undefined}
-              onMouseEnter={lineActions ? () => setHovered(index) : undefined}
-              onFocus={lineActions ? () => setFocusedLine(index) : undefined}
-              onBlur={lineActions ? (event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  setFocusedLine((current) => (current === index ? -1 : current));
-                }
-              } : undefined}
               onClick={lineActions ? (event) => {
                 if ((event.target as Element).closest("button")) return;
-                setFocusedLine(index);
+                if (window.getSelection?.()?.toString()) return;
+                if (document.activeElement !== event.currentTarget) {
+                  event.currentTarget.focus({ preventScroll: true });
+                }
               } : undefined}
               onKeyDown={lineActions ? (event) => {
                 if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -307,10 +317,12 @@ export function ReviewDiff({
               {showOld ? <span className={styles.number}>{row.oldNo}</span> : null}
               {showNew ? <span className={styles.number}>{row.newNo}</span> : null}
               <span className={styles.sign} aria-hidden="true">{sign}</span>
-              <span className={styles.text}>{row.text.slice(1) || " "}</span>
+              <span className={styles.text}>
+                {code ? renderDiffCode(code, syntaxByRow?.get(index), wordHighlights.get(index), markClass) : " "}
+              </span>
               {lineComments.length ? <span className={styles.dot} aria-hidden="true" /> : null}
-              {lineActions && (hovered === index || focusedLine === index) && commenting !== index ? (
-                // A tap shows them too, far enough apart for a finger.
+              {lineActions && commenting !== index ? (
+                // Revealed via pure CSS :hover / :focus-within; a tap focuses the row too.
                 <span className={`${styles.lineActions} flex gap-[2px] [@media(hover:none)]:gap-[10px]`}>
                   {onShowLine ? (
                     <LineButton label={text("Show this line in the file", "在文件中显示这一行")} onClick={() => onShowLine(workingLine(rows, index))}>

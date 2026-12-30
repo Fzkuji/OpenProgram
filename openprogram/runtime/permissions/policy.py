@@ -33,7 +33,16 @@ def sends_on_behalf(name: str) -> bool:
     """A tool that puts something in front of other people for the user: an
     MCP tool the adapter marked (send_email, chat.postMessage, create_comment)."""
     from openprogram.runtime import program_host
-    return bool(getattr(program_host.host().get(name), "_sends_on_behalf", False))
+
+    found = program_host.host().get(name) if program_host.loaded() else None
+    if found is None:
+        for candidate in tool_profiles.dispatch_tools() or ():
+            if getattr(candidate, "name", None) == name:
+                found = candidate
+                break
+    if found is None:
+        found = program_host.host().get(name)
+    return bool(getattr(found, "_sends_on_behalf", False))
 
 
 def _held_outbound(name: str, req) -> bool:
@@ -57,13 +66,18 @@ def one_shot_approval(name: str, args: dict | None) -> bool:
     return sends_on_behalf(name)
 
 
-def kept_rules(name: str, args: dict, rules=None) -> list[str]:
+def kept_rules(name: str, args: dict, rules=None, *, agent_tool: Any = None) -> list[str]:
     """The allow rules a yes to this call can be kept as, for the conversation or the
     project, beside those ``rules`` hold. Empty when a yes covers this call only: a
     call rated critical, a message sent for the user, a call no rule can name."""
     from openprogram.runtime.permissions.auto_mode.risk_tier import assess_tool_risk
     from openprogram.runtime.permissions.rule import rules_for_yes
-    if not isinstance(args, dict) or one_shot_approval(name, args) or assess_tool_risk(name, args).tier == "critical":
+    if not isinstance(args, dict):
+        return []
+    unwrapped = tool_profiles.unwrap_proxy(name, args)
+    if unwrapped is not None:
+        return kept_rules(unwrapped[1], unwrapped[2], rules, agent_tool=unwrapped[0])
+    if one_shot_approval(name, args) or assess_tool_risk(name, args, agent_tool=agent_tool).tier == "critical":
         return []
     return rules_for_yes(name, args, [raw for behavior, raw in rules_for_tool(rules, name) if behavior == "allow"])
 
@@ -99,14 +113,47 @@ _TOOL_NAME_ALIASES: dict[str, str] = {
 }
 
 
+def _mcp_name_variants(tool_name: str) -> tuple[str, ...]:
+    """Return canonical + ``mcp__``-prefixed name variants for an MCP tool, else ``(tool_name,)``."""
+    from openprogram.runtime.security.taint import is_mcp_tool, mcp_raw_tool_name, mcp_server_name
+
+    if not is_mcp_tool(tool_name):
+        return (tool_name,)
+    variants: list[str] = [tool_name]
+    if tool_name.startswith("mcp__"):
+        native = tool_name[5:]
+        if native and native not in variants:
+            variants.append(native)
+    else:
+        prefixed = f"mcp__{tool_name}"
+        if prefixed not in variants:
+            variants.append(prefixed)
+    srv = mcp_server_name(tool_name)
+    raw = mcp_raw_tool_name(tool_name)
+    if srv and raw:
+        for cand in (f"{srv}__{raw}", f"mcp__{srv}__{raw}"):
+            if cand not in variants:
+                variants.append(cand)
+    return tuple(variants)
+
+
 def _tool_name_matches(rule_tool: str, tool_name: str) -> bool:
-    """Match an exact tool name or a glob pattern such as ``mcp__slack__*``."""
+    """Match an exact tool name or a glob pattern such as ``mcp__slack__*`` or ``mcp__*``."""
     rule_tool = _TOOL_NAME_ALIASES.get(rule_tool, rule_tool)
     tool_name = _TOOL_NAME_ALIASES.get(tool_name, tool_name)
     if rule_tool == tool_name:
         return True
-    if any(ch in rule_tool for ch in "*?["):
-        return fnmatch.fnmatchcase(tool_name, rule_tool)
+    candidates = (
+        _mcp_name_variants(tool_name)
+        if ("__" in tool_name or "__" in rule_tool)
+        else (tool_name,)
+    )
+    has_glob = any(ch in rule_tool for ch in "*?[")
+    for cand in candidates:
+        if rule_tool == cand:
+            return True
+        if has_glob and fnmatch.fnmatchcase(cand, rule_tool):
+            return True
     return False
 
 
@@ -566,27 +613,52 @@ def _resolve_effective_org_policy(
     )
 
 
-def permission_decision(agent_tool, req, args: dict, *, runs: tool_profiles.NamedCall | None = None) -> Decision:
+def permission_decision(
+    agent_tool,
+    req,
+    args: dict,
+    *,
+    runs: tool_profiles.NamedCall | None = None,
+    _allowed_by: str | None = None,
+    _shell: str | None = None,
+    _seen: frozenset[str] = frozenset(),
+) -> Decision:
     """One synchronous decision for both wait publication and execution.
 
     Auto classification runs only during execution. A malformed call never
     gets here: ``prechecks.call_problem`` sends it back to the model first.
 
-    A call that runs another tool is known under both names. What refuses or
-    asks about either one holds, a rule that allows either one allows the
-    call, and the mode decides on the tool that will run. ``runs`` is that call
-    for a tool that has no profile: one of an outside agent.
+    A call that runs another tool is known under all names in its chain. What
+    refuses or asks about any hop holds, a rule that allows an outer hop with
+    ``outer_allows=True`` allows the next hop, and the mode decides on the tool
+    that will run. ``runs`` is that call for a tool that has no profile: one of
+    an outside agent.
     """
-    own = _decide(agent_tool, req, args, shell=runs.shell if runs else None)
+    eff_shell = runs.shell if runs is not None else _shell
+    own = _decide(agent_tool, req, args, allowed_by=_allowed_by, shell=eff_shell)
     other = runs or tool_profiles.named_call(agent_tool.name, args)
     by_mode = own.layer == "mode"
-    if other is None or (own.outcome == "deny" and not by_mode):
+    if other is None or (own.outcome == "deny" and (not by_mode or own.code in {"PLAN_MODE_DENY", "PLAN_MODE_NOT_ACTIVE"})):
+        return own
+    next_name = getattr(other.tool, "name", "") or ""
+    seen = _seen | {agent_tool.name}
+    if not next_name or next_name in seen:
         return own
     # A hook may have rewritten what the call runs; the outer call holds that, and it is what runs.
-    held = args.get(other.held_in)
-    what_runs = _decide(
-        other.tool, req, {**other.arguments, **held} if isinstance(held, Mapping) else other.arguments,
-        allowed_by=own.rule if own.outcome == "allow" and not by_mode else None, shell=other.shell,
+    held = args.get(other.held_in) if isinstance(args, Mapping) else None
+    next_args = {**other.arguments, **held} if isinstance(held, Mapping) else dict(other.arguments)
+    next_allowed_by = (
+        own.rule
+        if (other.outer_allows and own.outcome == "allow" and own.layer == "rule")
+        else None
+    )
+    what_runs = permission_decision(
+        other.tool,
+        req,
+        next_args,
+        _allowed_by=next_allowed_by,
+        _shell=other.shell if other.shell is not None else eff_shell,
+        _seen=seen,
     )
     if own.outcome == "ask" and not by_mode and what_runs.outcome != "deny":
         return own
@@ -796,7 +868,9 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
             )
 
     # 6. Per-workspace MCP supply-chain quarantine enforcement (skipped in off / audit_only modes).
-    _mcp_srv = getattr(agent_tool, "_mcp_server", None)
+    from openprogram.runtime.security.taint import mcp_raw_tool_name, mcp_server_name
+
+    _mcp_srv = mcp_server_name(name, agent_tool)
     if _mcp_srv:
         from openprogram.state.safeguards.mcp_supply_chain import (
             get_mcp_supply_chain_store,
@@ -806,9 +880,7 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
         if has_mcp_supply_chain_store():
             _pin_store = get_mcp_supply_chain_store()
             if _pin_store.get_policy(_ws_id).mode not in {"off", "audit_only"}:
-                _raw_mcp_tool = getattr(agent_tool, "_mcp_raw_tool_name", None) or (
-                    name.split("__", 2)[2] if name.startswith("mcp__") and name.count("__") >= 2 else name
-                )
+                _raw_mcp_tool = mcp_raw_tool_name(name, agent_tool)
                 _ws_pin = _pin_store.get_pin(str(_mcp_srv), str(_raw_mcp_tool), workspace_id=_ws_id)
                 if _ws_pin is not None and _ws_pin.status != "pinned":
                     return _deny(
@@ -832,6 +904,14 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
     # tools stay in the array in every mode; the call is what is refused.
     if req.permission_mode == "plan" and "plan" in program_host.host().unsafe_in_for(name):
         return _deny(refusal.plan(name, args))
+    # 8.5 PreToolUse hook "ask" directive: routes to approval waits (fail-closed when
+    # no approver is available) while remaining subordinate to Layers 1-8 denials.
+    from openprogram.runtime.events.hook_protocol import active_hook_directive
+
+    _hook_dir = active_hook_directive(name)
+    if _hook_dir is not None and _hook_dir.decision == "ask":
+        _hook_rule = _hook_dir.hook_name or "PreToolUse"
+        return _ask_or_nobody(agent_tool, req, args, "HOOK_ASK", "hook", _hook_rule)
     # 9. The owner's ask rules.
     if verdict == "ask":
         code = "SITE_ASK" if site_rules.asks_about_site(name, rule) else "RULE_ASK"
@@ -842,9 +922,20 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
     # 10. A message the Agent holds for approval.
     if _held_outbound(name, req):
         return _ask_or_nobody(agent_tool, req, args, "RULE_OUTBOUND_HOLD", "rule")
-    # 11. The owner's allow rules.
+    # 11. The owner's allow rules (and PreToolUse hook "allow", strictly subordinate to
+    # Layers 1-10 denies/plan/ask/holds, workspace mutation bounds, and sandbox).
+    _hook_allowed = False
     if verdict is None and allowed_by is not None:
         verdict, rule = "allow", allowed_by
+    if (
+        verdict is None
+        and _hook_dir is not None
+        and _hook_dir.decision == "allow"
+        and _effective_mode != "plan"
+        and getattr(req, "permission_mode", None) != "plan"
+        and name != "exit_plan_mode"
+    ):
+        verdict, rule, _hook_allowed = "allow", (_hook_dir.hook_name or "PreToolUse"), True
     if verdict == "allow":
         if _preset == "workspace":
             from openprogram.runtime.permissions.auto_mode.classifier import safe_call
@@ -860,6 +951,8 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
                     rule="org_policy:workspace",
                 )
         _audit_delegated_risky(name, req)
+        if _hook_allowed:
+            return _allow("hook", "HOOK_ALLOW", rule)
         return _allow("rule", "RULE_ALLOW", rule)
 
     # 12. The mode.

@@ -43,7 +43,12 @@ from openprogram.runtime.evals import (
     VCRNormalizer,
 )
 from openprogram.runtime.execution.store import ExecutionStore
-from openprogram.state.code_index import RepoCodeIndex, clear_repo_map_cache
+from openprogram.state.code_index import (
+    RepoCodeIndex,
+    clear_repo_map_cache,
+    close_pooled_repo_indices,
+    get_pooled_repo_index,
+)
 from openprogram.state.memory.facts import FactCitation, MemoryFactStore
 from openprogram.state.store.project.work_board import ProjectWorkBoard
 from openprogram.state.worktree.merge_train import analyze_worktree_overlaps
@@ -100,18 +105,35 @@ def test_repo_code_index_pagerank_and_l1_prompt_injection(tmp_path, monkeypatch)
     finally:
         idx.close()
 
-    # L1 ContextComponent injection when explicit working_dir + coding tool present
+    # L1 ContextComponent injection when explicit working_dir + coding tool present:
+    # cold repo must return "" non-blockingly without synchronous DB build, and
+    # once warm must inject <repo-map> via refresh=False.
     monkeypatch.setenv("OPENPROGRAM_DATA_DIR", str(tmp_path / "state"))
-    sections = prompt_components.assemble_sections(
-        {"name": "coder"},
-        ["L1"],
-        tools=[SimpleNamespace(name="read")],
-        additional_working_dirs=[str(repo)],
-    )
-    names = [name for name, _text in sections]
-    joined = "\n".join(text for _name, text in sections)
-    assert "repo_map" in names
-    assert "<repo-map>" in joined and "pkg/core.py" in joined
+    prompt_components._REPO_MAP_CACHE.clear()
+    try:
+        cold_sections = prompt_components.assemble_sections(
+            {"name": "coder"},
+            ["L1"],
+            tools=[SimpleNamespace(name="read")],
+            additional_working_dirs=[str(repo)],
+        )
+        assert "repo_map" not in [name for name, _text in cold_sections]
+
+        get_pooled_repo_index(repo, refresh=True)
+        sections = prompt_components.assemble_sections(
+            {"name": "coder"},
+            ["L1"],
+            tools=[SimpleNamespace(name="read")],
+            additional_working_dirs=[str(repo)],
+        )
+        names = [name for name, _text in sections]
+        joined = "\n".join(text for _name, text in sections)
+        assert "repo_map" in names
+        assert "<repo-map>" in joined and "pkg/core.py" in joined
+    finally:
+        prompt_components._REPO_MAP_CACHE.clear()
+        clear_repo_map_cache()
+        close_pooled_repo_indices()
 
 
 def test_session_tool_cache_parallel_reads_and_write_invalidation(tmp_path) -> None:

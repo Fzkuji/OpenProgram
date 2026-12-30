@@ -22,8 +22,10 @@ See ``docs/design/cli/redesign.md``.
 """
 from __future__ import annotations
 
-import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
+import logging
+import math
 import os
 import re
 from decimal import Decimal, InvalidOperation
@@ -64,6 +66,8 @@ class SettingSpec:
     minimum: int | None = None
     # The default read from the stored config, for one that depends on another setting.
     default_from: Optional[Callable[[dict], Any]] = None
+    # Optional value coercer overriding the widget's default coercion (e.g. decimal ratios or mode aliases).
+    coerce: Optional[Callable[[Any], Any]] = None
 
 
 # validators / choice providers
@@ -210,6 +214,160 @@ def _default_auto_compact_token_limit(cfg: dict) -> int:
     return AUTO_COMPACT_TOKEN_LIMIT if _validate_auto_compact_percent(own) else 0
 
 
+#: Supported compaction modes. ``clm_epoch`` is the default CLM-Epoch hybrid
+#: mode; ``classic`` keeps legacy rolling summaries; ``clm_immediate`` enables
+#: mid-epoch edits on serving stacks that support suffix cache reuse (SCR).
+COMPACTION_MODES: tuple[str, ...] = ("clm_epoch", "classic", "clm_immediate")
+DEFAULT_COMPACTION_MODE = "clm_epoch"
+
+CLM_SOFT_WARN_RATIO_DEFAULT = 0.65
+CLM_SOFT_WARN_RATIO_MIN = 0.30
+CLM_SOFT_WARN_RATIO_MAX = 0.90
+
+CLM_SOFT_COMMIT_RATIO_DEFAULT = 0.85
+CLM_SOFT_COMMIT_RATIO_MIN = 0.50
+CLM_SOFT_COMMIT_RATIO_MAX = 0.98
+
+CLM_RATIO_MIN_GAP = 0.05
+
+CLM_MAX_WORKING_STATE_TOKENS_DEFAULT = 8_000
+CLM_MAX_WORKING_STATE_TOKENS_MIN = 1_000
+CLM_MAX_WORKING_STATE_TOKENS_MAX = 64_000
+
+CLM_MAX_PINNED_TOKENS_DEFAULT = 12_000
+CLM_MAX_PINNED_TOKENS_MIN = 0
+CLM_MAX_PINNED_TOKENS_MAX = 96_000
+
+CLM_MIN_SAVED_TOKENS_DEFAULT = 2_048
+CLM_MIN_SAVED_TOKENS_MIN = 256
+CLM_MIN_SAVED_TOKENS_MAX = 65_536
+
+CLM_MAX_INDEX_EPOCHS_DEFAULT = 16
+CLM_MAX_INDEX_EPOCHS_MIN = 4
+CLM_MAX_INDEX_EPOCHS_MAX = 128
+
+CLM_ROLLUP_BATCH_SIZE_DEFAULT = 8
+CLM_ROLLUP_BATCH_SIZE_MIN = 2
+CLM_ROLLUP_BATCH_SIZE_MAX = 32
+
+ANTHROPIC_CONTEXT_EDITS_MODES: tuple[str, ...] = ("off", "auto", "tools_only")
+DEFAULT_ANTHROPIC_CONTEXT_EDITS_MODE = "off"
+
+OPENAI_RESPONSES_COMPACT_MODES: tuple[str, ...] = ("off", "reactive")
+DEFAULT_OPENAI_RESPONSES_COMPACT_MODE = "off"
+
+
+def _coerce_anthropic_context_edits(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Anthropic context editing mode must be a string")
+    return value.strip().lower()
+
+
+def _coerce_openai_responses_compact(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("OpenAI Responses compaction mode must be a string")
+    return value.strip().lower()
+
+
+def _coerce_compaction_mode(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("compaction mode must be a string")
+    text = value.strip().lower()
+    if text == "hybrid_clm":
+        return DEFAULT_COMPACTION_MODE
+    return text
+
+
+def _coerce_ratio(value: Any) -> float:
+    if isinstance(value, bool):
+        raise ValueError("boolean is not a decimal ratio")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("ratio cannot be empty")
+        value = stripped
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError("ratio must be finite")
+    return out
+
+
+def _validate_clm_soft_warn_ratio(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        return tr(
+            f"must be a decimal ratio from {CLM_SOFT_WARN_RATIO_MIN:.2f} to {CLM_SOFT_WARN_RATIO_MAX:.2f}",
+            f"必须是 {CLM_SOFT_WARN_RATIO_MIN:.2f} 到 {CLM_SOFT_WARN_RATIO_MAX:.2f} 之间的小数比例",
+        )
+    if not CLM_SOFT_WARN_RATIO_MIN <= float(v) <= CLM_SOFT_WARN_RATIO_MAX:
+        return tr(
+            f"must be a decimal ratio from {CLM_SOFT_WARN_RATIO_MIN:.2f} to {CLM_SOFT_WARN_RATIO_MAX:.2f}",
+            f"必须是 {CLM_SOFT_WARN_RATIO_MIN:.2f} 到 {CLM_SOFT_WARN_RATIO_MAX:.2f} 之间的小数比例",
+        )
+    return None
+
+
+def _validate_clm_soft_commit_ratio(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+        return tr(
+            f"must be a decimal ratio from {CLM_SOFT_COMMIT_RATIO_MIN:.2f} to {CLM_SOFT_COMMIT_RATIO_MAX:.2f}",
+            f"必须是 {CLM_SOFT_COMMIT_RATIO_MIN:.2f} 到 {CLM_SOFT_COMMIT_RATIO_MAX:.2f} 之间的小数比例",
+        )
+    if not CLM_SOFT_COMMIT_RATIO_MIN <= float(v) <= CLM_SOFT_COMMIT_RATIO_MAX:
+        return tr(
+            f"must be a decimal ratio from {CLM_SOFT_COMMIT_RATIO_MIN:.2f} to {CLM_SOFT_COMMIT_RATIO_MAX:.2f}",
+            f"必须是 {CLM_SOFT_COMMIT_RATIO_MIN:.2f} 到 {CLM_SOFT_COMMIT_RATIO_MAX:.2f} 之间的小数比例",
+        )
+    return None
+
+
+def _default_clm_soft_warn_ratio(cfg: dict) -> float:
+    """Honor legacy ``context.clm_soft_nudge_percent`` when ratio is unset."""
+    legacy = _get_at(cfg, ("context", "clm_soft_nudge_percent"), None)
+    if legacy is not None:
+        try:
+            ratio = _coerce_ratio(legacy) / 100.0
+        except (TypeError, ValueError):
+            return CLM_SOFT_WARN_RATIO_DEFAULT
+        if _validate_clm_soft_warn_ratio(ratio) is None:
+            return round(ratio, 4)
+    return CLM_SOFT_WARN_RATIO_DEFAULT
+
+
+def _validate_int_range(lo: int, hi: int) -> Callable[[Any], Optional[str]]:
+    def _check(v: Any) -> Optional[str]:
+        if type(v) is not int or not lo <= v <= hi:
+            return tr(f"must be a whole number from {lo} to {hi}", f"必须是 {lo} 到 {hi} 之间的整数")
+        return None
+    return _check
+
+
+def _default_clm_max_index_epochs(cfg: dict) -> int:
+    """Honor legacy ``context.lcm_max_index_epochs`` when the canonical key is unset."""
+    legacy = _get_at(cfg, ("context", "lcm_max_index_epochs"), None)
+    if legacy is not None:
+        try:
+            n = _coerce("number", legacy)
+        except (TypeError, ValueError):
+            return CLM_MAX_INDEX_EPOCHS_DEFAULT
+        if CLM_MAX_INDEX_EPOCHS_MIN <= n <= CLM_MAX_INDEX_EPOCHS_MAX:
+            return n
+    return CLM_MAX_INDEX_EPOCHS_DEFAULT
+
+
+@dataclass(frozen=True)
+class CLMCompactionSettings:
+    """Validated, safely clamped CLM-Epoch compaction settings snapshot."""
+
+    compaction_mode: str = DEFAULT_COMPACTION_MODE
+    clm_soft_warn_ratio: float = CLM_SOFT_WARN_RATIO_DEFAULT
+    clm_soft_commit_ratio: float = CLM_SOFT_COMMIT_RATIO_DEFAULT
+    clm_max_working_state_tokens: int = CLM_MAX_WORKING_STATE_TOKENS_DEFAULT
+    clm_max_pinned_tokens: int = CLM_MAX_PINNED_TOKENS_DEFAULT
+    clm_min_saved_tokens: int = CLM_MIN_SAVED_TOKENS_DEFAULT
+    clm_max_index_epochs: int = CLM_MAX_INDEX_EPOCHS_DEFAULT
+    clm_rollup_batch_size: int = CLM_ROLLUP_BATCH_SIZE_DEFAULT
+
+
 def _validate_limit(v: Any) -> Optional[str]:
     """A collaboration budget: any whole number ≥ 0, where 0 = no limit."""
     try:
@@ -259,6 +417,12 @@ def _validate_positive_decimal_optional(v: Any) -> Optional[str]:
 def _validate_memory_writer_trigger(v: Any) -> Optional[str]:
     if v not in {8_000, 16_000, 32_000}:
         return tr("must be one of 8000, 16000, 32000", "必须是 8000、16000、32000 之一")
+    return None
+
+
+def _validate_memory_trigger_turns(v: Any) -> Optional[str]:
+    if isinstance(v, bool) or not isinstance(v, int) or (v != 0 and not 4 <= v <= 200):
+        return tr("must be 0 (off) or a whole number from 4 to 200", "必须是 0（关闭）或 4 到 200 之间的整数")
     return None
 
 
@@ -918,29 +1082,46 @@ SETTINGS: list[SettingSpec] = [
         key="memory.writer.trigger", path=("memory", "writer", "trigger"),
         group="Memory", label="Write trigger", widget="enum",
         label_zh="写入时机",
-        apply=APPLY_LIVE, default="compaction",
-        choices=lambda: ["compaction", "tokens"],
-        help_zh="进行中的对话何时写入记忆。compaction：等到对话上下文被压缩时再写；"
-                "tokens：每积累到“写入频率”的量就写一次。无论哪种，对话闲置超过“闲置多久后写入”也会写。",
-        help="When a conversation in progress is written. compaction waits "
-             "until its context is compacted; tokens writes each time the "
-             "Write frequency amount gathers. A conversation left idle is "
-             "written after the idle delay either way.",
+        apply=APPLY_LIVE, default="auto",
+        choices=lambda: ["auto", "compaction", "tokens"],
+        help_zh="进行中的对话何时写入记忆。auto（默认）：上下文压缩、累积一定轮次或达到写入频率时及时写入；"
+                "compaction：等到对话上下文被压缩时再写；tokens：每积累到“写入频率”的量就写一次。"
+                "无论哪种，对话闲置超过“闲置多久后写入”也会写（自动跳过单轮寒暄）。",
+        help="When a conversation in progress is written. auto (default) writes "
+             "on compaction, after enough substantive turns gather, or when "
+             "Write frequency tokens accumulate; compaction waits until context "
+             "compaction; tokens writes each time Write frequency gathers. A "
+             "conversation left idle is written after the idle delay either way "
+             "(skipping trivial one-turn greetings).",
         choice_labels={
+            "auto": ("Automatic (prompt capture)", "自动（及时捕获）"),
             "compaction": ("When the context is compacted", "上下文压缩时"),
             "tokens": ("By the amount of conversation", "按对话量"),
         },
+    ),
+    SettingSpec(
+        key="memory.writer.trigger_turns",
+        path=("memory", "writer", "trigger_turns"),
+        group="Memory", label="Turns before live write", widget="number",
+        label_zh="自动写入轮次阈值",
+        apply=APPLY_LIVE, default=12,
+        validate=_validate_memory_trigger_turns,
+        help="Unwritten conversation turns (user and assistant messages) before "
+             "auto mode flushes an uncompacted conversation. Default 12 (about 6 "
+             "exchanges); 0 disables the turn-count trigger.",
+        help_zh="自动模式下，未压缩对话积累多少条未写入消息（用户与助手回复合计）后及时写入记忆。"
+                "默认 12（约 6 轮问答）；设为 0 关闭按轮次触发。",
     ),
     SettingSpec(
         key="memory.writer.idle_minutes",
         path=("memory", "writer", "idle_minutes"),
         group="Memory", label="Idle delay before writing", widget="number",
         label_zh="闲置多久后写入",
-        help_zh="对话无人操作多少分钟后，把还没写入记忆的部分写进去。",
-        apply=APPLY_LIVE, default=360,
+        help_zh="对话无人操作多少分钟后，把还没写入记忆的部分写进去（默认 20 分钟）。",
+        apply=APPLY_LIVE, default=20,
         validate=_validate_memory_idle_minutes,
         help="Minutes a conversation stays untouched before what it still "
-             "owes Memory is written.",
+             "owes Memory is written (default 20).",
     ),
     SettingSpec(
         key="memory.writer.imported_sessions",
@@ -972,17 +1153,35 @@ SETTINGS: list[SettingSpec] = [
         key="memory.retrieval.method",
         path=("memory", "retrieval", "method"),
         group="Memory", label="Recall method", widget="enum",
-        apply=APPLY_LIVE, default="bm25",
-        choices=lambda: ["agent", "bm25", "embedding", "hybrid"],
-        help="Retrieval used for automatic recall and Memory search.",
+        apply=APPLY_LIVE, default="auto",
+        choices=lambda: ["auto", "agent", "bm25", "embedding", "hybrid"],
+        help="Retrieval used for automatic recall and Memory search. `auto` "
+             "activates hybrid BM25 + local embeddings whenever embeddings "
+             "are installed locally, and falls back cleanly to BM25 + CJK "
+             "tokenization otherwise.",
         label_zh="检索方法",
-        help_zh="自动检索和记忆搜索使用的方法。",
+        help_zh="自动检索和记忆搜索使用的方法。`auto` 在本机已安装嵌入模型时自动启用混合检索，"
+                "未安装或离线时回退到关键词（BM25 + 中日韩分词）。",
         choice_labels={
+            "auto": ("Auto (hybrid when available)", "自动（可用时混合检索）"),
             "agent": ("Agent, on demand", "Agent 按需查看"),
             "bm25": ("Keywords (BM25)", "关键词（BM25）"),
             "embedding": ("Meaning (embeddings)", "语义（向量）"),
             "hybrid": ("Hybrid", "混合"),
         },
+    ),
+    SettingSpec(
+        key="memory.retrieval.embedding_model",
+        path=("memory", "retrieval", "embedding_model"),
+        group="Memory", label="Embedding model", widget="text",
+        apply=APPLY_LIVE, default="",
+        help="Optional local ONNX embedding model preset (`multilingual-e5-small`, "
+             "`bge-small-zh`, `paraphrase-multilingual-minilm`), Hugging Face repo "
+             "ID, or local ONNX directory path. Empty uses the default encoder.",
+        label_zh="嵌入模型",
+        help_zh="可选的本机 ONNX 嵌入模型预设（`multilingual-e5-small`、`bge-small-zh`、"
+                "`paraphrase-multilingual-minilm`）、Hugging Face 仓库 ID 或本机 ONNX 目录路径。"
+                "留空使用默认编码器。",
     ),
     SettingSpec(
         key="memory.retrieval.hybrid.weighting",
@@ -1223,6 +1422,141 @@ SETTINGS: list[SettingSpec] = [
              "the percentage yourself, it is used alone until you set a limit here too.",
         label_zh="对话最迟到多少 token 时自动摘要",
         help_zh="用于能容纳很长对话的模型，例如一百万 token：即使还没达到上面的比例，对话到这个 token 数时也会摘要，因为每条消息都会重新发送整个对话。窗口较小的模型只按比例。填 0 关闭这个上限。你自己设置过比例后，只按你的比例，除非你在这里也设置上限。",
+    ),
+    SettingSpec(
+        key="context.compaction_mode", path=("context", "compaction_mode"),
+        group="Models", label="Context compaction mode", widget="enum",
+        apply=APPLY_LIVE, default=DEFAULT_COMPACTION_MODE,
+        choices=lambda: list(COMPACTION_MODES),
+        coerce=_coerce_compaction_mode,
+        help="How long conversations compact older turns. `clm_epoch` (default) uses prefix-safe "
+             "model-authored epoch commits with verbatim pinned evidence and a deterministic "
+             "fallback. `classic` uses legacy rolling summaries. `clm_immediate` allows immediate "
+             "mid-epoch edits on serving stacks that support suffix cache reuse (SCR).",
+        label_zh="上下文压缩模式",
+        help_zh="长对话压缩较早轮次的方式。`clm_epoch`（默认）使用前缀缓存安全的模型纪元提交、原文固定证据与确定性兜底摘要；`classic` 使用传统滚动摘要；`clm_immediate` 允许在支持后缀缓存复用（SCR）的服务栈上执行纪元内即时编辑。",
+        choice_labels={
+            "clm_epoch": ("CLM-Epoch hybrid", "CLM-Epoch 混合模式"),
+            "classic": ("Classic summary", "经典摘要"),
+            "clm_immediate": ("CLM immediate (SCR)", "CLM 即时编辑（SCR）"),
+        },
+    ),
+    SettingSpec(
+        key="context.clm_soft_warn_ratio", path=("context", "clm_soft_warn_ratio"),
+        group="Models", label="CLM soft warning threshold (ratio of compact limit)", widget="text",
+        apply=APPLY_LIVE, default=CLM_SOFT_WARN_RATIO_DEFAULT,
+        coerce=_coerce_ratio,
+        validate=_validate_clm_soft_warn_ratio,
+        default_from=_default_clm_soft_warn_ratio,
+        help="Fraction of the effective auto-compact limit (0.30–0.90, default 0.65) where an "
+             "append-only budget warning cue is shown so the model can stage notes and plan an "
+             "epoch commit without breaking the prompt cache. Must be less than the soft commit ratio.",
+        label_zh="CLM 软提醒阈值比例",
+        help_zh="达到有效自动压缩上限的该比例（0.30–0.90，默认 0.65）时，以追加方式发出预算提醒，便于模型暂存记录并规划纪元提交而不破坏提示词缓存。必须低于软提交阈值比例。",
+    ),
+    SettingSpec(
+        key="context.clm_soft_commit_ratio", path=("context", "clm_soft_commit_ratio"),
+        group="Models", label="CLM soft commit threshold (ratio of compact limit)", widget="text",
+        apply=APPLY_LIVE, default=CLM_SOFT_COMMIT_RATIO_DEFAULT,
+        coerce=_coerce_ratio,
+        validate=_validate_clm_soft_commit_ratio,
+        help="Fraction of the effective auto-compact limit (0.50–0.98, default 0.85) where a "
+             "stronger cue advises committing an epoch before hard compaction fires. Must be "
+             "greater than the soft warning ratio.",
+        label_zh="CLM 软提交阈值比例",
+        help_zh="达到有效自动压缩上限的该比例（0.50–0.98，默认 0.85）时，发出更强提示建议模型在强制压缩触发前提交纪元。必须高于软提醒阈值比例。",
+    ),
+    SettingSpec(
+        key="context.clm_max_working_state_tokens", path=("context", "clm_max_working_state_tokens"),
+        group="Models", label="CLM max working state (tokens)", widget="number",
+        apply=APPLY_LIVE, default=CLM_MAX_WORKING_STATE_TOKENS_DEFAULT,
+        minimum=CLM_MAX_WORKING_STATE_TOKENS_MIN,
+        validate=_validate_int_range(CLM_MAX_WORKING_STATE_TOKENS_MIN, CLM_MAX_WORKING_STATE_TOKENS_MAX),
+        help="Maximum tokens permitted in the model-authored working-context zone of one CLM epoch "
+             "(1000–64000, default 8000).",
+        label_zh="CLM 工作上下文上限（token）",
+        help_zh="单个 CLM 纪元中模型撰写的工作上下文区域允许的最大 token 数（1000–64000，默认 8000）。",
+    ),
+    SettingSpec(
+        key="context.clm_max_pinned_tokens", path=("context", "clm_max_pinned_tokens"),
+        group="Models", label="CLM max pinned evidence (tokens)", widget="number",
+        apply=APPLY_LIVE, default=CLM_MAX_PINNED_TOKENS_DEFAULT,
+        minimum=CLM_MAX_PINNED_TOKENS_MIN,
+        validate=_validate_int_range(CLM_MAX_PINNED_TOKENS_MIN, CLM_MAX_PINNED_TOKENS_MAX),
+        help="Maximum tokens of runtime-verified verbatim pinned excerpts carried in one CLM epoch "
+             "(0–96000, default 12000; 0 disables pinning).",
+        label_zh="CLM 固定证据上限（token）",
+        help_zh="单个 CLM 纪元中由运行时校验并原样携带的固定证据最大 token 数（0–96000，默认 12000；0 表示不固定）。",
+    ),
+    SettingSpec(
+        key="context.clm_min_saved_tokens", path=("context", "clm_min_saved_tokens"),
+        group="Models", label="CLM minimum tokens saved per epoch commit", widget="number",
+        apply=APPLY_LIVE, default=CLM_MIN_SAVED_TOKENS_DEFAULT,
+        minimum=CLM_MIN_SAVED_TOKENS_MIN,
+        validate=_validate_int_range(CLM_MIN_SAVED_TOKENS_MIN, CLM_MIN_SAVED_TOKENS_MAX),
+        help="Minimum token reduction required by the CLM edit gate before accepting a self-initiated "
+             "epoch commit (256–65536, default 2048).",
+        label_zh="CLM 单次纪元提交最少节省（token）",
+        help_zh="CLM 编辑闸门接受模型主动提交纪元所需的最小 token 缩减量（256–65536，默认 2048）。",
+    ),
+    SettingSpec(
+        key="context.clm_max_index_epochs", path=("context", "clm_max_index_epochs"),
+        group="Models", label="CLM max archive index epochs", widget="number",
+        apply=APPLY_LIVE, default=CLM_MAX_INDEX_EPOCHS_DEFAULT,
+        minimum=CLM_MAX_INDEX_EPOCHS_MIN,
+        validate=_validate_int_range(CLM_MAX_INDEX_EPOCHS_MIN, CLM_MAX_INDEX_EPOCHS_MAX),
+        default_from=_default_clm_max_index_epochs,
+        help="Maximum epoch entries kept in the archive index before older entries roll up into "
+             "higher-depth summary entries (4–128, default 16).",
+        label_zh="CLM 归档索引最大纪元数",
+        help_zh="归档索引中保留的最大纪元条目数，超出后较早条目会合并为更高层级的汇总条目（4–128，默认 16）。",
+    ),
+    SettingSpec(
+        key="context.clm_rollup_batch_size", path=("context", "clm_rollup_batch_size"),
+        group="Models", label="CLM epoch rollup batch size", widget="number",
+        apply=APPLY_LIVE, default=CLM_ROLLUP_BATCH_SIZE_DEFAULT,
+        minimum=CLM_ROLLUP_BATCH_SIZE_MIN,
+        validate=_validate_int_range(CLM_ROLLUP_BATCH_SIZE_MIN, CLM_ROLLUP_BATCH_SIZE_MAX),
+        help="Number of oldest epoch entries rolled up together when the archive index exceeds "
+             "its limit (2–32, default 8). Must not exceed the maximum archive index epochs.",
+        label_zh="CLM 纪元合并批次大小",
+        help_zh="归档索引超出上限时，每次合并的最早纪元条目数量（2–32，默认 8）。不能超过归档索引最大纪元数。",
+    ),
+    SettingSpec(
+        key="context.anthropic_context_edits", path=("context", "anthropic_context_edits"),
+        group="Models", label="Anthropic server-side context editing", widget="enum",
+        apply=APPLY_LIVE, default=DEFAULT_ANTHROPIC_CONTEXT_EDITS_MODE,
+        choices=lambda: list(ANTHROPIC_CONTEXT_EDITS_MODES),
+        coerce=_coerce_anthropic_context_edits,
+        help="Opt-in Anthropic server-side context editing (`clear_tool_uses_20250919` and "
+             "`clear_thinking_20251015`) on supported first-party API-key models. `off` (default) "
+             "relies exclusively on CLM-Epoch compaction; `auto` clears old tool results and "
+             "thinking blocks past the threshold while preserving recent turns and prefix cache; "
+             "`tools_only` enables only threshold-gated tool result clearing.",
+        label_zh="Anthropic 服务端上下文编辑",
+        help_zh="在支持的第一方 API 密钥模型上按需启用 Anthropic 服务端上下文编辑（`clear_tool_uses_20250919` 与 `clear_thinking_20251015`）。`off`（默认）仅使用 CLM-Epoch 压缩；`auto` 在超过阈值后清理较早的工具结果与思考块，同时保留近期轮次与前缀缓存；`tools_only` 仅启用按阈值触发的工具结果清理。",
+        choice_labels={
+            "off": ("Off (CLM-Epoch only)", "关闭（仅 CLM-Epoch）"),
+            "auto": ("Auto (tool uses and thinking at threshold)", "自动（超阈值清理工具结果与思考）"),
+            "tools_only": ("Tool uses only (at threshold)", "仅工具结果（超阈值清理）"),
+        },
+    ),
+    SettingSpec(
+        key="context.openai_responses_compact", path=("context", "openai_responses_compact"),
+        group="Models", label="OpenAI /responses/compact reactive fast-path", widget="enum",
+        apply=APPLY_LIVE, default=DEFAULT_OPENAI_RESPONSES_COMPACT_MODE,
+        choices=lambda: list(OPENAI_RESPONSES_COMPACT_MODES),
+        coerce=_coerce_openai_responses_compact,
+        help="Opt-in OpenAI `/responses/compact` fast-path on first-party OpenAI Responses API-key "
+             "models when a request overflows the context window. `off` (default) always uses "
+             "local text summaries and CLM-Epoch; `reactive` tries `/responses/compact` first on "
+             "request overflow and falls back automatically on any error or unsupported model.",
+        label_zh="OpenAI /responses/compact 溢出快速路径",
+        help_zh="在第一方 OpenAI Responses API 密钥模型上，当请求超出上下文窗口时按需启用 `/responses/compact` 快速路径。`off`（默认）始终使用本地文本摘要与 CLM-Epoch；`reactive` 在请求溢出时优先尝试 `/responses/compact`，遇到错误或不支持的模型时自动回退。",
+        choice_labels={
+            "off": ("Off (CLM-Epoch and text summary)", "关闭（CLM-Epoch 与文本摘要）"),
+            "reactive": ("Reactive overflow fast-path", "请求溢出快速路径"),
+        },
     ),
     SettingSpec(
         key="models.prompt_cache_ttl", path=("models", "prompt_cache_ttl"),
@@ -2130,7 +2464,7 @@ def setting_value(key: str) -> Any:
     default = spec.default_from(cfg) if spec.default_from else spec.default
     raw = _get_at(cfg, spec.path, default)
     try:
-        value = _coerce(spec.widget, raw)
+        value = spec.coerce(raw) if spec.coerce is not None else _coerce(spec.widget, raw)
     except (TypeError, ValueError):
         return default
     if spec.validate is not None and spec.validate(value):
@@ -2173,6 +2507,141 @@ def auto_compact_tokens(window: int) -> int:
     share = window * int(setting_value("context.auto_compact_percent")) // 100
     limit = int(setting_value("context.auto_compact_token_limit") or 0)
     return min(share, limit) if limit else share
+
+
+def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(round(float(value))) if isinstance(value, float) else int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, parsed))
+
+
+def _clamp_ratio(value: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        parsed = _coerce_ratio(value)
+    except (TypeError, ValueError):
+        return default
+    return round(max(lo, min(hi, parsed)), 4)
+
+
+def clm_compaction_settings(
+    *,
+    overrides: Mapping[str, Any] | None = None,
+) -> CLMCompactionSettings:
+    """Return a validated, safely clamped snapshot of all CLM-Epoch compaction
+    settings read live from config, with optional per-call ``overrides``.
+
+    Guarantees:
+    - ``compaction_mode`` is in :data:`COMPACTION_MODES` (``hybrid_clm`` aliases
+      to ``clm_epoch``);
+    - ``clm_soft_warn_ratio`` < ``clm_soft_commit_ratio`` with at least
+      :data:`CLM_RATIO_MIN_GAP` separation;
+    - ``clm_rollup_batch_size`` <= ``clm_max_index_epochs``;
+    - every numeric setting stays inside its safe bounds even if ``config.json``
+      was hand-edited.
+    """
+    ov = overrides or {}
+
+    def _pick(field_name: str, key: str) -> Any:
+        if field_name in ov and ov[field_name] is not None:
+            return ov[field_name]
+        if key in ov and ov[key] is not None:
+            return ov[key]
+        return setting_value(key)
+
+    raw_mode = _pick("compaction_mode", "context.compaction_mode")
+    try:
+        mode = _coerce_compaction_mode(raw_mode)
+    except (TypeError, ValueError):
+        mode = DEFAULT_COMPACTION_MODE
+    if mode not in COMPACTION_MODES:
+        mode = DEFAULT_COMPACTION_MODE
+
+    warn_ratio = _clamp_ratio(
+        _pick("clm_soft_warn_ratio", "context.clm_soft_warn_ratio"),
+        CLM_SOFT_WARN_RATIO_DEFAULT,
+        CLM_SOFT_WARN_RATIO_MIN,
+        CLM_SOFT_WARN_RATIO_MAX,
+    )
+    commit_ratio = _clamp_ratio(
+        _pick("clm_soft_commit_ratio", "context.clm_soft_commit_ratio"),
+        CLM_SOFT_COMMIT_RATIO_DEFAULT,
+        CLM_SOFT_COMMIT_RATIO_MIN,
+        CLM_SOFT_COMMIT_RATIO_MAX,
+    )
+    if warn_ratio >= commit_ratio:
+        # Preserve commit_ratio when possible; otherwise lift commit_ratio cleanly.
+        candidate_warn = round(commit_ratio - CLM_RATIO_MIN_GAP, 4)
+        if candidate_warn >= CLM_SOFT_WARN_RATIO_MIN:
+            warn_ratio = candidate_warn
+        else:
+            commit_ratio = round(min(CLM_SOFT_COMMIT_RATIO_MAX, warn_ratio + CLM_RATIO_MIN_GAP), 4)
+
+    max_working = _clamp_int(
+        _pick("clm_max_working_state_tokens", "context.clm_max_working_state_tokens"),
+        CLM_MAX_WORKING_STATE_TOKENS_DEFAULT,
+        CLM_MAX_WORKING_STATE_TOKENS_MIN,
+        CLM_MAX_WORKING_STATE_TOKENS_MAX,
+    )
+    max_pinned = _clamp_int(
+        _pick("clm_max_pinned_tokens", "context.clm_max_pinned_tokens"),
+        CLM_MAX_PINNED_TOKENS_DEFAULT,
+        CLM_MAX_PINNED_TOKENS_MIN,
+        CLM_MAX_PINNED_TOKENS_MAX,
+    )
+    min_saved = _clamp_int(
+        _pick("clm_min_saved_tokens", "context.clm_min_saved_tokens"),
+        CLM_MIN_SAVED_TOKENS_DEFAULT,
+        CLM_MIN_SAVED_TOKENS_MIN,
+        CLM_MIN_SAVED_TOKENS_MAX,
+    )
+    max_index_epochs = _clamp_int(
+        _pick("clm_max_index_epochs", "context.clm_max_index_epochs"),
+        CLM_MAX_INDEX_EPOCHS_DEFAULT,
+        CLM_MAX_INDEX_EPOCHS_MIN,
+        CLM_MAX_INDEX_EPOCHS_MAX,
+    )
+    rollup_batch_size = _clamp_int(
+        _pick("clm_rollup_batch_size", "context.clm_rollup_batch_size"),
+        CLM_ROLLUP_BATCH_SIZE_DEFAULT,
+        CLM_ROLLUP_BATCH_SIZE_MIN,
+        CLM_ROLLUP_BATCH_SIZE_MAX,
+    )
+    rollup_batch_size = min(rollup_batch_size, max_index_epochs)
+
+    return CLMCompactionSettings(
+        compaction_mode=mode,
+        clm_soft_warn_ratio=warn_ratio,
+        clm_soft_commit_ratio=commit_ratio,
+        clm_max_working_state_tokens=max_working,
+        clm_max_pinned_tokens=max_pinned,
+        clm_min_saved_tokens=min_saved,
+        clm_max_index_epochs=max_index_epochs,
+        clm_rollup_batch_size=rollup_batch_size,
+    )
+
+
+def anthropic_context_edits_mode() -> str:
+    """Return validated ``context.anthropic_context_edits`` mode (default ``"off"``)."""
+    raw = setting_value("context.anthropic_context_edits")
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm in ANTHROPIC_CONTEXT_EDITS_MODES:
+            return norm
+    return DEFAULT_ANTHROPIC_CONTEXT_EDITS_MODE
+
+
+def openai_responses_compact_mode() -> str:
+    """Return validated ``context.openai_responses_compact`` mode (default ``"off"``)."""
+    raw = setting_value("context.openai_responses_compact")
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm in OPENAI_RESPONSES_COMPACT_MODES:
+            return norm
+    return DEFAULT_OPENAI_RESPONSES_COMPACT_MODE
 
 
 def set_setting(key: str, value: Any) -> dict:
@@ -2218,6 +2687,8 @@ def set_setting(key: str, value: Any) -> dict:
             if not isinstance(value, str):
                 raise ValueError("cost must be a decimal string")
             coerced = value.strip()
+        elif spec.coerce is not None:
+            coerced = spec.coerce(value)
         else:
             coerced = _coerce(spec.widget, value)
     except (TypeError, ValueError):
@@ -2244,6 +2715,46 @@ def set_setting(key: str, value: Any) -> dict:
         )
         if not default_model_is_available():
             return {"error": tr(f"{label}: embedding model is not available locally", f"{label}：本机没有可用的嵌入模型")}
+
+    if spec.key in {"context.clm_soft_warn_ratio", "context.clm_soft_commit_ratio"}:
+        warn_val = (
+            float(coerced) if spec.key == "context.clm_soft_warn_ratio"
+            else float(setting_value("context.clm_soft_warn_ratio"))
+        )
+        commit_val = (
+            float(coerced) if spec.key == "context.clm_soft_commit_ratio"
+            else float(setting_value("context.clm_soft_commit_ratio"))
+        )
+        if warn_val >= commit_val:
+            if spec.key == "context.clm_soft_warn_ratio":
+                return {"error": tr(
+                    f"{label}: must be less than context.clm_soft_commit_ratio ({commit_val:.2f})",
+                    f"{label}：必须小于 context.clm_soft_commit_ratio（{commit_val:.2f}）",
+                )}
+            return {"error": tr(
+                f"{label}: must be greater than context.clm_soft_warn_ratio ({warn_val:.2f})",
+                f"{label}：必须大于 context.clm_soft_warn_ratio（{warn_val:.2f}）",
+            )}
+
+    if spec.key in {"context.clm_rollup_batch_size", "context.clm_max_index_epochs"}:
+        batch_val = (
+            int(coerced) if spec.key == "context.clm_rollup_batch_size"
+            else int(setting_value("context.clm_rollup_batch_size"))
+        )
+        max_epochs_val = (
+            int(coerced) if spec.key == "context.clm_max_index_epochs"
+            else int(setting_value("context.clm_max_index_epochs"))
+        )
+        if batch_val > max_epochs_val:
+            if spec.key == "context.clm_rollup_batch_size":
+                return {"error": tr(
+                    f"{label}: must be at most context.clm_max_index_epochs ({max_epochs_val})",
+                    f"{label}：不能大于 context.clm_max_index_epochs（{max_epochs_val}）",
+                )}
+            return {"error": tr(
+                f"{label}: must be at least context.clm_rollup_batch_size ({batch_val})",
+                f"{label}：不能小于 context.clm_rollup_batch_size（{batch_val}）",
+            )}
 
     if spec.key in {"record_replay.mode", "record_replay.file"}:
         current = user_config.read_config().get("record_replay", {})

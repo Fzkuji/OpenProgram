@@ -638,7 +638,7 @@ def _on_approval_wait_opened(record: Any, *, session_id: str = "") -> None:
         record.wait_id,
         execution_id=record.execution_id,
         session_id=session_id,
-        tool=str(record.request.get("tool") or ""),
+        tool=str(record.request.get("runs") or record.request.get("tool") or ""),
         risk_level=str(record.request.get("risk_level") or "medium"),
         metadata={
             "attempt_id": record.attempt_id,

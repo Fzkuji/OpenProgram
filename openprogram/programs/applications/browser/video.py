@@ -32,7 +32,12 @@ from typing import Any
 
 from openprogram.host._platform.filesystem import replace_file
 from openprogram.programs._authoring.helpers import read_duration_limit
-from openprogram.programs.applications.browser import video_export
+
+
+def _video_export():
+    from openprogram.programs.applications.browser import video_export
+
+    return video_export
 
 ACTIONS = (
     "list_panes",
@@ -90,7 +95,7 @@ def new_path(pane: str) -> Path:
             if old.resolve() in protected:
                 continue
             old.unlink(missing_ok=True)
-            video_export.sidecar_path(old).unlink(missing_ok=True)
+            _video_export().sidecar_path(old).unlink(missing_ok=True)
             stem = old.with_suffix("")
             for suffix in ("-first.png", "-last.png"):
                 Path(f"{stem}{suffix}").unlink(missing_ok=True)
@@ -335,7 +340,7 @@ def _stop_recording(
         except OSError:
             events_path_str = ""
     else:
-        candidate_sidecar = video_export.sidecar_path(raw_path)
+        candidate_sidecar = _video_export().sidecar_path(raw_path)
         if candidate_sidecar.is_file():
             events_path_str = str(candidate_sidecar)
 
@@ -381,7 +386,7 @@ def _stop_recording(
             result["frames_warning"] = f"frame previews blocked by write policy: {frame_path_error}"
             done_parts.append(f"Frame previews unavailable: {frame_path_error}.")
         else:
-            snaps = video_export.extract_frame_snapshots(final_path)
+            snaps = _video_export().extract_frame_snapshots(final_path)
             if snaps.get("ok"):
                 images: list[bytes] = []
                 if snaps.get("first_frame_path"):
@@ -442,7 +447,7 @@ def _export_action(args: dict[str, Any], session: str) -> dict[str, Any]:
         if events_error:
             return {"ok": False, "reason_code": "invalid_argument", "error": events_error}
     else:
-        default_sidecar = video_export.sidecar_path(source)
+        default_sidecar = _video_export().sidecar_path(source)
         if default_sidecar.is_file():
             events_path, events_error = _resolve_read_path(str(default_sidecar))
             if events_error:
@@ -481,7 +486,7 @@ def _export_action(args: dict[str, Any], session: str) -> dict[str, Any]:
     background = str(args.get("background") or "#181c24")
     include_frames = _bool_arg(args.get("include_frames", args.get("frames")), False)
 
-    exported = video_export.export_video(
+    exported = _video_export().export_video(
         source,
         output_path=dest_path,
         events_path=events_path,
@@ -509,7 +514,7 @@ def _export_action(args: dict[str, Any], session: str) -> dict[str, Any]:
             exported["frames_warning"] = f"frame previews blocked by write policy: {frame_path_error}"
             done += f" Frame previews unavailable: {frame_path_error}."
         else:
-            snaps = video_export.extract_frame_snapshots(out_path)
+            snaps = _video_export().extract_frame_snapshots(out_path)
             if snaps.get("ok"):
                 images: list[bytes] = []
                 if snaps.get("first_frame_path"):
@@ -563,7 +568,7 @@ def run(action: str, args: dict[str, Any], session: str) -> dict[str, Any]:
         if not reply.get("ok"):
             return _failure(reply)
         recording = reply.get("recording") or {}
-        events_path = video_export.sidecar_path(raw_path)
+        events_path = _video_export().sidecar_path(raw_path)
         active = _ActiveRecording(
             session=session,
             execution=_current_execution_id(),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import hashlib
 import io
 import itertools
 import logging
@@ -35,26 +36,18 @@ _STREAM_READ_CHUNK_CHARS = 65536
 _BINARY_EXTENSIONS = {".docx", ".docm", ".pptx", ".pptm", ".xlsx", ".xlsm", ".zip", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
 
 _NO_REGION = "Error: region is a part of an image, and {} is not one that can be read"
+_MAX_OUTLINE_SIG_CHARS = 80
+
+FILE_UNCHANGED_STUB = (
+    "# {shown} (lines {start}-{end} of {total} unchanged since earlier read "
+    "in this context; pass force=true to re-read verbatim)"
+)
 
 _DESCRIPTION = (
-    "Read a file from disk and return its contents as text, with line numbers "
-    "in `cat -n` style (1-based).\n"
-    "\n"
-    "- Paths MUST be absolute.\n"
-    "- By default reads up to 2000 lines from the top. Use `offset` and `limit` "
-    "to page through larger files.\n"
-    "- Individual lines longer than 2000 characters are truncated with an ellipsis.\n"
-    "- A range too long for one result stops at the last whole line that fits "
-    "and gives the offset to continue from.\n"
-    "- PDF files are read as extracted text, one `[page N]` block per page. "
-    "For PDFs `offset` and `limit` are PAGES (1-based; default: first "
-    f"{PDF_PAGES_DEFAULT} pages).\n"
-    "- Word, OpenDocument text and RTF files are read as Markdown lines, presentations (.pptx, .ppt, .odp) as one "
-    "block per slide with speaker notes (`offset` and `limit` are SLIDES), workbooks (.xlsx, .xls, .ods) as rows "
-    "with each cell's value and formula, then merged ranges, comments and charts (`cells` picks a sheet and range).\n"
-    "- Images (PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF, on macOS HEIC) are shown to you. A large one is scaled down, and the "
-    "result says its original size; `region` then shows one part in full size.\n"
-    "- Other binary files return type/size metadata and establish the read baseline. Use document tools to inspect their contents."
+    "Read a file (`file_path` MUST be absolute) with 1-based line numbers: text (<=2000 lines/chars; "
+    "unchanged re-reads already in context return a 1-line stub unless `force`), code (`outline` for AST symbols), "
+    f"PDF (default {PDF_PAGES_DEFAULT} pages), Office (Word/slides/spreadsheets via `cells`), "
+    "images (visual; `region` crops), or binary metadata."
 )
 
 
@@ -305,23 +298,169 @@ def _mark_read_baseline(file_path: str) -> None:
         _log.debug("read baseline not recorded for %s", file_path, exc_info=True)
 
 
+def _hash_file_sha1(native_path: str) -> tuple[str, int] | None:
+    """Stream-compute ``(sha1_hex, byte_size)`` for *native_path*, or ``None`` on error."""
+    h = hashlib.sha1()
+    size = 0
+    try:
+        with open(native_path, "rb") as stream:
+            while chunk := stream.read(65536):
+                h.update(chunk)
+                size += len(chunk)
+    except OSError:
+        return None
+    return h.hexdigest(), size
+
+
+def _stat_key(native_path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(native_path)
+        return st.st_size, st.st_mtime_ns, st.st_ino
+    except OSError:
+        return None
+
+
+def _unchanged_stub(
+    shown: str,
+    start_line: int,
+    end_line: int,
+    total_lines: int,
+    *,
+    warning: str | None = None,
+) -> str:
+    line = FILE_UNCHANGED_STUB.format(shown=shown, start=start_line, end=end_line, total=total_lines)
+    return f"{warning}\n{line}" if warning else line
+
+
+def _outline_unavailable(shown: str, reason: str, *, warning: str | None = None) -> str:
+    line = f"# {shown} (outline unavailable: {reason} — call read without outline=true)"
+    return f"{warning}\n{line}" if warning else line
+
+
+def format_outline(
+    file_path: str,
+    text: str,
+    offset: int = 1,
+    limit: int = MAX_LINES_DEFAULT,
+    *,
+    shown: str,
+    warning: str | None = None,
+) -> str:
+    """Format a compact, line-numbered AST symbol outline for *text* of *file_path*."""
+    from openprogram.state.code_index import SUPPORTED_OUTLINE_SUFFIXES, extract_file_outline, source_lines
+    from openprogram.state.store.session.weight import quarters
+
+    total_lines = len(source_lines(file_path, text))
+    lang, symbols, error_note = extract_file_outline(file_path, content=text)
+    if lang is None:
+        ext = os.path.splitext(file_path)[1].lower() or "<none>"
+        supported = ", ".join(SUPPORTED_OUTLINE_SUFFIXES)
+        return _outline_unavailable(
+            shown,
+            f"unsupported file type {ext!r}, {total_lines} lines; supported: {supported}",
+            warning=warning,
+        )
+    if error_note is not None:
+        return _outline_unavailable(shown, f"{error_note}, {total_lines} lines", warning=warning)
+
+    filtered = offset > 1 or limit < MAX_LINES_DEFAULT
+    range_start = max(1, offset)
+    range_end = range_start + max(1, limit) - 1
+    if filtered:
+        symbols = [
+            s for s in symbols
+            if (s.end_line or s.line) >= range_start and s.line <= range_end
+        ]
+
+    range_note = f", lines {range_start}-{min(total_lines, range_end)}" if filtered else ""
+    if not symbols:
+        header = f"# {shown} (outline, {total_lines} lines, {lang}{range_note}, 0 symbols — call read without outline=true)"
+        return f"{warning}\n{header}" if warning else header
+
+    header = f"# {shown} (outline, {total_lines} lines, {lang}{range_note}, {len(symbols)} symbols)"
+    if warning:
+        header = f"{warning}\n{header}"
+
+    max_q = _page_quarters()
+    used_q = quarters(header) + 1
+    rows: list[str] = []
+    truncated_at: int | None = None
+    for idx, sym in enumerate(symbols):
+        s_line = sym.line
+        e_line = sym.end_line or s_line
+        loc = f"L{s_line}" if e_line <= s_line else f"L{s_line}-L{e_line}"
+        depth = sym.qualname.count(".")
+        indent = "  " * depth
+        sig = sym.signature or ""
+        if len(sig) > _MAX_OUTLINE_SIG_CHARS:
+            sig = sig[: _MAX_OUTLINE_SIG_CHARS - 2] + "…)"
+        row = f"{indent}{loc}  {sym.kind} {sym.qualname}{sig}"
+        row_q = quarters(row) + 1
+        note_reserve = quarters(f"\n…[{len(symbols) - idx} more symbols omitted; narrow with offset/limit]")
+        if rows and used_q + row_q + note_reserve > max_q:
+            truncated_at = idx
+            break
+        rows.append(row)
+        used_q += row_q
+
+    body = header + "\n" + "\n".join(rows)
+    if truncated_at is not None:
+        omitted = len(symbols) - truncated_at
+        next_line = symbols[truncated_at].line
+        body += f"\n…[{omitted} more symbols omitted; continue with offset={next_line}]"
+    return body
+
+
+def _read_outline(
+    file_path: str,
+    offset: int,
+    limit: int,
+    *,
+    file_size: int,
+    shown: str,
+    warning: str | None = None,
+) -> str:
+    """Decode *file_path* and return its structural AST symbol outline."""
+    if file_size > _MAX_BASELINE_BYTES:
+        return _outline_unavailable(
+            shown,
+            f"file exceeds {_MAX_BASELINE_BYTES // (1024 * 1024)} MB outline limit",
+            warning=warning,
+        )
+    native = filesystem_path(file_path)
+    try:
+        with open(native, "rb") as head:
+            first = head.read(HEAD_BYTES)
+        wide = wide_encoding(first)
+        encoding = wide[0][:6] if wide else "utf-8-sig" if first.startswith(codecs.BOM_UTF8) else "utf-8"
+        legacy = _legacy_text(file_path) if encoding == "utf-8" else None
+        if legacy:
+            text = legacy[0]
+        else:
+            with open(native, "r", encoding=encoding, errors="replace") as stream:
+                text = stream.read()
+    except OSError as exc:
+        return f"Error reading {file_path}: {type(exc).__name__}: {exc}"
+    return format_outline(file_path, text, offset, limit, shown=shown, warning=warning)
+
+
 def execute(file_path: str,
             offset: int | None = 1,
             limit: int | None = MAX_LINES_DEFAULT,
             region: list[int] | None = None,
-            cells: str | None = None) -> Any:
+            cells: str | None = None,
+            outline: bool = False,
+            force: bool = False) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
-        file_path: Absolute path of the file to read.
-        offset: Line number to start reading from (1-based). Null uses default 1.
-            For PDF files this is the first PAGE to read.
-        limit: Maximum number of lines to return. Null uses default 2000.
-            For PDF files this is the number of PAGES (default 20).
-        region: For an image: [left, top, right, bottom] in pixels of the
-            original, to see that part in full size. Null shows it all.
-        cells: For a workbook: "Sheet1", "A1:F40" or "Sheet1!A1:F40".
-            Null shows every sheet from its first row.
+        file_path: Absolute path.
+        offset: 1-based start line/page/slide.
+        limit: Max lines (2000) or PDF pages (20).
+        region: Image crop [l, t, r, b] px.
+        cells: Sheet/range (e.g. "Sheet1!A1:F40").
+        outline: AST symbol outline only.
+        force: Bypass unchanged-file stub.
     """
     if region is not None and len(region) != 4:
         return "Error: region is [left, top, right, bottom], in pixels of the image"
@@ -329,6 +468,8 @@ def execute(file_path: str,
     # Normalize these pagination defaults before either text or PDF handling.
     offset = 1 if offset is None else offset
     limit = MAX_LINES_DEFAULT if limit is None else limit
+    outline = bool(outline)
+    force = bool(force)
 
     # An SSH conversation reads the remote disk.
     from ._remote import is_mesh_uri, mesh_read, remote_target
@@ -339,11 +480,11 @@ def execute(file_path: str,
     if kept is not None:
         file_path = kept
     elif _remote_fs is not None:
-        return _remote.read(_remote_fs, file_path, offset, limit, region, cells)
+        return _remote.read(_remote_fs, file_path, offset, limit, region, cells, outline=outline)
     if is_mesh_uri(file_path):
         if region is not None:
             return _NO_REGION.format(file_path)
-        return mesh_read(file_path, offset, limit)
+        return mesh_read(file_path, offset, limit, outline=outline)
 
     # Worktree-aware resolution: relative paths bind to the active
     # worktree root when one is set; absolute paths outside the
@@ -394,12 +535,16 @@ def execute(file_path: str,
         ok, fifo_out = _read_fifo_bounded(file_path)
         if not ok:
             return fifo_out
+        if outline:
+            return format_outline(file_path, fifo_out, offset, limit, shown=file_path, warning=outside_warning)
         return numbered_page(
             fifo_out.splitlines(), offset, limit,
             shown=file_path, path=file_path, warning=outside_warning)
 
     from . import _office
     if _office.is_office(file_path, native):
+        if outline:
+            return _outline_unavailable(file_path, "office document", warning=outside_warning)
         _mark_read_baseline(file_path)
         return _office.read_office(native, st.st_size, offset, limit, cells,
                                    shown=file_path, path=file_path, warning=outside_warning)
@@ -407,6 +552,8 @@ def execute(file_path: str,
         return _office.NO_CELLS.format(file_path)
 
     if _is_pdf(file_path):
+        if outline:
+            return _outline_unavailable(file_path, "PDF document", warning=outside_warning)
         _mark_read_baseline(file_path)
         out = _read_pdf(file_path, offset, limit)
         if outside_warning:
@@ -414,6 +561,8 @@ def execute(file_path: str,
         return out
 
     if _is_binary(file_path):
+        if outline:
+            return _outline_unavailable(file_path, "binary file", warning=outside_warning)
         _mark_read_baseline(file_path)
         try:
             info = os.stat(native)
@@ -436,6 +585,16 @@ def execute(file_path: str,
             out = f"{outside_warning}\n{out}"
         return out
 
+    if outline:
+        return _read_outline(
+            file_path,
+            offset,
+            limit,
+            file_size=st.st_size,
+            shown=file_path,
+            warning=outside_warning,
+        )
+
     return _read_text_streamed(
         file_path,
         offset,
@@ -444,6 +603,7 @@ def execute(file_path: str,
         shown=file_path,
         path=file_path,
         warning=outside_warning,
+        force=force,
     )
 
 
@@ -543,6 +703,24 @@ def legacy_text(raw: bytes) -> tuple[str, str] | None:
     return file.text, f"[{note}, and an edit keeps this encoding]"
 
 
+def _compute_line_cap(
+    total_display: int | str,
+    wide_total: int,
+    shown: str,
+    path: str,
+    warning: str | None,
+    max_page_q: int,
+) -> tuple[int, int]:
+    from openprogram.state.store.session.weight import quarters
+
+    fixed = (quarters(f"# {shown} (lines {wide_total}-{wide_total} of {total_display})\n")
+             + (quarters(warning) + 1 if warning else 0)
+             + quarters(_continue_note(wide_total, wide_total, total_display, path)))
+    budget = max_page_q - fixed
+    line_cap = max(80, min(MAX_LINE_LENGTH, (budget - quarters(f"{wide_total:>6}\t…[truncated]")) // 4))
+    return budget, line_cap
+
+
 def _read_text_streamed(
     file_path: str,
     offset: int,
@@ -552,28 +730,61 @@ def _read_text_streamed(
     shown: str,
     path: str,
     warning: str | None = None,
+    force: bool = False,
 ) -> str:
     """Stream text file line-by-line with bounded memory while preserving ``numbered_page`` output."""
     from openprogram.state.store.session.weight import quarters
+    from openprogram.state.store.snapshot import read_tracking as _rt
 
     start = max(1, offset) - 1
     want = max(1, limit)
     max_page_q = _page_quarters()
+    native = filesystem_path(file_path)
 
+    # The whole file is the baseline, also of a page. It is recorded before the text is read, so a
+    # save in between makes the next edit ask for a new read.
+    bounded = file_size <= _MAX_BASELINE_BYTES
+    active_session = bounded and _rt.is_active_session()
+
+    # Unchanged-file re-read deduplication: when the active uncompacted branch
+    # already holds this exact file hash covering the requested line range at
+    # compatible line truncation, emit a cache-safe 1-line stub.
+    if active_session and not force:
+        prior = _rt.delivered_ranges(file_path)
+        if prior:
+            hashed = _hash_file_sha1(native)
+            if hashed is not None:
+                cur_sha1, _cur_size = hashed
+                matching_totals = [r.total_lines for r in prior if r.sha1 == cur_sha1 and r.total_lines >= 1]
+                if matching_totals:
+                    prior_total = matching_totals[-1]
+                    _, req_line_cap = _compute_line_cap(
+                        prior_total, prior_total, shown, path, warning, max_page_q,
+                    )
+                    hit = _rt.check_delivered(
+                        file_path,
+                        cur_sha1,
+                        offset=offset,
+                        limit=limit,
+                        line_cap=req_line_cap,
+                        ranges=prior,
+                    )
+                    if hit is not None:
+                        req_start, req_end, hit_total = hit
+                        return _unchanged_stub(shown, req_start, req_end, hit_total, warning=warning)
+
+    st_before = _stat_key(native) if active_session else None
     window: list[str] = []
     approx_q = 0
     total = 0
     tail_chars = 0
     total_exact = True
 
-    # The whole file is the baseline, also of a page. It is recorded before the text is read, so a
-    # save in between makes the next edit ask for a new read.
-    bounded = file_size <= _MAX_BASELINE_BYTES
     if bounded:
         _mark_read_baseline(file_path)
 
     try:
-        with open(filesystem_path(file_path), "rb") as head:
+        with open(native, "rb") as head:
             first = head.read(HEAD_BYTES)
         wide = wide_encoding(first)
         # Each of these reads the byte order mark and leaves it out, as edit does.
@@ -582,7 +793,7 @@ def _read_text_streamed(
         if legacy:
             warning = f"{warning}\n{legacy[1]}" if warning else legacy[1]
         with (io.StringIO(legacy[0], newline=None) if legacy
-              else open(filesystem_path(file_path), "r", encoding=encoding, errors="replace")) as f:
+              else open(native, "r", encoding=encoding, errors="replace")) as f:
             for line_idx, (line_text, raw_chars) in enumerate(_iter_bounded_lines(f, MAX_LINE_LENGTH + 1)):
                 total = line_idx + 1
                 if line_idx < start:
@@ -611,20 +822,18 @@ def _read_text_streamed(
     end = min(total, start + want) if total_exact else (start + want)
     wide_total = total if total_exact else max(total, end)
 
-    fixed = (quarters(f"# {shown} (lines {wide_total}-{wide_total} of {total_display})\n")
-             + (quarters(warning) + 1 if warning else 0)
-             + quarters(_continue_note(wide_total, wide_total, total_display, path)))
-    budget = max_page_q - fixed
-    line_cap = max(80, min(MAX_LINE_LENGTH, (budget - quarters(f"{wide_total:>6}\t…[truncated]")) // 4))
+    budget, line_cap = _compute_line_cap(total_display, wide_total, shown, path, warning, max_page_q)
 
     rows: list[str] = []
     used = 0
+    any_line_truncated = False
     for idx_offset, text in enumerate(window):
         i = start + idx_offset
         if i >= end:
             break
         if len(text) > line_cap:
             text = text[:line_cap] + "…[truncated]"
+            any_line_truncated = True
         row = f"{i + 1:>6}\t{text}"
         weight = quarters(row) + 1
         if rows and used + weight > budget:
@@ -638,6 +847,24 @@ def _read_text_streamed(
         header = f"{warning}\n{header}"
     if not rows:
         return header + "\n(empty range)"
+
+    if active_session and total_exact and st_before is not None and _stat_key(native) == st_before:
+        hashed_after = _hash_file_sha1(native)
+        if hashed_after is not None and _stat_key(native) == st_before:
+            try:
+                _rt.mark_delivered(
+                    file_path,
+                    hashed_after[0],
+                    hashed_after[1],
+                    start_line=start + 1,
+                    end_line=shown_end,
+                    total_lines=total,
+                    line_cap=line_cap,
+                    truncated_lines=any_line_truncated,
+                )
+            except Exception:
+                _log.debug("delivered read range not recorded for %s", file_path, exc_info=True)
+
     body = header + "\n" + "\n".join(rows)
     if shown_end < end:
         body += _continue_note(shown_end, end, total_display, path)
@@ -710,4 +937,4 @@ tool_profiles.register(read.name, tool_profiles.ToolProfile(
 ))
 
 
-__all__ = ["execute", "read"]
+__all__ = ["FILE_UNCHANGED_STUB", "execute", "format_outline", "read"]

@@ -12,16 +12,18 @@ name for.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import shlex
+from collections.abc import Mapping
 from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 from openprogram.runtime import program_host
 from openprogram.runtime.permissions import file_safety, policy, refusal
 from openprogram.runtime.permissions.auto_mode.classifier import safe_call
-from openprogram.runtime.permissions.modes import global_default_permission
+from openprogram.runtime.permissions.modes import global_default_permission, resolve_mode
 from openprogram.runtime.permissions.refusal import Decision
 from openprogram.runtime.permissions.rule import parse_rule
 from openprogram.runtime.permissions.tool_profiles import NamedCall
@@ -34,9 +36,16 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "sh": "bash",
     "zsh": "bash",
     "shell": "bash",
+    "shell_command": "bash",
+    "exec_command": "bash",
+    "local_shell": "bash",
     "terminal": "bash",
     "command": "bash",
     "run_command": "bash",
+    "run_shell_command": "bash",
+    "run_terminal_cmd": "bash",
+    "run_terminal_command": "bash",
+    "shelltoolcall": "bash",
     "execute": "bash",
     "exec": "bash",
     "powershell": "bash",
@@ -44,6 +53,10 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "cmd": "bash",
     "edit": "edit",
     "edit_file": "edit",
+    "edit_file_content": "edit",
+    "edittoolcall": "edit",
+    "multiedit": "edit",
+    "str_replace_editor": "edit",
     "replace_file_content": "edit",
     "multi_replace_file_content": "edit",
     "patch": "edit",
@@ -51,25 +64,33 @@ _TOOL_NAME_MAP: dict[str, str] = {
     "write": "write",
     "write_file": "write",
     "write_to_file": "write",
+    "writetoolcall": "write",
     "create_file": "write",
     "read": "read",
     "read_file": "read",
+    "readtoolcall": "read",
     "view_file": "read",
+    "view_file_outline": "read",
+    "view_code_item": "read",
     "glob": "read",
     "grep": "read",
+    "ripgrep": "read",
     "ls": "read",
     "list_dir": "read",
+    "list_directory": "read",
     "list_files": "read",
     "search": "read",
     "find_by_name": "read",
     "grep_search": "read",
     "fetch": "web_fetch",
+    "webfetch": "web_fetch",
     "web_fetch": "web_fetch",
+    "read_url_content": "web_fetch",
 }
 
 #: The names agents give the argument that is a shell call's command line.
 _COMMAND_KEYS = ("command", "cmd", "command_line", "commandLine", "CommandLine", "shell_command", "script")
-_PATH_KEYS = ("path", "file_path", "target_file", "file", "notebook_path")
+_PATH_KEYS = ("path", "file_path", "filePath", "target_file", "targetFile", "TargetFile", "file", "notebook_path")
 _FOLDER_KEYS = ("workdir", "cwd", "directory", "dir_path")
 
 
@@ -178,8 +199,178 @@ def _tool(name: str) -> Any:
     return program_host.host().get(name) or SimpleNamespace(name=name)
 
 
+def effective_mode(req: Any) -> str:
+    """The canonical permission mode of ``req``, else ``global_default_permission()``."""
+    return resolve_mode(getattr(req, "permission_mode", None))
+
+
 def _mode(req: Any) -> str:
-    return str(getattr(req, "permission_mode", None) or global_default_permission())
+    return effective_mode(req)
+
+
+# --- external harness permission-mode mappers ------------------------------
+
+_CLAUDE_MODES = {
+    "default": "ask",
+    "plan": "plan",
+    "auto": "auto",
+    "bypasspermissions": "bypass",
+}
+
+_CODEX_SANDBOX_ALIASES = {
+    "danger-full-access": "danger-full-access",
+    "dangerfullaccess": "danger-full-access",
+    "disabled": "danger-full-access",
+    "workspace-write": "workspace-write",
+    "workspacewrite": "workspace-write",
+    "read-only": "read-only",
+    "readonly": "read-only",
+}
+
+_CODEX_AUTO_REVIEWERS = frozenset({"auto_review", "guardian_subagent"})
+
+_ANTIGRAVITY_MODES = {
+    "turbo": "bypass",
+    "auto": "auto",
+    "default": "auto",
+    "request_review": "ask",
+}
+
+
+def claude_permission_mode(raw: Any, *, allow_accept_edits: bool = False) -> Optional[str]:
+    """Map Claude Code's ``permissions.defaultMode`` to OpenProgram's canonical mode, or None."""
+    if not isinstance(raw, str):
+        return None
+    token = raw.strip().lower()
+    if token == "acceptedits":
+        return "acceptEdits" if allow_accept_edits else None
+    return _CLAUDE_MODES.get(token)
+
+
+def _codex_sandbox_token(raw: Any) -> str:
+    """Normalize a Codex ``sandbox_mode`` string or ``sandbox_policy`` JSON/dict."""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return ""
+        if text.startswith("{"):
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                return ""
+        else:
+            return _CODEX_SANDBOX_ALIASES.get(text.lower(), "")
+    if not isinstance(raw, Mapping):
+        return ""
+    kind = str(raw.get("type") or "").strip().lower()
+    if kind in _CODEX_SANDBOX_ALIASES:
+        return _CODEX_SANDBOX_ALIASES[kind]
+    if kind == "managed":
+        fs = raw.get("file_system")
+        if isinstance(fs, Mapping):
+            entries = fs.get("entries")
+            if isinstance(entries, list) and entries:
+                has_path_write = any(
+                    isinstance(entry, Mapping)
+                    and str(entry.get("access") or "").lower() == "write"
+                    and isinstance(entry.get("path"), Mapping)
+                    and str(entry["path"].get("type") or "").lower() == "path"
+                    for entry in entries
+                )
+                if has_path_write:
+                    return "workspace-write"
+                if str(fs.get("type") or "").lower() == "restricted":
+                    return "read-only"
+    return ""
+
+
+def codex_thread_permission_mode(
+    approval_policy: Any,
+    sandbox_policy: Any,
+    approvals_reviewer: Any = None,
+    *,
+    allow_accept_edits: bool = False,
+) -> Optional[str]:
+    """Map Codex's ``(approval_policy, sandbox_mode/sandbox_policy, approvals_reviewer)``
+    to OpenProgram's canonical mode without silently weakening permissions."""
+    approval = approval_policy.strip().lower() if isinstance(approval_policy, str) else ""
+    sandbox = _codex_sandbox_token(sandbox_policy)
+    reviewer = approvals_reviewer.strip().lower() if isinstance(approvals_reviewer, str) else ""
+    if not approval and not sandbox:
+        return None
+    if approval == "never":
+        if sandbox == "danger-full-access":
+            return "bypass"
+        if sandbox == "workspace-write":
+            return "auto"
+        if sandbox == "read-only":
+            return "plan"
+        return None
+    if approval == "untrusted":
+        return "ask"
+    if approval in ("on-request", "on-failure"):
+        if sandbox == "read-only":
+            return "ask"
+        if sandbox == "danger-full-access":
+            return "ask"
+        if reviewer in _CODEX_AUTO_REVIEWERS:
+            return "auto"
+        if sandbox == "workspace-write" and allow_accept_edits:
+            return "acceptEdits"
+        return "ask"
+    if not approval and sandbox == "read-only":
+        return "ask"
+    return None
+
+
+def codex_effective_permission_fields(config: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    """Return ``(approval_policy, sandbox_mode, approvals_reviewer)`` from a parsed Codex
+    ``config.toml``, respecting an active ``[profiles.<name>]`` table when set."""
+    if not isinstance(config, Mapping):
+        return None, None, None
+    profile_name = config.get("profile")
+    profiles = config.get("profiles")
+    active = (
+        profiles.get(profile_name)
+        if isinstance(profile_name, str) and profile_name and isinstance(profiles, Mapping)
+        else None
+    )
+    active_map = active if isinstance(active, Mapping) else {}
+    return (
+        active_map.get("approval_policy", config.get("approval_policy")),
+        active_map.get("sandbox_mode", config.get("sandbox_mode")),
+        active_map.get("approvals_reviewer", config.get("approvals_reviewer")),
+    )
+
+
+def codex_permission_mode(config: Mapping[str, Any], *, allow_accept_edits: bool = False) -> Optional[str]:
+    """Map a parsed Codex ``config.toml`` table to OpenProgram's canonical mode, or None."""
+    approval, sandbox, reviewer = codex_effective_permission_fields(config)
+    return codex_thread_permission_mode(approval, sandbox, reviewer, allow_accept_edits=allow_accept_edits)
+
+
+def antigravity_permission_mode(raw: Any) -> Optional[str]:
+    """Map an Antigravity ``permissionPreset`` / ``globalPreset`` value to OpenProgram's mode."""
+    from openprogram.runtime.harnesses.antigravity.client import normalize_permission_preset
+
+    token = normalize_permission_preset(raw if isinstance(raw, str) else None)
+    return _ANTIGRAVITY_MODES.get(token or "")
+
+
+def hermes_permission_mode(config: Mapping[str, Any]) -> Optional[str]:
+    """Map Hermes Agent's ``approvals.mode`` (``off`` / ``smart`` / ``manual``) to OpenProgram's mode."""
+    if not isinstance(config, Mapping):
+        return None
+    approvals = config.get("approvals")
+    if not isinstance(approvals, Mapping) or "mode" not in approvals:
+        return None
+    raw = approvals.get("mode")
+    # PyYAML 1.1 parses unquoted ``mode: off`` as bool False.
+    if raw is False:
+        return "bypass"
+    if not isinstance(raw, str):
+        return None
+    return {"off": "bypass", "smart": "auto", "manual": "ask"}.get(raw.strip().lower())
 
 
 #: The outcomes of a decision, the strictest first.
@@ -295,8 +486,9 @@ def allowed_now(req: Any, *, tool: str, arguments: dict[str, Any] | None = None,
     (Bypass, or a rule). Auto is not asked again: it already sent the card."""
     def check() -> bool:
         current = current_request(req)
-        return _mode(current) == "bypass" and evaluate_harness_permission(
-            current, tool=tool, arguments=arguments, kind=kind).outcome == "allow"
+        decision = evaluate_harness_permission(
+            current, tool=tool, arguments=arguments, kind=kind)
+        return decision.outcome == "allow" and (_mode(current) == "bypass" or decision.layer == "rule")
     return check
 
 
@@ -318,9 +510,16 @@ def plan_mode_prefix(req: Any) -> str:
 
 __all__ = [
     "allowed_now",
+    "antigravity_permission_mode",
+    "claude_permission_mode",
+    "codex_effective_permission_fields",
+    "codex_permission_mode",
+    "codex_thread_permission_mode",
     "command_shell_of",
     "current_request",
+    "effective_mode",
     "evaluate_harness_permission",
+    "hermes_permission_mode",
     "known_call",
     "known_calls",
     "live_verdict",

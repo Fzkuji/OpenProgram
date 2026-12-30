@@ -13,7 +13,7 @@ from tests.support.transcript.live_server import SESSION_ID, live_chat
 
 LIVE = "lc_0123456789abcdef"
 ASKED = {"role": "user", "text": "scroll down", "item": "1"}
-STEP = {"role": "step", "text": "scroll down 3", "item": "3-1", "ok": True, "result": "scrolled", "jpeg": b"\xff\xd8screen\xff\xd9"}
+STEP = {"role": "step", "text": "scroll down 3", "item": "3-1", "ok": True, "result": "scrolled", "jpeg": b"\xff\xd8\xff\xe0screen\xff\xd9"}
 BEGUN = {"role": "assistant", "text": "One moment.", "item": "2"}
 ANSWER = {"role": "assistant", "text": "There it is.", "item": "4"}
 

@@ -9,8 +9,8 @@ from openprogram.runtime.execution.worker_calls import SubprocessWorkerCalls
 _CALL_RUNNER = "openprogram.runtime.jobs.runner.worker_runner:call_runner"
 
 _WORKER_METHODS = frozenset({
-    "admit_job_entity", "await_job", "cancel_execution", "get_job", "get_job_resource_view",
-    "list_jobs", "spawn_job", "stopped_execution",
+    "admit_job_entity", "await_job", "await_jobs", "cancel_execution", "get_job",
+    "get_job_resource_view", "list_jobs", "spawn_job", "stopped_execution",
 })
 
 
@@ -44,6 +44,27 @@ class WorkerRunner:
 
     def spawn_job(self, *args: Any, on_accepted=None, borrow_current_claim: bool = False, **kwargs: Any) -> str:
         return self._calls.call(_CALL_RUNNER, "spawn_job", *args, callback=on_accepted, **kwargs)
+
+    def await_jobs(
+        self,
+        job_ids: Any,
+        *,
+        timeout: float | None = None,
+        wait_all: bool = False,
+        cancel_event: Any = None,
+        steer_event: Any = None,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Forward event-barrier waits over RPC without unpicklable local Event objects."""
+        del cancel_event, steer_event
+        return self._calls.call(
+            _CALL_RUNNER,
+            "await_jobs",
+            tuple(job_ids),
+            timeout=timeout,
+            wait_all=bool(wait_all),
+            execution_id=execution_id,
+        )
 
     def __getattr__(self, method: str):
         if method not in _WORKER_METHODS:

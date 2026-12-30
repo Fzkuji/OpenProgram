@@ -1,13 +1,18 @@
 """Deferred tool loading: which schemas a request sends, and the tool_search tool that loads the rest."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import contextvars
 from typing import Any, Iterable, Optional
-from openprogram.models.providers.types import AgentTool, AgentToolResult
+from openprogram.models.providers.settings.tool_search_spec import (
+    active_deferred_tool_proxy,
+)
+from openprogram.models.providers.types import AgentTool, AgentToolResult, ToolCall
 from openprogram.models.providers.types import TextContent
 from openprogram.programs._host.runtime import (
     Tier,
     _allowed_tool_names,
+    _departed,
     _turn_resident_names,
     all_tools,
     application_of,
@@ -19,6 +24,7 @@ from openprogram.programs._host.runtime import (
     tool_tier,
     unavailable_reason,
 )
+from openprogram.runtime.permissions import tool_profiles
 
 
 # ---------------------------------------------------------------------------
@@ -324,7 +330,10 @@ def _tool_search_run(
 
 
 def _tool_search(
-    select: str, *, max_results: int = _TOOL_SEARCH_MAX_RESULTS,
+    select: str,
+    *,
+    max_results: int = _TOOL_SEARCH_MAX_RESULTS,
+    proxy_mode: bool = False,
 ) -> tuple[str, list[AgentTool], str]:
     """Argument format mirrors Claude Code's ``ToolSearch``:
 
@@ -343,10 +352,10 @@ def _tool_search(
     ``record_note``), because a provider that sends a search's result as
     definitions alone never sends its text.
 
-    After this call the matched tools' full schemas appear in the
-    provider tools array on the next provider request. Calling a deferred tool
-    *before* it has been loaded triggers an InputValidationError on
-    most providers because the schema isn't in the request.
+    In ``proxy_mode`` (providers without native deferred tool search), the
+    returned schemas instruct the model to invoke tools in-place via
+    ``tool_search(call="<name>", arguments={...})`` and the caller omits
+    ``details["loads"]`` so ``tools[]`` stays byte-identical (0 KV cache breaks).
     """
     payload = select.strip()
     if not payload:
@@ -371,9 +380,9 @@ def _tool_search(
             payload_for_names = payload
 
     if explicit:
-        return _tool_search_by_name(payload_for_names)
+        return _tool_search_by_name(payload_for_names, proxy_mode=proxy_mode)
 
-    return _tool_search_by_keyword(payload, max_results=max_results)
+    return _tool_search_by_keyword(payload, max_results=max_results, proxy_mode=proxy_mode)
 
 
 def record_note(details: Optional[dict[str, Any]], note: str) -> Optional[dict[str, Any]]:
@@ -406,6 +415,12 @@ _SCHEMA_PREAMBLE = (
     "THIS turn, by constructing the call from the schema below."
 )
 
+_PROXY_SCHEMA_PREAMBLE = (
+    "Their full schemas follow. Invoke any of them in THIS turn via "
+    '`tool_search(call="<name>", arguments={...})` (keeps the tools list '
+    "fixed for prompt caching)."
+)
+
 
 def already_callable_text(name: str) -> str:
     """What a search for a tool the model already has answers.
@@ -431,13 +446,31 @@ def _in_scope(name: str) -> Optional[AgentTool]:
     A Claude-style ToolSearch request may capitalize built-in names.
     Resolve only inside this turn's allowed set; never broaden scope."""
     allowed = _allowed_tool_names.get()
+    dispatch = tool_profiles.dispatch_tools()
+    if dispatch is not None:
+        by_name = {t.name: t for t in dispatch}
+        matched = by_name.get(name)
+        if matched is None:
+            lowered = name.lower()
+            matched = next((t for t in dispatch if t.name.lower() == lowered), None)
+        if matched is not None:
+            if allowed is not None and matched.name not in allowed:
+                return None
+            return None if tool_tier(matched) is Tier.HIDDEN else matched
     if (allowed is not None and name not in allowed and get(name) is None
             and name.lower() in allowed):
         name = name.lower()
-    return get(name) if allowed is None or name in allowed else None
+    if allowed is not None and name not in allowed:
+        return None
+    found = get(name)
+    return None if found is None or tool_tier(found) is Tier.HIDDEN else found
 
 
-def _tool_search_by_name(payload: str) -> tuple[str, list[AgentTool], str]:
+def _tool_search_by_name(
+    payload: str,
+    *,
+    proxy_mode: bool = False,
+) -> tuple[str, list[AgentTool], str]:
     requested = [n.strip() for n in payload.split(",") if n.strip()]
     if not requested:
         text = "Error: pass tool names like `select:name1,name2`."
@@ -463,8 +496,10 @@ def _tool_search_by_name(payload: str) -> tuple[str, list[AgentTool], str]:
                      + _NO_SEARCH_NEEDED)
     parts = list(notes)
     if loaded:
-        parts.append(f"Loaded {len(loaded)} deferred tool"
-                     f"{'s' if len(loaded) != 1 else ''}. {_SCHEMA_PREAMBLE}")
+        verb = "Found" if proxy_mode else "Loaded"
+        preamble = _PROXY_SCHEMA_PREAMBLE if proxy_mode else _SCHEMA_PREAMBLE
+        parts.append(f"{verb} {len(loaded)} deferred tool"
+                     f"{'s' if len(loaded) != 1 else ''}. {preamble}")
         parts.append("<functions>")
         parts.extend(f"<function>{_tool_schema_line(t)}</function>" for t in loaded)
         parts.append("</functions>")
@@ -476,7 +511,12 @@ def _namespace_of(t: Any) -> str:
     return str(getattr(t, "_mcp_server", None) or application_of(tool_owner(t)) or "")
 
 
-def _tool_search_by_keyword(query: str, *, max_results: int) -> tuple[str, list[AgentTool], str]:
+def _tool_search_by_keyword(
+    query: str,
+    *,
+    max_results: int,
+    proxy_mode: bool = False,
+) -> tuple[str, list[AgentTool], str]:
     """Rank the deferred tools in scope against ``query`` and load the top
     hits (``tool_rank``: Pi's BM25 over name, description, search hint,
     schema and namespace).
@@ -500,11 +540,19 @@ def _tool_search_by_keyword(query: str, *, max_results: int) -> tuple[str, list[
     # A query that is exactly one tool's name names that tool: it is loaded
     # alone, as ``select:`` would, and nothing is ranked.
     if _in_scope(query.strip()) is not None:
-        return _tool_search_by_name(query.strip())
+        return _tool_search_by_name(query.strip(), proxy_mode=proxy_mode)
 
     allowed = _allowed_tool_names.get()
+    dispatch = tool_profiles.dispatch_tools()
+    pool_by_name: dict[str, AgentTool] = {}
+    if dispatch is not None:
+        for t in dispatch:
+            pool_by_name[t.name] = t
+    else:
+        for t in all_tools():
+            pool_by_name[t.name] = t
     candidates = sorted(
-        (t for t in all_tools()
+        (t for t in pool_by_name.values()
          if tool_tier(t) is Tier.DEFERRED and not callable_now(t)
          and (allowed is None or t.name in allowed)
          and all(req in t.name.lower() for req in required)),
@@ -526,11 +574,13 @@ def _tool_search_by_keyword(query: str, *, max_results: int) -> tuple[str, list[
         return text, [], text
 
     top = matched[:max_results]
+    verb = "Found" if proxy_mode else "Loaded"
+    preamble = _PROXY_SCHEMA_PREAMBLE if proxy_mode else _SCHEMA_PREAMBLE
     head = (
-        f"Loaded {len(top)} deferred tool"
+        f"{verb} {len(top)} deferred tool"
         f"{'s' if len(top) != 1 else ''} matching {query!r} "
         f"(top {len(top)} of {len(matched)} matches). "
-        f"{_SCHEMA_PREAMBLE}"
+        f"{preamble}"
     )
     lines = ["<functions>"]
     lines += [f"<function>{_tool_schema_line(t)}</function>" for t in top]
@@ -563,41 +613,275 @@ def _server_instructions(loaded: list[AgentTool]) -> str:
                      f"not by the user):\n{text}" for server, text in said.items())
 
 
+_SELF_PROXY_NAMES = frozenset({"tool_search", "toolsearch"})
+
+
+def _proxy_target_name(args: Mapping[str, Any] | None) -> str:
+    """Target tool name for a proxy invocation, or '' for discovery/ambiguous calls."""
+    if not isinstance(args, Mapping):
+        return ""
+    select_raw = args.get("select")
+    if select_raw is not None and str(select_raw).strip():
+        return ""
+    call_raw = args.get("call")
+    if call_raw is None:
+        return ""
+    return str(call_raw).strip()
+
+
+def _resolve_proxy_target(name: str) -> Optional[AgentTool]:
+    """Resolve ``name`` inside the active turn's allowed tools without broadening scope.
+
+    Never resolves ``tool_search`` itself or any ``Tier.HIDDEN`` entry.
+    Prefers the turn's bound dispatch tools so wrappers such as
+    ``refused_while_unavailable`` and Agent-method runtime wrappers are preserved.
+    """
+    clean = name.strip()
+    if not clean or clean.lower() in _SELF_PROXY_NAMES:
+        return None
+    allowed = _allowed_tool_names.get()
+    dispatch = tool_profiles.dispatch_tools()
+    if dispatch is not None:
+        by_name = {t.name: t for t in dispatch}
+        target = by_name.get(clean)
+        if target is None:
+            lowered = clean.lower()
+            target = next((t for t in dispatch if t.name.lower() == lowered), None)
+        if target is None:
+            return None
+        if allowed is not None and target.name not in allowed:
+            return None
+        if target.name.lower() in _SELF_PROXY_NAMES or tool_tier(target) is Tier.HIDDEN:
+            return None
+        return target
+    target = _in_scope(clean)
+    if target is None or target.name.lower() in _SELF_PROXY_NAMES or tool_tier(target) is Tier.HIDDEN:
+        return None
+    return target
+
+
+def _proxy_named_call(args: Mapping[str, Any]) -> tool_profiles.NamedCall | None:
+    """The target call that ``tool_search(call=..., arguments=...)`` executes."""
+    target_name = _proxy_target_name(args)
+    if not target_name:
+        return None
+    target = _resolve_proxy_target(target_name)
+    if target is None:
+        return None
+    raw_arguments = args.get("arguments")
+    if raw_arguments is None:
+        arguments: dict[str, Any] = {}
+    elif isinstance(raw_arguments, Mapping):
+        arguments = dict(raw_arguments)
+    else:
+        return None
+    return tool_profiles.NamedCall(target, arguments, held_in="arguments", outer_allows=False)
+
+
+def _target_reads_only(tool: Any, args: dict[str, Any]) -> bool:
+    if tool is None:
+        return False
+    if "write" in (getattr(tool, "_path_params", None) or {}).values():
+        return False
+    target_profile = tool_profiles.profile(tool.name)
+    if target_profile is not None:
+        if target_profile.written_paths is not None or target_profile.file_changes is not None:
+            return False
+        if target_profile.reads_only is not None:
+            return bool(target_profile.reads_only(args))
+    return tool.name in tool_profiles.READ_ONLY_TOOLS
+
+
+def _target_runs_beside_others(tool: Any, args: dict[str, Any]) -> bool:
+    if _target_reads_only(tool, args):
+        return True
+    if tool is None or "write" in (getattr(tool, "_path_params", None) or {}).values():
+        return False
+    target_profile = tool_profiles.profile(tool.name)
+    if target_profile is None or target_profile.written_paths is not None or target_profile.file_changes is not None:
+        return False
+    return bool(target_profile.runs_beside_others and target_profile.runs_beside_others(args))
+
+
+def _proxy_unresolved_is_harmless(args: Mapping[str, Any]) -> bool:
+    """True only when an active turn's bound tool list proves an unresolved proxy call cannot run.
+
+    Outside an active dispatch round (``dispatch_tools() is None``, such as paused
+    approval-wait reconciliation) or when ``arguments`` is malformed, fail closed
+    so an unresolved MCP or turn-local tool is never treated as read-only / safe.
+    """
+    if tool_profiles.dispatch_tools() is None:
+        return False
+    raw_arguments = args.get("arguments")
+    return raw_arguments is None or isinstance(raw_arguments, Mapping)
+
+
+def _proxy_reads_only(args: Mapping[str, Any] | None) -> bool:
+    """Discovery searches only read; proxied invocations inherit the entire target chain's profile."""
+    if not isinstance(args, Mapping):
+        return True
+    target_name = _proxy_target_name(args)
+    if not target_name:
+        return True
+    steps = tool_profiles.named_call_steps("tool_search", args)
+    if not steps:
+        return _proxy_unresolved_is_harmless(args)
+    return all(_target_reads_only(step.tool, step_args) for step, step_args in steps)
+
+
+def _proxy_runs_beside_others(args: Mapping[str, Any] | None) -> bool:
+    if not isinstance(args, Mapping):
+        return True
+    target_name = _proxy_target_name(args)
+    if not target_name:
+        return True
+    steps = tool_profiles.named_call_steps("tool_search", args)
+    if not steps:
+        return _proxy_unresolved_is_harmless(args)
+    return all(_target_runs_beside_others(step.tool, step_args) for step, step_args in steps)
+
+
+def _active_proxy_named_call() -> Any:
+    """Return the active ``GuardedToolCall.named`` for the running ``tool_search`` call, if any."""
+    from openprogram.runtime.tool_calls.call import current_call
+
+    active = current_call()
+    if active is not None and active.tool is not None and active.tool.name == "tool_search":
+        return active.named
+    return None
+
+
+def _make_direct_proxy_call(call_id: str, asked: tool_profiles.NamedCall) -> tuple[Any, type[Exception]]:
+    """Build a direct ``GuardedToolCall`` fallback when invoked outside ``tool_dispatch``."""
+    from openprogram.runtime.permissions import refusal
+    from openprogram.runtime.tool_calls.call import GuardedToolCall
+
+    named = GuardedToolCall(
+        asked.tool,
+        ToolCall(id=f"{call_id}:{asked.tool.name}", name=asked.tool.name, arguments=asked.arguments),
+        tools=tool_profiles.dispatch_tools() or (),
+        origin="tool",
+    )
+    return named, refusal.Refused
+
+
+async def _execute_proxy_call(
+    call_id: str,
+    target_name: str,
+    args: dict[str, Any],
+    cancel: Any,
+    on_update: Any,
+) -> AgentToolResult:
+    if target_name.lower() in _SELF_PROXY_NAMES:
+        return AgentToolResult(
+            content=[TextContent(text="Error: tool_search cannot invoke itself.")],
+            details={},
+            is_error=True,
+        )
+    active_named = _active_proxy_named_call()
+    if active_named is not None:
+        return await active_named.execute(cancel, on_update)
+
+    asked = _proxy_named_call(args)
+    if asked is None:
+        if target_name in _departed:
+            return AgentToolResult(
+                content=[TextContent(text=unavailable_text(target_name))],
+                details={},
+                is_error=True,
+            )
+        return AgentToolResult(
+            content=[TextContent(
+                text=(
+                    f"Tool '{target_name}' is not available in this conversation. "
+                    "Call tool_search(select=...) to discover available deferred tools."
+                ),
+            )],
+            details={},
+            is_error=True,
+        )
+
+    # Direct fallback when called outside GuardedToolCall (e.g. unit tests invoking
+    # tool_search.execute directly): still enforces schema, hooks, skill & envelope limits.
+    named, refused_exc = _make_direct_proxy_call(call_id, asked)
+    try:
+        await named.ask()
+        ended = await named.admit()
+        result = await named.execute(cancel, on_update) if ended is None else ended
+        result = await named.ask_after(result)
+        result = named.finish(result)
+        named.report(result)
+        return result
+    except refused_exc as refused:
+        return refused.result(mode=None)
+    except Exception as exc:
+        return AgentToolResult(
+            content=[TextContent(text=str(exc))],
+            details={},
+            is_error=True,
+        )
+
+
 async def _tool_search_execute(call_id, args, cancel, on_update):
     if not isinstance(args, dict):
         args = {}
-    select = str(args.get("select") or "")
+    select_raw = args.get("select")
+    select = str(select_raw).strip() if select_raw is not None else ""
+    call_raw = args.get("call")
+    call_name = str(call_raw).strip() if call_raw is not None else ""
+
+    if select and call_name:
+        return AgentToolResult(
+            content=[TextContent(
+                text="Error: pass either `select` (discover schemas) or `call` (invoke tool), not both.",
+            )],
+            details={},
+            is_error=True,
+        )
+    if call_name:
+        return await _execute_proxy_call(call_id, call_name, args, cancel, on_update)
+    if not select:
+        return AgentToolResult(
+            content=[TextContent(
+                text="Error: pass `select` (`select:name1,name2` or keywords) to discover tools, "
+                "or `call` with `arguments` to invoke a deferred tool.",
+            )],
+            details={},
+            is_error=True,
+        )
+
     raw_max = args.get("max_results")
     try:
         max_results = int(raw_max) if raw_max is not None else _TOOL_SEARCH_MAX_RESULTS
     except (TypeError, ValueError):
         max_results = _TOOL_SEARCH_MAX_RESULTS
     max_results = max(1, min(max_results, 20))
-    text, loaded, note = _tool_search(select, max_results=max_results)
+    proxy_mode = active_deferred_tool_proxy()
+    text, loaded, note = _tool_search(select, max_results=max_results, proxy_mode=proxy_mode)
     if instructions := _server_instructions(loaded):
         text = f"{text}\n{instructions}"
         note = "\n".join(part for part in (note, instructions) if part)
-    return AgentToolResult(content=[TextContent(text=text)],
-                           details=record_note(record_loads(None, loaded) if loaded else None, note))
+    base_details = None if (proxy_mode or not loaded) else record_loads(None, loaded)
+    return AgentToolResult(
+        content=[TextContent(text=text)],
+        details=record_note(base_details, note),
+    )
 
 
 tool_search = AgentTool(
     name="tool_search",
     description=(
-        "Load the schema of a deferred tool so you can call it. Deferred "
-        "tools are the ones named in the deferred tools list: only their "
-        "names are sent at the start. A tool already in your tools list is "
-        "callable as it is and never needs a search. This returns the "
-        "matching deferred tools with full schemas, so you can call them "
-        "immediately in the same turn.\n"
+        "Discover schemas of deferred tools (listed in `<deferred-tools>`) or "
+        "invoke one in-place. A tool already in your tools list is callable as "
+        "it is and never needs tool_search.\n"
         "\n"
-        "Query forms:\n"
-        "  `select:name1,name2`  — load exactly these tools by name; a "
-        "tool's name alone does the same.\n"
-        "  `notebook jupyter`    — keyword search; up to 5 best matches "
-        "ranked by tool name, description, parameters and server.\n"
-        "  `+slack send`         — `+`-prefixed terms HARD-filter on "
-        "the name; remaining terms rank within survivors."
+        "Discovery (`select`):\n"
+        "  `select:name1,name2` or exact name — return those schemas.\n"
+        "  `keyword1 keyword2` — BM25 search (top `max_results`, default 5); "
+        "`+term` requires `term` in tool name.\n"
+        "\n"
+        "Proxy invoke (`call` + `arguments`): run a deferred tool in-place "
+        "without modifying the tools list."
     ),
     parameters={
         "type": "object",
@@ -605,21 +889,24 @@ tool_search = AgentTool(
             "select": {
                 "type": "string",
                 "description": (
-                    "Either `select:name1,name2` (or one exact tool name) "
-                    "to load exactly those tools, "
-                    "or a free-text keyword query (space-separated, "
-                    "use `+keyword` to require a term in the tool name)."
+                    "`select:name1,name2`, exact tool name, or keyword query "
+                    "(`+term` filters tool name)."
                 ),
             },
             "max_results": {
                 "type": "integer",
-                "description": (
-                    "For keyword queries: how many top matches to load "
-                    "(default 5)."
-                ),
+                "description": "Max keyword matches (default 5).",
+            },
+            "call": {
+                "type": "string",
+                "description": "Exact name of a deferred tool to invoke in-place.",
+            },
+            "arguments": {
+                "type": "object",
+                "description": "JSON arguments object for `call`.",
             },
         },
-        "required": ["select"],
+        "required": [],
     },
     label="tool_search",
     execute=_tool_search_execute,
@@ -635,6 +922,11 @@ set_tier(tool_search, Tier.RESIDENT)  # the loader never defers itself
 register(tool_search,
          toolsets=["default", "core", "research", "browser",
                    "coding", "vision", "memory"])
+tool_profiles.register("tool_search", tool_profiles.ToolProfile(
+    named_call=_proxy_named_call,
+    reads_only=_proxy_reads_only,
+    runs_beside_others=_proxy_runs_beside_others,
+))
 
 
 #: Deferred tool names listed in a prompt's catalog; the rest are counted.

@@ -33,7 +33,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from openprogram.models.usage.event import (
     CALL_KIND_CHAT,
@@ -68,6 +68,49 @@ REFRESH_FOR_S = 1800
 MIN_PAUSES = 20
 # The cache lifetime applies to these APIs (explicit cache markers).
 CACHE_LIFETIME_APIS = frozenset({"anthropic-messages", "bedrock-converse-stream"})
+
+#: Ordered occupancy bands for CLM-Epoch budget awareness and compaction.
+OccupancyBand = Literal["normal", "soft_warn", "soft_commit", "hard_compact"]
+OCCUPANCY_BANDS: tuple[OccupancyBand, ...] = (
+    "normal",
+    "soft_warn",
+    "soft_commit",
+    "hard_compact",
+)
+#: Default minimum share of the hard compaction limit reserved as intra-turn headroom.
+INTRA_TURN_MIN_HEADROOM_SHARE = 0.10
+#: Default multiplier applied to max(last 3 step growths) for burst safety margin.
+INTRA_TURN_RECENT_STEP_MULTIPLIER = 2.0
+#: Number of recent step sizes inspected when computing burst safety margin.
+INTRA_TURN_RECENT_STEP_WINDOW = 3
+
+
+@dataclass(frozen=True)
+class CLMBudgetSnapshot:
+    """Single-source-of-truth CLM-Epoch budget thresholds and occupancy state."""
+
+    tokens: int
+    window: int
+    soft_warn: int
+    soft_commit: int
+    hard_compact: int
+    band: OccupancyBand
+    occupancy_ratio: float
+    headroom_to_hard: int
+    safety_margin: int
+    urgent: bool
+
+
+@dataclass(frozen=True)
+class CLMCompactionStats:
+    """Observed CLM self-commit vs harness compaction telemetry over a period."""
+
+    clm_epoch_commits: int = 0
+    harness_compactions: int = 0
+    self_commit_share: float = 0.0
+    tokens_saved_clm: int = 0
+    tokens_saved_harness: int = 0
+    unexpected_breaks: int = 0
 
 
 @dataclass(frozen=True)
@@ -205,6 +248,7 @@ class Tuning:
     days: float
     compaction: list[CompactionAdvice] = field(default_factory=list)
     cache: CacheAdvice | None = None
+    clm: CLMCompactionStats | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -305,6 +349,383 @@ def _threshold(percent: int, window: int, limit: int = 0) -> int:
     reply's reserve in both)."""
     at = int(percent / 100 * window)
     return (min(at, limit) if limit else at) - output_reserve_for(window)
+
+
+def hard_compact_tokens(
+    window: int,
+    *,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> int:
+    """Effective hard automatic compaction threshold in tokens for ``window``.
+
+    When ``include_output_reserve`` is True (default), returns the total-window
+    occupancy threshold matching ``settings.auto_compact_tokens(window)`` and
+    ``DefaultContextEngine.should_auto_compact``. When False, subtracts
+    :func:`output_reserve_for` so callers comparing raw prompt input tokens
+    exclude the reply reserve.
+
+    Passing ``auto_compact_pct`` overrides live settings (matching
+    ``DefaultContextEngine(auto_compact_pct=...)``); ``token_limit`` applies on
+    top only when explicitly given alongside it.
+    """
+    if window <= 0:
+        return 0
+    if auto_compact_pct is not None:
+        pct = max(0.0, min(1.0, float(auto_compact_pct)))
+        raw = int(window * pct)
+        if token_limit is not None and token_limit > 0:
+            raw = min(raw, int(token_limit))
+    else:
+        from openprogram.state.settings import setting_value
+
+        pct_int = int(setting_value("context.auto_compact_percent"))
+        share = window * pct_int // 100
+        limit = (
+            int(token_limit)
+            if token_limit is not None
+            else int(setting_value("context.auto_compact_token_limit") or 0)
+        )
+        raw = min(share, limit) if limit > 0 else share
+    if not include_output_reserve:
+        return max(0, raw - output_reserve_for(window, output_reserve))
+    return max(0, raw)
+
+
+def _clm_ratios(
+    *,
+    warn_ratio: float | None = None,
+    commit_ratio: float | None = None,
+) -> tuple[float, float]:
+    from openprogram.state.settings import clm_compaction_settings
+
+    overrides: dict[str, Any] = {}
+    if warn_ratio is not None:
+        overrides["clm_soft_warn_ratio"] = warn_ratio
+    if commit_ratio is not None:
+        overrides["clm_soft_commit_ratio"] = commit_ratio
+    cfg = clm_compaction_settings(overrides=overrides or None)
+    return cfg.clm_soft_warn_ratio, cfg.clm_soft_commit_ratio
+
+
+def _clm_threshold_pair(
+    window: int,
+    *,
+    warn_ratio: float | None = None,
+    commit_ratio: float | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> tuple[int, int, int]:
+    """Return ``(soft_warn, soft_commit, hard_compact)`` strictly ordered when ``hard > 0``."""
+    hard = hard_compact_tokens(
+        window,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    if hard <= 0:
+        return 0, 0, 0
+    w_ratio, c_ratio = _clm_ratios(warn_ratio=warn_ratio, commit_ratio=commit_ratio)
+    commit = int(hard * c_ratio)
+    warn = int(hard * w_ratio)
+    if hard >= 4:
+        commit = max(2, min(hard - 1, commit))
+        warn = max(1, min(commit - 1, warn))
+    else:
+        commit = min(hard, commit)
+        warn = min(commit, warn)
+    return warn, commit, hard
+
+
+def soft_warn_tokens(
+    window: int,
+    *,
+    ratio: float | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> int:
+    """Token threshold where the first CLM-Epoch budget awareness cue fires."""
+    warn, _commit, _hard = _clm_threshold_pair(
+        window,
+        warn_ratio=ratio,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    return warn
+
+
+def soft_commit_tokens(
+    window: int,
+    *,
+    ratio: float | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> int:
+    """Token threshold where the stronger CLM-Epoch commit cue fires."""
+    _warn, commit, _hard = _clm_threshold_pair(
+        window,
+        commit_ratio=ratio,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    return commit
+
+
+def occupancy_band(
+    tokens: int,
+    window: int,
+    *,
+    warn_ratio: float | None = None,
+    commit_ratio: float | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> OccupancyBand:
+    """Classify ``tokens`` inside ``window`` into ``normal``, ``soft_warn``,
+    ``soft_commit``, or ``hard_compact``."""
+    if window <= 0 or tokens <= 0:
+        return "normal"
+    warn, commit, hard = _clm_threshold_pair(
+        window,
+        warn_ratio=warn_ratio,
+        commit_ratio=commit_ratio,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    if hard <= 0:
+        return "normal"
+    if tokens >= hard:
+        return "hard_compact"
+    if tokens >= commit:
+        return "soft_commit"
+    if tokens >= warn:
+        return "soft_warn"
+    return "normal"
+
+
+def intra_turn_safety_margin(
+    window: int,
+    *,
+    recent_step_tokens: Sequence[int] = (),
+    hard_limit: int | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    min_share: float = INTRA_TURN_MIN_HEADROOM_SHARE,
+    recent_multiplier: float = INTRA_TURN_RECENT_STEP_MULTIPLIER,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> int:
+    """Headroom (in tokens) before ``hard_limit`` at which an active tool loop
+    should urgently compact/commit to avoid intra-turn overshoot.
+
+    Follows CLM Appendix G's adaptive headroom formula:
+    ``max(min_share * hard_limit, recent_multiplier * max(last 3 steps))``,
+    capped to ``hard_limit // 2`` so urgency never triggers below 50% of the
+    effective hard compaction limit even after a single oversized tool step.
+    """
+    limit = (
+        hard_compact_tokens(
+            window,
+            auto_compact_pct=auto_compact_pct,
+            token_limit=token_limit,
+            output_reserve=output_reserve,
+            include_output_reserve=include_output_reserve,
+        )
+        if hard_limit is None
+        else max(0, int(hard_limit))
+    )
+    if limit <= 0:
+        return 0
+    share = max(0.0, min(0.5, float(min_share)))
+    floor_margin = int(limit * share)
+    recent = [max(0, int(step)) for step in tuple(recent_step_tokens)[-INTRA_TURN_RECENT_STEP_WINDOW:]]
+    burst_margin = int(max(recent, default=0) * max(0.0, float(recent_multiplier)))
+    return min(limit // 2, max(floor_margin, burst_margin))
+
+
+def intra_turn_urgent(
+    tokens: int,
+    window: int,
+    *,
+    recent_step_tokens: Sequence[int] = (),
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    min_share: float = INTRA_TURN_MIN_HEADROOM_SHARE,
+    recent_multiplier: float = INTRA_TURN_RECENT_STEP_MULTIPLIER,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> bool:
+    """Whether remaining headroom below hard compaction is within the adaptive
+    intra-turn safety margin."""
+    if window <= 0 or tokens <= 0:
+        return False
+    hard = hard_compact_tokens(
+        window,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    if hard <= 0:
+        return False
+    headroom = max(0, hard - int(tokens))
+    margin = intra_turn_safety_margin(
+        window,
+        recent_step_tokens=recent_step_tokens,
+        hard_limit=hard,
+        min_share=min_share,
+        recent_multiplier=recent_multiplier,
+    )
+    return int(tokens) >= hard or headroom <= margin
+
+
+def clm_budget_snapshot(
+    tokens: int,
+    window: int,
+    *,
+    recent_step_tokens: Sequence[int] = (),
+    warn_ratio: float | None = None,
+    commit_ratio: float | None = None,
+    auto_compact_pct: float | None = None,
+    token_limit: int | None = None,
+    min_share: float = INTRA_TURN_MIN_HEADROOM_SHARE,
+    recent_multiplier: float = INTRA_TURN_RECENT_STEP_MULTIPLIER,
+    output_reserve: int | None = None,
+    include_output_reserve: bool = True,
+) -> CLMBudgetSnapshot:
+    """Compute all CLM-Epoch threshold numbers, occupancy band, and adaptive
+    intra-turn urgency in one consistent snapshot."""
+    used = max(0, int(tokens))
+    warn, commit, hard = _clm_threshold_pair(
+        window,
+        warn_ratio=warn_ratio,
+        commit_ratio=commit_ratio,
+        auto_compact_pct=auto_compact_pct,
+        token_limit=token_limit,
+        output_reserve=output_reserve,
+        include_output_reserve=include_output_reserve,
+    )
+    if window <= 0 or hard <= 0:
+        return CLMBudgetSnapshot(
+            tokens=used,
+            window=max(0, int(window)),
+            soft_warn=0,
+            soft_commit=0,
+            hard_compact=0,
+            band="normal",
+            occupancy_ratio=0.0,
+            headroom_to_hard=0,
+            safety_margin=0,
+            urgent=False,
+        )
+    if used >= hard:
+        band: OccupancyBand = "hard_compact"
+    elif used >= commit:
+        band = "soft_commit"
+    elif used >= warn:
+        band = "soft_warn"
+    else:
+        band = "normal"
+    headroom = max(0, hard - used)
+    margin = intra_turn_safety_margin(
+        window,
+        recent_step_tokens=recent_step_tokens,
+        hard_limit=hard,
+        min_share=min_share,
+        recent_multiplier=recent_multiplier,
+    )
+    return CLMBudgetSnapshot(
+        tokens=used,
+        window=int(window),
+        soft_warn=warn,
+        soft_commit=commit,
+        hard_compact=hard,
+        band=band,
+        occupancy_ratio=round(used / hard, 4),
+        headroom_to_hard=headroom,
+        safety_margin=margin,
+        urgent=(used > 0 and (used >= hard or headroom <= margin)),
+    )
+
+
+def observe_clm_compactions(rows: Iterable[dict[str, Any]]) -> CLMCompactionStats:
+    """Summarize CLM self-commit vs harness compaction transitions and token
+    savings from ledger rows carrying ``expected`` and ``break_cause``.
+
+    Previous prompt sizes are tracked per lane
+    ``(session_id, call_kind, call_label, agent_id)`` so interleaved
+    ``exec``, ``goal_verification``, or subagent calls on the same session do
+    not distort token savings on the primary chat lane.
+    """
+    from openprogram.models.usage.prefix_fingerprint import (
+        EXPECTED_CLM_EPOCH_COMMIT,
+        EXPECTED_COMPACTION,
+    )
+
+    prev_by_lane: dict[tuple[str, str, str, str], int] = {}
+    clm_commits = 0
+    harness_compactions = 0
+    tokens_saved_clm = 0
+    tokens_saved_harness = 0
+    unexpected_breaks = 0
+
+    for row in rows:
+        sid = str(row.get("session_id") or "")
+        lane_key = (
+            sid,
+            str(row.get("call_kind") or ""),
+            str(row.get("call_label") or ""),
+            str(row.get("agent_id") or ""),
+        )
+        prompt = int(
+            (row.get("input_tokens") or 0)
+            + (row.get("cache_read_tokens") or 0)
+            + (row.get("cache_write_tokens") or 0)
+        )
+        prev = prev_by_lane.get(lane_key)
+        if sid and prompt > 0:
+            prev_by_lane[lane_key] = prompt
+        cause = str(row.get("break_cause") or "").strip()
+        if not cause:
+            continue
+        expected_raw = str(row.get("expected") or "").strip()
+        expected_set = {part for part in expected_raw.split(",") if part}
+        saved = max(0, prev - prompt) if (prev is not None and prompt > 0) else 0
+        if EXPECTED_CLM_EPOCH_COMMIT in expected_set:
+            clm_commits += 1
+            tokens_saved_clm += saved
+        elif EXPECTED_COMPACTION in expected_set:
+            harness_compactions += 1
+            tokens_saved_harness += saved
+        elif not expected_set and cause not in {"ttl", "server"}:
+            unexpected_breaks += 1
+
+    total = clm_commits + harness_compactions
+    share = round(clm_commits / total, 4) if total > 0 else 0.0
+    return CLMCompactionStats(
+        clm_epoch_commits=clm_commits,
+        harness_compactions=harness_compactions,
+        self_commit_share=share,
+        tokens_saved_clm=tokens_saved_clm,
+        tokens_saved_harness=tokens_saved_harness,
+        unexpected_breaks=unexpected_breaks,
+    )
 
 
 def _cheaper_enough(cost: float, low: float) -> bool:
@@ -493,25 +914,54 @@ def tune(
         calls, current=str(setting_value("models.prompt_cache_ttl")), weigh=weigh,
         refreshed_until=now if setting_value("models.prompt_cache_refresh") else None,
     )
+    if hasattr(ledger, "read"):
+        try:
+            placeholders = ", ".join("?" for _ in TURN_KINDS)
+            with ledger.read() as conn:
+                event_rows = conn.execute(
+                    "SELECT session_id, agent_id, call_kind, call_label, "
+                    "input_tokens, cache_read_tokens, cache_write_tokens, "
+                    "expected, break_cause FROM usage_events "
+                    f"WHERE tokens_known = 1 AND ts >= ? AND call_kind IN ({placeholders}) ORDER BY ts",
+                    (since, *TURN_KINDS),
+                ).fetchall()
+            result.clm = observe_clm_compactions(dict(r) for r in event_rows)
+        except Exception:
+            result.clm = None
     return result
 
 
 __all__ = [
+    "CLMBudgetSnapshot",
+    "CLMCompactionStats",
     "CacheAdvice",
     "Call",
     "CompactionAdvice",
     "Facts",
+    "INTRA_TURN_MIN_HEADROOM_SHARE",
+    "INTRA_TURN_RECENT_STEP_MULTIPLIER",
+    "INTRA_TURN_RECENT_STEP_WINDOW",
+    "OCCUPANCY_BANDS",
+    "OccupancyBand",
     "Point",
     "Tuning",
     "Weights",
     "advise_cache",
     "advise_compaction",
     "calls_from",
+    "clm_budget_snapshot",
+    "hard_compact_tokens",
+    "intra_turn_safety_margin",
+    "intra_turn_urgent",
     "observe",
+    "observe_clm_compactions",
+    "occupancy_band",
     "pauses",
     "refreshes_for",
     "replay_cache",
     "replay_compaction",
+    "soft_commit_tokens",
+    "soft_warn_tokens",
     "streams",
     "tune",
     "weights_for",

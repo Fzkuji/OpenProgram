@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 
 from openprogram.state import paths as state_paths
 from openprogram.state.files import frontmatter as _h
@@ -96,17 +97,51 @@ def project_files(project: str | os.PathLike) -> list[ProjectFile]:
             for md, text in _style_files(folder / "output-styles") if md.resolve().is_relative_to(folder)]
 
 
+_PLUGIN_STYLES_LOCK = threading.RLock()
+_PLUGIN_STYLES: dict[tuple[str, str], str] = {}
+
+
+def register_plugin_style(plugin_name: str, style_name: str, text: str) -> None:
+    """Register one plugin-contributed output style (strictly below built-ins, user, and project styles)."""
+    pname = str(plugin_name or "").strip()
+    sname = str(style_name or "").strip()
+    body = str(text or "").strip()
+    if not pname or not sname or sname == DEFAULT_STYLE or sname in BUILTIN_STYLES or not body:
+        return
+    with _PLUGIN_STYLES_LOCK:
+        _PLUGIN_STYLES[(pname, sname)] = body
+
+
+def unregister_plugin_style(plugin_name: str, style_name: str | None = None) -> None:
+    """Unregister one or all output styles contributed by *plugin_name*."""
+    pname = str(plugin_name or "").strip()
+    with _PLUGIN_STYLES_LOCK:
+        if style_name is None:
+            for key in [k for k in _PLUGIN_STYLES if k[0] == pname]:
+                _PLUGIN_STYLES.pop(key, None)
+        else:
+            _PLUGIN_STYLES.pop((pname, str(style_name).strip()), None)
+
+
 def list_styles(project: str | os.PathLike | None = None) -> dict[str, str]:
     """Every available style name mapped to its prompt text.
 
-    Built-ins first, then the user's ``*.md`` files and the trusted ones of
-    ``project`` (a folder) overriding them. ``default`` is always present and
-    always empty.
+    Precedence (lowest to highest): plugin-contributed styles, built-ins,
+    the user's ``*.md`` files, and the trusted ones of ``project`` (a folder).
+    ``default`` is always present and always empty.
     """
-    styles: dict[str, str] = {DEFAULT_STYLE: "", **BUILTIN_STYLES}
+    styles: dict[str, str] = {}
+    with _PLUGIN_STYLES_LOCK:
+        plugin_items = sorted(_PLUGIN_STYLES.items())
+    for (_plugin, style_name), body in plugin_items:
+        if style_name != DEFAULT_STYLE and style_name not in BUILTIN_STYLES and body:
+            styles[style_name] = body
+    styles.update(BUILTIN_STYLES)
+    styles[DEFAULT_STYLE] = ""
     styles.update((md.stem, _body(text)) for md, text in _style_files(user_dir()))
     if project is not None:
         styles.update((file.name, _body(file.text)) for file in project_files(project) if file.refusal is None)
+    styles[DEFAULT_STYLE] = ""
     return styles
 
 
@@ -140,6 +175,8 @@ __all__ = [
     "get_active_style",
     "list_styles",
     "project_files",
+    "register_plugin_style",
     "style_text",
+    "unregister_plugin_style",
     "user_dir",
 ]

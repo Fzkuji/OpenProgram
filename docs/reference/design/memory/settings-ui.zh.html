@@ -21,8 +21,8 @@
 <tr><th scope="row">自动写入</th><td><code translate="no">memory.writer.enabled</code></td><td><strong>开</strong></td></tr>
 <tr><th scope="row">写入频率</th><td><code translate="no">memory.writer.trigger_tokens</code></td><td>8K、<strong>16K</strong>、32K</td></tr>
 <tr><th scope="row">写入后校验</th><td><code translate="no">memory.writer.verify</code></td><td><strong>关</strong></td></tr>
-<tr><th scope="row">检索方法</th><td><code translate="no">memory.retrieval.method</code></td><td>Agent、<strong>关键词（BM25）</strong>、语义、混合</td></tr>
-<tr><th scope="row">Embedding 模型</th><td></td><td>状态；缺失时有 <strong>Install</strong>：含依赖约 110 MB，不含约 90 MB</td></tr>
+<tr><th scope="row">检索方法</th><td><code translate="no">memory.retrieval.method</code></td><td><strong>自动</strong>（可用时混合，否则 BM25 回退）、Agent、关键词（BM25）、语义、混合</td></tr>
+<tr><th scope="row">Embedding 模型</th><td><code translate="no">memory.retrieval.embedding_model</code></td><td>状态；缺失时有 <strong>Install</strong>：含依赖约 110 MB，不含约 90 MB；可选多语预设或本机 ONNX 路径</td></tr>
 <tr><th scope="row">混合权重</th><td><code translate="no">memory.retrieval.hybrid.weighting</code></td><td>权重见<a href="../../../capabilities/memory-settings.zh.html">记忆设置</a>。默认<strong>自动</strong>。仅混合。</td></tr>
 <tr><th scope="row">同主题加权</th><td><code translate="no">memory.retrieval.hybrid.file_boost</code></td><td><strong>开</strong>。仅混合。</td></tr>
 <tr><th scope="row">检索数量</th><td><code translate="no">memory.retrieval.top_k</code></td><td>3、<strong>5</strong>、8、10。Agent 模式下禁用。</td></tr>

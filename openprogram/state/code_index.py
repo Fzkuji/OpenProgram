@@ -32,6 +32,9 @@ from openprogram.host._platform.filesystem import is_directory_link
 
 _log = logging.getLogger(__name__)
 
+DEFAULT_MAX_FILES = 15_000
+_GIT_LIST_TIMEOUT_S = 10.0
+
 _SKIP_DIRS = frozenset({
     ".git",
     ".hg",
@@ -47,6 +50,129 @@ _SKIP_DIRS = frozenset({
     "build",
     ".next",
 })
+
+_SECONDARY_PRIORITY_DIRS = frozenset({
+    "examples",
+    "example",
+    "scripts",
+    "tools",
+    "docs",
+    "doc",
+    "migrations",
+    "benchmarks",
+    "bench",
+    "samples",
+    "demo",
+})
+_TEST_PRIORITY_DIRS = frozenset({
+    "tests",
+    "test",
+    "__tests__",
+    "spec",
+    "specs",
+    "fixtures",
+    "fixture",
+    "testdata",
+    "__mocks__",
+    "mocks",
+    "snapshots",
+    "__snapshots__",
+})
+_LOW_PRIORITY_GEN_DIRS = frozenset({
+    "vendor",
+    "third_party",
+    "third-party",
+    "generated",
+    "gen",
+    "auto",
+    "autogen",
+})
+
+
+def _source_file_priority(rel: str) -> tuple[int, int, str]:
+    """Deterministic priority key for capping large repositories (lower sorts first)."""
+    parts = rel.lower().split("/")
+    name = parts[-1]
+    dir_parts = parts[:-1]
+    if any(p in _LOW_PRIORITY_GEN_DIRS for p in dir_parts) or name.endswith(
+        (".pb.go", ".pb.ts", ".generated.ts", ".d.ts", ".min.js")
+    ):
+        tier = 3
+    elif (
+        any(p in _TEST_PRIORITY_DIRS for p in dir_parts)
+        or name.startswith("test_")
+        or name.endswith(
+            (
+                "_test.py",
+                "_test.go",
+                ".test.ts",
+                ".test.tsx",
+                ".test.js",
+                ".test.jsx",
+                ".spec.ts",
+                ".spec.tsx",
+                ".spec.js",
+                ".spec.jsx",
+            )
+        )
+    ):
+        tier = 2
+    elif any(p in _SECONDARY_PRIORITY_DIRS for p in dir_parts):
+        tier = 1
+    else:
+        tier = 0
+    return (tier, len(dir_parts), rel)
+
+
+def _git_ls_source_relpaths(root: Path) -> list[str] | None:
+    """Fast-path source file discovery via ``git ls-files``; ``None`` when unavailable."""
+    if not (root / ".git").exists():
+        return None
+    import subprocess
+    from openprogram.host._platform.process_ownership import run_with_deadline
+    from openprogram.state.files.git_long_paths import LONG_PATH_OPTIONS
+
+    try:
+        proc = run_with_deadline(
+            [
+                "git",
+                *LONG_PATH_OPTIONS,
+                "-c",
+                "core.fsmonitor=false",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            cwd=str(root),
+            timeout=_GIT_LIST_TIMEOUT_S,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+
+    rels: list[str] = []
+    seen: set[str] = set()
+    for raw in proc.stdout.split(b"\x00"):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8", errors="replace").replace("\\", "/").lstrip("./")
+        if not rel or rel in seen:
+            continue
+        dot = rel.rfind(".")
+        if dot < 0 or rel[dot:].lower() not in _SUPPORTED_SUFFIXES:
+            continue
+        parts = rel.split("/")
+        if any(part in _SKIP_DIRS or part.startswith(".") for part in parts[:-1]):
+            continue
+        seen.add(rel)
+        rels.append(rel)
+    rels.sort()
+    return rels
 
 def load_ignore_matcher(root: Path) -> Callable[[str, bool], bool]:
     """Load ``.gitignore`` / ``.ignore`` patterns under *root* returning ``is_ignored(rel_posix, is_dir)``."""
@@ -160,14 +286,18 @@ _IDENT_SPLIT_RE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z][a-z]|\b)")
 _TS_CLASS_RE = re.compile(r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)")
 _TS_TYPE_RE = re.compile(r"^\s*(?:export\s+)?(interface|type|enum)\s+([A-Za-z_]\w*)")
 _TS_FUNC_RE = re.compile(
-    r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_]\w*)\s*\(([^)]*)\)"
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_]\w*)\s*(?:<[^>]*>\s*)?\(([^)]*)\)"
 )
 _TS_ARROW_RE = re.compile(
-    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*(?:async\s+)?\(([^)]*)\)\s*(?::[^=]+)?=>"
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?\(([^)]*)\)\s*(?::[^=]+)?=>"
 )
 _TS_METHOD_RE = re.compile(
-    r"^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+|readonly\s+|override\s+)*([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?::[^{;]+)?\{"
+    r"^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+|readonly\s+|override\s+)*([A-Za-z_]\w*)\s*(?:<[^>]*>\s*)?\(([^)]*)\)\s*(?::[^{;]+)?\{"
 )
+_TS_EXPORT_VAR_RE = re.compile(r"^\s*export\s+(?:const|let|var)\s+([A-Za-z_]\w*)\b")
+_TS_EXPORT_LIST_RE = re.compile(r"^\s*export\s+(?:type\s+)?\{([^}]*)\}")
+_TS_EXPORT_STAR_RE = re.compile(r"""^\s*export\s+\*\s+(?:as\s+([A-Za-z_]\w*)\s+)?from\s+['"]([^'"]+)['"]""")
+_TS_EXPORT_DEFAULT_RE = re.compile(r"^\s*export\s+default\s+([A-Za-z_]\w*)?")
 _TS_IMPORT_RE = re.compile(r"""(?:from\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\))""")
 
 _GO_TYPE_RE = re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b")
@@ -1155,6 +1285,12 @@ def _extract_brace_calls(
 
 def _extract_ts_js(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
     lines = _line_texts(relpath, text)
+    line_deltas = [0] * len(lines)
+    for cur_idx, _col, ch in _iter_code_chars(lines):
+        if ch == "{":
+            line_deltas[cur_idx] += 1
+        elif ch == "}":
+            line_deltas[cur_idx] -= 1
     symbols: list[RepoSymbol] = []
     imports: list[str] = []
     current_class: str | None = None
@@ -1170,7 +1306,7 @@ def _extract_ts_js(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str]
             cname = cm.group(1)
             symbols.append(RepoSymbol(relpath=relpath, name=cname, qualname=cname, kind="class", line=lineno))
             current_class = cname
-            class_depth = brace_depth + max(1, raw.count("{") - raw.count("}"))
+            class_depth = brace_depth + max(1, line_deltas[lineno - 1])
         else:
             tm = _TS_TYPE_RE.match(raw)
             if tm:
@@ -1218,7 +1354,7 @@ def _extract_ts_js(relpath: str, text: str) -> tuple[list[RepoSymbol], list[str]
                                     signature=_norm_sig(mm.group(2)),
                                 )
                             )
-        brace_depth += raw.count("{") - raw.count("}")
+        brace_depth = max(0, brace_depth + line_deltas[lineno - 1])
         if current_class is not None and brace_depth < class_depth:
             current_class = None
     return symbols, sorted(set(imports)), _extract_brace_calls(lines, symbols)
@@ -1406,11 +1542,16 @@ class RepoCodeIndex:
         t_imps = self._tbl_for(is_pg, "imports")
         t_calls = self._tbl_for(is_pg, "call_edges")
         t_chunks = self._tbl_for(is_pg, "symbol_chunks")
+        t_meta = self._tbl_for(is_pg, "index_meta")
         id_col = "BIGSERIAL PRIMARY KEY" if is_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
         int64_type = "BIGINT" if is_pg else "INTEGER"
         blob_type = "BYTEA" if is_pg else "BLOB"
         idx_prefix = f"ci_{self._repo_hash}_" if is_pg else "idx_"
         schema_sql = f"""
+            CREATE TABLE IF NOT EXISTS {t_meta} (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS {t_files} (
                 relpath TEXT PRIMARY KEY,
                 mtime_ns {int64_type} NOT NULL,
@@ -1627,29 +1768,58 @@ class RepoCodeIndex:
     def _escape_like(value: str) -> str:
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-    def _iter_source_files(self, *, max_files: int, max_bytes: int) -> list[tuple[str, Path, str, int, int]]:
+    def _get_meta_locked(self, key: str, default: str | None = None) -> str | None:
+        t_meta = self._tbl("index_meta")
+        row = self._conn.execute(f"SELECT value FROM {t_meta} WHERE key = ? LIMIT 1", (key,)).fetchone()
+        return str(row["value"]) if row is not None else default
+
+    def _set_meta_locked(self, key: str, value: str) -> None:
+        t_meta = self._tbl("index_meta")
+        self._conn.execute(
+            f"""
+            INSERT INTO {t_meta} (key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, str(value)),
+        )
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        """Read a string value from ``index_meta``."""
+        with self._lock:
+            return self._get_meta_locked(key, default)
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Persist a key/value pair in ``index_meta``."""
+        with self._lock:
+            with self._tx():
+                self._set_meta_locked(key, value)
+
+    def is_warmup_complete(self) -> bool:
+        """Whether this index has completed a full (or prioritized-capped) warmup."""
+        return self.get_meta("warmup_complete") == "1"
+
+    def _collect_source_files(
+        self,
+        *,
+        max_files: int,
+        max_bytes: int,
+        max_total_bytes: int | None = None,
+    ) -> tuple[list[tuple[str, Path, str, int, int]], bool]:
+        """Discover indexable source files via ``git ls-files`` fast path or pruned walk.
+
+        Returns ``(files, truncated)``. When candidates exceed ``max_files``, selects
+        files in deterministic priority order (primary source before tests/generated).
+        """
+        cap = max(1, int(max_files))
         found: list[tuple[str, Path, str, int, int]] = []
-        ignore_fn = load_ignore_matcher(self.root)
-        for dirpath, dirnames, filenames in os.walk(self.root, followlinks=False):
-            kept_dirs: list[str] = []
-            for d in sorted(dirnames):
-                if d in _SKIP_DIRS or d.startswith("."):
-                    continue
-                dp = Path(dirpath) / d
-                if is_directory_link(dp):
-                    continue
-                try:
-                    d_rel = dp.relative_to(self.root).as_posix()
-                    if ignore_fn(d_rel, True):
-                        continue
-                except ValueError:
-                    continue
-                kept_dirs.append(d)
-            dirnames[:] = kept_dirs
-            for fname in sorted(filenames):
-                if len(found) >= max_files:
-                    return found
-                p = Path(dirpath) / fname
+        truncated = False
+        total_bytes = 0
+
+        git_rels = _git_ls_source_relpaths(self.root)
+        if git_rels is not None:
+            ordered_rels = sorted(git_rels, key=_source_file_priority) if len(git_rels) > cap else git_rels
+            for rel in ordered_rels:
+                p = self.root / rel
                 if p.is_symlink():
                     continue
                 try:
@@ -1665,9 +1835,101 @@ class RepoCodeIndex:
                     continue
                 if st.st_size > max_bytes:
                     continue
-                rel = p.relative_to(self.root).as_posix()
+                if len(found) >= cap:
+                    truncated = True
+                    break
+                if max_total_bytes is not None and total_bytes + int(st.st_size) > max_total_bytes:
+                    truncated = True
+                    continue
+                total_bytes += int(st.st_size)
                 found.append((rel, p, lang, int(st.st_mtime_ns), int(st.st_size)))
-        return found
+            return found, truncated
+
+        ignore_fn = load_ignore_matcher(self.root)
+        candidates: list[tuple[str, Path, str]] = []
+        walk_cap = max(cap * 8, 100_000)
+        visited = 0
+        walk_truncated = False
+
+        for dirpath, dirnames, filenames in os.walk(self.root, followlinks=False):
+            kept_dirs: list[str] = []
+            for d in sorted(dirnames):
+                visited += 1
+                if visited > walk_cap:
+                    walk_truncated = True
+                    break
+                if d in _SKIP_DIRS or d.startswith("."):
+                    continue
+                dp = Path(dirpath) / d
+                if is_directory_link(dp):
+                    continue
+                try:
+                    d_rel = dp.relative_to(self.root).as_posix()
+                    if ignore_fn(d_rel, True):
+                        continue
+                except ValueError:
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = [] if walk_truncated else kept_dirs
+            if walk_truncated:
+                break
+            for fname in sorted(filenames):
+                visited += 1
+                if visited > walk_cap:
+                    walk_truncated = True
+                    break
+                p = Path(dirpath) / fname
+                lang = _SUPPORTED_SUFFIXES.get(p.suffix.lower())
+                if lang is None:
+                    continue
+                if p.is_symlink():
+                    continue
+                try:
+                    rel = p.relative_to(self.root).as_posix()
+                except ValueError:
+                    continue
+                if ignore_fn(rel, False):
+                    continue
+                candidates.append((rel, p, lang))
+            if walk_truncated:
+                break
+
+        if len(candidates) > cap:
+            candidates.sort(key=lambda item: _source_file_priority(item[0]))
+        for rel, p, lang in candidates:
+            try:
+                if not p.resolve().is_relative_to(self.root):
+                    continue
+                if not p.is_file():
+                    continue
+                st = p.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_size > max_bytes:
+                continue
+            if len(found) >= cap:
+                truncated = True
+                break
+            if max_total_bytes is not None and total_bytes + int(st.st_size) > max_total_bytes:
+                truncated = True
+                continue
+            total_bytes += int(st.st_size)
+            found.append((rel, p, lang, int(st.st_mtime_ns), int(st.st_size)))
+        return found, (truncated or walk_truncated)
+
+    def _iter_source_files(
+        self,
+        *,
+        max_files: int = DEFAULT_MAX_FILES,
+        max_bytes: int = 1_000_000,
+        max_total_bytes: int | None = None,
+    ) -> list[tuple[str, Path, str, int, int]]:
+        files, _truncated = self._collect_source_files(
+            max_files=max_files,
+            max_bytes=max_bytes,
+            max_total_bytes=max_total_bytes,
+        )
+        return files
 
     @staticmethod
     def _parse_file(relpath: str, path: Path, lang: str) -> tuple[list[RepoSymbol], list[str], list[tuple[str, str, int]]]:
@@ -1866,13 +2128,24 @@ class RepoCodeIndex:
             (rel, mtime_ns, size, lang),
         )
 
-    def refresh(self, *, max_files: int = 5000, max_bytes: int = 1_000_000) -> dict[str, int]:
+    def refresh(
+        self,
+        *,
+        max_files: int = DEFAULT_MAX_FILES,
+        max_bytes: int = 1_000_000,
+        max_total_bytes: int | None = None,
+        mark_warmup_complete: bool | None = None,
+    ) -> dict[str, int]:
         """Index new and changed files and prune deleted ones.
 
         ``max_files`` limits how many files are found. Those the index holds
         beyond them, from a caller with a higher limit, stay in it.
         """
-        files = self._iter_source_files(max_files=max_files, max_bytes=max_bytes)
+        files, truncated = self._collect_source_files(
+            max_files=max_files,
+            max_bytes=max_bytes,
+            max_total_bytes=max_total_bytes,
+        )
         disk_map = {rel: (path, lang, mtime_ns, size) for rel, path, lang, mtime_ns, size in files}
         t_files = self._tbl("indexed_files")
         with self._lock:
@@ -1881,7 +2154,7 @@ class RepoCodeIndex:
                 for r in self._conn.execute(f"SELECT relpath, mtime_ns, size FROM {t_files}").fetchall()
             }
         stale_rels = set(existing_rows) - set(disk_map)
-        if len(files) >= max_files:
+        if truncated or len(files) >= max_files:
             for rel in list(stale_rels):
                 path = self.root / rel
                 try:
@@ -1912,6 +2185,26 @@ class RepoCodeIndex:
                 for rel, lang, mtime_ns, size, syms, imps, calls, chunk_rows in parsed_updates:
                     self._upsert_parsed_locked(rel, lang, mtime_ns, size, syms, imps, calls, chunk_rows=chunk_rows)
                     reindexed += 1
+                already_complete = self._get_meta_locked("warmup_complete") == "1"
+                if mark_warmup_complete is True:
+                    if disk_map:
+                        self._set_meta_locked("warmup_complete", "1")
+                        self._set_meta_locked("warmup_cap", str(max_files))
+                        self._set_meta_locked("warmup_truncated", "1" if truncated else "0")
+                elif mark_warmup_complete is False:
+                    if not already_complete:
+                        self._set_meta_locked("warmup_complete", "0")
+                        self._set_meta_locked("warmup_cap", str(max_files))
+                        self._set_meta_locked("warmup_truncated", "1" if truncated else "0")
+                else:
+                    if not truncated and disk_map:
+                        self._set_meta_locked("warmup_complete", "1")
+                        self._set_meta_locked("warmup_cap", str(max_files))
+                        self._set_meta_locked("warmup_truncated", "0")
+                    elif truncated and not already_complete:
+                        self._set_meta_locked("warmup_complete", "0")
+                        self._set_meta_locked("warmup_cap", str(max_files))
+                        self._set_meta_locked("warmup_truncated", "1")
             self._last_refresh_at = time.monotonic()
         if reindexed or removed:
             invalidate_repo_map_for_root(self.root)
@@ -1921,14 +2214,21 @@ class RepoCodeIndex:
         self,
         *,
         min_interval_s: float = 2.0,
-        max_files: int = 5000,
+        max_files: int = DEFAULT_MAX_FILES,
         max_bytes: int = 1_000_000,
+        max_total_bytes: int | None = None,
+        mark_warmup_complete: bool | None = None,
     ) -> dict[str, int]:
         """Refresh only when ``min_interval_s`` has elapsed since the previous scan."""
         now = time.monotonic()
         if self._last_refresh_at > 0.0 and (now - self._last_refresh_at) < max(0.0, float(min_interval_s)):
             return {"reindexed": 0, "skipped": 0, "removed": 0, "cached": 1}
-        return self.refresh(max_files=max_files, max_bytes=max_bytes)
+        return self.refresh(
+            max_files=max_files,
+            max_bytes=max_bytes,
+            max_total_bytes=max_total_bytes,
+            mark_warmup_complete=mark_warmup_complete,
+        )
 
     def _prepare_file_update(
         self,
@@ -3105,8 +3405,10 @@ def get_pooled_repo_index(
     *,
     refresh: bool = False,
     min_interval_s: float = 0.0,
-    max_files: int = 5000,
+    max_files: int = DEFAULT_MAX_FILES,
     max_bytes: int = 1_000_000,
+    max_total_bytes: int | None = None,
+    mark_warmup_complete: bool | None = None,
 ) -> RepoCodeIndex:
     """Return a warm pooled :class:`RepoCodeIndex` for ``root`` (bounded LRU pool)."""
     global _POOL_ATEXIT_REGISTERED
@@ -3135,9 +3437,20 @@ def get_pooled_repo_index(
             _log.debug("evicted RepoCodeIndex close failed", exc_info=True)
     if refresh:
         if min_interval_s > 0.0:
-            idx.refresh_if_stale(min_interval_s=min_interval_s, max_files=max_files, max_bytes=max_bytes)
+            idx.refresh_if_stale(
+                min_interval_s=min_interval_s,
+                max_files=max_files,
+                max_bytes=max_bytes,
+                max_total_bytes=max_total_bytes,
+                mark_warmup_complete=mark_warmup_complete,
+            )
         else:
-            idx.refresh(max_files=max_files, max_bytes=max_bytes)
+            idx.refresh(
+                max_files=max_files,
+                max_bytes=max_bytes,
+                max_total_bytes=max_total_bytes,
+                mark_warmup_complete=mark_warmup_complete,
+            )
     return idx
 
 
@@ -3199,15 +3512,25 @@ def _line_texts(file_path: str | Path, text: str) -> list[str]:
     return [line.rstrip("\r\n") for line in source_lines(file_path, text)]
 
 
-def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool = False) -> int:
-    """Find 1-based closing brace line for a C/TS/JS/Go/Rust declaration starting at *start_line*."""
-    idx = max(0, int(start_line) - 1)
-    depth = 0
-    seen_open = False
+def _iter_code_chars(
+    lines: list[str],
+    start_idx: int = 0,
+    start_col: int = 0,
+    *,
+    is_rust: bool = False,
+    is_go: bool = False,
+):
+    """Yield ``(line_idx, col, ch)`` for non-string, non-comment code characters.
+
+    Preserves multi-line ``/* ... */`` block comments and multi-line backtick
+    strings (JS/TS template literals with ``\\`` escapes and Go raw strings
+    without ``\\`` escapes) across lines, and skips Rust lifetimes (``'a``).
+    """
     in_block_comment = False
-    for cur_idx in range(idx, len(lines)):
+    in_backtick = False
+    for cur_idx in range(start_idx, len(lines)):
         line = lines[cur_idx]
-        i = 0
+        i = start_col if cur_idx == start_idx else 0
         n = len(line)
         quote = ""
         while i < n:
@@ -3220,8 +3543,16 @@ def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool
                     continue
                 i += 1
                 continue
+            if in_backtick:
+                if not is_go and ch == "\\":
+                    i += 2
+                    continue
+                if ch == "`":
+                    in_backtick = False
+                i += 1
+                continue
             if quote:
-                if ch == "\\" and quote != "`":
+                if ch == "\\":
                     i += 2
                     continue
                 if ch == quote:
@@ -3234,11 +3565,13 @@ def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool
                 in_block_comment = True
                 i += 2
                 continue
+            if ch == "`" and not is_rust:
+                in_backtick = True
+                i += 1
+                continue
             if ch == "'":
-                # Do not treat Rust lifetimes ('a, 'static, '_) as string delimiters.
-                if is_rust or (nxt != "" and (nxt.isalpha() or nxt == "_") and (i + 2 >= n or line[i + 2] != "'")):
-                    if is_rust and nxt == "\\" and i + 2 < n:
-                        # Char escape literal like '\n' or '\''
+                if is_rust:
+                    if nxt == "\\" and i + 2 < n:
                         close_idx = line.find("'", i + 2)
                         if close_idx != -1 and close_idx - i <= 12:
                             i = close_idx + 1
@@ -3252,18 +3585,34 @@ def _brace_balanced_end_line(lines: list[str], start_line: int, *, is_rust: bool
                 quote = ch
                 i += 1
                 continue
-            if ch in {'"', "`"}:
+            if ch == '"':
                 quote = ch
                 i += 1
                 continue
-            if ch == "{":
-                depth += 1
-                seen_open = True
-            elif ch == "}":
-                depth -= 1
-                if seen_open and depth <= 0:
-                    return cur_idx + 1
+            yield cur_idx, i, ch
             i += 1
+
+
+def _brace_balanced_end_line(
+    lines: list[str],
+    start_line: int,
+    *,
+    start_col: int = 0,
+    is_rust: bool = False,
+    is_go: bool = False,
+) -> int:
+    """Find 1-based closing brace line for a C/TS/JS/Go/Rust block starting at *(start_line, start_col)*."""
+    idx = max(0, int(start_line) - 1)
+    depth = 0
+    seen_open = False
+    for cur_idx, _col, ch in _iter_code_chars(lines, idx, start_col, is_rust=is_rust, is_go=is_go):
+        if ch == "{":
+            depth += 1
+            seen_open = True
+        elif ch == "}":
+            depth -= 1
+            if seen_open and depth <= 0:
+                return cur_idx + 1
     return start_line
 
 
@@ -3349,8 +3698,289 @@ def find_symbol_span(
     if hit.end_line is not None and int(hit.end_line) >= s_line:
         e_line = min(len(lines), int(hit.end_line))
     else:
-        e_line = _brace_balanced_end_line(lines, s_line, is_rust=(lang == "rust"))
+        e_line = _declaration_end_line(lines, s_line, lang=lang, kind=hit.kind)
     return s_line, max(s_line, e_line), hit.qualname
+
+
+def _declaration_end_line(
+    lines: list[str],
+    start_line: int,
+    *,
+    lang: str = "",
+    kind: str = "",
+    is_rust: bool = False,
+    stop_before: int | None = None,
+) -> int:
+    """Resolve 1-based inclusive end line for a brace-language declaration.
+
+    Tracks ``paren_depth`` / ``bracket_depth`` so destructured parameters and
+    wrapped calls (e.g. ``export const X = memo(function X({ a }: { a: number }) { ... })``)
+    do not close prematurely; skips inline object return/variable types (e.g.
+    ``): { ok: boolean } {`` or ``struct{ A int } {``); and preserves strings,
+    block comments, and multi-line backtick literals across lines.
+    """
+    idx = max(0, int(start_line) - 1)
+    is_rust = is_rust or lang == "rust"
+    is_go = lang == "go"
+    is_ts_js = lang in {"typescript", "javascript"}
+
+    header_limit = min(len(lines), idx + 12)
+    if stop_before is not None:
+        header_limit = min(header_limit, max(idx + 1, int(stop_before) - 1))
+
+    tokens = _iter_code_chars(lines, idx, 0, is_rust=is_rust, is_go=is_go)
+    buffered: tuple[int, int, str] | None = None
+
+    def _next_tok() -> tuple[int, int, str] | None:
+        nonlocal buffered
+        if buffered is not None:
+            tok = buffered
+            buffered = None
+            return tok
+        return next(tokens, None)
+
+    def _peek_non_ws() -> tuple[int, int, str] | None:
+        nonlocal buffered
+        while True:
+            tok = _next_tok()
+            if tok is None:
+                return None
+            if not tok[2].isspace():
+                buffered = tok
+                return tok
+
+    paren_depth = 0
+    bracket_depth = 0
+    in_type_annotation = kind == "type"
+    last_close_line: int | None = None
+
+    while True:
+        tok = _next_tok()
+        if tok is None:
+            break
+        cur_idx, _col, ch = tok
+        if paren_depth == 0 and bracket_depth == 0 and cur_idx >= header_limit:
+            break
+        if ch.isspace():
+            continue
+
+        if ch == "(":
+            paren_depth += 1
+            continue
+        if ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+                if paren_depth == 0:
+                    last_close_line = cur_idx + 1
+                    # After closing a multi-line parameter list or wrapper call,
+                    # allow a few lines for a return type / opening brace, unless
+                    # the statement already ends on this line or on the next declaration.
+                    if cur_idx >= header_limit:
+                        nxt = _peek_non_ws()
+                        if nxt is None:
+                            return cur_idx + 1
+                        if nxt[0] == cur_idx and nxt[2] == ";":
+                            return cur_idx + 1
+                        if nxt[2] not in {"{", ":", "=", "-", ">"}:
+                            return cur_idx + 1
+                        header_limit = min(len(lines), cur_idx + 12)
+            continue
+        if ch == "[":
+            bracket_depth += 1
+            continue
+        if ch == "]":
+            if bracket_depth > 0:
+                bracket_depth -= 1
+            continue
+
+        if paren_depth > 0 or bracket_depth > 0:
+            continue
+
+        if ch == ":" and is_ts_js:
+            in_type_annotation = True
+            continue
+        if ch == "=" and is_ts_js:
+            nxt = _peek_non_ws()
+            if nxt is not None and nxt[0] == cur_idx and nxt[2] == ">":
+                _next_tok()  # consume '>' of '=>'
+                in_type_annotation = False
+            elif kind != "type":
+                in_type_annotation = False
+            continue
+        if ch == ";":
+            return cur_idx + 1
+        if ch == "{":
+            # Balance this brace block directly from the shared scanner so multi-line
+            # comments and backtick strings remain synchronized.
+            depth = 1
+            close_idx = cur_idx
+            while depth > 0:
+                inner = _next_tok()
+                if inner is None:
+                    return start_line
+                if inner[2] == "{":
+                    depth += 1
+                elif inner[2] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = inner[0]
+            nxt = _peek_non_ws()
+            if nxt is not None:
+                n_idx, _n_col, n_ch = nxt
+                # Inline object type / struct type / C++ initializer immediately followed by body '{'.
+                if n_ch == "{" and (n_idx == close_idx or in_type_annotation):
+                    continue
+                # Inline TS type literal continuing with union/intersection/generic/array/assignment/arrow.
+                if in_type_annotation and (
+                    n_ch in {"|", "&", "=", ">", ","}
+                    or (n_ch in {"[", "?"} and n_idx == close_idx)
+                ):
+                    continue
+            return close_idx + 1
+
+    return last_close_line if last_close_line is not None else start_line
+
+
+def _extract_ts_exports(
+    relpath: str,
+    lines: list[str],
+    existing_lines: set[int],
+) -> list[RepoSymbol]:
+    """Extract top-level JS/TS export declarations not already represented as classes/functions/types."""
+    exports: list[RepoSymbol] = []
+    line_deltas = [0] * len(lines)
+    for cur_idx, _col, ch in _iter_code_chars(lines):
+        if ch == "{":
+            line_deltas[cur_idx] += 1
+        elif ch == "}":
+            line_deltas[cur_idx] -= 1
+
+    brace_depth = 0
+    for idx, raw in enumerate(lines):
+        lineno = idx + 1
+        if brace_depth == 0 and lineno not in existing_lines:
+            vm = _TS_EXPORT_VAR_RE.match(raw)
+            if vm:
+                name = vm.group(1)
+                exports.append(RepoSymbol(relpath=relpath, name=name, qualname=name, kind="export", line=lineno))
+            else:
+                lm = _TS_EXPORT_LIST_RE.match(raw)
+                if lm:
+                    names = [part.strip() for part in lm.group(1).split(",") if part.strip()]
+                    label = ", ".join(names[:6]) + (", …" if len(names) > 6 else "")
+                    if label:
+                        exports.append(RepoSymbol(relpath=relpath, name=label, qualname=label, kind="export", line=lineno))
+                else:
+                    sm = _TS_EXPORT_STAR_RE.match(raw)
+                    if sm:
+                        alias, src_mod = sm.group(1), sm.group(2)
+                        label = f"* as {alias} from {src_mod}" if alias else f"* from {src_mod}"
+                        exports.append(RepoSymbol(relpath=relpath, name=label, qualname=label, kind="export", line=lineno))
+                    else:
+                        dm = _TS_EXPORT_DEFAULT_RE.match(raw)
+                        if dm:
+                            target = dm.group(1) or "default"
+                            label = f"default {target}" if target != "default" else "default"
+                            exports.append(RepoSymbol(relpath=relpath, name=label, qualname=label, kind="export", line=lineno))
+        brace_depth = max(0, brace_depth + line_deltas[idx])
+    return exports
+
+
+SUPPORTED_OUTLINE_SUFFIXES: tuple[str, ...] = tuple(sorted({".pyi", *_SUPPORTED_SUFFIXES.keys()}))
+
+
+def extract_file_outline(
+    file_path: str | Path,
+    *,
+    content: str | None = None,
+) -> tuple[str | None, list[RepoSymbol], str | None]:
+    """Extract structural symbols with 1-based inclusive line ranges for *file_path*.
+
+    Returns ``(language, symbols, error_note)``:
+    - ``language`` is ``None`` when the file extension is unsupported.
+    - ``error_note`` is non-``None`` on parse failure (e.g. Python ``SyntaxError``).
+    """
+    p = Path(file_path)
+    ext = p.suffix.lower()
+    if ext in {".py", ".pyi"}:
+        lang = "python"
+    else:
+        lang = _SUPPORTED_SUFFIXES.get(ext) or None
+    if lang is None:
+        return None, [], None
+
+    src = content
+    if src is None:
+        try:
+            src = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return lang, [], f"{type(exc).__name__}: {exc}"
+
+    if lang == "python":
+        try:
+            tree = ast.parse(src, filename=str(p))
+        except SyntaxError as exc:
+            line_hint = f" at line {exc.lineno}" if exc.lineno else ""
+            return lang, [], f"syntax error{line_hint}"
+        v = _PythonASTExtractor(str(p))
+        v.visit(tree)
+        symbols = list(v.symbols)
+        for node in getattr(tree, "body", ()):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "__all__":
+                        symbols.append(RepoSymbol(
+                            relpath=str(p),
+                            name="__all__",
+                            qualname="__all__",
+                            kind="export",
+                            line=int(node.lineno),
+                            end_line=int(getattr(node, "end_lineno", None) or node.lineno),
+                        ))
+        symbols.sort(key=lambda s: (s.line, s.qualname.count("."), s.qualname))
+        return lang, symbols, None
+
+    ts_res = _try_tree_sitter_extract(str(p), src, lang)
+    if ts_res is not None:
+        syms = list(ts_res[0])
+    elif lang in {"typescript", "javascript"}:
+        syms = list(_extract_ts_js(str(p), src)[0])
+    elif lang == "go":
+        syms = list(_extract_go(str(p), src)[0])
+    elif lang == "rust":
+        syms = list(_extract_rust(str(p), src)[0])
+    elif lang in {"java", "cpp"}:
+        syms = list(_extract_c_java(str(p), src, lang)[0])
+    else:
+        return None, [], None
+
+    lines = _line_texts(str(p), src)
+    if lang in {"typescript", "javascript"}:
+        syms.extend(_extract_ts_exports(str(p), lines, {s.line for s in syms}))
+    syms.sort(key=lambda s: (s.line, s.qualname.count("."), s.qualname))
+
+    resolved: list[RepoSymbol] = []
+    for idx, sym in enumerate(syms):
+        s_line = max(1, int(sym.line))
+        if sym.end_line is not None and int(sym.end_line) >= s_line:
+            e_line = min(len(lines), int(sym.end_line)) if lines else s_line
+        else:
+            next_line = syms[idx + 1].line if idx + 1 < len(syms) else None
+            e_line = _declaration_end_line(
+                lines, s_line, lang=lang, kind=sym.kind, stop_before=next_line,
+            )
+            if lines:
+                e_line = min(len(lines), max(s_line, e_line))
+        resolved.append(RepoSymbol(
+            relpath=sym.relpath,
+            name=sym.name,
+            qualname=sym.qualname,
+            kind=sym.kind,
+            line=s_line,
+            end_line=e_line,
+            signature=sym.signature,
+        ))
+    return lang, resolved, None
 
 
 def list_file_symbol_names(
@@ -3394,15 +4024,18 @@ def list_file_symbol_names(
 
 
 __all__ = [
+    "DEFAULT_MAX_FILES",
     "DenseCodeEmbeddingClient",
     "LocalSemanticCodeEmbedder",
     "RepoCodeIndex",
     "RepoSymbol",
+    "SUPPORTED_OUTLINE_SUFFIXES",
     "check_tree_sitter_syntax",
     "clear_repo_map_cache",
     "clear_tree_sitter_languages",
     "close_pooled_repo_indices",
     "default_semantic_embed_text_fn",
+    "extract_file_outline",
     "find_symbol_span",
     "get_pooled_repo_index",
     "invalidate_repo_map_for_root",

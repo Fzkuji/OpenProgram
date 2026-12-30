@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import time
 from dataclasses import replace
@@ -29,6 +30,7 @@ from openprogram.runtime.agent.loop.types import (
     AgentEventMessageEnd,
     AgentEventMessageStart,
     AgentEventMessageUpdate,
+    AgentEventRuntimeNote,
     AgentEventTurnEnd,
     AgentEventTurnStart,
     AgentLoopConfig,
@@ -159,6 +161,22 @@ async def _run_loop_with_recovery(
                 "usage": _durable_message(message.usage),
             })
 
+    async def add_runtime_note(text: str) -> None:
+        """Append a synthetic runtime note to this turn's context and record it
+        so later turns and resumes replay the exact prefix the provider cached."""
+        current_context.messages.append(
+            UserMessage(
+                content=text,
+                synthetic_note=True,
+                timestamp=int(time.time() * 1000),
+            )
+        )
+        ev_stream.push(AgentEventRuntimeNote(text=text))
+        if config.on_runtime_note is not None:
+            recorded = config.on_runtime_note(text)
+            if inspect.isawaitable(recorded):
+                await recorded
+
     async def schedule_structured_repair(
         error: Exception,
         candidate: AssistantMessage,
@@ -204,17 +222,13 @@ async def _run_loop_with_recovery(
         # Keep completed tools in context, but never include partial arguments.
         if not incomplete:
             current_context.messages.append(candidate)
-        current_context.messages.append(UserMessage(
-            content=(
-                "The previous generation was incomplete. Generate the complete required "
-                "JSON value from the existing evidence. Do not continue a partial JSON "
-                "prefix or repeat completed tool operations. Avoid redundant explanation; "
-                "preserve all required facts and fields."
-                if incomplete else build_repair_prompt(error)
-            ),
-            synthetic_note=True,
-            timestamp=int(time.time() * 1000),
-        ))
+        await add_runtime_note(
+            "The previous generation was incomplete. Generate the complete required "
+            "JSON value from the existing evidence. Do not continue a partial JSON "
+            "prefix or repeat completed tool operations. Avoid redundant explanation; "
+            "preserve all required facts and fields."
+            if incomplete else build_repair_prompt(error)
+        )
         structured_attempt = next_attempt
         pending_validation_error = error
         has_more_tool_calls = True
@@ -431,16 +445,12 @@ async def _run_loop_with_recovery(
                 # completed tool result already installed in this context.
                 # The next model call stays inside this agent loop, so the
                 # tool executor cannot replay an external operation.
-                current_context.messages.append(UserMessage(
-                    content=(
-                        "The previous response repeated the same text without "
-                        "making progress. Continue from the completed tool "
-                        "results, use an available tool when needed, and "
-                        "produce one complete response without repeating that text."
-                    ),
-                    synthetic_note=True,
-                    timestamp=int(time.time() * 1000),
-                ))
+                await add_runtime_note(
+                    "The previous response repeated the same text without "
+                    "making progress. Continue from the completed tool "
+                    "results, use an available tool when needed, and "
+                    "produce one complete response without repeating that text."
+                )
                 continue
             except StructuredOutputGenerationError as error:
                 if error.code != "incomplete" or structured_plan is None:
@@ -584,15 +594,11 @@ async def _run_loop_with_recovery(
                 ))
                 commit_assistant(message)
                 ev_stream.push(AgentEventTurnEnd(message=message, tool_results=[]))
-                current_context.messages.append(UserMessage(
-                    content=(
-                        "Continue from the completed work and give a complete "
-                        "answer to the user's request. Do not repeat tool calls "
-                        "that have already succeeded."
-                    ),
-                    synthetic_note=True,
-                    timestamp=int(time.time() * 1000),
-                ))
+                await add_runtime_note(
+                    "Continue from the completed work and give a complete "
+                    "answer to the user's request. Do not repeat tool calls "
+                    "that have already succeeded."
+                )
                 has_more_tool_calls = True
                 continue
             if visible_text or has_more_tool_calls:
@@ -776,6 +782,7 @@ async def _run_loop_with_recovery(
                         context_window=ctx_window,
                         tool_output_weight=getattr(config.model, "tool_output_weight", None),
                         model_id=getattr(config.model, "id", None),
+                        model=config.model,
                         history=current_context.messages,
                         occupancy_ratio=occupancy,
                         speculative_pool=spec_pool,
@@ -846,25 +853,55 @@ async def _run_loop_with_recovery(
                 and tool_results
                 and structured_plan is None
             ):
-                # A step boundary: every result of this step is in. When the
-                # next request would pass the automatic threshold, compact
-                # durably subject to a round cooldown so prompt-cache prefixes
-                # are preserved between spaced checkpoints on long turns.
-                if (
-                    mid_turn_compactions < MAX_MID_TURN_COMPACTIONS_PER_TURN
-                    and rounds_since_mid_turn_compact >= MID_TURN_COMPACT_COOLDOWN_ROUNDS
-                ):
-                    replaced = await config.compact_turn(list(current_context.messages), "mid_turn")
-                    if replaced is not None:
-                        current_context.messages = replaced
-                        if current_context._request_compactor is not None:
-                            current_context._request_compactor.reset_anchors()
-                        mid_turn_compactions += 1
-                        rounds_since_mid_turn_compact = 0
+                # Step 1: Proactive 0-extra-LLM-call hot-swap when the model
+                # committed an Epoch v2 node via context_manage(commit_epoch)
+                # (or staged immediate prunes in clm_immediate mode). Never
+                # gated by the harness fallback cooldown.
+                step_messages = list(current_context.messages)
+                swapped = None
+                swap_fn = getattr(config.compact_turn, "consume_pending_swap", None)
+                if callable(swap_fn):
+                    swapped = swap_fn(step_messages)
+                    if inspect.isawaitable(swapped):
+                        swapped = await swapped
+                if swapped is not None:
+                    current_context.messages = swapped
+                    if current_context._request_compactor is not None:
+                        current_context._request_compactor.reset_anchors()
+                    rounds_since_mid_turn_compact = 0
+                else:
+                    # Step 2: Harness mid-turn fallback compaction at a step
+                    # boundary when over budget, subject to round cooldown
+                    # unless urgent intra-turn pressure bypasses it.
+                    replaced = None
+                    if mid_turn_compactions < MAX_MID_TURN_COMPACTIONS_PER_TURN:
+                        due = rounds_since_mid_turn_compact >= MID_TURN_COMPACT_COOLDOWN_ROUNDS
+                        if not due:
+                            bypass_fn = getattr(config.compact_turn, "should_bypass_cooldown", None)
+                            due = bool(callable(bypass_fn) and bypass_fn(step_messages))
+                        if due:
+                            replaced = await config.compact_turn(step_messages, "mid_turn")
+                            if replaced is not None:
+                                current_context.messages = replaced
+                                if current_context._request_compactor is not None:
+                                    current_context._request_compactor.reset_anchors()
+                                mid_turn_compactions += 1
+                                rounds_since_mid_turn_compact = 0
+                            else:
+                                rounds_since_mid_turn_compact += 1
+                        else:
+                            rounds_since_mid_turn_compact += 1
                     else:
                         rounds_since_mid_turn_compact += 1
-                else:
-                    rounds_since_mid_turn_compact += 1
+
+                    # Step 3: Cache-safe append-only soft budget cue (65% / 85%)
+                    # emitted once per band when compaction did not just fire.
+                    if replaced is None:
+                        cue_fn = getattr(config.compact_turn, "budget_cue", None)
+                        if callable(cue_fn):
+                            cue = cue_fn(step_messages)
+                            if cue:
+                                await add_runtime_note(cue)
 
             # Anything the user says mid-turn is progress; otherwise emit a
             # mid-streak self-correction nudge or end the turn when stuck.
@@ -889,14 +926,10 @@ async def _run_loop_with_recovery(
                     return
                 if loop_warn := tool_loop.pop_warning():
                     quiet.reset()
-                    current_context.messages.append(
-                        UserMessage(content=loop_warn, synthetic_note=True, timestamp=int(time.time() * 1000))
-                    )
+                    await add_runtime_note(loop_warn)
                 elif config.progress_notes and (note := quiet.observe(message)):
-                    # For this turn only: it goes to the model after the results and is not kept.
-                    current_context.messages.append(
-                        UserMessage(content=note, synthetic_note=True, timestamp=int(time.time() * 1000))
-                    )
+                    # Recorded as an unshown note part so later turns keep the cached prefix.
+                    await add_runtime_note(note)
 
         # Check for follow-up messages
         follow_up_messages: list[AgentMessage] = []

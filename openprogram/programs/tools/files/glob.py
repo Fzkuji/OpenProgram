@@ -16,17 +16,8 @@ from openprogram.state.files.search_scope import (
 )
 
 _DESCRIPTION = (
-    "Find files matching a glob pattern (like `**/*.py`), sorted by "
-    "modification time (newest first).\n"
-    "\n"
-    "- Use this instead of `find` or `ls` for file discovery.\n"
-    "- Supports `**`, `*`, `?`, `[ab]` and `{a,b}`. A pattern without `/` matches names at any depth.\n"
-    "- Leaves out ignored files (`.gitignore`), `node_modules`, `.venv` and caches unless "
-    "`include_ignored=true`. Lists hidden files such as `.github/`, but not `.git`.\n"
-    "- `path` defaults to cwd.\n"
-    "- ALWAYS scope `path` to the smallest known project / target "
-    "root. Do not glob `$HOME` or `/` — recursive `**` over a home "
-    "directory walks tens of thousands of files and stalls the turn."
+    "Find files by glob (`**`, `*`, `?`, `[ab]`, `{a,b}`), newest first; skips `.gitignore`/caches/`.git` unless `include_ignored`. "
+    "ALWAYS scope `path` (default cwd) to target project root — never glob `$HOME` or `/`."
 )
 
 
@@ -71,9 +62,9 @@ def glob_tool(
     """Find files matching a glob pattern.
 
     Args:
-        pattern: Glob pattern, e.g. "**/*.py" or "src/*.ts".
-        path: Directory to search in. Absolute path. Defaults to cwd.
-        include_ignored: Include ignored files, installed packages and caches. Default false.
+        pattern: Glob pattern (e.g. "**/*.py").
+        path: Absolute search dir (default cwd).
+        include_ignored: Include ignored files.
     """
     from ._remote import is_mesh_uri, mesh_glob, remote_target
     _remote_fs = remote_target()

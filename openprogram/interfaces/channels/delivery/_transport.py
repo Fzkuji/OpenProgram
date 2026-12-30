@@ -254,12 +254,16 @@ def patch_message(
     target: str,
     message_id: str,
     text: str,
+    *,
+    retry: bool = True,
 ) -> SendResult:
     """改一条已发出去的消息 (markdown 输入). 返回 :class:`SendResult`.
 
     WeChat 永远返回 ``not_supported`` error (iLink API 没有 editMessage).
     调用方应该用 ``post_message`` 发新消息代替. 渲染后超平台硬上限时
     降级成截断的纯文本 — 一条消息没法二分成两条 edit.
+    ``retry=False`` 用于流式草稿等中间编辑: 遇 429 或瞬时连接失败时立刻返回,
+    不在模型流回调里阻塞等待重试.
     """
     if not text:
         return SendResult.fail("bad_target", "empty text")
@@ -276,6 +280,8 @@ def patch_message(
         if platform == "telegram":
             rendered = _html.escape(rendered, quote=False)
         rendered = rendered[:cap]
+    if not retry:
+        return patcher(account_id, target, message_id, rendered)
     return _send_with_retry(
         f"{platform}:{account_id}",
         lambda: patcher(account_id, target, message_id, rendered),

@@ -13,15 +13,9 @@ from openprogram.state.worktree.path_resolve import resolve_path
 
 
 _DESCRIPTION = (
-    "Write content or publish a staged local file to a file on disk, creating it (and any missing "
-    "parent directories) if it doesn't exist, or overwriting it if it does.\n"
-    "\n"
-    "- Paths MUST be absolute.\n"
-    "- Prefer the `edit` tool for modifying existing files — it sends only the diff "
-    "and is safer for concurrent edits. Use `write` for new files or full rewrites.\n"
-    "- A new file is UTF-8. A file written anew keeps its line ends and its byte order mark, and a legacy encoding that the result names."
-    "\n- For binary documents, stage the completed ordinary local file and pass `source_path`; "
-    "`content` and `source_path` are mutually exclusive. Sources are limited to 64 MiB."
+    "Create or overwrite a file (`file_path` MUST be absolute; creates parent dirs). "
+    "Prefer `edit` for existing files; preserves EOL/BOM/encoding on rewrite (UTF-8 for new). "
+    "For binaries, pass staged local `source_path` (<=64 MiB); mutually exclusive with `content`."
 )
 
 _MAX_SOURCE_BYTES = 64 * 1024 * 1024
@@ -73,9 +67,9 @@ def execute(file_path: str, content: str | None = None,
     """Write `content` to `file_path`, creating parents if needed.
 
     Args:
-        file_path: Absolute path of the file to write.
-        content: Full text of the file to write.
-        source_path: Existing ordinary local file to publish byte-for-byte.
+        file_path: Absolute path.
+        content: Text content.
+        source_path: Staged local file to publish byte-for-byte.
     """
     if (content is None) == (source_path is None):
         return "Error: provide exactly one of content or source_path"

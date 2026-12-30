@@ -23,10 +23,10 @@
   --nav-color: #b6b6bb;       /* nav default — same as text-primary in dark */
   --nav-color-hover: #ededf0; /* nav hover — same as text-bright */
   --bg-selected: rgba(255, 255, 255, 0.10); /* selected row, one step above hover */
-  /* Chat surfaces: the sent user bubble is the same raised surface as
-     the composer (--bg-input + --composer-shadow); the assistant
-     message sits flat on the page (no bubble tint). */
-  --user-msg-bg: var(--bg-input);
+  /* Chat surfaces: the sent user bubble carries a soft theme-accent tint
+     raised by --composer-shadow with no border; the assistant message sits
+     flat on the page (no bubble tint). */
+  --user-msg-bg: oklch(from var(--theme-accent) 0.365 min(c * 0.7, 0.042) h);
   --assistant-msg-bg: #1e1e20;
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
   --shadow: 0 4px 12px rgba(0, 0, 0, 0.3);

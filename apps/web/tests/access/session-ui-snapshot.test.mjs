@@ -106,7 +106,19 @@ describe("session-ui-snapshot", () => {
         installed: true,
         version: "1.0",
         signedIn: true,
-        models: [{ id: "flash", label: "Gemini Flash", default: true, efforts: [] }],
+        models: [
+          {
+            id: "gemini-pro-orchestrator",
+            label: "Orchestrator",
+            default: true,
+            efforts: [],
+            provider: "antigravity-color",
+            variants: [
+              { id: "gemini-pro-orchestrator", label: "Default", default: true },
+              { id: "gemini-pro-orchestrator-neon", label: "Gemini Neon", provider: "google" },
+            ],
+          },
+        ],
         agents: [],
       },
     ]);
@@ -132,7 +144,9 @@ describe("session-ui-snapshot", () => {
 
     const loaded = readCachedLocalHarnesses();
     assert.equal(loaded?.[0]?.id, "antigravity");
-    assert.equal(loaded?.[0]?.models?.[0]?.label, "Gemini Flash");
+    assert.equal(loaded?.[0]?.models?.[0]?.label, "Orchestrator");
+    assert.equal(loaded?.[0]?.models?.[0]?.provider, "antigravity-color");
+    assert.equal(loaded?.[0]?.models?.[0]?.variants?.[1]?.id, "gemini-pro-orchestrator-neon");
 
     const agents = readCachedAgentSummaries();
     assert.deepEqual(agents, [

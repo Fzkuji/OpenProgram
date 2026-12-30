@@ -278,6 +278,43 @@ def _record_route_switch(**fields) -> None:
     recorder.record_route_switch(**fields)
 
 
+def _rolling_spend_events(since_ts: float) -> list[dict[str, Any]]:
+    from openprogram.models.usage import recorder
+    from openprogram.state.paths import get_state_dir
+
+    ledger = recorder.default_ledger
+    owns_ledger = False
+    if ledger is None:
+        db_path = get_state_dir() / "usage.db"
+        if not db_path.is_file():
+            return []
+        from openprogram.models.usage.ledger import UsageLedger
+
+        ledger = UsageLedger(db_path)
+        owns_ledger = True
+    try:
+        conn = ledger.connection()
+        rows = conn.execute(
+            "SELECT event_id, ts, cost_total, workspace_id, tenant_id, principal_id, session_id, billing_mode "
+            "FROM usage_events WHERE ts >= ? AND cost_total > 0 ORDER BY ts ASC",
+            (float(since_ts),),
+        ).fetchall()
+    finally:
+        if owns_ledger:
+            ledger.close()
+    return [
+        {
+            "event_id": r[0],
+            "ts": float(r[1]),
+            "cost_usd": float(r[2]),
+            "tenant_id": r[3] or r[4] or r[5],
+            "session_id": r[6],
+            "billing_mode": r[7] or "platform",
+        }
+        for r in rows
+    ]
+
+
 def _begin_request(model, options, **kwargs):
     from openprogram.models.usage import request
 
@@ -294,6 +331,12 @@ def _settle_check(check, usage):
     from openprogram.models.usage import prefix_fingerprint
 
     return prefix_fingerprint.settle_check(check, usage)
+
+
+def _expect_break(session_id, cause: str) -> None:
+    from openprogram.models.usage import prefix_fingerprint
+
+    prefix_fingerprint.expect_break(session_id, cause)
 
 
 # --- providers.catalog.remote_port ------------------------------------------
@@ -421,9 +464,11 @@ def register() -> None:
         record_message=_record_message,
         record_failed_request=_record_failed_request,
         record_route_switch=_record_route_switch,
+        rolling_spend_events=_rolling_spend_events,
         begin_request=_begin_request,
         check_request=_check_request,
         settle_check=_settle_check,
+        expect_break=_expect_break,
     )
     part_ports.fill("openprogram.models.providers.catalog.listed_models", spec_row_for=_spec_row_for)
     part_ports.fill(

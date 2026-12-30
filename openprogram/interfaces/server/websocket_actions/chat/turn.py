@@ -919,6 +919,23 @@ def _one_turn_fields(req: _ChatRequest) -> dict:
     if getattr(req, "turn_no_web", None):
         from openprogram.runtime.agent.runtime.provider_search import NO_WEB_OVERRIDE
         fields["tools_override"] = dict(NO_WEB_OVERRIDE)
+    if getattr(req, "turn_max_turns", None) is not None:
+        fields["max_turns"] = req.turn_max_turns
+    if getattr(req, "turn_max_budget_usd", None) is not None:
+        fields["max_budget_usd"] = req.turn_max_budget_usd
+    if getattr(req, "turn_fallback_models", None):
+        from openprogram.models.providers.catalog.enabled_models import use_model_in_process
+
+        for fallback in req.turn_fallback_models:
+            provider, _, model_id = fallback.partition("/")
+            use_model_in_process(provider, model_id)
+        fields["fallback_models"] = list(req.turn_fallback_models)
+    if getattr(req, "turn_allowed_tools", None) is not None:
+        fields["allowed_tools"] = list(req.turn_allowed_tools)
+    if getattr(req, "turn_disallowed_tools", None) is not None:
+        fields["disallowed_tools"] = list(req.turn_disallowed_tools)
+    if getattr(req, "turn_append_system_prompt", None):
+        fields["append_system_prompt"] = req.turn_append_system_prompt
     return fields
 
 

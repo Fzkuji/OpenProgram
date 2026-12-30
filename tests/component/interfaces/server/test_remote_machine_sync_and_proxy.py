@@ -511,3 +511,308 @@ async def test_remote_machine_run_reads_credential_off_the_event_loop(clean_remo
     await asyncio.gather(links._run("studio", stop, wake), sibling())
     assert sibling_ran is True
     assert cred_threads and cred_threads[0] != loop_thread
+
+
+def test_links_is_local_route_includes_tailscale_cgnat():
+    assert links._is_local_route("http://100.64.0.1:18100") is True
+    assert links._is_local_route("http://100.127.255.254:18100") is True
+    assert links._is_local_route("http://100.128.0.1:18100") is False
+    assert links._is_local_route("https://openprogram-legion.taila8b168.ts.net") is False
+
+
+@pytest.mark.anyio
+async def test_links_open_socket_ambient_proxy_fallback_and_explicit_override(monkeypatch):
+    import urllib.request
+
+    from websockets.exceptions import ProxyError as WSProxyError
+
+    from openprogram.host.machines import proof
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+
+    admits_calls: list[dict] = []
+    connect_calls: list[dict] = []
+
+    def fake_admits(route, token, *, timeout=None, **through):
+        admits_calls.append(dict(through))
+        if through.get("proxy"):
+            raise httpx.ProxyError("proxy down")
+        return True
+
+    async def fake_connect(url, **kwargs):
+        connect_calls.append(dict(kwargs))
+        return SimpleNamespace(url=url, proxy=kwargs.get("proxy"))
+
+    monkeypatch.setattr(proof, "admits", fake_admits)
+    monkeypatch.setattr("websockets.asyncio.client.connect", fake_connect)
+
+    # 1. Ambient ProxyError in _admitted falls back direct and opens WebSocket direct too.
+    sock = await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(admits_calls) == 2
+    assert admits_calls[0].get("proxy") is not None
+    assert "proxy" in admits_calls[1] and admits_calls[1]["proxy"] is None
+    assert len(connect_calls) == 1 and connect_calls[0]["proxy"] is None
+    assert sock.proxy is None
+
+    # 2. Ambient WSProxyError in connect() falls back once direct.
+    admits_calls.clear()
+    connect_calls.clear()
+    monkeypatch.setattr(proof, "admits", lambda *_a, **_k: True)
+
+    async def ws_proxy_fails_then_direct(url, **kwargs):
+        connect_calls.append(dict(kwargs))
+        if kwargs.get("proxy"):
+            raise WSProxyError("CONNECT failed")
+        return SimpleNamespace(url=url, proxy=kwargs.get("proxy"))
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_proxy_fails_then_direct)
+    sock2 = await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 2
+    assert connect_calls[0]["proxy"] == "http://127.0.0.1:7890"
+    assert connect_calls[1]["proxy"] is None and sock2.proxy is None
+
+    # 3. Dead HTTP/HTTPS ambient proxy raising ConnectionRefusedError falls back direct and strips proxy_ssl.
+    connect_calls.clear()
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "https://127.0.0.1:7890"},
+        raising=False,
+    )
+
+    async def ws_refused_then_direct(url, **kwargs):
+        connect_calls.append(dict(kwargs))
+        if kwargs.get("proxy"):
+            raise ConnectionRefusedError(61, "Connection refused")
+        return SimpleNamespace(url=url, proxy=kwargs.get("proxy"))
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_refused_then_direct)
+    sock3 = await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 2
+    assert connect_calls[0]["proxy"] == "https://127.0.0.1:7890" and "proxy_ssl" in connect_calls[0]
+    assert connect_calls[1]["proxy"] is None and "proxy_ssl" not in connect_calls[1] and "ssl" in connect_calls[1]
+    assert sock3.proxy is None
+
+    # 4. Ambient SOCKS5 proxy raising ImportError (missing python-socks) falls back direct.
+    connect_calls.clear()
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"socks": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+
+    async def ws_socks_missing_then_direct(url, **kwargs):
+        connect_calls.append(dict(kwargs))
+        if kwargs.get("proxy"):
+            raise ImportError("connecting through a SOCKS proxy requires python-socks")
+        return SimpleNamespace(url=url, proxy=kwargs.get("proxy"))
+
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_socks_missing_then_direct)
+    sock4 = await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 2
+    assert connect_calls[0]["proxy"] == "socks5://127.0.0.1:7890"
+    assert connect_calls[1]["proxy"] is None and sock4.proxy is None
+
+    # 5. Explicit OPENPROGRAM_PROXY_URL NEVER falls back in _admitted or connect() (WSProxyError, ConnectionRefusedError, SOCKS ImportError).
+    monkeypatch.setenv("OPENPROGRAM_PROXY_URL", "http://127.0.0.1:7899")
+    admits_calls.clear()
+    connect_calls.clear()
+    monkeypatch.setattr(proof, "admits", fake_admits)
+    with pytest.raises(httpx.ProxyError):
+        await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(admits_calls) == 1 and len(connect_calls) == 0
+
+    monkeypatch.setattr(proof, "admits", lambda *_a, **_k: True)
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_proxy_fails_then_direct)
+    with pytest.raises(WSProxyError):
+        await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 1 and connect_calls[0]["proxy"] == "http://127.0.0.1:7899"
+
+    connect_calls.clear()
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_refused_then_direct)
+    with pytest.raises(ConnectionRefusedError):
+        await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 1 and connect_calls[0]["proxy"] == "http://127.0.0.1:7899"
+
+    connect_calls.clear()
+    monkeypatch.setenv("OPENPROGRAM_PROXY_URL", "socks5://127.0.0.1:7899")
+    monkeypatch.setattr("websockets.asyncio.client.connect", ws_socks_missing_then_direct)
+    with pytest.raises(ImportError):
+        await links.open_socket("https://openprogram-legion.taila8b168.ts.net", "opd1." + "a" * 16 + "." + "B" * 43)
+    assert len(connect_calls) == 1 and connect_calls[0]["proxy"] == "socks5://127.0.0.1:7899"
+
+
+def test_admitted_via_and_passage_trusted_direct_fallback_never_reattaches_ambient_proxy(monkeypatch):
+    """Run real proof.admits/proof.ask (stubbing only httpx.get) to ensure explicit proxy=None stays direct."""
+    import urllib.request
+
+    from openprogram.host.machines import proof
+    from openprogram.interfaces.server.remote_machines import passage
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    proof._recent.clear()
+    token = "opd1." + "a" * 16 + "." + "B" * 43
+    monkeypatch.setattr(proof, "_machine_of", lambda _row: SimpleNamespace(proves=False, key=""))
+
+    seen_gets: list[dict] = []
+
+    def fake_get(url, **kwargs):
+        seen_gets.append(dict(kwargs))
+        if kwargs.get("proxy") is not None:
+            raise httpx.ProxyError("dead ambient proxy")
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    # 1. links._admitted_via retries direct and httpx.get receives NO proxy kwarg on fallback.
+    admitted, effective = links._admitted_via(
+        "https://openprogram-legion.taila8b168.ts.net",
+        token,
+        5.0,
+        "http://127.0.0.1:7890",
+        {},
+    )
+    assert admitted is True and effective is None
+    assert len(seen_gets) == 2
+    assert isinstance(seen_gets[0].get("proxy"), httpx.Proxy)
+    assert "proxy" not in seen_gets[1] and seen_gets[1]["trust_env"] is False
+
+    # 2. passage._trusted(..., proxy=None) stays direct even with an ambient system proxy active.
+    seen_gets.clear()
+    monkeypatch.setattr(proof, "_machine_of", lambda _row: SimpleNamespace(proves=True, key=""))
+    assert passage._trusted("https://openprogram-legion.taila8b168.ts.net", token, timeout=3.0, proxy=None) is False
+    assert len(seen_gets) == 1
+    assert "proxy" not in seen_gets[0] and seen_gets[0]["trust_env"] is False
+
+
+def test_passage_trusted_passes_resolved_proxy_to_proof_admits(monkeypatch):
+    import urllib.request
+
+    from openprogram.host.machines import proof
+    from openprogram.interfaces.server.remote_machines import passage
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {"https": "http://127.0.0.1:7890"},
+        raising=False,
+    )
+    proof._recent.clear()
+    token = "opd1." + "a" * 16 + "." + "B" * 43
+    monkeypatch.setattr(proof, "_machine_of", lambda _row: SimpleNamespace(proves=True))
+
+    seen: list[dict] = []
+
+    def fake_admits(route, tok, *, timeout=None, **through):
+        seen.append({"route": route, "timeout": timeout, **through})
+        return True
+
+    monkeypatch.setattr(proof, "admits", fake_admits)
+    assert passage._trusted("https://openprogram-legion.taila8b168.ts.net", token, timeout=3.0) is True
+    assert seen == [{
+        "route": "https://openprogram-legion.taila8b168.ts.net",
+        "timeout": 3.0,
+        "trust_env": False,
+        "proxy": "http://127.0.0.1:7890",
+    }]
+
+
+@pytest.mark.anyio
+async def test_http_proxy_pool_keys_by_proxy_and_switches_immediately_on_toggle(clean_remote_state, monkeypatch):
+    from openprogram.host.machines import proof
+    from openprogram.host.security import http_proxy as sec_proxy
+    from openprogram.interfaces.server.remote_machines import http_proxy as remote_http_proxy
+
+    machines.save_machine({
+        "name": "Legion",
+        "connection": {
+            "kind": "openprogram",
+            "url": "https://openprogram-legion.taila8b168.ts.net",
+            "routes": [],
+            "token": "opd1.0123456789abcdef.secret",
+            "device_id": "0123456789abcdef",
+        },
+    })
+    trusted_proxies: list[str | None] = []
+    monkeypatch.setattr(proof, "trusted", lambda _r, _t, *, proxy=None: trusted_proxies.append(proxy) or True)
+
+    active_proxy = {"url": None}
+    monkeypatch.setattr(sec_proxy, "proxy_for_url", lambda _url: active_proxy["url"])
+
+    created: list[dict] = []
+    closed: list[str | None] = []
+
+    class _TrackedAsyncClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.is_closed = False
+            created.append(kwargs)
+
+        async def request(self, method, url, **_kwargs):
+            return httpx.Response(200, json={"proxy": self.kwargs.get("proxy")})
+
+        async def aclose(self):
+            self.is_closed = True
+            closed.append(self.kwargs.get("proxy"))
+
+    monkeypatch.setattr(httpx, "AsyncClient", _TrackedAsyncClient)
+
+    async def call_once():
+        resp = await remote_http_proxy.forward_http_request(
+            machine_id="legion",
+            method="GET",
+            path="/api/sessions",
+            query_items=[],
+            headers=[],
+            body=b"",
+        )
+        assert resp.status_code == 200
+        return json.loads(resp.body.decode("utf-8"))["proxy"]
+
+    try:
+        # 1. Proxy off -> direct client with trust_env=False, proxy=None.
+        assert await call_once() is None
+        assert len(created) == 1 and created[-1]["trust_env"] is False and created[-1]["proxy"] is None
+
+        # 2. Clash/FlClash starts on 7890 -> immediately gets a proxied client.
+        active_proxy["url"] = "http://127.0.0.1:7890"
+        assert await call_once() == "http://127.0.0.1:7890"
+        assert len(created) == 2 and created[-1]["trust_env"] is False and created[-1]["proxy"] == "http://127.0.0.1:7890"
+
+        # 3. Same proxy reuses the pooled client.
+        assert await call_once() == "http://127.0.0.1:7890"
+        assert len(created) == 2
+
+        # 4. Proxy switches port to 7891 -> immediately switches and retires/closes 7890 client.
+        active_proxy["url"] = "http://127.0.0.1:7891"
+        assert await call_once() == "http://127.0.0.1:7891"
+        await asyncio.sleep(0)
+        assert len(created) == 3 and created[-1]["proxy"] == "http://127.0.0.1:7891"
+        assert "http://127.0.0.1:7890" in closed
+
+        # 5. Proxy turns off again -> immediately goes back to direct (proxy=None).
+        active_proxy["url"] = None
+        assert await call_once() is None
+        assert trusted_proxies == [
+            None,
+            "http://127.0.0.1:7890",
+            "http://127.0.0.1:7890",
+            "http://127.0.0.1:7891",
+            None,
+        ]
+    finally:
+        await remote_http_proxy.close_http_clients()

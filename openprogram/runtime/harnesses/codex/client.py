@@ -487,14 +487,17 @@ class ProcessPool:
         self._entries: dict[str, dict] = {}
         self._loose: set = set()  # processes started for one turn while another held the key
         # A conversation's process closing after its turn: the next start waits for it, as a
-        # session another process still holds cannot be resumed (DeepSeek's lock).
+        # session another process still holds cannot be resumed (DeepSeek's lock, Codex's writer lock).
         self._closing: dict[str, set[threading.Thread]] = {}
+        self._closing_threads: dict[threading.Thread, frozenset[str]] = {}
         self._lock = threading.Lock()
         self._reaper: Optional[threading.Thread] = None
 
-    def _close_later(self, key: str, close: Callable[[], None]) -> None:
-        """Run ``close`` off the turn's path, recorded under ``key`` until it is done so the
-        conversation's next start waits for it. Called under the lock."""
+    def _close_later(self, key: str, close: Callable[[], None], *, threads: Any = ()) -> None:
+        """Run ``close`` off the turn's path, recorded under ``key`` (and its loaded ``threads``)
+        until it is done so the next start for the same key or thread waits for it. Called under the lock."""
+        held = frozenset(str(tid) for tid in (threads or ()) if tid)
+
         def run() -> None:
             try:
                 close()
@@ -505,18 +508,27 @@ class ProcessPool:
                         closers.discard(thread)
                         if not closers:
                             self._closing.pop(key, None)
+                    self._closing_threads.pop(thread, None)
 
         thread = threading.Thread(target=run, name="app-server-close", daemon=True)
         self._closing.setdefault(key, set()).add(thread)
+        if held:
+            self._closing_threads[thread] = held
         thread.start()
 
-    def wait_closed(self, key: str, cancel: Optional[threading.Event] = None) -> None:
-        """Wait for the conversation's previous processes to finish closing: a session
-        another process still holds cannot be taken over. Ends early on ``cancel``."""
+    def wait_closed(self, key: str, cancel: Optional[threading.Event] = None, *,
+                    thread_id: Optional[str] = None) -> None:
+        """Wait for the conversation's previous processes (or any closing process that still
+        holds ``thread_id``) to finish closing: a session another process still holds cannot be
+        taken over. Ends early on ``cancel``."""
         deadline = time.monotonic() + TURN_END_GRACE_SECONDS + 10
         while True:
             with self._lock:
                 closers = list(self._closing.get(key, ()))
+                if thread_id:
+                    for closer, held in self._closing_threads.items():
+                        if thread_id in held and closer not in closers:
+                            closers.append(closer)
             if not closers or time.monotonic() >= deadline or (cancel is not None and cancel.is_set()):
                 return
             closers[0].join(0.25)
@@ -592,7 +604,11 @@ class ProcessPool:
                     # Off the turn's path, with time to finish writing the thread's record
                     # (its last lines are what the next turn and the Codex app read back).
                     closing = self._entries.pop(key)["server"]
-                    self._close_later(key, lambda: closing.close(grace=TURN_END_GRACE_SECONDS))
+                    self._close_later(
+                        key,
+                        lambda closing=closing: closing.close(grace=TURN_END_GRACE_SECONDS),
+                        threads=closing.__dict__.get("loaded_threads") or (),
+                    )
 
     def discard(self, key: str, server: AppServer) -> None:
         """Forget and stop a process that failed; the next turn starts another."""
@@ -627,7 +643,8 @@ class ProcessPool:
             idle = [key for key, entry in self._entries.items()
                     if entry["busy"] == 0 and now - entry["used"] >= self.idle_seconds]
             for key in idle:
-                self._close_later(key, self._entries.pop(key)["server"].close)
+                closing = self._entries.pop(key)["server"]
+                self._close_later(key, closing.close, threads=closing.__dict__.get("loaded_threads") or ())
 
     def _ensure_reaper(self) -> None:
         # Called under the lock; a reaper leaving clears itself under it too.

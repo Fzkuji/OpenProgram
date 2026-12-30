@@ -86,13 +86,27 @@ def decode_news(values: dict[str, Any]) -> News:
 
 
 #: The fields of an item ``sync`` uses, beside its reading.
-_ITEM_FIELDS = ("agent", "id", "title", "cwd", "updated_at", "engine", "path", "model", "model_provider", "originator")
+_ITEM_FIELDS = (
+    "agent", "id", "title", "cwd", "updated_at", "engine", "path", "model", "model_provider", "originator",
+    "external_project", "projectless",
+)
+
+
+_OPTIONAL_ITEM_DEFAULTS: dict[str, Any] = {"external_project": None, "projectless": False}
 
 
 def encode(item: Any, reading: Reading) -> dict[str, Any]:
     """``item`` (a ``bring.Item``) and its reading, as JSON values."""
-    fields = {name: getattr(item, name) for name in _ITEM_FIELDS}
+    fields = {
+        name: getattr(item, name, _OPTIONAL_ITEM_DEFAULTS[name]) if name in _OPTIONAL_ITEM_DEFAULTS else getattr(item, name)
+        for name in _ITEM_FIELDS
+    }
     fields["title"] = remove_secret_values(fields["title"])
+    if isinstance(fields.get("external_project"), dict):
+        ext = dict(fields["external_project"])
+        if isinstance(ext.get("name"), str):
+            ext["name"] = remove_secret_values(ext["name"])
+        fields["external_project"] = ext
     return {"item": fields, "reading": {
         **vars(reading), "news": None if reading.news is None else encode_news(reading.news)}}
 

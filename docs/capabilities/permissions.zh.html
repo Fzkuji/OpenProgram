@@ -192,7 +192,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 </details>
 <details>
 <summary>将沙箱命令限制到公网域名</summary>
-<p>macOS：<code translate="no">sandbox.network</code> 设为 <code translate="no">true</code>，<code translate="no">sandbox.network_domains</code> 设为映射。</p>
+<p>macOS 与 Linux（bubblewrap）：<code translate="no">sandbox.network</code> 设为 <code translate="no">true</code>，<code translate="no">sandbox.network_domains</code> 设为映射。</p>
 <pre translate="no" tabindex="0"><code>{"example.com":"allow","*.example.org":"allow","blocked.example.org":"deny"}</code></pre>
 <ul>
 <li>精确域名和 <code translate="no">*.example.org</code>（任意深度子域，不含根域）。deny 优先。空映射拒绝全部，<code translate="no">null</code> 保留原网络开关。</li>
@@ -200,7 +200,7 @@ web_fetch(domain:example.com)      pages read as text</code></pre>
 <li>每条命令用带认证的本地代理，沙箱阻止直连，包括忽略代理设置的客户端。支持 80 端口 HTTP 和 443 端口 HTTPS CONNECT；客户端需支持常规 HTTP 代理设置。</li>
 <li>规则授权目标，不检查加密 HTTPS 的方法或内容。不支持 TLS 拦截、SOCKS/UDP、任意端口、本地网络或上游代理串联。不支持 chunked HTTP 上传和明文 HTTP Upgrade；HTTPS 隧道承载 HTTPS 和 WSS。</li>
 <li>命令结束或取消时关闭代理和连接。</li>
-<li>Linux、Windows/WSL 拒绝已配置的域名策略，不会改成无限制。沙箱不可用时也拒绝，即使不可用策略是 <code translate="no">warn</code>。关闭 Sandbox 就关闭其限制。</li>
+<li>Windows/WSL 以及未安装 bubblewrap 的 Linux 主机拒绝已配置的域名策略，不会改成无限制。沙箱不可用时也拒绝，即使不可用策略是 <code translate="no">warn</code>。关闭 Sandbox 就关闭其限制。</li>
 <li>只作用于沙箱命令，不限制宿主的模型请求或其他工具传输。</li>
 </ul>
 </details>

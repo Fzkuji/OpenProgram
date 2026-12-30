@@ -15,7 +15,7 @@ docs/reference/design/runtime/session/conversation-record.html
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -159,8 +159,8 @@ def _stored(node: Any, key: str) -> list[Any]:
 # Parts
 
 #: What a stored block says of its call; every other key is an attribute of the part.
-_CALL_KEYS = frozenset({"type", "tool", "tool_call_id", "input", "result", "is_error", "round_start"})
-_TEXT_KEYS = frozenset({"type", "text", "round_start"})
+_CALL_KEYS = frozenset({"type", "tool", "tool_call_id", "input", "result", "is_error", "round_start", "runtime_notes"})
+_TEXT_KEYS = frozenset({"type", "text", "round_start", "runtime_notes"})
 
 
 def parts_of(node: Any) -> list[Part]:
@@ -171,13 +171,17 @@ def parts_of(node: Any) -> list[Part]:
     after the ``round`` of the first.
     """
     blocks = blocks_of(node)
-    marked = bool(blocks and blocks[0].get("round_start"))
+    first_shown = next((block for block in blocks if block.get("type") != "steering"), None)
+    marked = bool(first_shown and first_shown.get("round_start"))
     states = call_states_of(node)
     parts: list[Part] = []
+    seen_shown = False
     for at, block in enumerate(blocks):
-        if marked and at and block.get("round_start"):
+        if marked and seen_shown and block.get("round_start"):
             _end_round(parts)
         parts.append(_part(block, states[at] if at < len(states) else None))
+        if block.get("type") != "steering":
+            seen_shown = True
     if marked:
         _end_round(parts)
     return parts
@@ -193,34 +197,108 @@ def _part(block: Mapping[str, Any], state: Mapping[str, str] | None) -> Part:
 
 def _end_round(parts: list[Part]) -> None:
     at = len(parts)
-    while at and parts[at - 1].type == "steer":
+    while at and parts[at - 1].type in ("steer", "note"):
         at -= 1
     parts.insert(at, Part("round"))
 
 
-def responses_of(node: Any) -> list[list[Part]] | None:
-    """The parts of each response of the model, or None for a reply that did
-    not record where they began."""
-    if not _names(node, "round_start") and not _holder(node).get("blocks"):
-        return None     # asked of every reply for every request
+def _mark_aborted_round(parts: list[Part]) -> list[Part]:
+    """Tag model-emitted parts of an aborted round so DAG replay preserves
+    ``stop_reason='aborted'`` identically to the live steered turn."""
+    return [
+        Part(item.type, item.text, item.call, {**item.attrs, "aborted": True})
+        if item.type not in ("steer", "note") and not item.attrs.get("aborted")
+        else item
+        for item in parts
+    ]
+
+
+def _split_responses(all_parts: list[Part]) -> list[list[Part]] | None:
     responses: list[list[Part]] = [[]]
     ended = False
-    for part in parts_of(node):
+    for part in all_parts:
         if part.type == "round":
             ended = True
             if part.attrs.get("failed"):
-                # It was asked again: no request holds it. What the user said
-                # before it belongs to the next one.
-                responses[-1] = [part for part in responses[-1] if part.type == "steer"]
+                # It was asked again: no request holds it. What the user or runtime
+                # said before it belongs to the next one.
+                responses[-1] = [p for p in responses[-1] if p.type in ("steer", "note")]
             else:
+                if part.attrs.get("stop_reason") == "aborted":
+                    responses[-1] = _mark_aborted_round(responses[-1])
                 responses.append([])
         else:
             responses[-1].append(part)
     if not ended:
         return None
-    if all(part.type == "steer" for part in responses[-1]):
+    if all(part.type in ("steer", "note") for part in responses[-1]):
         responses.pop()
     return responses
+
+
+def _parts_from_marked(items: Iterable[tuple[bool, Iterable[Any], Part]]) -> list[Part]:
+    """Assemble ``Part`` entries with ``round`` and ``note`` markers from round-start metadata."""
+    out: list[Part] = []
+    seen_shown = False
+    for is_round_start, notes, part in items:
+        if part.type == "note":
+            if part.text:
+                out.append(part)
+            continue
+        if part.type == "steer":
+            out.append(part)
+            continue
+        if not seen_shown and not is_round_start:
+            return []
+        if seen_shown and is_round_start:
+            _end_round(out)
+        for note_text in notes:
+            if isinstance(note_text, str) and note_text:
+                out.append(Part("note", note_text))
+        out.append(part)
+        seen_shown = True
+    if seen_shown:
+        _end_round(out)
+    return out
+
+
+def _parts_with_notes(node: Any) -> list[Part]:
+    """Parts of a reply including unshown mid-turn ``note`` parts for prompt replay."""
+    source = _recorded(node)
+    if source is not None:
+        from openprogram.state.store.session.record_form import UNSEEN, block_from, state_of_part
+
+        raw_parts = source.parts
+        if any(raw.type == "round" for raw in raw_parts):
+            return [
+                Part("round", None, None, dict(raw.attrs)) if raw.type == "round"
+                else Part("note", raw.text) if raw.type == "note"
+                else _part(block_from(raw), state_of_part(raw))
+                for raw in raw_parts
+                if raw.type == "round" or (raw.type == "note" and raw.text) or raw.type not in UNSEEN
+            ]
+        return _parts_from_marked(
+            (bool(raw.attrs.get("round_start")), raw.attrs.get("runtime_notes") or (),
+             Part("note", raw.text) if raw.type == "note" else _part(block_from(raw), state_of_part(raw)))
+            for raw in raw_parts
+            if raw.type not in ("view", "file", "round")
+        )
+
+    blocks = blocks_of(node)
+    states = call_states_of(node)
+    return _parts_from_marked(
+        (bool(block.get("round_start")), block.get("runtime_notes") or (),
+         _part(block, states[at] if at < len(states) else None))
+        for at, block in enumerate(blocks)
+    )
+
+
+def responses_of(node: Any, *, include_notes: bool = False) -> list[list[Part]] | None:
+    """The parts of each response of the model, or None for a reply that did
+    not record where they began."""
+    if not _names(node, "round_start") and not _holder(node).get("blocks"):
+        return None     # asked of every reply for every request
+    return _split_responses(_parts_with_notes(node) if include_notes else parts_of(node))
 
 
 def block_of(part: Part) -> dict[str, Any]:

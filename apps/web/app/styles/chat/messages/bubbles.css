@@ -64,9 +64,8 @@
      with where the assistant text ends (same 36px content inset), so the
      bubble shares the assistant's content column — just right-aligned, not
      jammed against the viewport edge. */
-  /* Raised surface: the same --bg-input fill and resting
-     --composer-shadow as the input box and the file-change card, no
-     border, 16px corners. Like those cards, hover deepens the shadow. */
+  /* Raised surface: soft theme-accent tint (--user-msg-bg) and resting
+     --composer-shadow with no border, 16px corners. Hover deepens the shadow. */
   background: var(--user-msg-bg);
   box-shadow: var(--composer-shadow);
   transition: box-shadow var(--motion-medium) var(--ease-standard), opacity var(--motion-medium) var(--ease-standard);

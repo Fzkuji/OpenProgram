@@ -412,6 +412,39 @@ def resolve_tools(
         return None
 
 
+def apply_turn_tool_filters(
+    tools: Optional[list],
+    req: object,
+    *,
+    source: Optional[str] = None,
+) -> Optional[list]:
+    """Narrow already-resolved tools by per-turn ``allowed_tools`` / ``disallowed_tools``.
+
+    Runs through ``programs.apply_tool_policy`` over the already-authorized tool
+    list so it can only restrict the set: it never re-enables a tool excluded by
+    an Agent profile, config ``tools.disabled``, MCP gates, ``--no-web``, Layer 2
+    exposure, or permission deny rules. Explicit denies always win over allows.
+    """
+    allowed = getattr(req, "allowed_tools", None)
+    disallowed = getattr(req, "disallowed_tools", None)
+    if allowed is None and not disallowed:
+        return tools
+    if not tools:
+        return [] if tools is not None else None
+    from openprogram.runtime.agent_registry.gating import match_any
+
+    names = [tool.name for tool in tools]
+    allow_exact = [name for name in names if match_any(name, allowed)] if allowed is not None else None
+    deny_exact = [name for name in names if match_any(name, disallowed)] if disallowed else None
+    return program_host.host().apply_tool_policy(
+        list(tools),
+        source=source if source is not None else getattr(req, "source", None),
+        allow=allow_exact,
+        deny=deny_exact,
+        exposure_filter=False,
+    )
+
+
 def _selected_tool_names(policy: dict) -> list[str]:
     """The names a selected tool policy or its Access preset lists."""
     preset = policy.get("preset")

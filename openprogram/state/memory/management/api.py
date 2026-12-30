@@ -199,10 +199,19 @@ def organize_topics(
     # edits them without Reading each one first. The whole-workspace pass
     # has no subject to rank by.
     focus = "" if touched is None else _scope_text(Path(memory_dir), paths)
+    task = ORGANIZE_MEMORY.format(topic_paths="\n".join(paths))
+    try:
+        from ..runtime.recall_usage import format_usage_guidance
+
+        usage_guidance = format_usage_guidance(Path(memory_dir), paths)
+    except Exception:  # noqa: BLE001 - organize proceeds without usage hints
+        usage_guidance = ""
+    if usage_guidance:
+        task = f"{task}\n\n{usage_guidance}"
     return _run_agent(
         memory_dir,
         agent=agent,
-        task=ORGANIZE_MEMORY.format(topic_paths="\n".join(paths)),
+        task=task,
         usage_logger=usage_logger,
         config=config,
         stage="organize",

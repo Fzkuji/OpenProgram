@@ -441,6 +441,13 @@ def _sync_client_tools(name: str, client: MCPClient) -> list[str]:
     return updated
 
 
+async def _sync_client_prompts(name: str, client: MCPClient) -> None:
+    """Re-sync MCP slash commands when a live server reports ``prompts/list_changed``."""
+    if _clients.get(name) is not client:
+        return
+    await _sync_prompts()
+
+
 def resync_server_tools(name: str) -> list[str]:
     """Re-verify and re-synchronize the registered tools of a server that lists them."""
     client = _clients.get(name)
@@ -461,6 +468,7 @@ async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added:
     client = MCPClient(cfg)
     client.newly_added = newly_added
     client.on_tools_changed(lambda _tools, srv=cfg.name, cli=client: _sync_client_tools(srv, cli))
+    client.on_prompts_changed(lambda _prompts, srv=cfg.name, cli=client: _sync_client_prompts(srv, cli))
     if not cfg.enabled:
         # Track but don't start, so the UI can flip it back on later.
         client.error = "disabled"
@@ -491,11 +499,18 @@ async def _spawn(cfg: MCPServerConfig, *, from_cache: bool = False, newly_added:
 
     if client.error:
         if client.error == "mcp_reauthentication_required":
-            _log.warning(
-                "server '%s' requires re-authentication (%s)",
-                cfg.name,
-                client.error_detail or client.error,
-            )
+            if getattr(client, "_reauth_known", False):
+                _log.info(
+                    "server '%s' skipped — requires re-authentication (%s)",
+                    cfg.name,
+                    client.error_detail or client.error,
+                )
+            else:
+                _log.warning(
+                    "server '%s' requires re-authentication (%s)",
+                    cfg.name,
+                    client.error_detail or client.error,
+                )
         else:
             _log.warning("server '%s' unavailable (%s)", cfg.name, client.error)
         _registered_tool_names.setdefault(cfg.name, [])

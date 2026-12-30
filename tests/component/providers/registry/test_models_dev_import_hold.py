@@ -90,7 +90,14 @@ def test_importing_a_utils_module_first_with_a_stale_catalogue(tmp_path):
             return _NoNetwork()
 
         safe_http.safe_client = fake_client
+        import sys
         import openprogram.models.providers.failures.failover  # noqa: F401
+        assert "openprogram.models.providers.catalog.enabled_models" not in sys.modules, (
+            "lazy providers/__init__.py must not eagerly load enabled_models on submodule import"
+        )
+        # Resolving a catalog export triggers enabled_models._load_initial() under
+        # the refresh hold so the stale disk catalogue starts its refresh only after import.
+        from openprogram.models.providers import get_model  # noqa: F401
         from openprogram.models.providers.catalog.sources import models_dev
         thread = models_dev._refresh_thread
         assert thread is not None, "the stale catalogue did not ask for a refresh"

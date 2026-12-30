@@ -27,10 +27,16 @@ def _sandbox() -> dict:
 
 
 def _sandbox_network_domains() -> dict:
-    if sys.platform != "darwin":
-        return {"available": False, "reason": Both("Per-domain network rules in the sandbox are enforced on macOS only.",
-                                                    "沙箱按域名的网络规则只在 macOS 上生效。")}
-    return _sandbox()
+    if sys.platform == "darwin":
+        return _sandbox()
+    if sys.platform.startswith("linux"):
+        from openprogram.host import sandbox
+        reason = sandbox.bubblewrap_unavailable_reason()
+        return {"available": reason is None, "reason": reason or ""}
+    return {"available": False, "reason": Both(
+        "Per-domain network rules in the sandbox are enforced on macOS and Linux (bubblewrap) only.",
+        "沙箱按域名的网络规则只在 macOS 和 Linux（bubblewrap）上生效。",
+    )}
 
 
 def _computer_use_app() -> dict:

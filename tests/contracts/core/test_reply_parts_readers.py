@@ -59,6 +59,7 @@ OTHER_MEANING = {
     "programs/tools/knowledge/memory/memory.py": "the pieces of a memory page",
     "programs/tools/web/web_search/providers/moonshot.py": "a provider's messages",
     "state/memory/retrieval/inspect.py": "the pieces of a memory page",
+    "state/memory/runtime/recall_usage.py": "memory block recall counters in recall-usage.json",
     "state/store/session/external_import/antigravity.py": "the other app's file",
     "state/store/session/external_import/bring.py": "how many blocks of an imported reply are written",
     "state/store/session/external_import/shown.py": "how many blocks of an imported reply are written",

@@ -22,7 +22,7 @@
 <thead class="sr"><tr><th scope="col">Table</th><th scope="col">Holds</th></tr></thead>
 <tbody>
 <tr><th scope="row"><code translate="no">node</code></th><td>A message (<code translate="no">user</code>), a reply (<code translate="no">llm</code>), a call (<code translate="no">code</code>) or a summary. <code translate="no">n</code> is given inside the write: it is the order in time for all processes, and what edges and references hold</td></tr>
-<tr><th scope="row"><code translate="no">part</code></th><td>The ordered content of a message: <code translate="no">text</code>, <code translate="no">thinking</code>, <code translate="no">call</code>, <code translate="no">steer</code>, <code translate="no">file</code>, <code translate="no">round</code>, <code translate="no">view</code>, or a type of an extension</td></tr>
+<tr><th scope="row"><code translate="no">part</code></th><td>The ordered content of a message: <code translate="no">text</code>, <code translate="no">thinking</code>, <code translate="no">call</code>, <code translate="no">steer</code>, <code translate="no">note</code>, <code translate="no">file</code>, <code translate="no">round</code>, <code translate="no">view</code>, or a type of an extension</td></tr>
 <tr><th scope="row"><code translate="no">body</code></th><td>What went into a call and what came out, and what the model sent and read where that differs</td></tr>
 <tr><th scope="row"><code translate="no">stream</code></th><td>The pieces of a part that still arrives, and what a running call prints. Closing the part joins them into it</td></tr>
 <tr><th scope="row"><code translate="no">file</code></th><td>Which message names which file</td></tr>
@@ -117,7 +117,8 @@
 <tr><th scope="row">A tool starts</th><td><code translate="no">running</code> and <code translate="no">started</code>, and an earlier outcome and the wait are taken away; whether it can go on by itself (<code translate="no">resumes</code>); for a file edit the state of the files</td><td>Yes, unless the tool only reads</td></tr>
 <tr><th scope="row">A tool ends</th><td>Output, what the model is given, status, outcome, counted failures with their texts, loaded tools</td><td>Yes, in one transaction</td></tr>
 <tr><th scope="row">The user speaks during the turn</th><td>A <code translate="no">steer</code> part that names the message</td><td>Yes</td></tr>
-<tr><th scope="row">A response fails and is asked for again</th><td>Its <code translate="no">round</code> is <code translate="no">failed</code></td><td>Yes. No request contains it; a <code translate="no">steer</code> during it goes with the next one</td></tr>
+<tr><th scope="row">The runtime adds a note between rounds</th><td>An unshown <code translate="no">note</code> part carrying the text sent to the model (progress nudge, tool-loop warning, continuation prompt)</td><td>Yes</td></tr>
+<tr><th scope="row">A response fails and is asked for again</th><td>Its <code translate="no">round</code> is <code translate="no">failed</code></td><td>Yes. No request contains it; a <code translate="no">steer</code> or <code translate="no">note</code> during it goes with the next one</td></tr>
 </tbody>
 </table>
 <ul>

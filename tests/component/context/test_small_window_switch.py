@@ -56,6 +56,8 @@ def test_a_smaller_window_compacts_instead_of_cutting_stored_results(monkeypatch
     from openprogram.runtime.context.compaction.persistence import SUMMARY_PREFIX
     texts = [m.content if isinstance(m.content, str) else getattr(m.content[0], "text", "")
              for m in sent.messages]
-    assert any(t.startswith((SUMMARY_PREFIX, "[Earlier execution summary]")) for t in texts), (
-        "the switch did not compact")
+    assert any(
+        t.startswith((SUMMARY_PREFIX, "[Earlier execution summary]", "<epoch-header "))
+        for t in texts
+    ), "the switch did not compact"
     assert all(text in stored for text in results), "a stored result was cut again"

@@ -84,6 +84,9 @@ _log = logging.getLogger(__name__)
 
 SHORT_RETRY_AFTER_S = 5.0
 WAIT_FOR_RECOVERY_MS = 60_000
+# Cap single-provider cooldown waits when ``stream_with_failover`` has a ready
+# fallback candidate so 429 cooldowns hand off immediately instead of stalling 60 s.
+FALLBACK_WAIT_FOR_RECOVERY_MS = int(SHORT_RETRY_AFTER_S * 1000)
 SERVER_RETRIES = 2
 
 
@@ -677,6 +680,12 @@ class _Run:
         if not defer_init:
             self._init_sync()
 
+    def _recovery_wait_budget_ms(self) -> int:
+        """Maximum cooldown wait before raising so caller failover can switch models."""
+        if getattr(self.opts, "has_fallback_candidates", False):
+            return min(WAIT_FOR_RECOVERY_MS, FALLBACK_WAIT_FOR_RECOVERY_MS)
+        return WAIT_FOR_RECOVERY_MS
+
     def _init_sync(self) -> bool:
         """Select the initial credential off the event loop; return False when pool is empty."""
         if self._initialized:
@@ -703,7 +712,7 @@ class _Run:
                 effort=self.effort,
             )
         except NoUsableCredential as none:
-            if none.wait_ms is None or none.wait_ms > WAIT_FOR_RECOVERY_MS:
+            if none.wait_ms is None or none.wait_ms > self._recovery_wait_budget_ms():
                 raise _llm_error(self.provider, self.model, none) from none
             self.pending = none
         return True
@@ -815,8 +824,9 @@ class _Run:
             except NoUsableCredential as none:
                 if self.effort_refusal is not None:
                     raise self._effort_error() from none
+                wait_budget_ms = self._recovery_wait_budget_ms()
                 if none.wait_ms is not None and not self.waited \
-                        and none.wait_ms <= WAIT_FOR_RECOVERY_MS - self.waited_ms:
+                        and none.wait_ms <= wait_budget_ms - self.waited_ms:
                     async for event in self._wait_for(none):
                         yield event
                     first = None
@@ -1072,6 +1082,9 @@ def _llm_error(provider: str, model: Any, none: NoUsableCredential):
         reason = ErrorReason.RATE_LIMIT if waiting else ErrorReason.AUTHENTICATION
     err = LLMError(message=str(none), reason=reason, retryable=False, provider=provider,
                    model=getattr(model, "id", None))
+    if none.wait_ms is not None and none.wait_ms > 0:
+        with contextlib.suppress(Exception):
+            err.retry_after_s = none.wait_ms / 1000.0
     with contextlib.suppress(Exception):
         err.failure = {"cause": "credentials_unavailable", "http_status": None, "provider": provider,
                        "limit": None, "resets_at": None, "account": None, "other_limits": [],
@@ -1084,6 +1097,7 @@ def unavailable_error(provider: str, model: Any, none: NoUsableCredential):
 
 
 __all__ = [
-    "COOLDOWN_BASE_MS", "COOLDOWN_MAX_MS", "Outcome", "SERVER_RETRIES", "SHORT_RETRY_AFTER_S",
+    "COOLDOWN_BASE_MS", "COOLDOWN_MAX_MS", "FALLBACK_WAIT_FOR_RECOVERY_MS", "Outcome",
+    "SERVER_RETRIES", "SHORT_RETRY_AFTER_S",
     "WAIT_FOR_RECOVERY_MS", "classify", "unavailable_error", "with_credential",
 ]

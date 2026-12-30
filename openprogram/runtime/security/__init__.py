@@ -12,10 +12,20 @@ from openprogram.runtime.security.dataflow_firewall import (
     evaluate_dataflow_firewall,
     match_taint_arguments,
 )
+from openprogram.runtime.security.taint import (
+    is_mcp_tool,
+    mcp_raw_tool_name,
+    mcp_server_name,
+    resolve_mcp_tool,
+)
 
 __all__ = [
     "DataflowDecision",
     "classify_sink",
     "evaluate_dataflow_firewall",
+    "is_mcp_tool",
     "match_taint_arguments",
+    "mcp_raw_tool_name",
+    "mcp_server_name",
+    "resolve_mcp_tool",
 ]

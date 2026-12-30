@@ -4715,37 +4715,37 @@
    },
    "page_code_root": {
     "script_bytes": {
-     "most": 250523,
-     "reason": "every icon any part draws is counted here, since the icon library is one file: the new controls draw 34 more; the 12 new shortcuts have their names in both languages",
+     "most": 188511,
+     "reason": "root layout no longer imports lucide-react; counts providers, query client, keybindings, i18n, and auth boundary",
      "from": {
-      "lucide-react": 63265,
       "@tanstack/query-core": 30867,
       "tailwind-merge": 28306,
-      "../../openprogram/state/user/keybinding_actions.json": 18895,
-      "lib/i18n/index.ts": 15866,
-      "react": 8266
+      "../../openprogram/state/user/keybinding_actions.json": 18883,
+      "lib/i18n/index.ts": 15373,
+      "react": 8266,
+      "lib/keybindings/core.ts": 6469
      }
     }
    },
    "page_code_shell": {
     "script_bytes": {
-     "most": 3896237,
-     "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
+     "most": 3957710,
+     "reason": "lucide-react (67 KB) moved from page_code_root into shell after removing the barrel import from root layout; shell code itself shrank by 6 KB",
      "from": {
       "katex": 267807,
       "@pierre/trees": 229745,
       "components/solar-icons/bodies.ts": 161831,
-      "@codemirror/view": 153059,
+      "@codemirror/view": 152881,
       "next": 129702,
       "motion-dom": 95180
      }
     },
     "style_bytes": {
-     "most": 129950,
+     "most": 128494,
      "reason": "a button's hint is one component until it opens, and reads that nothing changed are gone",
      "from": {
       "components/center-tabs/strip/tab-strip.module.css": 15702,
-      "components/sidebar/sidebar.module.css": 15095,
+      "components/sidebar/sidebar.module.css": 15104,
       "components/center-tabs/browser/browser.module.css": 12289,
       "components/files/files-panel.module.css": 11220,
       "components/chat/composer/composer.module.css": 10400,
@@ -4755,8 +4755,8 @@
    },
    "page_code_on_demand": {
     "script_bytes": {
-     "most": 12682799,
-     "reason": "what is loaded once it is opened: knowledge, research, comparing, shares, storage, own computers, voice conversations, and a folder's commands and previews",
+     "most": 12815115,
+     "reason": "new on-demand feature modules added since c08b2a1a3b (project table, workbench export, session overview, live terminal, run inspector)",
      "from": {
       "@sparkjsdev/spark": 2797789,
       "mermaid": 1670389,
@@ -4767,10 +4767,10 @@
      }
     },
     "style_bytes": {
-     "most": 201852,
+     "most": 181909,
      "reason": "the sheets of the pages and panes opened later",
      "from": {
-      "components/agents/agents-page.module.css": 72588,
+      "components/agents/agents-page.module.css": 43302,
       "components/memory/memory-page.module.css": 9504,
       "components/programs/programs-page.module.css": 9321,
       "components/center-tabs/pages/launchpad/launchpad.module.css": 8304,
@@ -5258,24 +5258,24 @@
    },
    "page_code_phone": {
     "script_bytes": {
-     "most": 4160930,
-     "reason": "each device's window is loaded without the other's, what waits for the first screen draws alone, and the composer reads no skill list the commands already hold",
+     "most": 4226202,
+     "reason": "lucide-react (45 KB) moved from page_code_root into phone after removing the barrel import from root layout; root+phone total shrank by 22 KB",
      "from": {
-      "framework7": 553470,
+      "framework7": 553483,
       "katex": 267807,
       "@pierre/trees": 227484,
-      "swiper": 186152,
-      "components/solar-icons/bodies.ts": 161833,
-      "@codemirror/view": 153062
+      "swiper": 186147,
+      "components/solar-icons/bodies.ts": 161831,
+      "@codemirror/view": 152881
      }
     },
     "style_bytes": {
-     "most": 91243,
+     "most": 89795,
      "reason": "each device's window is loaded without the other's, what waits for the first screen draws alone, and the composer reads no skill list the commands already hold",
      "from": {
       "components/center-tabs/strip/tab-strip.module.css": 15686,
       "components/center-tabs/browser/browser.module.css": 12281,
-      "components/chat/composer/composer.module.css": 10384,
+      "components/chat/composer/composer.module.css": 10377,
       "components/settings/providers/provider-pane.module.css": 5325,
       "components/right-sidebar/running/running-panel.module.css": 4318,
       "components/chat/messages/attachments/assistant-file-cards.module.css": 4249

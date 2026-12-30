@@ -297,3 +297,80 @@ def test_auto_mode_relaxes_not_sent_while_preserving_rules_and_modes(project, mo
     found = permissions.evaluate_harness_permission(_req("auto"), tool="Run", arguments={}, kind="execute")
     assert (found.outcome, found.code) == ("ask", "AUTO_REVIEW")
     assert reviewed == ["bash"]
+
+
+def test_effective_mode_normalizes_casing_and_falls_back_to_global_default(monkeypatch):
+    monkeypatch.setattr("openprogram.runtime.permissions.modes.global_default_permission", lambda: "ask")
+    assert permissions.effective_mode(_req("BYPASS")) == "bypass"
+    assert permissions.effective_mode(_req("acceptedits")) == "acceptEdits"
+    assert permissions.effective_mode(_req(" Plan ")) == "plan"
+    assert permissions.effective_mode(_req(None)) == "ask"
+    assert permissions.effective_mode(_req("not-a-mode")) == "ask"
+    assert permissions.plan_mode_prefix(_req("PLAN")) != ""
+    assert permissions.evaluate_harness_permission(_req("BYPASS"), tool="bash", arguments={"command": "rm -rf /"}).outcome == "allow"
+    assert permissions.evaluate_harness_permission(_req("PLAN"), tool="bash", arguments={"command": "npm test"}).outcome == "deny"
+
+
+def test_allowed_now_retracts_waiting_card_for_newly_added_allow_rule_without_retracting_auto(monkeypatch):
+    state = {"mode": "ask", "rules": None}
+    monkeypatch.setattr(permissions, "current_request", lambda req: _req(state["mode"], state["rules"]))
+    check = permissions.allowed_now(_req("ask"), tool="bash", arguments={"command": "npm test"})
+    assert check() is False
+    # Switching to Auto does not silently retract an already-waiting card.
+    state["mode"] = "auto"
+    assert check() is False
+    # Adding an explicit allow rule retracts the waiting card even outside Bypass.
+    state["mode"] = "ask"
+    state["rules"] = PermissionRules(allow=["bash(npm test:*)"])
+    assert check() is True
+    # A deny rule still blocks retraction.
+    state["rules"] = PermissionRules(allow=["bash(npm test:*)"], deny=["bash(npm:*)"])
+    assert check() is False
+
+
+def test_external_harness_tool_and_path_aliases_are_normalized(project):
+    deny_rm = PermissionRules(deny=["bash(rm:*)"])
+    for tool in ("shellToolCall", "run_terminal_cmd", "exec_command", "run_shell_command"):
+        assert permissions.evaluate_harness_permission(
+            _req("bypass", deny_rm), tool=tool, arguments={"command": "rm -rf tmp"},
+        ).outcome == "deny", tool
+
+    deny_env = PermissionRules(deny=["write(**/.env)"])
+    for key in ("filePath", "targetFile", "TargetFile"):
+        assert permissions.evaluate_harness_permission(
+            _req("bypass", deny_env), tool="writeToolCall", arguments={key: ".env"},
+        ).outcome == "deny", key
+
+    assert permissions.evaluate_harness_permission(
+        _req("plan"), tool="read_url_content", arguments={"url": "https://example.com"},
+    ).outcome == "allow"
+
+
+def test_harness_engines_normalize_permission_modes_and_respect_global_plan(monkeypatch):
+    from openprogram.runtime.harnesses.claude_code.engine import ClaudeTurn
+    from openprogram.runtime.harnesses.cursor.engine import CursorTurn
+
+    cursor_turn = CursorTurn(
+        req=_req("BYPASS", user_text="hi", attachments=[]), history=[],
+        on_event=lambda _: None, cancel_event=None, assistant_msg_id="m1", ordered_blocks_out=[],
+    )
+    assert cursor_turn.permission_mode == "bypass" and cursor_turn.force is True
+
+    claude_turn = ClaudeTurn(
+        req=_req("acceptedits", model_override="claude-code-harness/default", thinking_effort=None),
+        history=[], on_event=lambda _: None, cancel_event=None,
+        assistant_msg_id="m1", ordered_blocks_out=[], execution_context={},
+    )
+    assert claude_turn._wanted()[2] == "acceptEdits"
+
+    claude_unknown = ClaudeTurn(
+        req=_req("not-a-mode", model_override="claude-code-harness/default", thinking_effort=None),
+        history=[], on_event=lambda _: None, cancel_event=None,
+        assistant_msg_id="m1", ordered_blocks_out=[], execution_context={},
+    )
+    assert claude_unknown._wanted()[2] == "auto"
+
+    # Antigravity agy CLI path checks effective_mode(req) == "plan", respecting global default "plan".
+    monkeypatch.setattr("openprogram.runtime.permissions.modes.global_default_permission", lambda: "plan")
+    assert permissions.effective_mode(_req(None)) == "plan"
+    assert permissions.effective_mode(_req("PLAN")) == "plan"

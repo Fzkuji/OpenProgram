@@ -406,10 +406,10 @@ def test_http_proxy_reuses_pooled_client_and_updates_preferred_route(monkeypatch
     monkeypatch.setattr("openprogram.host.machines.peer.is_paired", lambda _m: True)
     monkeypatch.setattr(
         "openprogram.host.machines.peer.credential",
-        lambda _m: (["http://10.0.0.1:18100", "http://100.64.0.2:18100"], "tok"),
+        lambda _m: (["http://10.0.0.1:18100", "https://peer-a.tail1.ts.net"], "tok"),
     )
     monkeypatch.setattr("openprogram.host.machines.peer._trust_env", lambda _r: False)
-    monkeypatch.setattr("openprogram.host.machines.proof.trusted", lambda _r, _t: True)
+    monkeypatch.setattr("openprogram.host.machines.proof.trusted", lambda _r, _t, **_k: True)
     links._route.clear()
 
     async def run():
@@ -423,7 +423,7 @@ def test_http_proxy_reuses_pooled_client_and_updates_preferred_route(monkeypatch
                 body=b"",
             )
             assert r1.status_code == 200
-            assert links.route_of("peer-a") == "http://100.64.0.2:18100"
+            assert links.route_of("peer-a") == "https://peer-a.tail1.ts.net"
 
             r2 = await http_proxy.forward_http_request(
                 machine_id="peer-a",
@@ -435,11 +435,11 @@ def test_http_proxy_reuses_pooled_client_and_updates_preferred_route(monkeypatch
             )
             assert r2.status_code == 200
             # Second call goes directly to the preferred route and reuses the pooled clients
-            # (one client for is_local=True LAN timeout, one for is_local=False Tailscale timeout).
+            # (one client for is_local=True LAN timeout, one for is_local=False remote Funnel timeout).
             assert calls == [
                 "http://10.0.0.1:18100/api/sessions",
-                "http://100.64.0.2:18100/api/sessions",
-                "http://100.64.0.2:18100/api/sessions",
+                "https://peer-a.tail1.ts.net/api/sessions",
+                "https://peer-a.tail1.ts.net/api/sessions",
             ]
             assert len(created) == 2
         finally:

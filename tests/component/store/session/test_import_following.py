@@ -194,6 +194,83 @@ def test_a_deleted_conversation_that_ran_in_a_codex_thread_does_not_come_back_fr
     again.close()
 
 
+def test_codex_rewind_after_openprogram_turn_migrates_thread_record_to_new_active_branch(
+    store: SessionStore, tmp_path: Path,
+) -> None:
+    """When OpenProgram already ran a turn on a Codex thread (branch_A owns ``own_turns``)
+    and Codex later rewinds onto a new path (causing ``bring`` + ``set_head`` to activate
+    branch_B), ``harness_threads`` must migrate thread ownership to branch_B so the next
+    OpenProgram turn resumes the same Codex thread instead of forking a second one."""
+    from openprogram.runtime.harnesses import handoff
+
+    codex = Codex(tmp_path / "codex")
+    t1 = _turn("codex-t1", "first question", "first answer", 1)
+    t2 = _turn("codex-t2", "second question", "second answer", 2)
+    codex.thread("thread-rewind", [t1, t2], updated=1000)
+    [created] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    session_id = created["session_id"]
+
+    meta_before = store.get_session(session_id)
+    branch_a = meta_before["active_branch_id"]
+    head_before = meta_before["head_id"]
+    assert branch_a and head_before
+
+    # Simulate a turn run by OpenProgram on branch_A (which takes ownership of thread-rewind).
+    store.append_message(session_id, {
+        "id": "op_u3", "role": "user", "content": "continued in openprogram",
+        "predecessor": head_before, "caller": "ROOT", "created_at": 1100,
+    })
+    store.append_message(session_id, {
+        "id": "op_u3_reply", "role": "assistant", "content": "codex reply via openprogram",
+        "predecessor": "op_u3", "caller": "ROOT", "created_at": 1101,
+    })
+    store.set_head(session_id, "op_u3_reply")
+    write_record(store, session_id, "codex-harness", branch_a, {
+        "thread_id": "thread-rewind",
+        "seen": "op_u3_reply",
+        "own_turns": ["codex-op-turn-3"],
+        "at": time.time() + 1,
+    })
+    # Codex rollout also contains that OpenProgram turn before rewinding.
+    t3_op = _turn("codex-op-turn-3", "continued in openprogram", "codex reply via openprogram", 3)
+    codex.thread("thread-rewind", [t1, t2, t3_op], updated=1200)
+    codex_sync.sync(home=codex.home, store=store, agent_id="main")
+
+    # Now Codex Desktop rewinds back to turn 1 and takes a new turn (t2_alt).
+    t2_alt = _turn("codex-t2-alt", "rewound question in codex", "rewound answer in codex", 4)
+    codex.thread("thread-rewind", [t1, t2_alt], updated=2000)
+    [synced] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    assert synced["status"] == "appended"
+
+    meta_after = store.get_session(session_id)
+    branch_b = meta_after["active_branch_id"]
+    head_after = meta_after["head_id"]
+    assert branch_b and branch_b != branch_a
+
+    records = handoff.read_records(store, session_id, "codex-harness", "")
+    assert records[branch_b]["thread_id"] == "thread-rewind"
+    assert records[branch_b]["seen"] == head_after
+    assert records[branch_b]["shared"] is False
+    assert "codex-op-turn-3" in records[branch_b].get("own_turns", [])
+    assert records[branch_a]["handed_over"] is True
+
+    # Next turn on branch_B must RESUME thread-rewind instead of forking a brand-new thread.
+    history_b = store.get_branch(session_id, head_after)
+    plan = handoff.plan_thread(records, branch_b, history_b, "follow up in openprogram")
+    assert plan.action == "resume"
+    assert plan.thread_id == "thread-rewind"
+    assert plan.missed == []
+
+    # After branch_B is reset/compacted, _tip must fall back to last_node_id rather than
+    # the abandoned handed_over branch_A record when Codex appends another turn.
+    handoff.reset_branch(store, session_id, "codex-harness", branch_b)
+    t3_alt = _turn("codex-t3-alt", "third question on rewound path", "third answer", 5)
+    codex.thread("thread-rewind", [t1, t2_alt, t3_alt], updated=3000)
+    [synced2] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    assert synced2["status"] == "appended" and synced2["turns_added"] == 1
+    assert _shown(store, session_id)[-2:] == ["third question on rewound path", "third answer"]
+
+
 # -- Killed at any moment ----------------------------------------------------------------------
 
 

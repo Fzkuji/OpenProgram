@@ -15,7 +15,10 @@ from openprogram.state.worktree.context import current_worktree_path
 from .prompt import DEFAULT_MAX_TIMEOUT_MS, DESCRIPTION
 from openprogram.host.backend.workdir import prepare_command
 from openprogram.host.sandbox import SandboxPathDenied
-from openprogram.runtime.permissions import refusal
+from openprogram.runtime.permissions import refusal, tool_profiles
+from openprogram.runtime.permissions.rule import bash_reads_only
+
+tool_profiles.register("bash", tool_profiles.ToolProfile(reads_only=bash_reads_only))
 
 
 # Bash output can be huge (find /, full log dump). 7,500 weight is about
@@ -45,24 +48,13 @@ def bash(command: str,
     """Run a shell command via the active backend (local / docker / ssh).
 
     Args:
-        command: The shell command to execute.
-        description: Short active-voice description of what the command
-            does, such as "Evaluate 100 samples"; it names the command in the
-            UI while it runs (display only).
-        workdir: Starting directory for this call only. Relative paths use the
-            bound worktree, or the local process directory when unbound. No
-            shell expansion is performed. Omit to use the backend default.
-        yield_time_ms: How long to wait before returning a session ID for a
-            still-running command. Commands that finish sooner return
-            immediately. Defaults to 30000; effective range is 250-30000.
-        tty: True runs the command in a pseudo-terminal so write_stdin can
-            type into it (REPLs, prompts, programs that need a terminal).
-            False or omitted uses pipes with stdin closed. Local backend only.
-        sandbox_permissions: "require_escalated" asks the user, before the
-            command runs, to run it outside the sandbox (network, writes
-            outside the workspace). Omit to run inside the sandbox.
-        justification: With require_escalated, one sentence telling the user
-            why the command needs to leave the sandbox; shown on the approval.
+        command: Shell command.
+        description: Short UI label.
+        workdir: One-call cwd (literal).
+        yield_time_ms: Wait ms (250-30000, default 30000).
+        tty: Local PTY for write_stdin input.
+        sandbox_permissions: "require_escalated" to run unsandboxed.
+        justification: 1-sentence reason for escalation.
     """
     from openprogram.host.backend import keeps_own_files
     from openprogram.host.processes import current_owner
@@ -87,9 +79,15 @@ def bash(command: str,
     except (OSError, ValueError, RuntimeError):
         prepared = None
 
+    pure_read = bash_reads_only({
+        "command": command,
+        "workdir": workdir,
+        "tty": tty,
+        "sandbox_permissions": sandbox_permissions,
+    })
     chk_dir = None
     pre_state = None
-    if getattr(backend, "backend_id", "") == "local" and prepared is not None:
+    if not pure_read and getattr(backend, "backend_id", "") == "local" and prepared is not None:
         import os
 
         _pcmd, pre_run_cwd, pre_start_cwd = prepared
@@ -99,7 +97,7 @@ def bash(command: str,
             eff_wd = os.path.abspath(os.path.join(str(base_wd), str(eff_wd)))
         chk_dir = str(eff_wd)
         pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
-    elif prepared is not None:
+    elif not pure_read and prepared is not None:
         # A container has folders of this computer mounted, and its commands change them like local ones.
         chk_dir = backend.host_folder(prepared[2])
         pre_state = prepare_bash_checkpoint(chk_dir, worktree=current_worktree_path())
@@ -119,10 +117,11 @@ def bash(command: str,
         left = details.get("session_id") if details.get("running") else None
         return res
     finally:
-        if keeps_own_files(backend):
-            note_unrecorded_changes("other_machine")
-        else:
-            record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)
+        if not pure_read:
+            if keeps_own_files(backend):
+                note_unrecorded_changes("other_machine")
+            else:
+                record_bash_mutations(chk_dir, pre_state, still_running=left is not None, command=left)
 
 
 def _run_session(command, workdir, yield_time_ms, tty, description=None, *, on_update=None, prepared=None):

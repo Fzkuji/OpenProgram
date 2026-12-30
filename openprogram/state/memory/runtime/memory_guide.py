@@ -470,12 +470,25 @@ def fit_map(map_text: str, limit: int, memory_dir: Path) -> str:
         for start, end in zip(starts, starts[1:] + [len(map_text)])
     ]
     recent = _recency(memory_dir)
+    try:
+        from . import recall_usage
 
-    def activity(index: int) -> tuple[int, int]:
+        recall_scores = recall_usage.topic_utilities(memory_dir)
+    except Exception:  # noqa: BLE001
+        recall_scores = {}
+
+    def activity(index: int) -> tuple[float, int]:
+        section = sections[index]
+        write_score = 0.0
         for rank, path in enumerate(recent):
-            if _names(sections[index], path):
-                return (len(recent) - rank, -index)
-        return (0, -index)
+            if _names(section, path):
+                write_score = (len(recent) - rank) / len(recent)
+                break
+        recall_score = max(
+            (score for path, score in recall_scores.items() if _names(section, path)),
+            default=0.0,
+        )
+        return (round(write_score + recall_score, 6), -index)
 
     kept: set[int] = set()
     shown_as: dict[int, str] = {}

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from openprogram.runtime.conversation.event_parsing import STORED_DETAILS_KEY, STORED_MEDIA_KEY, STORED_RESULT_KEY
 from openprogram.runtime.conversation.turn_runtime.call_records import record_call
+from openprogram.state.messages.provider_markers import has_provider_markers
 from openprogram.state.messages.reply_text import opening_separator, reply_text
 from openprogram.state.messages import task_blocks
 from openprogram.state.messages.attachment_markers import markers_as_names
@@ -27,29 +28,67 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 
+def _needs_rescan(text: str) -> bool:
+    """Whether ``text`` may contain attachment or provider markers that bypass raw delta append."""
+    return "[" in text or has_provider_markers(text)
+
+
 def utf16_length(text: str) -> int:
     """Length in UTF-16 units, the unit a browser's string offsets use."""
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+def _is_drawn_block(block: dict) -> bool:
+    """Whether ``project_block`` (interfaces/server/transcript/blocks.py) draws this block.
+
+    Empty ``thinking``/``text`` blocks (e.g. OpenAI Responses encrypted
+    reasoning with an empty summary) stay in the record for prompt-cache
+    replay, but are omitted from the projected block array sent to clients.
+    """
+    kind = block.get("type")
+    if kind == "tool":
+        return True
+    if kind == "steering":
+        return "message_id" not in block or bool(block.get("message_id"))
+    if kind in ("text", "thinking"):
+        return "text" not in block or bool(block.get("text"))
+    return False
+
+
+def _drawn_indices(blocks: list[dict]) -> list[int]:
+    """Drawn array index of each entry in ``blocks`` (matching ``project_blocks``)."""
+    drawn = 0
+    out: list[int] = []
+    for block in blocks:
+        out.append(drawn)
+        if _is_drawn_block(block):
+            drawn += 1
+    return out
+
+
 def block_item_id(blocks: list[dict], index: int) -> str:
     """The stable id of a text or thinking block.
 
-    ``<type>:<n>`` counts runs of that type; a later block in the same run
-    is ``<type>:<n>.<k>``, so a block the tap merged keeps its id when the
-    final write segments it.
+    ``<type>:<n>`` counts runs of that type among drawn blocks (matching
+    ``BlockIds`` in ``interfaces/server/transcript/blocks.py``); a later block
+    in the same run is ``<type>:<n>.<k>``, so a block the tap merged keeps its
+    id when the final write segments it.
     """
     kind = blocks[index].get("type")
     run = -1
     position = 0
+    prev_kind: str | None = None
     for i in range(index + 1):
-        if blocks[i].get("type") != kind:
+        if i < index and not _is_drawn_block(blocks[i]):
             continue
-        if i == 0 or blocks[i - 1].get("type") != kind:
-            run += 1
-            position = 0
-        else:
-            position += 1
+        cur = blocks[i].get("type")
+        if cur == kind:
+            if prev_kind != kind:
+                run += 1
+                position = 0
+            else:
+                position += 1
+        prev_kind = cur
     return f"{kind}:{run}.{position}" if position else f"{kind}:{run}"
 
 
@@ -228,7 +267,8 @@ def make_stream_tap(
                        "split": None}
     block_utf16_lens: list[int] = [utf16_length(b.get("text") or "") for b in blocks]
     block_item_ids: list[str] = [block_item_id(blocks, i) for i in range(len(blocks))]
-    open_has_bracket: list[bool] = ["[" in (b.get("text") or "") for b in blocks]
+    block_drawn_indices: list[int] = _drawn_indices(blocks)
+    open_has_bracket: list[bool] = [_needs_rescan(b.get("text") or "") for b in blocks]
     extra_dirty_chars = 0
     fast_append_delta: str | None = None
 
@@ -237,7 +277,9 @@ def make_stream_tap(
         text = blk.get("text") or ""
         block_utf16_lens.append(utf16_length(text) if text else 0)
         block_item_ids.append(block_item_id(blocks, len(blocks) - 1))
-        open_has_bracket.append("[" in text)
+        next_drawn = (block_drawn_indices[-1] + (1 if _is_drawn_block(blocks[-2]) else 0)) if len(blocks) > 1 else 0
+        block_drawn_indices.append(next_drawn)
+        open_has_bracket.append(_needs_rescan(text))
 
     def _changed(index: int) -> None:
         """Block ``index`` changed other than by text added to the open block."""
@@ -291,6 +333,7 @@ def make_stream_tap(
         del blocks[count:]
         del block_utf16_lens[count:]
         del block_item_ids[count:]
+        del block_drawn_indices[count:]
         del open_has_bracket[count:]
         if count and blocks[count - 1].get("type") in ("text", "thinking"):
             text = blocks[count - 1]["text"]
@@ -298,7 +341,7 @@ def make_stream_tap(
                 truncated = text[:length]
                 blocks[count - 1]["text"] = truncated
                 block_utf16_lens[count - 1] = utf16_length(truncated)
-                open_has_bracket[count - 1] = "[" in truncated
+                open_has_bracket[count - 1] = _needs_rescan(truncated)
                 changed = True
         if changed:
             _changed(max(count - 1, 0))
@@ -391,7 +434,7 @@ def make_stream_tap(
                 block.setdefault("result", None)
                 block.setdefault("is_error", False)
                 not_begun.add(str(block["tool_call_id"]))
-        del blocks[start:], block_utf16_lens[start:], block_item_ids[start:], open_has_bracket[start:]
+        del blocks[start:], block_utf16_lens[start:], block_item_ids[start:], block_drawn_indices[start:], open_has_bracket[start:]
         for block in ended:
             blocks.append(block)
             _sync_block_caches_on_append()
@@ -458,6 +501,12 @@ def make_stream_tap(
     def _on_event_persist(env: dict) -> None:
         nonlocal dirty, stream_seq
         payload = env.get("data") if env.get("type") == "chat_response" else None
+        evt = payload.get("event") if isinstance(payload, dict) else None
+        if (isinstance(payload, dict) and payload.get("type") == "stream_event"
+                and isinstance(evt, dict) and evt.get("type") == "tool_preparing"):
+            # Ephemeral mid-generation progress never persists to SQLite or advances stream_seq.
+            on_event(env)
+            return
         if (isinstance(payload, dict) and payload.get("type") == "stream_event"
                 and _owns(payload)):
             stream_seq += 1
@@ -545,7 +594,7 @@ def make_stream_tap(
                     blocks[-1]["text"] = prev_text + delta
                     if delta:
                         block_utf16_lens[-1] += utf16_length(delta)
-                        if "[" in delta:
+                        if _needs_rescan(delta):
                             open_has_bracket[-1] = True
                         extra_dirty_chars += len(delta)
                     if persisted["written"] and persisted["changed_from"] is None and was_open and persisted["count"] == len(blocks):
@@ -556,7 +605,7 @@ def make_stream_tap(
                     payload.update(
                         row_id=assistant_msg_id,
                         item_id=block_item_ids[-1],
-                        item_index=len(blocks) - 1,
+                        item_index=block_drawn_indices[-1],
                         offset=offset,
                         **{key: blocks[-1][key] for key in ("task", "step") if blocks[-1].get(key)},
                     )
