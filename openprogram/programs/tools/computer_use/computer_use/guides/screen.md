@@ -10,12 +10,12 @@ How it works
 Actions
 - get_state: a screenshot of the display; the main one without display.
 - list_displays: the displays with their ids and sizes, and which is the main one.
-- click(x, y, mouse_button=left|right|middle, click_count=1..3, modifiers="super" | "shift+alt", seconds=hold).
+- click(x, y | target_description, ground_visual?, mouse_button=left|right|middle, click_count=1..3, modifiers="super" | "shift+alt", seconds=hold).
 - type_text(text, clear=false, submit=false): types at the focus; clear empties the field first, submit presses Return after.
 - press_key(key, seconds?): xdotool names, such as "Return", "Escape", "Tab", "ctrl+shift+Tab"; super is Command on macOS and the Windows key elsewhere.
-- scroll(x?, y?, direction=down|up|left|right, pages=1 | pixels): the wheel at that point, or where the pointer is.
-- drag(x, y, to_x, to_y, seconds?): press at one point, move to the other, release.
-- hover(x, y, seconds=0.8): rest the pointer there, for tooltips and hover menus.
+- scroll(x?, y?, target_description?, ground_visual?, direction=down|up|left|right, pages=1 | pixels): the wheel at that point, or where the pointer is.
+- drag(x, y | target_description, to_x, to_y | to_target_description, ground_visual?, seconds?): press at one point, move to the other, release.
+- hover(x, y | target_description, ground_visual?, seconds=0.8): rest the pointer there, for tooltips and hover menus.
 - wait(seconds=1): let up to 10 seconds pass, then look again.
 - zoom(x, y, width, height): a region of the last screenshot at full resolution, for small text; x,y in later steps still refer to the screenshot.
 - paste(text): through the clipboard, for long or multi-line text; a newline in type_text presses Return.

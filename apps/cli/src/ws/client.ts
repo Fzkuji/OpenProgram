@@ -122,11 +122,14 @@ type Command =
   | { action: 'get_run_state'; session_id: string; request_id?: string }
   | { action: 'operation.cancel'; session_id: string; op_id: string }
   // An omitted head_msg_id refers to the checked-out branch.
-  | { action: 'list_branches'; session_id: string; include_graph?: boolean }
+  | { action: 'list_branches'; session_id: string; include_graph?: boolean; graph_visible?: boolean }
   | { action: 'checkout_branch'; session_id: string; head_msg_id: string }
   | { action: 'rename_branch'; session_id: string; name: string; head_msg_id?: string; expected_branch_id?: string }
   | { action: 'auto_name_branch'; session_id: string; head_msg_id?: string; expected_branch_id?: string }
   | { action: 'delete_branch'; session_id: string; head_msg_id?: string; expected_branch_id?: string }
+  | { action: 'revert_turn'; session_id: string; msg_id: string; idempotency_key?: string }
+  | { action: 'reapply_turn'; session_id: string; msg_id: string; idempotency_key?: string }
+  | { action: 'turn_history_state'; session_id: string; assistant_msg_id: string }
   | { action: 'execution.replay'; execution_id: string; after_sequence: number };
 
 export interface JobResource {
@@ -555,7 +558,7 @@ export interface ControlReplies {
     sandbox_available?: boolean; sandbox_unavailable_reason?: string;
     sandbox_limits_writing_only?: boolean;
   };
-  branches_list: { session_id: string; branches?: unknown[]; active?: string };
+  branches_list: { session_id: string; branches?: unknown[]; active?: string; trunk_head?: string | null; graph?: unknown[] };
   branch_renamed: BranchReply & { name?: string };
   branch_deleted: BranchReply & { deleted?: number; new_head?: string | null };
   branch_checked_out: BranchReply & { active_branch_id?: string };
@@ -574,7 +577,26 @@ type ControlReply = {
   };
 }[keyof ControlReplies];
 
+export interface TurnHistoryApplyResult {
+  session_id?: string;
+  msg_id?: string;
+  request_id?: string;
+  action?: 'revert_turn' | 'reapply_turn';
+  status?: string;
+  reverted_paths?: string[];
+  reapplied_paths?: string[];
+  operation_id?: string | null;
+  transaction_id?: string | null;
+  conflicts?: string[];
+  unavailable?: string[];
+  observed?: string[];
+  errors?: string[];
+}
+
 export type WsEnvelope =
+  | { type: 'revert_turn_result'; data: TurnHistoryApplyResult }
+  | { type: 'reapply_turn_result'; data: TurnHistoryApplyResult }
+  | { type: 'turn_history_state_result'; data: Record<string, unknown> }
   | PermissionChangedEnvelope
   | ChatAckFrame
   | ChatResponseFrame

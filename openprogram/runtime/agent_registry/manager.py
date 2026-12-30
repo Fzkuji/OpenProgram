@@ -137,7 +137,7 @@ ALWAYS_ON_FIELDS = ("enabled", "goal", "wake_minutes", "research", "autonomy", "
                     "quiet_hours", "wake_days", "check_in_model", "notify", "daily_budget_usd")
 ALWAYS_ON_GOAL_MAX = 4000
 ALWAYS_ON_WAKE_RANGE = (5, 10080)
-ALWAYS_ON_CHANNELS = ("telegram", "slack", "discord", "wechat")
+ALWAYS_ON_CHANNELS = ("telegram", "slack", "discord", "wechat", "feishu", "dingtalk")
 ALWAYS_ON_CHANNELS_MAX = 10
 ALWAYS_ON_DAYS = (0, 1, 2, 3, 4, 5, 6)  # Monday is 0, as datetime.weekday() counts
 #: A conversation's wake state or an Agent's always-on state changed: the

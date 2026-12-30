@@ -135,7 +135,7 @@ def parse(conversation: Conversation) -> ExternalSession:
     session = ExternalSession(agent=DEEPSEEK_HARNESS, source_id=conversation.id,
                               path=conversation.path, cwd=conversation.cwd)
     tools: dict[str, ToolBlock] = {}
-    model = provider = ""
+    model = provider = effort = ""
     turn: Optional[Turn] = None
     for record in _records(conversation.path):
         kind = record.get("type")
@@ -146,6 +146,9 @@ def parse(conversation: Conversation) -> ExternalSession:
         elif kind == "model/selection" and isinstance(data, dict):
             model = str(data.get("model") or model)
             provider = str(data.get("provider") or provider)
+            raw_effort = data.get("reasoningEffort") or data.get("reasoning_effort")
+            if isinstance(raw_effort, str) and raw_effort.strip():
+                effort = raw_effort.strip()
         elif kind == "session/title" and isinstance(data, dict) and data.get("title"):
             session.title = str(data["title"])
         elif kind == "user/message" and isinstance(data, dict):
@@ -188,7 +191,7 @@ def parse(conversation: Conversation) -> ExternalSession:
                         tool.result = _text(block.get("content"))
                         tool.is_error = bool(block.get("isError"))
             turn.ended_at = ts or turn.ended_at
-    session.model, session.model_provider = model, provider
+    session.model, session.model_provider, session.thinking_effort = model, provider, effort
     if not session.title and session.turns:
         first = session.turns[0].user_text.strip().splitlines()[0]
         session.title = first[:80]

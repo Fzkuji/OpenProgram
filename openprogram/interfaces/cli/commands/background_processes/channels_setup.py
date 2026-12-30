@@ -29,7 +29,7 @@ from openprogram.operations import worker as _worker
 from openprogram.interfaces.cli.setup_sections.prompts import _choose_one, _confirm, _password, _text
 
 
-SUPPORTED = ("wechat", "telegram", "discord", "slack")
+SUPPORTED = ("wechat", "telegram", "discord", "slack", "feishu", "dingtalk")
 
 
 def run() -> int:
@@ -180,6 +180,10 @@ def _run_login(channel: str, account_id: str) -> bool:
         return _discord_login(account_id)
     if channel == "slack":
         return _slack_login(account_id)
+    if channel == "feishu":
+        return _feishu_login(account_id)
+    if channel == "dingtalk":
+        return _dingtalk_login(account_id)
     return False
 
 
@@ -235,6 +239,60 @@ def _slack_login(account_id: str) -> bool:
                                 {"bot_token": bot.strip(),
                                  "app_token": app.strip()})
     print(tr(f"[slack] saved bot + app tokens for slack:{account_id}", f"[slack] 已保存 slack:{account_id} 的 bot 令牌和应用级令牌"))
+    return True
+
+
+def _feishu_login(account_id: str) -> bool:
+    print(tr("\n[feishu] Create a custom app in Feishu / Lark Open Platform "
+             "(https://open.feishu.cn or https://open.larksuite.com) and paste "
+             "its App ID and App Secret below.",
+             "\n[feishu] 在飞书 / Lark 开放平台（https://open.feishu.cn 或 https://open.larksuite.com）"
+             "创建企业自建应用，并在下面粘贴 App ID 和 App Secret。"))
+    domain = _choose_one(
+        tr("Platform domain:", "平台域名："),
+        ["feishu", "lark"],
+        default="feishu",
+    ) or "feishu"
+    app_id = _text(tr("App ID (cli_...):", "App ID（cli_...）："), default="")
+    if not app_id or not app_id.strip():
+        return False
+    app_secret = _password(tr("App Secret:", "App Secret："))
+    if not app_secret or not app_secret.strip():
+        return False
+    verification_token = _password(tr("Verification token (optional, press Enter to skip):",
+                                      "Verification Token（可选，直接回车跳过）：")) or ""
+    encrypt_key = _password(tr("Encrypt key (optional, press Enter to skip):",
+                               "Encrypt Key（可选，直接回车跳过）：")) or ""
+    creds = {
+        "domain": domain,
+        "app_id": app_id.strip(),
+        "app_secret": app_secret.strip(),
+    }
+    if verification_token.strip():
+        creds["verification_token"] = verification_token.strip()
+    if encrypt_key.strip():
+        creds["encrypt_key"] = encrypt_key.strip()
+    _accounts.save_credentials("feishu", account_id, creds)
+    print(tr(f"[feishu] saved credentials for feishu:{account_id}", f"[feishu] 已保存 feishu:{account_id} 的凭据"))
+    return True
+
+
+def _dingtalk_login(account_id: str) -> bool:
+    print(tr("\n[dingtalk] Create an Enterprise Internal App bot in DingTalk Open Platform "
+             "(https://open-dev.dingtalk.com) and paste its AppKey and AppSecret below.",
+             "\n[dingtalk] 在钉钉开放平台（https://open-dev.dingtalk.com）创建企业内部应用机器人，"
+             "并在下面粘贴 AppKey 和 AppSecret。"))
+    app_key = _text(tr("AppKey (Client ID):", "AppKey（Client ID）："), default="")
+    if not app_key or not app_key.strip():
+        return False
+    app_secret = _password(tr("AppSecret (Client Secret):", "AppSecret（Client Secret）："))
+    if not app_secret or not app_secret.strip():
+        return False
+    _accounts.save_credentials("dingtalk", account_id, {
+        "app_key": app_key.strip(),
+        "app_secret": app_secret.strip(),
+    })
+    print(tr(f"[dingtalk] saved credentials for dingtalk:{account_id}", f"[dingtalk] 已保存 dingtalk:{account_id} 的凭据"))
     return True
 
 

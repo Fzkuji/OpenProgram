@@ -599,6 +599,78 @@ def flush_pending(
     return attempted
 
 
+def sync_antigravity_annotations(
+    session_id: str,
+    *,
+    title: Optional[str] = None,
+    pinned: Optional[bool] = None,
+    store=None,
+    antigravity_homes: Optional[list[Path]] = None,
+) -> list[Outcome]:
+    """Propagate ``title`` and/or ``pinned`` updates on ``session_id`` to linked Antigravity App
+    conversations via documented ``ConversationService/UpdateConversation`` (never cold-starts the app)."""
+    from openprogram.runtime.harnesses.antigravity import client as ag_client
+
+    annotations: dict[str, Any] = {}
+    if title is not None and title.strip():
+        annotations["title"] = title.strip()
+    if pinned is not None:
+        annotations["pinned"] = bool(pinned)
+    if not annotations:
+        return []
+
+    store = store or _default_store()
+    row = store.get_session(session_id)
+    if not row:
+        return []
+    targets = [t for t in resolve_targets(row) if t.agent == ANTIGRAVITY]
+    if not targets:
+        return []
+
+    outcomes: list[Outcome] = []
+    for target in targets:
+        app_home = _antigravity_app_home(target, antigravity_homes)
+        if app_home is None:
+            outcomes.append(Outcome(UNSUPPORTED, "agy CLI has no annotations API", target))
+            continue
+        try:
+            done = ag_client.update_annotations(target.source_id, annotations, app_home=app_home)
+        except ag_client.AntigravityError as exc:
+            msg = str(exc)
+            if exc.status_code == 404 or "not_found" in exc.error_code.lower() or "not found" in msg.lower():
+                outcomes.append(Outcome(UNSUPPORTED, msg, target))
+            else:
+                outcomes.append(Outcome(DEFERRED, msg, target))
+        else:
+            if done is None:
+                outcomes.append(Outcome(DEFERRED, "Antigravity app not running", target))
+            else:
+                outcomes.append(Outcome(SYNCED, "", target))
+    return outcomes
+
+
+def schedule_antigravity_annotations(
+    session_id: str,
+    *,
+    title: Optional[str] = None,
+    pinned: Optional[bool] = None,
+    store=None,
+) -> None:
+    """Non-blocking outbound sync of ``title`` / ``pinned`` to linked Antigravity App conversations."""
+    if not session_id or (title is None and pinned is None):
+        return
+    if os.environ.get("PYTEST_CURRENT_TEST") and not _ALLOW_IN_TESTS:
+        return
+
+    def _run() -> None:
+        try:
+            sync_antigravity_annotations(session_id, title=title, pinned=pinned, store=store)
+        except Exception:  # noqa: BLE001 - never block local metadata updates on external sync
+            _log.debug("Antigravity annotation sync failed for %s", session_id, exc_info=True)
+
+    threading.Thread(target=_run, name="antigravity-annotation-sync", daemon=True).start()
+
+
 def install(*, on_result: Optional[Callable[[str, dict[str, Any]], None]] = None) -> None:
     """Register the outbound archive flusher with ``app_removals`` and optional result listener."""
     global _result_listener

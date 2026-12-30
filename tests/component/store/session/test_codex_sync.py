@@ -363,3 +363,51 @@ def test_mixed_sources_wait_for_codex_without_blocking_other_archives(codex, sto
     check("ALTER TABLE unavailable RENAME TO threads", False)
     check("UPDATE threads SET archived=1", True)
     check("UPDATE threads SET archived=0", False)
+
+
+def test_codex_reasoning_effort_syncs_from_sqlite_and_rollout_at_rest(codex, store, tmp_path) -> None:
+    from openprogram.state.store.session.branch_config import config_for_branch
+
+    turn_1 = _turn("t1", "plan it", "planned", 1)
+    turn_1[1]["payload"]["effort"] = "high"
+    codex.thread("eff-1", [turn_1])
+    with sqlite3.connect(codex.db) as connection:
+        connection.execute("ALTER TABLE threads ADD COLUMN reasoning_effort TEXT")
+        connection.execute("UPDATE threads SET reasoning_effort = 'high' WHERE id = 'eff-1'")
+
+    [result] = _sync(codex, store, tmp_path)
+    sid = result["session_id"]
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert (cfg["model_override"], cfg["thinking_effort"]) == ("gpt-test", "high")
+
+    # Switching reasoning_effort in Codex's SQLite state at rest propagates without a new turn.
+    with sqlite3.connect(codex.db) as connection:
+        connection.execute("UPDATE threads SET reasoning_effort = 'xhigh' WHERE id = 'eff-1'")
+    _sync(codex, store, tmp_path)
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert cfg["thinking_effort"] == "xhigh"
+
+
+def test_codex_is_pinned_syncs_at_rest_with_anti_clobber(codex, store, tmp_path) -> None:
+    codex.thread("pin-1", [_turn("t1", "hello", "hi", 1)])
+    with sqlite3.connect(codex.db) as connection:
+        connection.execute("ALTER TABLE threads ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+        connection.execute("UPDATE threads SET is_pinned = 1 WHERE id = 'pin-1'")
+
+    [result] = _sync(codex, store, tmp_path)
+    sid = result["session_id"]
+    assert store.get_session(sid)["pinned"] is True
+
+    # Local unpin in OpenProgram must NOT be clobbered while Codex still reports is_pinned=1.
+    store.update_session(sid, pinned=False)
+    _sync(codex, store, tmp_path)
+    assert store.get_session(sid)["pinned"] is False
+
+    # Re-pin locally, then Codex itself unpins at rest -> sync propagates False.
+    store.update_session(sid, pinned=True)
+    with sqlite3.connect(codex.db) as connection:
+        connection.execute("UPDATE threads SET is_pinned = 0 WHERE id = 'pin-1'")
+    _sync(codex, store, tmp_path)
+    assert store.get_session(sid)["pinned"] is False

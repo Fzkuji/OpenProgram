@@ -801,7 +801,15 @@ def _project_stamp(item: Item) -> Any:
 
 
 def _stamp(item: Item, running: bool) -> Any:
-    return item.updated_at, item.stamp(running), getattr(item, "title", ""), _project_stamp(item)
+    return (
+        item.updated_at,
+        item.stamp(running),
+        getattr(item, "title", ""),
+        _project_stamp(item),
+        getattr(item, "model", ""),
+        getattr(item, "thinking_effort", ""),
+        getattr(item, "pinned", None),
+    )
 
 
 def _default_store():
@@ -928,6 +936,10 @@ class _Asked:
         self.following = False
         #: Set when configuration changed so ``_answer`` re-reads ``sync_enabled()``.
         self._config_dirty = False
+        #: Optional periodic worker-thread hook and cadence for lightweight live sync.
+        self.on_tick: Optional[Callable[[], None]] = None
+        self.tick_seconds: float = TICK_SECONDS
+        self.last_tick: float = time.monotonic()
 
     def soon(self, change: Callable[[], None]) -> None:
         def apply() -> None:
@@ -1052,6 +1064,17 @@ class _Telling:
         self._last = time.monotonic()
 
 
+#: How often an optional ``on_tick`` hook runs inside :func:`run`.
+TICK_SECONDS = 15.0
+
+
+async def _run_tick(on_tick: Callable[[], None]) -> None:
+    try:
+        await asyncio.to_thread(on_tick)
+    except Exception:  # noqa: BLE001 - best-effort periodic sync hook
+        _log.debug("external import periodic tick failed", exc_info=True)
+
+
 async def _answer(source: Source, written: Optional[Written], asked: _Asked, telling: _Telling,
                   stopped: asyncio.Task) -> Optional[dict[str, Any]]:
     """What ``source`` says next, while it is told what changes here. None: the Worker is
@@ -1064,12 +1087,20 @@ async def _answer(source: Source, written: Optional[Written], asked: _Asked, tel
         last_checked = time.monotonic()
         while not answer.done():
             news = news or asyncio.create_task(asked.news.wait())
-            await asyncio.wait({answer, stopped, news}, timeout=telling.wait(CHECK_SECONDS),
+            wait_s = telling.wait(CHECK_SECONDS)
+            if asked.on_tick is not None:
+                wait_s = min(wait_s, max(0.0, asked.last_tick + asked.tick_seconds - time.monotonic()))
+            await asyncio.wait({answer, stopped, news}, timeout=wait_s,
                                return_when=asyncio.FIRST_COMPLETED)
             telling.tell()
             if stopped.done():
                 return None
             now = time.monotonic()
+            if asked.on_tick is not None and now - asked.last_tick >= asked.tick_seconds:
+                asked.last_tick = now
+                await _run_tick(asked.on_tick)
+                if stopped.done():
+                    return None
             if asked.take_config_changed() or now - last_checked >= CHECK_SECONDS:
                 last_checked = now
                 if not sync_enabled():
@@ -1111,7 +1142,9 @@ async def _apply(writer: Writer, answer: dict[str, Any], asked: _Asked, telling:
 async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
               on_activity: Callable[[dict[str, dict]], None] = lambda _: None,
               follower: Optional[Follower] = None,
-              on_projects_changed: Callable[[], None] = lambda: None) -> None:
+              on_projects_changed: Callable[[], None] = lambda: None,
+              on_tick: Optional[Callable[[], None]] = None,
+              tick_seconds: float = TICK_SECONDS) -> None:
     """Follow the apps' conversations until ``stop``: ask for what is new in them (``use_process``;
     ``follower`` is asked here instead), write it, ask again.
 
@@ -1119,7 +1152,8 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
     changed (at most once every ``NOTIFY_SECONDS``, and once more when they
     rest); ``on_activity`` with every conversation being answered in its app, by
     session id, whenever that moves on; ``on_projects_changed`` when external
-    sync moves a conversation into a project."""
+    sync moves a conversation into a project; ``on_tick`` runs periodically on a
+    worker thread every ``tick_seconds`` for lightweight live state sync."""
     global _asked
     if follower is None and os.environ.get("PYTEST_CURRENT_TEST"):
         return  # a test's Worker never reads the person's own apps
@@ -1128,6 +1162,9 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
     source: Optional[Source] = None
     telling = _Telling(notify, on_projects_changed)
     asked = _asked = _Asked()
+    asked.on_tick = on_tick
+    asked.tick_seconds = tick_seconds
+    asked.last_tick = time.monotonic()
     engine_turns.watch(asked.turned)
     from openprogram.state.user.config import CONFIG_TOPIC
     unsubscribe = changes.subscribe(CONFIG_TOPIC, lambda _keys: asked.config_changed())
@@ -1156,8 +1193,14 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
                 await let_go()
                 asked.news.clear()
                 news = asyncio.create_task(asked.news.wait())
-                await asyncio.wait({stopped, news}, timeout=CHECK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                wait_s = CHECK_SECONDS
+                if asked.on_tick is not None:
+                    wait_s = min(wait_s, max(0.0, asked.last_tick + asked.tick_seconds - time.monotonic()))
+                await asyncio.wait({stopped, news}, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
                 news.cancel()
+                if not stop.is_set() and asked.on_tick is not None and time.monotonic() - asked.last_tick >= asked.tick_seconds:
+                    asked.last_tick = time.monotonic()
+                    await _run_tick(asked.on_tick)
                 continue
             process = _process if follower is None else None
             chosen = process if process is not None and process.usable else here
@@ -1179,6 +1222,9 @@ async def run(stop: asyncio.Event, notify: Callable[[set[str]], None],
             if "activity" in answer and (shown or answer["activity"]):
                 shown = bool(answer["activity"])
                 on_activity(answer["activity"])
+            if not stop.is_set() and asked.on_tick is not None and time.monotonic() - asked.last_tick >= asked.tick_seconds:
+                asked.last_tick = time.monotonic()
+                await _run_tick(asked.on_tick)
     finally:
         unsubscribe()
         asked.following = False

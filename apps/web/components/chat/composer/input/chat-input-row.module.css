@@ -131,6 +131,9 @@
   font-weight: 600;
   color: var(--accent-blue);
 }
+.chatInput :global(.cm-md-chip-symbol .cm-md-chip-icon) { color: var(--accent-purple); }
+.chatInput :global(.cm-md-chip-git .cm-md-chip-icon) { color: var(--accent-green); }
+.chatInput :global(.cm-md-chip-agent .cm-md-chip-icon) { color: var(--accent-cyan); }
 .chatInput :global(.cm-md-chip-paste .cm-md-chip-icon) { color: var(--text-muted); }
 .chatInput :global(.cm-md-chip-missing) {
   color: var(--accent-red);

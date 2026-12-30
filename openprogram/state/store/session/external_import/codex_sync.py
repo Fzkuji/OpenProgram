@@ -51,7 +51,9 @@ def item_of(thread: codex_threads.Thread) -> Item:
                 activity=lambda: rollouts.activity(thread.path), path=str(thread.path), model=model_ref(thread),
                 originator=thread.originator,
                 external_project=proj.to_dict() if proj is not None else None,
-                projectless=bool(getattr(thread, "projectless", False)))
+                projectless=bool(getattr(thread, "projectless", False)),
+                thinking_effort=str(getattr(thread, "effort", "") or ""),
+                pinned=getattr(thread, "pinned", None))
     item.take_written()
     return item
 

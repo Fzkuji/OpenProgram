@@ -136,8 +136,13 @@ class ExternalSession:
     model: str = ""
     #: The provider the agent ran ``model`` on, where the agent names one.
     model_provider: str = ""
+    #: The thinking/reasoning effort the agent used, where recorded (e.g. "high", "xhigh").
+    thinking_effort: str = ""
     #: Turns were taken back in the app (Codex's ``thread_rolled_back``), so it may hold none.
     rolled_back: bool = False
+    #: This file is a paginated continuation segment (e.g. Codex ``history_mode="paginated"`` with
+    #: non-null ``history_base``), so a fresh file whose turns follow the prior segment is NOT a rewind.
+    continuation: bool = False
     #: Later turns follow: this is the conversation up to where it was cut (``reading``).
     more: bool = False
     #: How many turns come before ``turns``: they were let go, or were not asked for.

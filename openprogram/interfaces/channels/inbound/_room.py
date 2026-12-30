@@ -138,7 +138,8 @@ def _read_rooms(platform: str, account_id: str) -> dict:
 
 def default_activation(platform: str, account_id: str) -> str:
     from openprogram.interfaces.channels.accounts import get_settings
-    on = get_settings(platform, account_id).get("require_mention", "off") == "on"
+    default = "on" if platform in ("feishu", "dingtalk") else "off"
+    on = get_settings(platform, account_id).get("require_mention", default) == "on"
     return "mention" if on else "always"
 
 

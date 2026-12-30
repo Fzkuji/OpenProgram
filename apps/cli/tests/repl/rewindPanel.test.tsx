@@ -1,7 +1,7 @@
 /** /rewind: what it says about the files and the snapshots before anything changes, and what it asks the Worker for. */
 import { expect, it, vi } from 'vitest';
 import { KEYS } from '../keyHarness.js';
-import { planLines, rewoundText } from '../../src/screens/repl/panels/RewindPanel.js';
+import { planLines, pointDescription, rewoundText } from '../../src/screens/repl/panels/RewindPanel.js';
 import { workerRoutes } from '../workerRoutes.js';
 import { interactive, output, screen, temporaryState } from './interactiveClient.js';
 
@@ -180,4 +180,51 @@ it('names each fact on a line of its own', () => {
     "Code can't be restored: the saved copies for this point were cleaned up.",
   ]);
   expect(rewoundText('conversation', {}, 'Hello')).toMatch(/^Rewound\. Files stay.*\n.*undo.*\nThe message was:\nHello$/);
+});
+
+it('displays file count, +N -M diff stats, and timestamp on checkpoint rows and supports code-only mode', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  expect(pointDescription({
+    msg_id: 'u2',
+    file_count: 2,
+    additions: 14,
+    deletions: 3,
+    created_at: nowSec - 120,
+    code_available: true,
+  }, nowSec * 1000)).toBe('2 files · +14 −3 · 2 min ago');
+
+  const worker = workerRoutes({
+    'POST /api/chat/rewind_points': {
+      points: [
+        { msg_id: 'u2', user_text: 'Refactor parser', file_count: 2, additions: 14, deletions: 3, created_at: nowSec - 120, code_available: true },
+        { msg_id: 'u1', user_text: 'Initial ask', file_count: 0, additions: 0, deletions: 0, created_at: nowSec - 600, code_available: false },
+      ],
+    },
+    'POST /api/chat/rewind_marks': { marks: [] },
+    'POST /api/chat/rewind_plan': { ...plan, observed: [], no_snapshots: [], beside: [] },
+    'POST /api/chat/rewind': { status: 'committed', user_text: 'Refactor parser', restored_paths: ['/p/a.ts'] },
+  });
+  const { view, sendText } = interactive();
+  try {
+    await sendText('/rewind');
+    await view.settle();
+    const listScreen = screen(view);
+    expect(listScreen).toContain('Refactor parser');
+    expect(listScreen).toContain('2 files · +14 −3 · 2 min ago');
+    expect(listScreen).toContain('10 min ago · conversation only');
+    // Select u2, then navigate down to "Files only" (code mode)
+    await view.type(KEYS.enter);
+    await view.settle();
+    await view.type(KEYS.down);
+    await view.type(KEYS.down);
+    await view.type(KEYS.enter);
+    await view.settle();
+    expect(worker.of('POST /api/chat/rewind')[0]?.body).toMatchObject({
+      session_id: 'selected',
+      msg_id: 'u2',
+      mode: 'code',
+      plan_hash: 'h3',
+    });
+    expect(output(view)).toContain('1 file was put back.');
+  } finally { view.unmount(); }
 });

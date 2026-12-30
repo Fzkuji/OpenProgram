@@ -77,6 +77,7 @@ class _AppMeta:
     title: str
     model: str
     cwd: Optional[str]
+    effort: str = ""
 
 
 def _read_app_meta(path: Path) -> Optional[_AppMeta]:
@@ -98,6 +99,7 @@ def _read_app_meta(path: Path) -> Optional[_AppMeta]:
         title=str(meta.get("title") or ""),
         model=str(meta.get("model") or ""),
         cwd=cwd if isinstance(cwd, str) else None,
+        effort=str(meta.get("effort") or meta.get("effortLevel") or ""),
     )
 
 
@@ -131,11 +133,13 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
             continue
         title = meta.title
         model = meta.model
+        effort = meta.effort
 
-        def listed(session, title=title, model=model, cwd=meta.cwd) -> ExternalSession:
+        def listed(session, title=title, model=model, effort=effort, cwd=meta.cwd) -> ExternalSession:
             session.title = title or session.title
             session.cwd = session.cwd or cwd
             session.model = session.model or model
+            session.thinking_effort = session.thinking_effort or effort
             return session
 
         def read(path=transcript, listed=listed) -> ExternalSession:
@@ -144,16 +148,17 @@ def _claude_items(app_dir: Path | list[Path], transcripts: dict[str, Path], arch
         def read_in_parts(characters, path=transcript, listed=listed) -> Iterator[ExternalSession]:
             return map(listed, claude_code.parse_parts(path, characters))
 
-        def grown(position, path=transcript, model=model):
+        def grown(position, path=transcript, model=model, effort=effort):
             news = live_transcripts.read(path, position)
             if news is not None:
                 news.model = news.model or model
+                news.thinking_effort = news.thinking_effort or effort
             return news
 
         # The app moves ``lastActivityAt`` when a turn starts; the transcript is written all through it.
         updated = max(meta.last_activity, _mtime(transcript))
         items.append(Item(CLAUDE_CODE, cli_id, title, meta.cwd, updated, read, transcript, transcript,
-                          read_in_parts=read_in_parts, grown=grown))
+                          read_in_parts=read_in_parts, grown=grown, model=model, thinking_effort=effort))
     return items
 
 
@@ -163,10 +168,17 @@ def _deepseek_items(home: Path) -> list[Item]:
             for c in deepseek_harness.conversations(home)]
 
 
+def _antigravity_extra_logs(c: antigravity.Conversation) -> tuple[Path, ...]:
+    extras = [sub.path for sub in c.subagents if not sub.row_only]
+    if not c.row_only and c.database.is_file():
+        extras.append(c.database)
+    return tuple(extras)
+
+
 def _antigravity_items(homes: Optional[list[Path]]) -> list[Item]:
     return [Item(ANTIGRAVITY, c.id, c.title, c.cwd, c.updated_at, lambda c=c: antigravity.parse(c),
                  log=c.path, activity=lambda c=c: antigravity.activity(c),
-                 extra_logs=tuple(sub.path for sub in c.subagents if not sub.row_only))
+                 extra_logs=_antigravity_extra_logs(c))
             for c in antigravity.conversations(homes)]
 
 

@@ -21,16 +21,44 @@ export type PreviewKind =
 export interface PreviewChip {
   from: number;
   to: number;
-  kind: "paste" | "file";
+  kind: "paste" | "file" | "symbol" | "git" | "agent";
   label: string;
+  /** Optional full target shown as tooltip on rich mention chips. */
+  detail?: string;
   /** Paste-store id for paste chips. */
   pasteId?: number;
 }
 
 const PASTE_TOKEN = /\[Pasted #(\d+) \+(\d+) lines\]/g;
-// A mention becomes a chip once it is finished (whitespace after it), so
-// the one being typed stays editable text for the @file menu.
-const FILE_MENTION = /(^|\s)@([^\s@]+)(?=\s)/g;
+// A mention becomes a chip once it is finished (whitespace or CJK punctuation
+// after it), so the one being typed stays editable text for the @ mention menu.
+const FINISHED_MENTION = /(^|\s)@(?:"([^"\n]+)"|([^\s@"，。；：！？、（）［］【】《》「」『』]+))(?=\s|[，。；：！？、）］】》」』])/g;
+
+function classifyMentionChip(raw: string): Pick<PreviewChip, "kind" | "label" | "detail"> {
+  const trimmed = raw.replace(/[,;:!?]+$/, "");
+  const symMatch = /^(?:symbol|sym):(.+)$/i.exec(trimmed);
+  if (symMatch) {
+    const spec = symMatch[1];
+    const hash = spec.indexOf("#");
+    const label = hash >= 0 ? spec.slice(hash + 1) : spec.includes(":") ? spec.slice(spec.lastIndexOf(":") + 1) : spec;
+    return { kind: "symbol", label: label || spec, detail: spec };
+  }
+  const lower = trimmed.replace(/\.+$/, "").toLowerCase();
+  if (lower === "diff" || lower === "staged") {
+    return { kind: "git", label: lower };
+  }
+  const gitMatch = /^git:(.+)$/i.exec(trimmed);
+  if (gitMatch) {
+    return { kind: "git", label: `git:${gitMatch[1]}` };
+  }
+  const agentMatch = /^agent:(.+)$/i.exec(trimmed.replace(/\.+$/, ""));
+  if (agentMatch) {
+    return { kind: "agent", label: agentMatch[1] };
+  }
+  const parts = raw.replace(/\/$/, "").split("/");
+  const name = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : raw.replace(/\/$/, "");
+  return { kind: "file", label: name + (raw.endsWith("/") ? "/" : "") };
+}
 
 export function inlineChips(text: string): PreviewChip[] {
   const chips: PreviewChip[] = [];
@@ -41,12 +69,12 @@ export function inlineChips(text: string): PreviewChip[] {
       label: translateText(`Pasted · ${lines} ${lines === 1 ? "line" : "lines"}`, `已粘贴 · ${lines} 行`),
     });
   }
-  for (const m of text.matchAll(FILE_MENTION)) {
+  for (const m of text.matchAll(FINISHED_MENTION)) {
     const from = m.index + m[1].length;
-    const path = m[2];
-    const parts = path.replace(/\/$/, "").split("/");
-    const name = parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path.replace(/\/$/, "");
-    chips.push({ from, to: from + 1 + path.length, kind: "file", label: name + (path.endsWith("/") ? "/" : "") });
+    const raw = m[2] ?? m[3];
+    const tokenLen = m[2] !== undefined ? m[2].length + 3 : m[3].length + 1;
+    const classified = classifyMentionChip(raw);
+    chips.push({ from, to: from + tokenLen, ...classified });
   }
   return chips.sort((a, b) => a.from - b.from);
 }

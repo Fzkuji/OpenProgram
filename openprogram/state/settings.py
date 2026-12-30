@@ -178,6 +178,18 @@ def _coerce(widget: str, value: Any) -> Any:
     return str(value)
 
 
+def _validate_skills_auto_evolve_min_tools(v: Any) -> Optional[str]:
+    if type(v) is not int or not 1 <= v <= 100:
+        return tr("must be a whole number from 1 to 100", "必须是 1 到 100 之间的整数")
+    return None
+
+
+def _validate_skills_curator_stale_days(v: Any) -> Optional[str]:
+    if type(v) is not int or not 1 <= v <= 3650:
+        return tr("must be a whole number from 1 to 3650", "必须是 1 到 3650 之间的整数")
+    return None
+
+
 def _validate_model_ref(v: Any) -> Optional[str]:
     if not isinstance(v, str) or (v and ("/" not in v or v.startswith("/") or v.endswith("/"))):
         return tr("must be empty or provider/model", "必须为空，或写成 provider/model")
@@ -450,6 +462,50 @@ def _validate_memory_recent_limit(v: Any) -> Optional[str]:
     return None
 
 
+AUTO_MODE_MAX_RULES = 50
+AUTO_MODE_MAX_RULE_CHARS = 500
+AUTO_MODE_MAX_ENV_CHARS = 2000
+
+
+def _validate_auto_mode_rules_list(v: Any) -> Optional[str]:
+    if not isinstance(v, list):
+        return tr(
+            f"must be a JSON list of up to {AUTO_MODE_MAX_RULES} non-empty rule strings",
+            f"必须是 JSON 字符串列表，最多 {AUTO_MODE_MAX_RULES} 条非空规则",
+        )
+    if len(v) > AUTO_MODE_MAX_RULES:
+        return tr(
+            f"must contain at most {AUTO_MODE_MAX_RULES} rules",
+            f"最多只能包含 {AUTO_MODE_MAX_RULES} 条规则",
+        )
+    for item in v:
+        if not isinstance(item, str) or not item.strip():
+            return tr(
+                "each rule must be a non-empty string",
+                "每条规则都必须是非空字符串",
+            )
+        if len(item.strip()) > AUTO_MODE_MAX_RULE_CHARS:
+            return tr(
+                f"each rule must be at most {AUTO_MODE_MAX_RULE_CHARS} characters",
+                f"每条规则不能超过 {AUTO_MODE_MAX_RULE_CHARS} 个字符",
+            )
+    return None
+
+
+def _validate_auto_mode_environment(v: Any) -> Optional[str]:
+    if not isinstance(v, str):
+        return tr(
+            f"must be a string of at most {AUTO_MODE_MAX_ENV_CHARS} characters",
+            f"必须是字符串，且不超过 {AUTO_MODE_MAX_ENV_CHARS} 个字符",
+        )
+    if len(v.strip()) > AUTO_MODE_MAX_ENV_CHARS:
+        return tr(
+            f"must be at most {AUTO_MODE_MAX_ENV_CHARS} characters",
+            f"不能超过 {AUTO_MODE_MAX_ENV_CHARS} 个字符",
+        )
+    return None
+
+
 def _validate_hooks(v: Any) -> Optional[str]:
     if not isinstance(v, dict):
         return tr('must be a JSON object: {"<event>": [{"command": "...", "timeout": 60}]}', '必须是 JSON 对象：{"<event>": [{"command": "...", "timeout": 60}]}')
@@ -457,8 +513,16 @@ def _validate_hooks(v: Any) -> Optional[str]:
         if not isinstance(entries, list):
             return tr(f"{event}: must map to a list of entries", f"{event}：必须对应一个条目列表")
         for e in entries:
-            needs = {"http": "url", "prompt": "prompt"}.get(e.get("type"), "command") if isinstance(e, dict) else "command"
-            if not isinstance(e, dict) or not isinstance(e.get(needs), str) or not e[needs].strip():
+            if not isinstance(e, dict):
+                return tr(f'{event}: each entry must be a JSON object', f"{event}：每个条目都必须是 JSON 对象")
+            hook_type = e.get("type")
+            if hook_type is not None and hook_type not in ("command", "http", "prompt", "agent"):
+                return tr(
+                    f'{event}: type must be "command", "http", "prompt", or "agent"',
+                    f'{event}：type 必须是 "command"、"http"、"prompt" 或 "agent"',
+                )
+            needs = {"http": "url", "prompt": "prompt", "agent": "prompt"}.get(hook_type, "command")
+            if not isinstance(e.get(needs), str) or not e[needs].strip():
                 return tr(f'{event}: each entry needs a non-empty "{needs}" string', f'{event}：每个条目都需要非空的字符串 "{needs}"')
             if (m := e.get("matcher")) is not None:
                 try:
@@ -478,8 +542,23 @@ def _validate_hooks(v: Any) -> Optional[str]:
                 return tr(f"{event}: args must be a list of strings", f"{event}：args 必须是字符串列表")
             t = e.get("timeout")
             if t is not None and (not isinstance(t, int) or isinstance(t, bool)
-                                  or t <= 0):
-                return tr(f"{event}: timeout must be a positive whole number of seconds", f"{event}：timeout 必须是正整数，以秒为单位")
+                                  or not 1 <= t <= 300):
+                return tr(f"{event}: timeout must be a whole number from 1 to 300 seconds", f"{event}：timeout 必须是 1 到 300 之间的整数，以秒为单位")
+            mt = e.get("max_turns")
+            if mt is not None and (not isinstance(mt, int) or isinstance(mt, bool)
+                                   or not 1 <= mt <= 10):
+                return tr(f"{event}: max_turns must be a whole number from 1 to 10", f"{event}：max_turns 必须是 1 到 10 之间的整数")
+            mdl = e.get("model")
+            if mdl is not None:
+                if not isinstance(mdl, str):
+                    return tr(f'{event}: model must be empty or "provider/model"', f'{event}：model 必须为空或写成 "provider/model"')
+                clean_mdl = mdl.strip()
+                if clean_mdl and (
+                    "/" not in clean_mdl
+                    or not all(part.strip() for part in clean_mdl.split("/", 1))
+                    or any(ch.isspace() for ch in clean_mdl)
+                ):
+                    return tr(f'{event}: model must be empty or "provider/model"', f'{event}：model 必须为空或写成 "provider/model"')
     return None
 
 
@@ -1983,6 +2062,62 @@ SETTINGS: list[SettingSpec] = [
         },
     ),
     SettingSpec(
+        key="tools.auto_mode_model", path=("tools", "auto_mode_model"),
+        group="Security", label="Auto review model", widget="text", apply=APPLY_LIVE,
+        label_zh="Auto 审查模型",
+        default="",
+        validate=lambda v: (
+            None
+            if not str(v or "").strip()
+            or (
+                "/" in str(v).strip()
+                and all(part.strip() for part in str(v).strip().split("/", 1))
+                and not any(ch.isspace() for ch in str(v).strip())
+            )
+            else tr(
+                "must be empty or provider/model (for example anthropic/claude-haiku-4-5)",
+                "必须留空或写成 provider/model（例如 anthropic/claude-haiku-4-5）",
+            )
+        ),
+        help="Empty uses the conversation's own model with reasoning turned off, then the last used model. "
+             "Set provider/model (for example a fast model) to run Auto mode classifier reviews on that model first.",
+        help_zh="留空时优先使用当前对话模型（关闭思考推理），再回退到最近使用的模型。"
+                "填写 provider/model（例如轻量快速模型）则优先用该模型执行 Auto 模式分类审查。",
+    ),
+    SettingSpec(
+        key="tools.auto_mode_allow", path=("tools", "auto_mode_allow"),
+        group="Security", label="Auto mode allow rules", widget="json", apply=APPLY_LIVE,
+        label_zh="Auto 模式放行规则",
+        default=[],
+        validate=_validate_auto_mode_rules_list,
+        help="Natural-language guidance listing routine operations the Auto mode classifier should treat as "
+             "acceptable (JSON list of up to 50 non-empty strings, max 500 characters each). Never overrides "
+             "hard deny rules, Plan mode, sandbox boundaries, or non-bypassable approval prompts.",
+        help_zh="以自然语言列出 Auto 模式分类器可视为常规可接受操作的指引（JSON 字符串列表，最多 50 条，每条非空且不超过 500 个字符）。"
+                "绝不会覆盖硬拒绝规则、Plan 模式、沙箱边界或不可绕过的审批提示。",
+    ),
+    SettingSpec(
+        key="tools.auto_mode_soft_deny", path=("tools", "auto_mode_soft_deny"),
+        group="Security", label="Auto mode soft-deny rules", widget="json", apply=APPLY_LIVE,
+        label_zh="Auto 模式软拒绝规则",
+        default=[],
+        validate=_validate_auto_mode_rules_list,
+        help="Natural-language guidance listing operations the Auto mode classifier should escalate for explicit "
+             "confirmation or block (JSON list of up to 50 non-empty strings, max 500 characters each).",
+        help_zh="以自然语言列出 Auto 模式分类器应升级为人工确认或拦截的操作指引（JSON 字符串列表，最多 50 条，每条非空且不超过 500 个字符）。",
+    ),
+    SettingSpec(
+        key="tools.auto_mode_environment", path=("tools", "auto_mode_environment"),
+        group="Security", label="Auto mode environment context", widget="text", apply=APPLY_LIVE,
+        label_zh="Auto 模式环境说明",
+        default="",
+        validate=_validate_auto_mode_environment,
+        help="Optional natural-language description of your workspace and infrastructure environment for the "
+             "Auto mode classifier (max 2000 characters, for example staging buckets, internal domains, or "
+             "safe local services).",
+        help_zh="供 Auto 模式分类器参考的工作区与基础设施环境自然语言说明（可选，最多 2000 个字符，例如测试环境存储桶、内部域名或安全的本地服务）。",
+    ),
+    SettingSpec(
         key="tools.review_new_folders", path=("tools", "review_new_folders"),
         group="Security", label="Review the files of new folders", widget="toggle", apply=APPLY_LIVE,
         label_zh="查看新文件夹中的文件", default=False,
@@ -2264,6 +2399,76 @@ SETTINGS: list[SettingSpec] = [
                 "不会更改或删除任何内容，复制的文字仍然完整。浏览器标签页里的网页和图片不会被遮住。/hide-personal 可以切换。",
     ),
     SettingSpec(
+        key="skills.install_scan_policy",
+        path=("skills", "install_scan_policy"),
+        group="Skills",
+        label="Install-time static security scan policy",
+        label_zh="安装时静态安全扫描策略",
+        widget="enum",
+        apply=APPLY_LIVE,
+        default="block",
+        choices=lambda: ["block", "warn", "off"],
+        choice_labels={
+            "block": ("Block dangerous", "拦截高风险"),
+            "warn": ("Warn only", "仅警告"),
+            "off": ("Off", "关闭"),
+        },
+        help="Static security content scan policy when installing or activating skills and plugins. `block` (default) refuses auto-activation on blocking findings unless explicitly overridden; `warn` logs findings without blocking; `off` disables static scanning.",
+        help_zh="安装或启用技能与插件时的静态安全内容扫描策略。`block`（默认）在命中拦截级规则时拒绝自动启用，除非显式覆盖；`warn` 仅记录告警而不拦截；`off` 关闭静态扫描。",
+    ),
+    SettingSpec(
+        key="skills.auto_evolve",
+        path=("skills", "auto_evolve"),
+        group="Skills",
+        label="Post-turn skill evolution drafts",
+        label_zh="回合后技能演进草稿",
+        widget="toggle",
+        apply=APPLY_LIVE,
+        default=False,
+        help="Off by default. When enabled, runs a background cache-safe review after complex multi-tool turns and stages proposed skill drafts or patches for manual review after passing static security scanning.",
+        help_zh="默认关闭。开启后，在复杂的多工具回合结束后通过不破坏前缀缓存的后台评审生成技能草稿或修订建议，通过静态安全扫描后暂存等待人工审阅，不会自动启用。",
+    ),
+    SettingSpec(
+        key="skills.auto_evolve_min_tools",
+        path=("skills", "auto_evolve_min_tools"),
+        group="Skills",
+        label="Minimum tool calls for skill evolution",
+        label_zh="触发技能演进的最少工具调用数",
+        widget="number",
+        apply=APPLY_LIVE,
+        default=6,
+        minimum=1,
+        validate=_validate_skills_auto_evolve_min_tools,
+        help="Minimum number of tool calls in a completed turn required before opt-in post-turn skill evolution runs (1–100, default 6).",
+        help_zh="触发回合后技能演进所需的单回合最少工具调用次数（1–100，默认 6）。",
+    ),
+    SettingSpec(
+        key="skills.curator_enabled",
+        path=("skills", "curator_enabled"),
+        group="Skills",
+        label="Idle skill curator",
+        label_zh="空闲技能整理器",
+        widget="toggle",
+        apply=APPLY_LIVE,
+        default=False,
+        help="Off by default. When enabled, periodically analyzes skill invocation logs and descriptions during idle passes to surface stale, unused, or overlapping skill recommendations for reversible archiving.",
+        help_zh="默认关闭。开启后，在空闲巡检期间分析技能调用日志与描述，给出陈旧、未使用或描述重叠的技能整理建议，支持可逆归档而不直接删除用户文件。",
+    ),
+    SettingSpec(
+        key="skills.curator_stale_days",
+        path=("skills", "curator_stale_days"),
+        group="Skills",
+        label="Skill staleness threshold (days)",
+        label_zh="技能陈旧判定天数",
+        widget="number",
+        apply=APPLY_LIVE,
+        default=45,
+        minimum=1,
+        validate=_validate_skills_curator_stale_days,
+        help="Days without invocation before the idle skill curator flags a skill as stale or unused (1–3650, default 45).",
+        help_zh="空闲技能整理器将技能标记为陈旧或未使用前所需的未调用天数（1–3650，默认 45）。",
+    ),
+    SettingSpec(
         key="update.channel", path=("update", "channel"), group="Updates",
         label="Update channel", widget="enum", apply=APPLY_LIVE,
         default="stable", choices=_update_channels,
@@ -2309,6 +2514,7 @@ GROUPS_ZH = {
     "Editor": "编辑器",
     "Interface": "界面",
     "Updates": "更新",
+    "Skills": "技能",
     "Providers": "模型服务商",
     "Tools": "工具",
 }

@@ -187,6 +187,14 @@ _PLATFORM_RULES: dict[str, str] = {
         "Messages over 2048 chars may be truncated. "
         "No message editing after send. Keep replies short."
     ),
+    "feishu": (
+        "Feishu / Lark: use standard Markdown (bold/**/, italic/*/, code blocks/```/, links). "
+        "Delivered in interactive Markdown cards; replies over 4000 chars are split."
+    ),
+    "dingtalk": (
+        "DingTalk: use standard Markdown (bold/**/, italic/*/, code blocks/```/, links). "
+        "No message editing after send; replies over 4000 chars are split."
+    ),
     "web": "",
 }
 

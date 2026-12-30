@@ -41,20 +41,56 @@ async def delete_sessions(session_ids: Iterable[str]) -> dict[str, Exception | N
     return errors
 
 
+def _existing_session_workdir(session_id: str) -> str:
+    """Resolve a session's workdir only if its modern record already exists on disk.
+
+    Deleting an unconverted old-form conversation must never trigger record conversion.
+    """
+    try:
+        import os
+        from pathlib import Path
+        from openprogram.host import runtime_facts
+        from openprogram.runtime.context.session_database import default_db
+        from openprogram.state.store.record.database import database_path
+        from openprogram.state.store.record.record import RECORD, folder_name
+
+        db = default_db()
+        record_file = Path(os.path.join(db.conversations_path, folder_name(session_id))) / RECORD
+        if not os.path.exists(database_path(record_file)):
+            return ""
+        return str(runtime_facts.session_workdir(session_id) or "")
+    except Exception:
+        return ""
+
+
 def _delete(session_id: str) -> list[str]:
     """Stop the work of a conversation, then delete it. Returns the private conversations that end with it."""
     from openprogram.interfaces.server import server as _s
     from openprogram.runtime.context.session_database import default_db
+    from openprogram.runtime.events import emit_safe
 
+    workdir = _existing_session_workdir(session_id)
     # A turn that went on would write into the deleted record, and its questions would stay open in every window.
     _s._stop_session_work(session_id)
     _s._cleanup_session_resources(session_id)
     if not private_chats.is_private(session_id):
         default_db().delete_session(session_id)
+        emit_safe(
+            "session.end",
+            "system",
+            {"session_id": session_id, "reason": "deleted", **({"cwd": str(workdir)} if workdir else {})},
+            metadata={"session": session_id},
+        )
         return []
     # What a private one leaves beside its record is named only there. Read once its turn has ended: that can add to it.
     started, sessions = private_chats.started_from(session_id), private_chats.engine_sessions(session_id)
     default_db().delete_session(session_id)
+    emit_safe(
+        "session.end",
+        "system",
+        {"session_id": session_id, "reason": "deleted", **({"cwd": str(workdir)} if workdir else {})},
+        metadata={"session": session_id},
+    )
     threading.Thread(target=private_chats.forget_traces, args=(session_id, sessions),
                      name="private-chat-traces", daemon=True).start()
     return started

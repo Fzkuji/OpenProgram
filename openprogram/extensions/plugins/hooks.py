@@ -253,7 +253,7 @@ def command_hooks(value: Any, root: str = "", data: str = "") -> list[CommandHoo
                 fail_closed = _flag(item, entry, "fail_closed")
                 run_async = _flag(item, entry, "async")
                 priority = _priority(item, entry)
-                if item.get("type") in ("http", "prompt"):
+                if item.get("type") in ("http", "prompt", "agent"):
                     item_entry = dict(item)
                     if fail_closed:
                         item_entry["fail_closed"] = True
@@ -354,7 +354,7 @@ def mount(ctx, hook: CommandHook) -> str:
         entry = dict(hook.entry)
         if hook.fail_closed and not hook.run_async:
             entry["fail_closed"] = True
-        if kind == "gate" and hook.run_async and entry.get("type") == "http":
+        if kind == "gate" and hook.run_async and entry.get("type") in ("http", "agent"):
             made = subscriber(
                 entry,
                 "notify",

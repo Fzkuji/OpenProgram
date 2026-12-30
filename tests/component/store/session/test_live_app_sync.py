@@ -936,3 +936,134 @@ def test_a_grown_turn_is_searched_for_secrets_only_where_it_grew(tmp_path, monke
     second = live.read(path, first.position)
     assert [block["text"] for block in second.turns[0].blocks] == ["\n\nmore: [secret removed]"]
     assert [text for text in searched if "answer holds" in text] == []
+
+
+def test_inbound_model_and_effort_sync_updates_branch_and_respects_local_override(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.branch_config import config_for_branch
+    from openprogram.state.store.session.external_import import service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    ag = _Antigravity(tmp_path, "conv-model")
+    ag.write([
+        _step(0, "USER_EXPLICIT", "USER_INPUT", 0, content=(
+            "<USER_SETTINGS_CHANGE>\n"
+            "The user changed setting `Model Selection` from Gemini Carbon (Medium) to Gemini Neon (High).\n"
+            "</USER_SETTINGS_CHANGE>\n"
+            "<USER_REQUEST>\nstart\n</USER_REQUEST>"
+        )),
+        _step(1, "MODEL", "PLANNER_RESPONSE", 1, content="ready"),
+    ])
+    follower = Follower(
+        claude_homes=[tmp_path / "claude"], claude_app=tmp_path / "Claude",
+        dsh_home=tmp_path / "dsh", codex_home=tmp_path / "codex",
+        antigravity_homes=[ag.home], cursor_homes=[], hermes_homes=[],
+        store=store,
+    )
+    changed, _ = follower.wake(everything=True)
+    assert changed
+    sid = entry_of(store, "antigravity", "conv-model")["session_id"]
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert (cfg["model_override"], cfg["thinking_effort"]) == ("gemini-4-neon", "high")
+
+    # User overrides locally in OpenProgram -> next pass with unchanged external model must NOT clobber.
+    store.update_branch_config(sid, row.get("active_branch_id"), {"model_override": "gemini-4-carbon", "thinking_effort": "low"})
+    ag.write([
+        _step(2, "USER_EXPLICIT", "USER_INPUT", 2, content="<USER_REQUEST>\nsecond\n</USER_REQUEST>"),
+        _step(3, "MODEL", "PLANNER_RESPONSE", 3, content="ok"),
+    ])
+    follower._rests.clear()
+    follower.wake(paths=[str(ag.transcript)])
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert (cfg["model_override"], cfg["thinking_effort"]) == ("gemini-4-carbon", "low")
+
+    # Now Antigravity itself switches to Claude Opus 5.5 (Medium) -> sync adopts the external switch!
+    ag.write([
+        _step(4, "USER_EXPLICIT", "USER_INPUT", 4, content=(
+            "<USER_SETTINGS_CHANGE>\n"
+            "The user changed setting `Model Selection` from Gemini Neon (High) to Claude Opus 5.5 (Medium).\n"
+            "</USER_SETTINGS_CHANGE>\n"
+            "<USER_REQUEST>\nthird\n</USER_REQUEST>"
+        )),
+        _step(5, "MODEL", "PLANNER_RESPONSE", 5, content="switched"),
+    ])
+    follower._rests.clear()
+    follower.wake(paths=[str(ag.transcript)])
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert (cfg["model_override"], cfg["thinking_effort"]) == ("claude-opus-5-5", "medium")
+
+
+def test_claude_desktop_at_rest_effort_and_deepseek_reasoning_effort_sync(tmp_path, store, monkeypatch) -> None:
+    from openprogram.state.store.session.branch_config import config_for_branch
+    from openprogram.state.store.session.external_import import deepseek_harness, service
+
+    monkeypatch.setattr(service, "_default_agent_id", lambda: "main")
+    app = _App(tmp_path)
+    meta_path = app.claude_app / "claude-code-sessions" / "acct" / "org" / "local_cli-1.json"
+    meta_path.write_text(json.dumps({
+        "cliSessionId": "cli-1", "cwd": "/work/repo", "title": "Fix it",
+        "model": "claude-opus-5-6", "effort": "medium", "lastActivityAt": 1000,
+    }), encoding="utf-8")
+    _write(app.transcript, _turn(0, None))
+    app.status("idle")
+    follower = Follower(
+        claude_homes=[app.claude_home], claude_app=app.claude_app,
+        dsh_home=tmp_path / "dsh", antigravity_homes=[], cursor_homes=[], hermes_homes=[],
+        codex_home=tmp_path / "codex", store=store,
+    )
+    follower.wake(everything=True)
+    sid = entry_of(store, "claude-code", "cli-1")["session_id"]
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert (cfg["model_override"], cfg["thinking_effort"]) == ("claude-opus-5-6", "medium")
+
+    # Claude Desktop changes effort at rest (no new transcript turn).
+    meta_path.write_text(json.dumps({
+        "cliSessionId": "cli-1", "cwd": "/work/repo", "title": "Fix it",
+        "model": "claude-opus-5-6", "effort": "max", "lastActivityAt": 1000,
+    }), encoding="utf-8")
+    follower._rests.clear()
+    follower.wake(everything=True)
+    row = store.get_session(sid)
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert cfg["thinking_effort"] == "max"
+
+    # DeepSeek Harness extracts reasoningEffort from model/selection.
+    dsh_log = tmp_path / "dsh-test" / deepseek_harness.LOG_NAME
+    _dsh_log(dsh_log, [
+        ("model/selection", {"provider": "deepseek-official", "model": "deepseek-v4-pro", "reasoningEffort": "high"}),
+        ("turn/start", {"turn": 1}),
+        ("user/message", {"message": {"content": [{"type": "text", "text": "hi"}]}}),
+        ("assistant/message", {"message": {"content": [{"type": "text", "text": "hello"}]}}),
+        ("turn/end", {"turn": 1, "reason": {"kind": "completed"}}),
+    ])
+    parsed = deepseek_harness.parse(deepseek_harness.Conversation(
+        id="dsh-1", path=dsh_log, cwd="/work/repo", updated_at=1.0,
+    ))
+    assert parsed.model == "deepseek-v4-pro"
+    assert parsed.thinking_effort == "high"
+
+
+def test_the_loop_runs_on_tick_periodically(tmp_path, store) -> None:
+    from openprogram.state.store.session.external_import import live
+
+    _app, _other, follower = _two(tmp_path, store)
+    ticks: list[float] = []
+
+    async def follow() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.create_task(live.run(
+            stop, lambda _sids: None, follower=follower,
+            on_tick=lambda: ticks.append(time.monotonic()),
+            tick_seconds=0.05,
+        ))
+        deadline = time.monotonic() + 5.0
+        while len(ticks) < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        stop.set()
+        await asyncio.wait_for(loop, 5)
+
+    asyncio.run(follow())
+    assert len(ticks) >= 2

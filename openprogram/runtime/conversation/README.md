@@ -47,6 +47,7 @@ A host that runs conversation turns from Python imports what it needs here:
 - **`process_question_bridge.py`** — The parent side of a child process's questions to the user
 - **`process_runner.py`** — Run a turn's Agent method tools in an isolated subprocess
 - **`process_webtab_bridge.py`** — The parent side of a child process's browser pages
+- **`rich_mentions.py`** — Rich ``@`` context mentions: ``@symbol``, ``@git`` / ``@diff`` / ``@staged``, and ``@agent``
 - **`screen_tool.py`** — What a turn needs from the screen tool
 - **`session_context.py`** — Unified per-turn session context
 - **`side_work.py`** — Background work a finished turn starts beside itself

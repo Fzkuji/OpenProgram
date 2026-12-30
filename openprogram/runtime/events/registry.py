@@ -122,6 +122,31 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{session_id, agent_id, channel} — a session object was "
                     "created (emitted by webui session creation)",
     ),
+    "session.end": EventSpec(
+        kind="notify",
+        payload_doc="{session_id: str, reason: str, cwd?: str} — a session "
+                    "ended (deleted or archived)",
+    ),
+    "permission.request": EventSpec(
+        kind="gate",
+        payload_doc="{session_id: str, tool: str, tool_call_id: str, args: dict, "
+                    "approval_reason: str, risk_level: str, working_dir: str} — "
+                    "an approval prompt is about to open for a tool call; a hook "
+                    "returning deny refuses it and an allow directive can approve "
+                    "mode/auto prompts without pausing",
+    ),
+    "worktree.created": EventSpec(
+        kind="notify",
+        payload_doc="{worktree_id: str, path: str, branch: str, base_ref: str, "
+                    "source_repo: str, session_id: str | None} — a managed git "
+                    "worktree was created",
+    ),
+    "worktree.removed": EventSpec(
+        kind="notify",
+        payload_doc="{worktree_id: str, path: str, branch: str, source_repo: str, "
+                    "reason: str, session_id: str | None} — a managed git "
+                    "worktree was removed (discarded or merged)",
+    ),
     "chat.before_send": EventSpec(
         kind="notify",
         payload_doc="{session_id, msg_id, text, agent_id, attachments: bool} "
@@ -225,6 +250,14 @@ EVENTS: dict[str, EventSpec] = {
         payload_doc="{session_id, tool, layer, reason_code} — a permission check "
                     "refused a tool call; metadata only, no argument content",
     ),
+    "security.extension_scan": EventSpec(
+        kind="notify",
+        payload_doc="{kind: str, subject: str, policy: str, verdict: str, "
+                    "trust_tier: str, allowed: bool, overridden: bool, "
+                    "rule_ids: list[str], blocking_count: int, "
+                    "warning_count: int, summary: str, ts: float} — static "
+                    "security scan completed for an extension or skill",
+    ),
     "approval.escalated": EventSpec(
         kind="notify",
         payload_doc="{action: 'escalated', wait_id, execution_id, session_id, "
@@ -275,6 +308,18 @@ EVENTS: dict[str, EventSpec] = {
         kind="notify",
         payload_doc="{} — the skills watcher detected an install/update on "
                     "disk",
+    ),
+    "skills.draft_staged": EventSpec(
+        kind="notify",
+        payload_doc="{draft_id: str, name: str, action: str, verdict: str, "
+                    "session_id: str} — skill evolution staged a pending "
+                    "create or patch draft for review",
+    ),
+    "skills.curation_recommendations": EventSpec(
+        kind="notify",
+        payload_doc="{recommendations: int, stale_days: int, "
+                    "generated_at: float} — the idle skill curator produced "
+                    "non-destructive curation recommendations",
     ),
     "plugins.update_available": EventSpec(
         kind="notify",

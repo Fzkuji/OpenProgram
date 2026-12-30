@@ -1416,6 +1416,7 @@ class OwnerAuthMiddleware:
         if scope["type"] == "http" and scope.get("method") == "POST" and (
             (path.startswith("/hooks/") and path.count("/") == 2)
             or (path.startswith("/hooks/triggers/") and path.count("/") == 3)
+            or (path.startswith("/hooks/channels/") and path.count("/") == 4)
             or (path.startswith("/api/forge/webhooks/") and path.count("/") == 4)
         ):
             # A Scheduler webhook: outside services call it without the owner

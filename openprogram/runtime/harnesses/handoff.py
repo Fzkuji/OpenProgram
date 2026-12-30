@@ -25,6 +25,12 @@ from openprogram.state.store.session.external_import import followed  # noqa: E4
 from openprogram.state.store.session.external_import.engine_turns import (  # noqa: E402,F401
     enter_running, leave_running, running,
 )
+from openprogram.state.store.session.external_import.thread_records import (  # noqa: E402,F401
+    OWN_TURNS_KEPT as _OWN_TURNS_KEPT,
+    left_threads as _left_threads,
+    place_of as _place,
+    sync_external_tip,
+)
 
 
 @dataclass
@@ -107,9 +113,47 @@ def resolve_thread_key(db: Any, req: Any, history: list[dict] | None, records: O
     main_rec = records.get("main")
     if (key == active and key not in records and isinstance(main_rec, dict)
             and main_rec.get("thread_id") and not main_rec.get("shared")
+            and not main_rec.get("handed_over") and not main_rec.get("compacted")
             and "main" not in refs and len(refs) <= 1):
         return "main"
     return key
+
+
+def resolve_turn_key(
+    db: Any,
+    req: Any,
+    provider: str,
+    history: list[dict] | None,
+    *,
+    machine: Optional[str] = None,
+) -> tuple[str, dict]:
+    """Read ``provider`` thread records for ``req.session_id`` and resolve the canonical branch key.
+
+    Used uniformly across all harness engines so CLI/API turns (omitted ``branch_id``) and
+    Web/Desktop turns (explicit ``active_branch_id``) always target the same thread record and
+    process pool key.
+    """
+    records = read_records(db, req.session_id, provider, machine)
+    key = resolve_thread_key(db, req, history, records)
+    return key, records
+
+
+def resolve_turn_plan(
+    db: Any,
+    req: Any,
+    provider: str,
+    history: list[dict] | None,
+    *,
+    machine: Optional[str] = None,
+    fresh: bool = False,
+) -> tuple[str, dict, ThreadPlan]:
+    """Resolve branch key, read records, and compute the :class:`ThreadPlan` for a harness turn."""
+    hist = list(history or ())
+    key, records = resolve_turn_key(db, req, provider, hist, machine=machine)
+    if fresh:
+        return key, records, ThreadPlan("start", missed=list(hist))
+    plan = plan_thread(records, key, hist, getattr(req, "user_text", None))
+    return key, records, plan
 
 
 def _ids(history: list[dict]) -> list[str]:
@@ -175,11 +219,71 @@ def resumed_position(history: list[dict], plan: "ThreadPlan") -> Optional[str]:
     return next((i for i in reversed(_ids(history)) if i and i not in missed), None)
 
 
+def _record_ahead(
+    records: dict,
+    history: list[dict],
+    pos_by_id: dict[str, int],
+    *,
+    min_pos: int,
+    exclude_thread: Optional[str],
+    taken: set,
+) -> Optional[dict]:
+    """Find a live non-helper thread record whose ``seen`` sits strictly further along ``history``
+    than ``min_pos``.
+
+    Self-heals sessions where a branch record stayed pinned to an earlier or split-off thread while
+    an external app thread appended newer turns directly onto the same branch (avoiding both
+    misrouting messages to the wrong thread and dumping dozens of intervening turns as handoff).
+    """
+    best: Optional[tuple[int, float, dict]] = None
+    for rkey, rec in (records or {}).items():
+        if str(rkey).startswith("agent:"):
+            continue
+        if not isinstance(rec, dict) or not rec.get("thread_id"):
+            continue
+        if rec.get("handed_over") or rec.get("compacted"):
+            continue
+        tid = str(rec["thread_id"])
+        if exclude_thread and tid == exclude_thread:
+            continue
+        seen = str(rec.get("seen") or "")
+        pos = pos_by_id.get(seen)
+        if pos is None or pos <= min_pos:
+            continue
+        synced_at = float(rec.get("synced_at") or 0.0)
+        if rec.get("shared") and tid in taken:
+            # Allow a shared record for a previously-owned thread only when external sync advanced
+            # it more recently than any still-live owned record of that thread.
+            if not synced_at:
+                continue
+            if any(
+                isinstance(other, dict)
+                and str(other.get("thread_id") or "") == tid
+                and not other.get("shared")
+                and not other.get("handed_over")
+                and float(other.get("at") or 0.0) > synced_at
+                for other in records.values()
+            ):
+                continue
+        msg = history[pos] if 0 <= pos < len(history) else {}
+        imported = msg.get("imported_from") if isinstance(msg, dict) else None
+        matches_node = isinstance(imported, dict) and str(imported.get("source_id") or "") == tid
+        if not (synced_at or not rec.get("shared") or matches_node):
+            continue
+        stamp = max(synced_at, float(rec.get("at") or 0.0))
+        if best is None or (pos, stamp) > (best[0], best[1]):
+            best = (pos, stamp, rec)
+    return best[2] if best is not None else None
+
+
 def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str] = None) -> ThreadPlan:
     """How a turn on branch ``key`` with ``history`` (before its message ``text``) reaches its thread."""
-    ids = set(_ids(history))
+    order = _ids(history)
+    pos_by_id = {mid: idx for idx, mid in enumerate(order) if mid}
+    ids = set(pos_by_id)
     own = records.get(key) if isinstance(records, dict) else None
     taken = _taken(records)
+    helper = key.startswith("agent:")
     if isinstance(own, dict) and (own.get("handed_over") or own.get("compacted")):
         # Its thread went on in a retry on another branch, or the conversation DAG
         # was compacted in OpenProgram: this branch starts a fresh thread.
@@ -187,6 +291,14 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
     if isinstance(own, dict) and own.get("thread_id") and not (own.get("shared") and own["thread_id"] in taken):
         seen = str(own.get("seen") or "")
         if seen and seen in ids:
+            own_pos = pos_by_id[seen]
+            if not helper and own_pos < len(history) - 1:
+                ahead = _record_ahead(
+                    records, history, pos_by_id,
+                    min_pos=own_pos, exclude_thread=str(own["thread_id"]), taken=taken,
+                )
+                if ahead is not None:
+                    return ThreadPlan("resume", ahead["thread_id"], _after(history, str(ahead["seen"])))
             return ThreadPlan("resume", own["thread_id"], _after(history, seen))
         continued = _held_continuation(history, own.get("prior"), own.get("held_text"))
         if continued is not None:
@@ -209,7 +321,6 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
     # A helper without its own record may fork a caller's thread, never
     # resume it. Equal prompts and imported history are not evidence that
     # two different helpers own the same thread.
-    helper = key.startswith("agent:")
     # A retry of a failed message comes on a branch of its own: the thread that took the
     # message (or failed before taking it) goes on, when it held what comes before it here,
     # or when that failed message was retried on another engine and sits right after ``prior``.
@@ -245,9 +356,26 @@ def plan_thread(records: dict, key: str, history: list[dict], text: Optional[str
             seen = str(record.get("seen") or "")
             if seen and seen in ids:
                 return ThreadPlan("resume", record["thread_id"], _after(history, seen))
+    # Legacy/unmigrated rollover recovery: an external sync advanced a shared record onto this
+    # branch more recently than any still-live owned record on an abandoned branch.
+    if not helper:
+        ahead = _record_ahead(
+            records, history, pos_by_id,
+            min_pos=-1, exclude_thread=None, taken=taken,
+        )
+        if ahead is not None and ahead.get("shared") and ahead.get("synced_at"):
+            tid = str(ahead["thread_id"])
+            if not any(
+                isinstance(r, dict)
+                and str(r.get("thread_id") or "") == tid
+                and not r.get("shared")
+                and not r.get("handed_over")
+                and str(r.get("seen") or "") in ids
+                for r in (records or {}).values()
+            ):
+                return ThreadPlan("resume", tid, _after(history, str(ahead["seen"])))
     # A new branch: the thread of the branch it came from, when it forks at
     # that thread's latest turn.
-    order = _ids(history)
     best: Optional[tuple[int, dict]] = None
     for record in (records or {}).values():
         if not isinstance(record, dict) or not record.get("thread_id"):
@@ -392,36 +520,18 @@ def read_records(db: Any, session_id: str, provider: str, machine: Optional[str]
             or str(record.get("machine") or "") == machine}
 
 
-#: How many of a thread's turn ids a record keeps as written by an engine.
-_OWN_TURNS_KEPT = 1000
-
-
-def _place(record: Any) -> dict:
-    """Where the thread of ``record`` is kept: the folder it ran in and the machine it is on ("" for this computer)."""
-    return {"cwd": str(record.get("cwd") or ""), "machine": str(record.get("machine") or "")}
-
-
-def _left_threads(before: Any, now: Optional[str] = None) -> list[dict]:
-    """The threads this branch had before the one it has now, each with its own place, since the
-    conversation can have moved: the agent keeps them, and a private conversation removes them at its end."""
-    before = before if isinstance(before, dict) else {}
-    # A thread kept by its id alone is where its record is.
-    left = [thread if isinstance(thread, dict) else {"id": str(thread), **_place(before)}
-            for thread in before.get("left_threads") or []]
-    had = str(before.get("thread_id") or "")
-    return [*left, {"id": had, **_place(before)}] if had and now and had != now and all(
-        thread["id"] != had for thread in left) else left
-
-
 def threads_of(session: Any) -> list[dict]:
     """Every thread the agents made for a conversation: ``{"provider", "id", "cwd", "machine"}``."""
     kept = (session or {}).get(_SESSION_FIELD) or {}
     found: dict[tuple[str, str], dict] = {}
     for provider, records in (kept.items() if isinstance(kept, dict) else ()):
         for record in (records.values() if isinstance(records, dict) else ()):
-            if not isinstance(record, dict) or record.get("shared"):
-                continue        # the person's own session, which the app has too
-            for thread in (*_left_threads(record), {"id": str(record.get("thread_id") or ""), **_place(record)}):
+            if not isinstance(record, dict):
+                continue
+            candidates = list(_left_threads(record))
+            if not record.get("shared"):
+                candidates.append({"id": str(record.get("thread_id") or ""), **_place(record)})
+            for thread in candidates:
                 if thread["id"]:
                     found[provider, thread["id"]] = {"provider": provider, **thread}
     return list(found.values())
@@ -452,12 +562,31 @@ def write_record(db: Any, session_id: str, provider: str, key: str, record: dict
             merged["own_turns"] = (kept + [t for t in record["own_turns"] if t not in kept])[-_OWN_TURNS_KEPT:]
         records[key] = merged
         if merged.get("thread_id"):
-            # A failed turn's thread taken up by a retry on this branch is no longer its branch's.
-            for other, held in list(records.items()):
-                if (other != key and isinstance(held, dict) and held.get("held_text")
-                        and held.get("thread_id") == merged["thread_id"]):
-                    records[other] = {**{k: v for k, v in held.items() if k not in ("prior", "held_text")},
-                                      "handed_over": True}
+            tid = str(merged["thread_id"])
+            # Single-owner invariant: a linear external thread belongs to at most one live
+            # non-shared branch record. Any other branch that previously owned or held it is
+            # marked ``handed_over`` so switching back never splits or corrupts the thread.
+            if not key.startswith("agent:") and not merged.get("shared"):
+                for other, other_rec in list(records.items()):
+                    if other == key or str(other).startswith("agent:") or not isinstance(other_rec, dict):
+                        continue
+                    if str(other_rec.get("thread_id") or "") != tid:
+                        continue
+                    if not other_rec.get("shared") and not other_rec.get("handed_over"):
+                        records[other] = {
+                            **{k: v for k, v in other_rec.items() if k not in ("prior", "held_text")},
+                            "handed_over": True,
+                        }
+                # Drop any secondary shared shadow for a thread now explicitly owned on ``key``.
+                records.pop(f"shared:{tid}", None)
+            else:
+                for other, held in list(records.items()):
+                    if (other != key and isinstance(held, dict) and held.get("held_text")
+                            and str(held.get("thread_id") or "") == tid):
+                        records[other] = {
+                            **{k: v for k, v in held.items() if k not in ("prior", "held_text")},
+                            "handed_over": True,
+                        }
         threads[provider] = records
         return threads
 

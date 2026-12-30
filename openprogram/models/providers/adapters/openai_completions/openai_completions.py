@@ -14,6 +14,12 @@ _log = logging.getLogger(__name__)
 USAGE_DRAIN_S = 1.5
 
 
+def _partial_recovery_mod():
+    from ...streams import partial_recovery
+
+    return partial_recovery
+
+
 
 def _sdk():
     """The ``openai`` SDK, imported when a request first needs it.
@@ -548,6 +554,7 @@ async def stream_simple(
     content_blocks: list[Any] = []
     text_index = -1
     thinking_index = -1
+    thinking_open = False
     tool_indices: dict[str, int] = {}
     tool_arg_buffers: dict[str, str] = {}
     usage = Usage()
@@ -590,20 +597,35 @@ async def stream_simple(
         # request waits for the network instead of failing the turn.
         network_wait: dict[str, float] | None = None
         blocks_finalized = False
+        _raw_pr = opts.get("partial_recovery")
+        partial_recovery_on = (
+            bool(_raw_pr)
+            if isinstance(_raw_pr, bool)
+            else (
+                str(_raw_pr).strip().lower() in ("1", "true", "yes", "on")
+                if _raw_pr is not None
+                else _os.environ.get("OPENPROGRAM_PARTIAL_RECOVERY", "").strip().lower() in ("1", "true", "yes", "on")
+            )
+        )
+        accumulated_usage = Usage()
+        continuations_used = 0
+        base_messages: list[dict[str, Any]] | None = None
 
         def _finalize_open_blocks():
-            nonlocal blocks_finalized
+            nonlocal blocks_finalized, thinking_open, thinking_index
             if blocks_finalized:
                 return []
             blocks_finalized = True
             end_events: list[AssistantMessageEvent] = []
-            if thinking_index >= 0 and text_index == -1:
+            if thinking_open and thinking_index >= 0:
                 end_events.append(EventThinkingEnd(
                     type="thinking_end",
                     content_index=thinking_index,
                     content=content_blocks[thinking_index].thinking,
                     partial=partial,
                 ))
+                thinking_open = False
+                thinking_index = -1
             if text_index >= 0:
                 end_events.append(EventTextEnd(
                     type="text_end",
@@ -676,8 +698,17 @@ async def stream_simple(
                         # in the same field (_build_messages).
                         reasoning_field, reasoning_content = _reasoning_delta(delta)
                         if reasoning_content:
+                            if text_index >= 0:
+                                yield EventTextEnd(
+                                    type="text_end",
+                                    content_index=text_index,
+                                    content=content_blocks[text_index].text,
+                                    partial=partial,
+                                )
+                                text_index = -1
                             if thinking_index == -1:
                                 thinking_index = len(content_blocks)
+                                thinking_open = True
                                 content_blocks.append(ThinkingContent(
                                     type="thinking", thinking="", reasoning_field=reasoning_field))
                                 partial = partial.model_copy(update={"content": list(content_blocks)})
@@ -699,13 +730,15 @@ async def stream_simple(
                         # Text delta
                         if delta.content:
                             # Close thinking block if transitioning to text
-                            if thinking_index >= 0 and text_index == -1:
+                            if thinking_open and thinking_index >= 0:
                                 yield EventThinkingEnd(
                                     type="thinking_end",
                                     content_index=thinking_index,
                                     content=content_blocks[thinking_index].thinking,
                                     partial=partial,
                                 )
+                                thinking_open = False
+                                thinking_index = -1
 
                             if text_index == -1:
                                 text_index = len(content_blocks)
@@ -772,8 +805,99 @@ async def stream_simple(
                     recovery = current_recovery.get()
                     if recovery is not None:
                         recovery.refund("transport", transport_reserved)
+                # Opt-in partial continuation on silent EOF truncation before finish_reason.
+                if (
+                    partial_recovery_on
+                    and finish_reason is None
+                    and not _user_cancelled()
+                ):
+                    pr = _partial_recovery_mod()
+                    max_cont = pr.max_continuations(opts)
+                    if continuations_used < max_cont:
+                        partial_text = pr.extract_continuable_text(
+                            content_blocks, min_chars=pr.min_partial_chars(opts),
+                        )
+                        if partial_text is not None:
+                            accumulated_usage = pr.accumulate_usage(accumulated_usage, usage)
+                            usage = Usage()
+                            continuations_used += 1
+                            if base_messages is None:
+                                base_messages = list(params["messages"])
+                            params = {
+                                **params,
+                                "messages": [
+                                    *base_messages,
+                                    {"role": "assistant", "content": partial_text},
+                                    {"role": "user", "content": pr.CONTINUATION_USER_PROMPT},
+                                ],
+                            }
+                            if thinking_open and thinking_index >= 0:
+                                yield EventThinkingEnd(
+                                    type="thinking_end",
+                                    content_index=thinking_index,
+                                    content=content_blocks[thinking_index].thinking,
+                                    partial=partial,
+                                )
+                                thinking_open = False
+                            thinking_index = -1
+                            finish_reason = None
+                            finished_at = None
+                            blocks_finalized = False
+                            _log.info(
+                                "OpenAI Completions partial recovery continuation %d/%d after silent EOF (%d chars preserved)",
+                                continuations_used, max_cont, len(partial_text),
+                            )
+                            capture_request(model, params, wire=COMPLETIONS)
+                            continue
                 break
-            except (_sdk().APIError, StreamIdleTimeout) as e:
+            except Exception as e:
+                committed = any(
+                    not isinstance(b, ThinkingContent) for b in content_blocks
+                )
+                if partial_recovery_on and committed and not _user_cancelled():
+                    pr = _partial_recovery_mod()
+                    max_cont = pr.max_continuations(opts)
+                    if (
+                        continuations_used < max_cont
+                        and pr.is_recoverable_partial_failure(e)
+                    ):
+                        partial_text = pr.extract_continuable_text(
+                            content_blocks, min_chars=pr.min_partial_chars(opts),
+                        )
+                        if partial_text is not None:
+                            accumulated_usage = pr.accumulate_usage(accumulated_usage, usage)
+                            usage = Usage()
+                            continuations_used += 1
+                            if base_messages is None:
+                                base_messages = list(params["messages"])
+                            params = {
+                                **params,
+                                "messages": [
+                                    *base_messages,
+                                    {"role": "assistant", "content": partial_text},
+                                    {"role": "user", "content": pr.CONTINUATION_USER_PROMPT},
+                                ],
+                            }
+                            if thinking_open and thinking_index >= 0:
+                                yield EventThinkingEnd(
+                                    type="thinking_end",
+                                    content_index=thinking_index,
+                                    content=content_blocks[thinking_index].thinking,
+                                    partial=partial,
+                                )
+                                thinking_open = False
+                            thinking_index = -1
+                            finish_reason = None
+                            finished_at = None
+                            blocks_finalized = False
+                            _log.info(
+                                "OpenAI Completions partial recovery continuation %d/%d after %s (%d chars preserved)",
+                                continuations_used, max_cont, type(e).__name__, len(partial_text),
+                            )
+                            capture_request(model, params, wire=COMPLETIONS)
+                            continue
+                if not isinstance(e, (_sdk().APIError, StreamIdleTimeout)):
+                    raise
                 _, retryable = classify_error(e)
                 # "Committed" means user-visible output (text / tool calls).
                 # Thinking-only content is safe to discard and regenerate —
@@ -783,9 +907,6 @@ async def stream_simple(
                 # blip into a dead turn. The UI reconciles on turn_end with
                 # the provider's final content list, so the retried stream's
                 # thinking replaces the discarded prefix.
-                committed = any(
-                    not isinstance(b, ThinkingContent) for b in content_blocks
-                )
                 # A status the provider answered with (a limit, a refusal, a
                 # server error) is the credential layer's to wait out, retry
                 # or switch (models/providers/streaming/credential_failover.py); this loop re-sends
@@ -876,6 +997,7 @@ async def stream_simple(
                 content_blocks = []
                 text_index = -1
                 thinking_index = -1
+                thinking_open = False
                 tool_indices = {}
                 tool_arg_buffers = {}
                 blocks_finalized = False
@@ -912,6 +1034,11 @@ async def stream_simple(
 
         if _user_cancelled():
             stop_reason = "aborted"
+
+        if continuations_used > 0:
+            pr = _partial_recovery_mod()
+            content_blocks = pr.merge_adjacent_text_blocks(content_blocks)
+            usage = pr.accumulate_usage(accumulated_usage, usage)
 
         from ...catalog.models import calculate_cost
         usage.requested_service_tier = opts.get("service_tier")

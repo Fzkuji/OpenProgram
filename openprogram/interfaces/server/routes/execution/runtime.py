@@ -86,6 +86,43 @@ def model_conflict(session_id: str | None, exc) -> dict:
             "message": str(exc), "active_branch_id": current_branch(session_id)}
 
 
+def _is_antigravity_app_thread(session_id: str | None, *, harness: str | None, meta: dict | None = None) -> bool:
+    """Whether ``session_id`` on ``antigravity`` is linked to an existing Antigravity App conversation."""
+    if harness != "antigravity" or not session_id:
+        return False
+    try:
+        if meta is None:
+            from openprogram.runtime.context.session_database import default_db
+            meta = default_db().get_session_meta(session_id) or {}
+        ag_threads = (meta.get("harness_threads") or {}).get("antigravity-harness") or {}
+        if any(
+            not str(k).startswith("agent:")
+            and isinstance(rec, dict)
+            and bool(rec.get("thread_id"))
+            and rec.get("via") != "agy"
+            for k, rec in ag_threads.items()
+        ):
+            return True
+        imp = meta.get("imported_from")
+        if isinstance(imp, dict) and imp.get("agent") == "antigravity":
+            path = str(imp.get("path") or "")
+            return "antigravity-cli" not in path and "antigravity-acp" not in path
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _antigravity_permission_preset(harness: str | None) -> str | None:
+    """Cached normalized Antigravity permission preset when ``harness == 'antigravity'`` (never launches closed app)."""
+    if harness != "antigravity":
+        return None
+    try:
+        from openprogram.runtime.harnesses.antigravity import client as ag_client
+        return ag_client.normalize_permission_preset(ag_client.permission_preset())
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def picked_reply(row: dict) -> dict:
     """What a pane needs after a pick on its branch: the written branch, its
     stored settings, and the model's own controls (effort levels, Fast), since
@@ -95,12 +132,15 @@ def picked_reply(row: dict) -> dict:
     from openprogram.models.providers.settings.fast import fast_capability
     from openprogram.state.store.session.branch_config import snapshot
     prov, model = row.get("provider_override"), row.get("model_override")
+    harness = row.get("harness")
+    ag_app_thread = _is_antigravity_app_thread(row.get("id"), harness=harness, meta=row)
     return {
         "switched": True, "provider": prov, "model": model,
         "branch_id": row.get("branch_id"), "active_branch_id": row.get("active_branch_id"),
         "settings": snapshot(row),
         "chat": {"provider": prov, "model": model,
-                 "harness": row.get("harness"), "harness_agent": row.get("harness_agent"),
+                 "harness": harness, "harness_agent": row.get("harness_agent"),
+                 **({"antigravity_app_thread": True} if ag_app_thread else {}),
                  "thinking": _s._get_thinking_config_for_model(prov, model),
                  "fast": supports_fast(prov, model), "fast_capability": fast_capability(prov, model)},
     }
@@ -232,16 +272,21 @@ def build_agent_settings_payload(
         else _s._get_thinking_config_for_model(exec_provider, exec_model)
     )
     chat_fast_cap = fast_capability(chat_provider, chat_model)
+    chat_harness = (settings or shown or conv or {}).get("harness")
+    ag_app_thread = _is_antigravity_app_thread(session_id, harness=chat_harness)
+    ag_preset = _antigravity_permission_preset(chat_harness)
     return {
         "active_branch_id": active_branch_id,
         "branch_id": branch_id if shown is not None else active_branch_id,
         **({"settings": settings} if settings is not None else {}),
+        **({"external_permission_preset": ag_preset} if chat_harness == "antigravity" else {}),
         "chat": {
             "provider": chat_provider,
             "model": chat_model,
             # The engine the branch runs in (None: OpenProgram's own) and its agent choice.
-            "harness": (settings or shown or conv or {}).get("harness"),
+            "harness": chat_harness,
             "harness_agent": (settings or shown or conv or {}).get("harness_agent"),
+            **({"antigravity_app_thread": True} if ag_app_thread else {}),
             "session_id": chat_session_id,
             "locked": chat_locked,
             "thinking": chat_thinking,

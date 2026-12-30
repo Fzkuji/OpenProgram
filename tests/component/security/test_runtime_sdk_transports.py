@@ -110,6 +110,7 @@ def sdk_server():
         ("channel.telegram.api", SDKDisposition.EXACT_ORIGIN),
         ("channel.wechat.api", SDKDisposition.EXACT_ORIGIN),
         ("channel.feishu.api", SDKDisposition.EXACT_ORIGIN),
+        ("channel.dingtalk.api", SDKDisposition.EXACT_ORIGIN),
         ("channel.matrix.configured", SDKDisposition.EXACT_ORIGIN),
         ("channel.slack.api", SDKDisposition.EXACT_ORIGIN),
         ("channel.discord.api", SDKDisposition.EXACT_ORIGIN),

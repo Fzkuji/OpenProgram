@@ -92,7 +92,9 @@ export const PhoneComposerBar = memo(function PhoneComposerBar(props: Props) {
   const showEffort = !simple && !!props.chatModel && !props.noEnabledModels && props.thinkingOptions.length > 0;
   const modelText = [
     model.label || text("Choose a model", "选择模型"),
-    showEffort && props.thinking ? formatEffortLabel(props.thinking) : null,
+    model.detail
+      ? model.detail
+      : showEffort && props.thinking ? formatEffortLabel(props.thinking) : null,
   ].filter(Boolean).join(" · ");
   const summary = `${modelText} · ${permissionLabel}`;
 

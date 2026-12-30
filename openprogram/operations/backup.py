@@ -126,6 +126,9 @@ INCLUDED: tuple[str, ...] = (
     "sandboxes.sqlite",  # durable managed sandbox lease registry
     "object_store",  # local filesystem object storage blobs when local backend is active
     "extension-pins.json",  # extension supply-chain SHA-256 trust pins
+    "extension-scan-overrides.json",  # explicit owner static security scan overrides
+    "skill-drafts",  # staged post-turn skill evolution drafts awaiting manual review
+    "skill-archive",  # reversibly archived user and cached skills
     "project-commands.json",  # the commands a person set for each project folder
     "folder-trust.json",  # which folders' own files take effect, by the person's answer
     "own-computers.json",  # what is shared with each paired computer, and what both had last
@@ -157,7 +160,7 @@ CREDENTIAL_ENTRIES: tuple[str, ...] = (
 REGENERATED: tuple[str, ...] = (
     # downloads and caches
     "cache", "programs-cache", "program-dependencies", "extras", "voice", "node_modules", "repo_index",
-    "folder-sizes.json", "skills_discovery.json", "latest-release.json", "update.last_check",
+    "folder-sizes.json", "skills_discovery.json", "skills_curation_report.json", "latest-release.json", "update.last_check",
     "mcp",  # the download caches of MCP servers started with npx or uvx
     # results and history that only serve the current machine
     "tool_results", "browser-states", "chrome-profile", "computer-use", "cli-questions",

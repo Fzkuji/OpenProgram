@@ -162,3 +162,214 @@ export function reviewCommentsMessage(comments: readonly {
 export function findingFixText(finding: { rel: string; line: number; severity: string; body: string }): string {
   return `Please fix this review finding (${finding.severity}) in \`${finding.rel}\` line ${finding.line}:\n\n${finding.body.trim()}`;
 }
+
+export type ReviewDiffLayout = "unified" | "split";
+
+export interface SplitDiffCell {
+  row: DiffLine;
+  /** Original index in `reviewRows(diff)`, used directly by word-diff and syntax maps. */
+  index: number;
+}
+
+export type ReviewSplitRow =
+  | { kind: "hunk"; row: DiffLine; index: number; hunkIndex: number }
+  | { kind: "meta"; row: DiffLine; index: number }
+  | { kind: "pair"; left: SplitDiffCell | null; right: SplitDiffCell | null };
+
+/** Pair unified diff rows for side-by-side Split rendering while preserving each
+ *  cell's original row index so Wave 2A word-diff and syntax-highlight maps apply
+ *  directly with zero recomputation. Interleaved EOF no-newline notes stay attached
+ *  right after their change block without breaking del/add pairing. */
+export function reviewSplitRows(rows: readonly DiffLine[]): ReviewSplitRow[] {
+  const out: ReviewSplitRow[] = [];
+  let hunkIndex = -1;
+  let i = 0;
+
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "hunk") {
+      hunkIndex += 1;
+      out.push({ kind: "hunk", row, index: i, hunkIndex });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "meta") {
+      out.push({ kind: "meta", row, index: i });
+      i += 1;
+      continue;
+    }
+    if (row.kind === "ctx") {
+      const cell: SplitDiffCell = { row, index: i };
+      out.push({ kind: "pair", left: cell, right: cell });
+      i += 1;
+      continue;
+    }
+
+    // Collect a contiguous change block (dels followed by adds, tolerating
+    // interleaved `\ No newline at end of file` meta lines).
+    const dels: SplitDiffCell[] = [];
+    const adds: SplitDiffCell[] = [];
+    const metas: Array<{ row: DiffLine; index: number }> = [];
+
+    while (i < rows.length && (rows[i].kind === "del" || rows[i].kind === "meta")) {
+      if (rows[i].kind === "del") dels.push({ row: rows[i], index: i });
+      else metas.push({ row: rows[i], index: i });
+      i += 1;
+    }
+    while (i < rows.length && (rows[i].kind === "add" || rows[i].kind === "meta")) {
+      if (rows[i].kind === "add") adds.push({ row: rows[i], index: i });
+      else metas.push({ row: rows[i], index: i });
+      i += 1;
+    }
+
+    const pairs = Math.max(dels.length, adds.length);
+    for (let k = 0; k < pairs; k += 1) {
+      out.push({
+        kind: "pair",
+        left: dels[k] ?? null,
+        right: adds[k] ?? null,
+      });
+    }
+    for (const meta of metas) {
+      out.push({ kind: "meta", row: meta.row, index: meta.index });
+    }
+  }
+
+  return out;
+}
+
+export type ReviewShortcutAction = "prev-file" | "next-file" | "next-hunk" | "prev-hunk";
+
+const BLOCKED_SHORTCUT_SELECTOR = [
+  "input",
+  "textarea",
+  "select",
+  "[contenteditable]",
+  "[contenteditable='true']",
+  "[contenteditable='']",
+  "[role='dialog']",
+  "[role='alertdialog']",
+  "dialog",
+  "[role='menu']",
+  "[role='listbox']",
+].join(",");
+
+function elementBlockedForReviewShortcut(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const el = node as {
+    nodeType?: number;
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => Element | null;
+    parentElement?: Element | null;
+  };
+  const target = el.nodeType === 1 ? el : el.parentElement;
+  if (!target) return false;
+  const tag = (target.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "DIALOG") return true;
+  if ((target as { isContentEditable?: boolean }).isContentEditable) return true;
+  const contentEditable = target.getAttribute?.("contenteditable");
+  if (contentEditable !== null && contentEditable !== undefined && contentEditable !== "false") return true;
+  if (typeof target.closest === "function" && target.closest(BLOCKED_SHORTCUT_SELECTOR)) return true;
+  return false;
+}
+
+/** Whether `el` and every ancestor up to the document root are rendered/visible
+ *  (catching `app-shell.tsx`'s inline `display: none` on inactive center tabs,
+ *  `.hidden`, `hidden`, `aria-hidden="true"`, `inert`, and computed styles). */
+export function isElementVisible(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  let node: Element | null = el;
+  while (node) {
+    if ("isConnected" in node && node.isConnected === false) return false;
+    const html = node as HTMLElement;
+    if (html.hidden || node.hasAttribute?.("hidden")) return false;
+    if (node.getAttribute?.("aria-hidden") === "true") return false;
+    if (node.hasAttribute?.("inert")) return false;
+    if (node.classList?.contains("hidden")) return false;
+    const inlineDisplay = html.style?.display;
+    const inlineVisibility = html.style?.visibility;
+    if (inlineDisplay === "none" || inlineVisibility === "hidden") return false;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const computed = window.getComputedStyle(node);
+        if (computed?.display === "none" || computed?.visibility === "hidden") return false;
+      } catch {
+        /* ignore synthetic DOM nodes without view */
+      }
+    }
+    node = node.parentElement;
+  }
+  return true;
+}
+
+const MODAL_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"], dialog[open]';
+
+/** Whether any visible modal dialog is currently open in `doc`. */
+export function hasOpenModalDialog(doc?: Document | null): boolean {
+  const rootDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!rootDoc || typeof rootDoc.querySelectorAll !== "function") return false;
+  for (const el of rootDoc.querySelectorAll(MODAL_DIALOG_SELECTOR)) {
+    if (isElementVisible(el)) return true;
+  }
+  return false;
+}
+
+/** Strictly ignore Review pane shortcuts whenever focus or the event target is
+ *  inside an editable control, dialog, or open menu/listbox, or when any
+ *  visible modal dialog is open on the page. */
+export function isReviewShortcutBlocked(
+  target: EventTarget | null | undefined,
+  activeElement?: Element | null,
+  doc?: Document | null,
+): boolean {
+  return elementBlockedForReviewShortcut(target)
+    || elementBlockedForReviewShortcut(activeElement)
+    || hasOpenModalDialog(doc);
+}
+
+/** Resolve `[`/`]` (prev/next file) and `j`/`k` (next/prev hunk) shortcuts. */
+export function resolveReviewShortcut(
+  event: {
+    key: string;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+    defaultPrevented?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    target?: EventTarget | null;
+  },
+  activeElement?: Element | null,
+  doc?: Document | null,
+): ReviewShortcutAction | null {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (isReviewShortcutBlocked(event.target, activeElement, doc)) return null;
+  switch (event.key) {
+    case "[": return "prev-file";
+    case "]": return "next-file";
+    case "j": return "next-hunk";
+    case "k": return "prev-hunk";
+    default: return null;
+  }
+}
+
+/** Clamp file stepping across `[0, count - 1]`. Returns -1 when empty. */
+export function stepFileIndex(current: number, count: number, direction: "prev" | "next"): number {
+  if (count <= 0) return -1;
+  if (current < 0) return direction === "next" ? 0 : count - 1;
+  return direction === "next"
+    ? Math.min(current + 1, count - 1)
+    : Math.max(current - 1, 0);
+}
+
+/** Clamp hunk stepping across `[0, count - 1]`. Returns -1 when no hunks exist. */
+export function stepHunkIndex(current: number, count: number, direction: "prev" | "next"): number {
+  if (count <= 0) return -1;
+  if (current < 0) return direction === "next" ? 0 : count - 1;
+  return direction === "next"
+    ? Math.min(current + 1, count - 1)
+    : Math.max(current - 1, 0);
+}

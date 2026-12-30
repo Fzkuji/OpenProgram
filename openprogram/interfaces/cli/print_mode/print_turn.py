@@ -412,7 +412,8 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                    on_event: Any = None,
                    on_admitted: Any = None,
                    on_stop: Any = None,
-                   starts_goal: bool = False) -> PrintRun:
+                   starts_goal: bool = False,
+                   cancel_event: threading.Event | None = None) -> PrintRun:
     """Run one turn of ``session_id`` in this process and wait for its end.
 
     ``model`` (``--model``), ``effort`` (``--effort``) and
@@ -481,6 +482,9 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
         **({"starts_goal": True} if starts_goal else {}),
     )
     run.permission_mode = getattr(request, "permission_mode", None)
+    if cancel_event is not None and cancel_event.is_set():
+        run.ended = ENDED_CANCELLED
+        return run
     if run.reply_deadline.expired():
         run.timed_out(Both("Timed out before submitting the local turn.", "已超时，本机的这一轮没有提交。"))
         return run
@@ -523,6 +527,11 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
     run.execution_id = admission.execution_id
     if on_admitted is not None:
         on_admitted(run)
+    if cancel_event is not None and cancel_event.is_set():
+        _cancelled(admission.execution_id, unless_taken=True)
+        claim.release()
+        run.ended = ENDED_CANCELLED
+        return run
     if run.reply_deadline.expired():
         # Admission itself can consume the remaining time. Do not start
         # the model, or cancel an execution that another owner took over.
@@ -560,8 +569,25 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
 
     threading.Thread(target=_activate, daemon=True,
                      name=f"openprogram-print-{admission.execution_id}").start()
+    class _CallerCancel(Exception):
+        pass
+
+    def _poll_check() -> None:
+        _check_ending()
+        if cancel_event is not None and cancel_event.is_set():
+            raise _CallerCancel()
+
     try:
-        if not run.reply_deadline.wait_for(finished, _check_ending):
+        if cancel_event is not None:
+            completed = False
+            while not run.reply_deadline.expired():
+                if finished.wait(run.reply_deadline.limit(0.05)):
+                    completed = not run.reply_deadline.expired()
+                    break
+                _poll_check()
+        else:
+            completed = run.reply_deadline.wait_for(finished, _check_ending)
+        if not completed:
             # This process owns this exact admission. It cannot detach
             # from it as a Worker client can. Never stop by session ID.
             if not finished.is_set():
@@ -573,6 +599,13 @@ def run_in_process(session_id: str, text: str, *, agent_id: str,
                      f"等待执行 {run.execution_id} 超时。"
                      + (_LEFT_RUNNING.zh if run.left_running else "本机的运行已结束。")))
             return run
+    except _CallerCancel:
+        run.ended = ENDED_CANCELLED
+        if on_stop is not None:
+            on_stop()
+        if not finished.is_set():
+            _stop_run(admission, finished, outcome, run, noted=threading.Event())
+        return run
     except KeyboardInterrupt:
         run.ended = ENDED_CANCELLED
         noted = hold_signals()

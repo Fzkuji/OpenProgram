@@ -126,12 +126,131 @@ async def _mcp_call_tool(server: str, tool: str, arguments):
     return result.model_dump(by_alias=True, exclude_none=True, mode="json")
 
 
+def _observe_turn_ended(**kwargs) -> None:
+    from openprogram.extensions.skills import evolution
+
+    evolution.maybe_schedule_after_turn(**kwargs)
+
+
+def _list_plugin_hooks(cwd: str | None = None) -> list[dict]:
+    """Enumerate plugin-declared hooks with trust metadata for read-only dry-run inspection.
+
+    Strictly side-effect-free: never calls ``loader.rescan()`` or mutates global
+    plugin registry state (``loader._plugins`` / ``loader._errors``), and never
+    creates directories on disk.
+    """
+    import json
+    import logging
+    from pathlib import Path
+    from openprogram.extensions.plugins import hooks as plugin_hooks
+    from openprogram.extensions.plugins import loader, paths, trust
+    from openprogram.extensions.plugins.manifest import code_refusal, parse_manifest_dir
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.store.project import folder_trust
+
+    state_root = Path(get_state_dir())
+    with loader._lock:
+        plugins = list(loader._plugins.values())
+    if not plugins:
+        enabled_persist: set[str] = set()
+        enabled_file = state_root / "plugins-enabled.json"
+        if enabled_file.is_file():
+            try:
+                raw_en = json.loads(enabled_file.read_text(encoding="utf-8"))
+                if isinstance(raw_en, list):
+                    enabled_persist = {str(x) for x in raw_en}
+            except (OSError, ValueError):
+                logging.getLogger(__name__).debug("plugins-enabled.json unreadable", exc_info=True)
+        discovered: dict[str, loader.Plugin] = {}
+        plugins_base = state_root / "plugins"
+        if plugins_base.is_dir():
+            try:
+                for mf in loader._scan_npm() + loader._scan_local():
+                    discovered[mf.name] = loader.Plugin(
+                        manifest=mf,
+                        enabled=mf.name in enabled_persist,
+                        error=code_refusal(mf),
+                    )
+            except Exception:
+                discovered = {}
+        if cwd:
+            try:
+                pin = Path(cwd) / ".openprogram" / "plugins.json"
+                if pin.is_file() and (folder_trust._all_are_the_owners() or folder_trust.agreed_to(pin)):
+                    data = json.loads(pin.read_text(encoding="utf-8"))
+                    entries = data.get("plugins") if isinstance(data, dict) else data
+                    if isinstance(entries, list):
+                        for entry in entries:
+                            if not isinstance(entry, dict):
+                                continue
+                            path_s = entry.get("path") or entry.get("source")
+                            if not path_s:
+                                continue
+                            p = Path(path_s).expanduser()
+                            if not p.is_absolute():
+                                p = (pin.parent / p).resolve()
+                            mf = parse_manifest_dir(p)
+                            if mf:
+                                mf.source_kind = "project"
+                                discovered[mf.name] = loader.Plugin(
+                                    manifest=mf,
+                                    enabled=mf.name in enabled_persist,
+                                    error=code_refusal(mf),
+                                )
+            except Exception:
+                logging.getLogger(__name__).debug("project plugin pins scan failed for %s", cwd, exc_info=True)
+        plugins = list(discovered.values())
+    out: list[dict] = []
+    for plugin in plugins:
+        if not getattr(plugin, "enabled", False):
+            continue
+        manifest = getattr(plugin, "manifest", None)
+        ep = getattr(manifest, "entrypoints", None) if manifest is not None else None
+        hooks_decl = ep.get("hooks") if isinstance(ep, dict) else None
+        if not hooks_decl:
+            continue
+        plugin_name = str(getattr(plugin, "name", "") or "")
+        trust_level = trust.get_trust(plugin_name)
+        root = str(getattr(manifest, "root", "") or "")
+        data_dir = str(state_root / "plugin-data" / paths.sanitize_name(plugin_name))
+        try:
+            raw_values = loader._hook_values(plugin, hooks_decl)
+        except Exception:
+            raw_values = []
+        for raw_val in raw_values:
+            for hook in plugin_hooks.command_hooks(raw_val, root, data_dir):
+                entry = dict(hook.entry) if hook.entry else {
+                    "type": "command",
+                    "command": hook.command,
+                    "shell": hook.shell,
+                    **({"args": list(hook.args)} if hook.args is not None else {}),
+                }
+                if hook.matcher and "matcher" not in entry:
+                    entry["matcher"] = hook.matcher
+                if hook.condition and "if" not in entry:
+                    entry["if"] = hook.condition
+                entry.setdefault("timeout", hook.timeout)
+                entry["fail_closed"] = hook.fail_closed
+                entry["async"] = hook.run_async
+                entry["priority"] = hook.priority
+                out.append({
+                    "plugin": plugin_name,
+                    "event": hook.event,
+                    "trust_status": trust_level,
+                    "entry": entry,
+                })
+    return out
+
+
 def register() -> None:
+    from openprogram.models import part_ports
     from openprogram.models.gateway.mcp import port as mcp_port
     from openprogram.runtime import extension_link
     from openprogram.runtime.commands import registry as command_registry
 
     extension_link.register_skills(_Skills())
+    extension_link.register_turn_observer(_observe_turn_ended)
+    part_ports.fill("openprogram.runtime.events.hook_tester", list_plugin_hooks=_list_plugin_hooks)
     command_registry.register_source("plugin", _sync_plugin_commands)
     command_registry.register_source("skill", _sync_skill_commands, for_project=_project_skill_commands)
     mcp_port.register(

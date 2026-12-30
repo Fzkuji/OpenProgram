@@ -31,6 +31,9 @@ def _add_provider_args(parser):
 #: What ``--output-format`` takes.
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 
+#: What ``--input-format`` takes.
+INPUT_FORMATS = ("text", "stream-json")
+
 
 def _add_headless_options(parser, *, suppress: bool) -> None:
     """The ``--print`` options added for headless runs, on the top level and
@@ -43,6 +46,10 @@ def _add_headless_options(parser, *, suppress: bool) -> None:
         help="What a --print call writes on stdout: text (the reply), json (one "
              "record of how the run ended) or stream-json (one event per line, "
              "init first and result last)")
+    parser.add_argument("--input-format", dest="input_format", choices=INPUT_FORMATS,
+        default=default(None),
+        help="How a --print call reads input from stdin: text (one prompt) or "
+             "stream-json (NDJSON turn requests for multi-turn piping)")
     parser.add_argument("--include-partial-messages", dest="include_partial_messages",
         action="store_true", default=default(False),
         help="With --output-format stream-json, also stream text and reasoning deltas")
@@ -223,7 +230,7 @@ def _create_root_parser() -> argparse.ArgumentParser:
             "    routines        run, schedule and share work saved as a routine\n"
             "    plugins         manage installed plugins\n"
             "    references      name folders and repositories for @name in messages\n"
-            "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat)\n"
+            "    channels        chat-channel bots (Telegram, Discord, Slack, WeChat, Feishu, DingTalk)\n"
             "    machines        computers OpenProgram reaches; where conversations run\n"
             "    computers       same setup on your paired computers; move conversations between them\n"
             "    mesh            serverless P2P multi-computer mesh network & sync\n"
@@ -1316,7 +1323,7 @@ def _add_sessions_command(sub):
     p_ss_att.add_argument("session_id",
         help="Existing session id (e.g. local_abc123def0)")
     p_ss_att.add_argument("--channel", required=True, help="Channel id (e.g. discord, slack, wechat)",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_ss_att.add_argument("--account", default="default",
         help="Account id (default: 'default')")
     p_ss_att.add_argument("--peer", required=True,
@@ -1328,7 +1335,7 @@ def _add_sessions_command(sub):
         help="Remove the alias for a channel peer (peer returns to "
              "default scope-based routing)")
     p_ss_det.add_argument("--channel", required=True, help="Channel id the binding is on",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_ss_det.add_argument("--account", default="default", help="Channel account id (default: default)")
     p_ss_det.add_argument("--peer", required=True, help="Peer id (user/chat) to detach")
     p_ss_det.add_argument("--peer-kind", default="direct", help="Peer kind: direct | group (default: direct)",
@@ -1838,10 +1845,10 @@ def _add_computers_command(sub):
 
 def _add_group_users_command(accounts_sub):
     """Add ``channels accounts group-users``: who the Agent answers in groups."""
-    channel_choices = ["telegram", "discord", "slack"]
+    channel_choices = ["telegram", "discord", "slack", "feishu", "dingtalk"]
     p_group_users = accounts_sub.add_parser("group-users",
         help="Choose who the Agent answers in group chats (telegram, discord, "
-             "slack). A bound contact always has full access. Add others by "
+             "slack, feishu, dingtalk). A bound contact always has full access. Add others by "
              "platform user id, with full access (runs as you, with every "
              "tool) or chat access (replies and memory only). Anyone not "
              "listed gets no reaction at all. Applies to the next message.")
@@ -1878,7 +1885,7 @@ def _add_channels_command(sub):
     """Add the ``channels`` group with its accounts, access and bindings."""
     # ---- channels ---------------------------------------------------------
     p_channels = sub.add_parser("channels",
-        help="Run / inspect chat-channel bots (Telegram, Discord, Slack, WeChat)")
+        help="Run / inspect chat-channel bots (Telegram, Discord, Slack, WeChat, Feishu, DingTalk)")
     channels_sub = p_channels.add_subparsers(dest="channels_verb", metavar="verb")
     channels_sub.add_parser("list", help="Show per-platform enable + config status")
     channels_sub.add_parser("setup",
@@ -1895,24 +1902,24 @@ def _add_channels_command(sub):
     p_chacct_sub.add_parser("list", help="List every channel account")
     p_chacct_add = p_chacct_sub.add_parser("add",
         help="Create a new channel account and prompt for credentials")
-    p_chacct_add.add_argument("channel", help="Channel id (telegram, discord, slack, wechat)",
-        choices=["wechat", "telegram", "discord", "slack"])
+    p_chacct_add.add_argument("channel", help="Channel id (telegram, discord, slack, wechat, feishu, dingtalk)",
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_chacct_add.add_argument("--id", default="default",
         help="Account id (default: 'default')")
     p_chacct_rm = p_chacct_sub.add_parser("rm",
         help="Delete a channel account (also drops its bindings)")
     p_chacct_rm.add_argument("channel", help="Channel id the account belongs to",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_chacct_rm.add_argument("account_id", help="Account id to remove")
     p_chacct_login = p_chacct_sub.add_parser("login",
         help="Re-run the login flow for an account (e.g. WeChat QR)")
     p_chacct_login.add_argument("channel", help="Channel id to log into",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_chacct_login.add_argument("--id", default="default",
         help="Account id (default: 'default')")
     p_chacct_set = p_chacct_sub.add_parser("set",
         help="Set an account behavior setting: require_mention=on|off "
-             "and ack_reaction=on|off (telegram, discord, slack; apply "
+             "and ack_reaction=on|off (telegram, discord, slack, feishu, dingtalk; apply "
              "to the next message), group_sessions=shared|per-user "
              "(telegram; restart the worker to apply), "
              "sender_access=owner|paired (all channels; owner, the "
@@ -1921,7 +1928,7 @@ def _add_channels_command(sub):
              "everyone on the account to replies and memory). Who may talk "
              "in a group is set with `group-users`.")
     p_chacct_set.add_argument("channel", help="Channel id",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_chacct_set.add_argument("key", help="Setting key (see channel docs)")
     p_chacct_set.add_argument("value", help="Setting value")
     p_chacct_set.add_argument("--id", default="default",
@@ -1944,21 +1951,21 @@ def _add_channels_command(sub):
     p_cha_approve = p_chaccess_sub.add_parser("approve",
         help="Approve a pending sender by pairing code")
     p_cha_approve.add_argument("channel",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_cha_approve.add_argument("code", help="Pairing code the sender received")
     p_cha_approve.add_argument("--id", default="default",
         help="Account id (default: 'default')")
     p_cha_allow = p_chaccess_sub.add_parser("allow",
         help="Allowlist a platform user id directly (no pairing code needed)")
     p_cha_allow.add_argument("channel",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_cha_allow.add_argument("user_id", help="Platform-native sender id")
     p_cha_allow.add_argument("--id", default="default",
         help="Account id (default: 'default')")
     p_cha_revoke = p_chaccess_sub.add_parser("revoke",
         help="Remove a sender from the allowlist (and pending list)")
     p_cha_revoke.add_argument("channel",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_cha_revoke.add_argument("user_id", help="Platform-native sender id")
     p_cha_revoke.add_argument("--id", default="default",
         help="Account id (default: 'default')")
@@ -1972,7 +1979,7 @@ def _add_channels_command(sub):
              "optional peer) go to the given agent")
     p_chb_add.add_argument("agent_id", help="Agent that matching inbound messages route to")
     p_chb_add.add_argument("--channel", required=True, help="Channel id this binding matches",
-        choices=["wechat", "telegram", "discord", "slack"])
+        choices=["wechat", "telegram", "discord", "slack", "feishu", "dingtalk"])
     p_chb_add.add_argument("--account", default=None,
         help="Account id (omit for channel-wide)")
     p_chb_add.add_argument("--peer", default=None,

@@ -157,6 +157,9 @@ _AUDITED_FIXED_ORIGINS = MappingProxyType(
         "channel.feishu.api": frozenset(
             {"https://open.feishu.cn", "https://open.larksuite.com"}
         ),
+        "channel.dingtalk.api": frozenset(
+            {"https://api.dingtalk.com", "https://oapi.dingtalk.com"}
+        ),
         "skills.github.catalog": frozenset(
             {
                 "https://clawhub.ai",
@@ -383,8 +386,16 @@ _SPECS = (
         allowed_methods=_API_METHODS,
         redirect_policy="same_origin",
     ),
+    replace(
+        _api(
+            "channel.feishu.api",
+            URLTrustClass.FIXED_PUBLIC_SERVICE,
+            sdk_disposition=SDKDisposition.EXACT_ORIGIN,
+        ),
+        allowed_methods=_API_METHODS | {"PATCH", "PUT"},
+    ),
     _api(
-        "channel.feishu.api",
+        "channel.dingtalk.api",
         URLTrustClass.FIXED_PUBLIC_SERVICE,
         sdk_disposition=SDKDisposition.EXACT_ORIGIN,
     ),

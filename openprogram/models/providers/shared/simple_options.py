@@ -59,6 +59,9 @@ def build_base_options(
         responses_compact=options.responses_compact if options else None,
         supports_idempotency_key=(options.supports_idempotency_key if options else False),
         idempotency_key=(options.idempotency_key if options else None),
+        partial_recovery=(options.partial_recovery if options else None),
+        partial_recovery_max_continuations=(options.partial_recovery_max_continuations if options else None),
+        partial_recovery_min_chars=(options.partial_recovery_min_chars if options else None),
     )
 
 

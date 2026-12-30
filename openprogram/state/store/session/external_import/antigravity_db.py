@@ -35,6 +35,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 import json
+import re
 import sqlite3
 import sys
 import threading
@@ -202,8 +203,13 @@ def _decode_last_step_index(entry: memoryview) -> Optional[int]:
     return None
 
 
-def _generator_info(b: bytes | memoryview) -> tuple[str, Optional[int]]:
-    """Extract both generator model and ``last_step_index + 1`` in one zero-copy pass."""
+def _generator_detail(b: bytes | memoryview) -> tuple[str, str, Optional[int]]:
+    """Extract generator ``(model_id, display_label, last_step_index + 1)`` in one zero-copy pass.
+
+    ``model_id`` comes from field 1.19 (falling back to 21, then 22); ``display_label`` keeps
+    field 1.21 (e.g. ``Gemini Neon (XHigh)``) even when field 1.19 is present so effort info
+    is not lost.
+    """
     named: dict[int, str] = {}
     step: Optional[int] = None
     try:
@@ -230,6 +236,14 @@ def _generator_info(b: bytes | memoryview) -> tuple[str, Optional[int]]:
         if candidate and len(candidate) <= 200:
             model = gemini_deployment(candidate)
             break
+    label_raw = named.get(21) or ""
+    label = label_raw if label_raw and len(label_raw) <= 200 else ""
+    return model, label, step
+
+
+def _generator_info(b: bytes | memoryview) -> tuple[str, Optional[int]]:
+    """Extract generator ``(model_id, last_step_index + 1)`` in one zero-copy pass."""
+    model, _label, step = _generator_detail(b)
     return model, step
 
 
@@ -306,7 +320,7 @@ _STEP_MODELS_CACHE_MAX = 256
 _APP_CALLS_CACHE_MAX = 256
 _SUMMARIES_CACHE_MAX = 32
 _cache_lock = threading.Lock()
-_step_models_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[int, str]] = OrderedDict()
+_step_models_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[int, tuple[str, str]]] = OrderedDict()
 _app_calls_cache: OrderedDict[tuple[str, int, int, int, int, int, int], tuple[Call, ...]] = OrderedDict()
 _summaries_cache: OrderedDict[tuple[str, int, int, int, int, int, int], dict[str, dict[str, Any]]] = OrderedDict()
 _archived_cache: OrderedDict[tuple[str, int, int, int, int, int, int], set[str]] = OrderedDict()
@@ -357,10 +371,10 @@ def _lru_put(cache: OrderedDict, key: Optional[tuple], value: Any, max_entries: 
             cache.popitem(last=False)
 
 
-def step_models(path: Path) -> dict[int, str]:
-    """The model of each step of a conversation's database, by the step's index; {} when
-    it cannot be read (magpie ``agyStepModels``). A step's row names its generator; a
-    generator's ``last_step_index`` names the step it answered, for a step with no row."""
+def step_model_details(path: Path) -> dict[int, tuple[str, str]]:
+    """``step_index -> (model_id, display_label)`` from a conversation's database; ``{}`` when
+    it cannot be read. ``display_label`` preserves field 1.21 (e.g. ``Gemini Neon (XHigh)``)
+    alongside field 1.19 (``gemini-4-neon``)."""
     key = _db_stat_key(path)
     hit = _lru_get(_step_models_cache, key)
     if hit is not None:
@@ -368,16 +382,16 @@ def step_models(path: Path) -> dict[int, str]:
     con = _connect(path)
     if con is None:
         return {}
-    out: dict[int, str] = {}
+    out: dict[int, tuple[str, str]] = {}
     ok = False
     try:
-        gens: dict[int, str] = {}
+        gens: dict[int, tuple[str, str]] = {}
         for row_idx, (idx, data) in enumerate(con.execute("SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL"), 1):
-            model, step = _generator_info(memoryview(data))
-            if model:
-                gens[int(idx)] = model
+            model, label, step = _generator_detail(memoryview(data))
+            if model or label:
+                gens[int(idx)] = (model, label)
                 if step is not None:
-                    out[step] = model
+                    out[step] = (model, label)
             if row_idx % _GIL_YIELD_INTERVAL == 0:
                 time.sleep(0)
         for row_idx, (idx, meta) in enumerate(con.execute("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL"), 1):
@@ -394,6 +408,13 @@ def step_models(path: Path) -> dict[int, str]:
     if ok:
         _lru_put(_step_models_cache, key, dict(out), _STEP_MODELS_CACHE_MAX)
     return out
+
+
+def step_models(path: Path) -> dict[int, str]:
+    """The model of each step of a conversation's database, by the step's index; {} when
+    it cannot be read (magpie ``agyStepModels``). A step's row names its generator; a
+    generator's ``last_step_index`` names the step it answered, for a step with no row."""
+    return {idx: model or label for idx, (model, label) in step_model_details(path).items() if model or label}
 
 
 @dataclass
@@ -621,3 +642,123 @@ def asked_skills(content: str) -> list[str]:
             if name and "\n" not in name and name not in out:
                 out.append(name)
     return out
+
+
+# -- model & effort normalization ----------------------------------------------
+
+_EFFORT_SUFFIX_RE = re.compile(
+    r"^(?P<base>.+?)(?:-tiered)?-(?P<effort>minimal|low|medium|high|xhigh|max)$",
+    re.IGNORECASE,
+)
+_LABEL_EFFORT_RE = re.compile(r"^(?P<name>.+?)\s*\((?P<detail>[^()]+)\)\s*$")
+_EFFORT_DISPLAY_ALIASES = {
+    "minimal": "minimal",
+    "low": "low",
+    "medium": "medium",
+    "high": "high",
+    "xhigh": "xhigh",
+    "extra high": "xhigh",
+    "max": "max",
+}
+_DISPLAY_NAME_ALIASES: dict[str, str] = {
+    "gemini neon": "gemini-4-neon",
+    "gemini 4 neon": "gemini-4-neon",
+    "gemini carbon": "gemini-4-carbon",
+    "gemini 4 carbon": "gemini-4-carbon",
+    "gemini helium": "gemini-helium",
+    "gemini 4 helium": "gemini-helium",
+    "gemini hydrogen": "gemini-4-hydrogen",
+    "gemini 4 hydrogen": "gemini-4-hydrogen",
+    "gemini argon": "gemini-4-argon",
+    "gemini 4 argon": "gemini-4-argon",
+    "claude opus 5.5": "claude-opus-5-5",
+    "claude sonnet 5.5": "claude-sonnet-5-5",
+    "orchestrator": "gemini-pro-orchestrator",
+    "gemini 3.8 flash": "gemini-3.8-flash",
+    "gemini 3.7 flash": "gemini-3.7-flash",
+    "gemini 3.6 flash": "gemini-3.6-flash",
+    "gemini 3.1 pro": "gemini-3.1-pro",
+    "gemini 3.5 flash lite": "gemini-3.5-flash-lite",
+}
+
+
+def split_effort_model(model_id: str) -> tuple[str, Optional[str]]:
+    """Split a trailing effort suffix from an Antigravity model id, e.g.
+    ``gemini-4-neon-xhigh`` or ``gemini-4-hydrogen-tiered-high`` -> ``("gemini-4-neon", "xhigh")``."""
+    cleaned = str(model_id or "").strip()
+    match = _EFFORT_SUFFIX_RE.match(cleaned)
+    if not match:
+        return cleaned, None
+    return match.group("base"), match.group("effort").lower()
+
+
+def _normalize_display_effort(raw: str) -> Optional[str]:
+    key = " ".join(str(raw or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    return _EFFORT_DISPLAY_ALIASES.get(key)
+
+
+def _canonical_base_from_name(raw_name: str) -> str:
+    cleaned = " ".join(str(raw_name or "").strip().split())
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    if lowered in _DISPLAY_NAME_ALIASES:
+        return _DISPLAY_NAME_ALIASES[lowered]
+    if " " not in cleaned:
+        return cleaned
+    return re.sub(r"[^a-z0-9]+", "-", lowered).strip("-") or cleaned
+
+
+def parse_model_selection(raw_model: str = "", raw_label: str = "") -> tuple[str, Optional[str]]:
+    """Normalize an Antigravity model id and/or display label into ``(model_id, thinking_effort)``.
+
+    Handles concrete IDs (``gemini-4-neon``, ``claude-opus-5-5-high``,
+    ``gemini-4-hydrogen-tiered-high``), display names with parenthesized effort
+    (``Gemini Neon (XHigh)``, ``Gemini 4 Hydrogen (High)``, ``Claude Opus 5.5 (Medium)``),
+    and Orchestrator labels (``Orchestrator (Neon)``, ``Orchestrator · Gemini Neon``).
+    """
+    model_str = str(raw_model or "").strip()
+    label_str = str(raw_label or "").strip()
+    if model_str.startswith("MODEL_"):
+        model_str = ""
+    if label_str.startswith("MODEL_"):
+        label_str = ""
+
+    label_base = ""
+    label_effort: Optional[str] = None
+    if label_str:
+        low_label = label_str.lower()
+        if low_label.startswith("orchestrator"):
+            label_base = "gemini-pro-orchestrator-neon" if "neon" in low_label else "gemini-pro-orchestrator"
+        else:
+            m = _LABEL_EFFORT_RE.match(label_str)
+            if m:
+                eff = _normalize_display_effort(m.group("detail").strip())
+                if eff is not None:
+                    label_base = _canonical_base_from_name(m.group("name"))
+                    label_effort = eff
+                else:
+                    label_base = _canonical_base_from_name(label_str)
+            else:
+                base_from_lbl, eff_from_lbl = split_effort_model(label_str)
+                if eff_from_lbl is not None:
+                    label_base, label_effort = base_from_lbl, eff_from_lbl
+                else:
+                    label_base = _canonical_base_from_name(label_str)
+
+    model_base = ""
+    model_effort: Optional[str] = None
+    if model_str:
+        if model_str == "gemini-pro-orchestrator" or model_str.startswith("gemini-pro-orchestrator-"):
+            model_base = model_str
+        elif " " in model_str or "(" in model_str:
+            parsed_base, parsed_eff = parse_model_selection("", model_str)
+            model_base, model_effort = parsed_base, parsed_eff
+        else:
+            b, e = split_effort_model(model_str)
+            model_base = b[:-7] if b.endswith("-tiered") else b
+            model_effort = e
+
+    if label_base.startswith("gemini-pro-orchestrator"):
+        return label_base, None
+    return (model_base or label_base), (model_effort or label_effort)

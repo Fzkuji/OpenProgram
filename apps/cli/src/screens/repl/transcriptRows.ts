@@ -204,6 +204,21 @@ export class TranscriptRows {
   loseTouch(): void { this.isBehind = true; }
   holds(rowId: string | undefined): boolean { return !!rowId && !!this.view.rows[rowId]; }
 
+  /** Most recent settled assistant turn eligible for /undo (revert) or /redo (reapply). */
+  lastFileTurn(direction: 'revert' | 'reapply'): { msgId: string; fileCount?: number; reverted?: boolean } | null {
+    let fallback: { msgId: string; reverted?: boolean } | null = null;
+    for (let i = this.view.order.length - 1; i >= 0; i -= 1) {
+      const row = this.view.rows[this.view.order[i]!];
+      if (!row || row.role !== 'assistant' || !isSettled(row.status)) continue;
+      const reverted = Boolean(row.reverted);
+      if ((direction === 'revert') === reverted) continue;
+      const fileCount = row.turnFiles?.file_count ?? row.turnFiles?.files?.length ?? 0;
+      if (fileCount > 0) return { msgId: row.id, fileCount, reverted };
+      if (!fallback) fallback = { msgId: row.id, reverted };
+    }
+    return fallback;
+  }
+
   /** While withheld, changes are taken in and shown together at the end. */
   withhold(isWithheld: boolean): void {
     this.isWithheld = isWithheld;

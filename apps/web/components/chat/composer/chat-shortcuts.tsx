@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useEffect, useRef } from "react";
 
 import { toggleCompare } from "@/lib/chat/compare/compare-state";
 import { toggleSideQuestions } from "@/lib/chat/side-question-state";
@@ -9,6 +9,7 @@ import { useShortcut } from "@/lib/keybindings/use-keybindings";
 import { useSessionStore } from "@/lib/session-store";
 import { useOptionalScopedSessionId } from "@/lib/session-store/session-scope";
 import { toggleActiveTurnTools } from "../messages/execution/step-expansion";
+import { handleDoubleEscapeKeydown, type DoubleEscapeState } from "../rewind/double-escape-rewind";
 import { usePermissionMode, type PermissionMode } from "./controls/toggles/use-permission-mode";
 import { toggleVoiceConversation } from "./voice/toggle-voice";
 
@@ -70,19 +71,35 @@ function BoundPermissionCycleShortcut({ active }: { active: boolean }) {
 
 /** The shortcuts of a chat's composer that belong to the chat in front: a
  *  question on the side, comparing models, voice conversation, permission
- *  cycling (`Shift+Tab`), and active-turn tool output toggle (`Ctrl+O`). A
- *  component of its own, so that a typed letter does not register them again.
- *  `bound` is a pane's composer; `talks` is false under a function's form. */
-export const ChatShortcuts = memo(function ChatShortcuts({ sessionId, chat, bound, talks, onCyclePermission }: {
+ *  cycling (`Shift+Tab`), active-turn tool output toggle (`Ctrl+O`), and
+ *  double-Escape (`Esc Esc`) to open RewindPicker. A component of its own, so
+ *  that a typed letter does not register them again. `bound` is a pane's
+ *  composer; `talks` is false under a function's form. */
+export const ChatShortcuts = memo(function ChatShortcuts({ sessionId, chat, bound, talks, onCyclePermission, onOpenRewind }: {
   sessionId: string | null;
   chat: string | null;
   bound: boolean;
   talks: boolean;
   onCyclePermission?: () => void;
+  onOpenRewind?: (sessionId: string) => void;
 }) {
   const sessionInFront = useSessionStore((s) => !bound || s.currentSessionId === sessionId);
   const chatInFront = useSessionStore((s) => !bound || (s.activeChatKey ?? s.currentSessionId) === chat);
   const scopedSid = useOptionalScopedSessionId();
+  const escState = useRef<DoubleEscapeState>({ lastAt: 0 });
+  const active = sessionInFront && chatInFront;
+
+  useEffect(() => {
+    const st = escState.current;
+    st.lastAt = 0;
+    if (!sessionId || !talks || !active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      handleDoubleEscapeKeydown(st, event, { sessionId, chat, active, talks, onOpenRewind });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sessionId, chat, active, talks, onOpenRewind]);
+
   useShortcut("chat.sideQuestion", () => {
     if (!sessionId || !sessionInFront) return false;
     toggleSideQuestions(sessionId);

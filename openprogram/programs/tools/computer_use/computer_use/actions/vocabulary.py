@@ -126,6 +126,14 @@ FAMILIES: dict[str, Family] = {
             "start_audio_recording": ("max_duration",),
             "stop_audio_recording": ("transcribe", "language"),
         },
+        # Semantic visual grounding arguments for pointer and lookup steps.
+        more={
+            "click": ("target_description", "ground_visual"),
+            "hover": ("target_description", "ground_visual"),
+            "scroll": ("target_description", "ground_visual"),
+            "drag": ("target_description", "to_target_description", "ground_visual"),
+            "find": ("target_description", "ground_visual"),
+        },
     ),
     "screen": Family(
         name="screen",
@@ -134,6 +142,12 @@ FAMILIES: dict[str, Family] = {
             "list_displays": (),
             "zoom": ("x", "y", "width", "height"),
             "paste": ("text",),
+        },
+        more={
+            "click": ("target_description", "ground_visual"),
+            "hover": ("target_description", "ground_visual"),
+            "scroll": ("target_description", "ground_visual"),
+            "drag": ("target_description", "to_target_description", "ground_visual"),
         },
     ),
     "browser": Family(

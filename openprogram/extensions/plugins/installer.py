@@ -89,7 +89,55 @@ def _remove(directory: Path) -> str:
     return ""
 
 
-def install(source: str, spec: str, ref: str | None = None, upgrade: bool = False) -> dict[str, Any]:
+def _scan_plugin_dir(
+    directory: Path,
+    *,
+    name: str,
+    source: str,
+    force: bool = False,
+) -> tuple[bool, str, Any]:
+    """Run install-time static security content scan on a plugin directory."""
+    from openprogram.state.safeguards.skill_scanner import (
+        evaluate_scan_policy,
+        get_install_scan_policy,
+        scan_directory,
+    )
+
+    policy = get_install_scan_policy()
+    if policy == "off" or not directory.is_dir():
+        return True, "", None
+    report = scan_directory(directory, trust_tier=f"plugin:{source}")
+    allowed, detail = evaluate_scan_policy(
+        report,
+        kind="plugin",
+        subject=name,
+        policy=policy,
+        force=force,
+    )
+    return allowed, detail, report
+
+
+def _record_plugin_scan_override(pin_name: str, digest: str, report: Any, *, force: bool) -> None:
+    if force and report is not None and report.verdict == "block":
+        from openprogram.state.safeguards.skill_scanner import record_scan_override
+
+        record_scan_override(
+            "plugin",
+            pin_name,
+            digest,
+            reason="install_force_override",
+            findings=report.blocking_findings,
+        )
+
+
+def install(
+    source: str,
+    spec: str,
+    ref: str | None = None,
+    upgrade: bool = False,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
     source = (source or "").lower().strip()
     spec = (spec or "").strip()
     if not spec:
@@ -100,15 +148,15 @@ def install(source: str, spec: str, ref: str | None = None, upgrade: bool = Fals
             "pip packages are Python code, and plugins carry no code. Package it as an "
             "application (application.json) and run `openprogram programs install <dir>`.")}
     if source == "npm":
-        return _install_npm(spec)
+        return _install_npm(spec, force=force)
     if source == "git":
-        return _install_git(spec, ref)
+        return _install_git(spec, ref, force=force)
     if source == "path":
-        return _install_path(spec)
+        return _install_path(spec, force=force)
     return {"success": False, "log": f"unknown source: {source}"}
 
 
-def _install_npm(spec: str) -> dict[str, Any]:
+def _install_npm(spec: str, *, force: bool = False) -> dict[str, Any]:
     if not isinstance(spec, str) or not spec.strip() or spec.lstrip().startswith("-") or "\x00" in spec:
         return {"success": False, "log": f"invalid npm spec: {spec!r}"}
     if not shutil.which("npm"):
@@ -118,6 +166,7 @@ def _install_npm(spec: str) -> dict[str, Any]:
     if not pj.exists():
         pj.write_text(json.dumps({"name": "openprogram-plugins", "private": True}), encoding="utf-8")
     ok, log = _run_npm("install", "--ignore-scripts", "--no-audit", "--no-fund", package=spec)
+    scan_dict: dict[str, Any] | None = None
     if ok:
         name = spec.rsplit("@", 1)[0] if spec.count("@") > (1 if spec.startswith("@") else 0) else spec
         pkg_dir = paths.npm_modules_dir() / name
@@ -134,16 +183,32 @@ def _install_npm(spec: str) -> dict[str, Any]:
 
             mf = parse_manifest_dir(pkg_dir)
             pin_name = mf.name if mf is not None else name
+            allowed, detail, report = _scan_plugin_dir(pkg_dir, name=pin_name, source="npm", force=force)
+            if report is not None:
+                scan_dict = report.to_dict()
+            if not allowed:
+                _run_npm("uninstall", package=name)
+                return {
+                    "success": False,
+                    "log": f"{log}\nsecurity scan blocked plugin {pin_name!r}: {detail}".strip(),
+                    "scan": scan_dict,
+                }
+            if detail and report is not None and report.verdict != "clean":
+                log = f"{log}\nsecurity scan ({report.verdict}): {detail}".strip()
             try:
                 digest = compute_directory_sha256(pkg_dir)
                 get_extension_supply_chain_store().record_pin("plugin", pin_name, digest, source="npm")
+                _record_plugin_scan_override(pin_name, digest, report, force=force)
             except Exception as exc:
                 _run_npm("uninstall", package=name)
                 return {"success": False, "log": f"{log}\npin failed: {exc}"}
-    return {"success": ok, "log": log}
+    out: dict[str, Any] = {"success": ok, "log": log}
+    if scan_dict is not None:
+        out["scan"] = scan_dict
+    return out
 
 
-def _install_git(url: str, ref: str | None) -> dict[str, Any]:
+def _install_git(url: str, ref: str | None, *, force: bool = False) -> dict[str, Any]:
     if not isinstance(url, str) or not url.strip() or url.lstrip().startswith("-") or "\x00" in url:
         return {"success": False, "log": f"invalid git url: {url!r}"}
     if ref is not None and (not isinstance(ref, str) or not ref.strip() or ref.lstrip().startswith("-") or "\x00" in ref):
@@ -165,6 +230,7 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
     # then neither listed as a plugin nor in the way of the next install.
     staging = make_staging_directory(paths.root(), ".plugin-install-")
     clone = staging / name
+    scan_report: Any = None
     try:
         ok, log = _run([
             "git", *LONG_PATH_OPTIONS, "-c", "core.hooksPath=/dev/null",
@@ -176,6 +242,12 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
         if ok:
             problem = _refused(clone)
             if not problem:
+                allowed, detail, scan_report = _scan_plugin_dir(clone, name=name, source="git", force=force)
+                if not allowed:
+                    problem = f"security scan blocked plugin {name!r}: {detail}"
+                elif detail and scan_report is not None and scan_report.verdict != "clean":
+                    log = f"{log}\nsecurity scan ({scan_report.verdict}): {detail}".strip()
+            if not problem:
                 try:
                     move_folder(clone, dest)
                 except OSError as exc:
@@ -186,7 +258,10 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
         # git keeps the clone when only the checkout of its files failed.
         left = _remove(staging)
     if not ok:
-        return {"success": False, "log": "\n".join(filter(None, (log, left)))}
+        res: dict[str, Any] = {"success": False, "log": "\n".join(filter(None, (log, left)))}
+        if scan_report is not None:
+            res["scan"] = scan_report.to_dict()
+        return res
     if ok and dest.is_dir():
         def answer(*args: str) -> tuple[int, str]:
             done, output = _run(["git", *LONG_PATH_OPTIONS, *args], cwd=str(dest))
@@ -204,13 +279,17 @@ def _install_git(url: str, ref: str | None) -> dict[str, Any]:
         try:
             digest = compute_directory_sha256(dest)
             get_extension_supply_chain_store().record_pin("plugin", pin_name, digest, source="git")
+            _record_plugin_scan_override(pin_name, digest, scan_report, force=force)
         except Exception as exc:
             return {"success": False,
                     "log": "\n".join(filter(None, (log, f"pin failed: {exc}", _remove(dest))))}
-    return {"success": ok, "log": log}
+    out = {"success": ok, "log": log}
+    if scan_report is not None:
+        out["scan"] = scan_report.to_dict()
+    return out
 
 
-def _install_path(abs_path: str) -> dict[str, Any]:
+def _install_path(abs_path: str, *, force: bool = False) -> dict[str, Any]:
     """Link a plugin directory into the plugins directory.
 
     The plugin keeps living where its author edits it: the link makes it
@@ -233,6 +312,16 @@ def _install_path(abs_path: str) -> dict[str, Any]:
     link = paths.plugins_dir() / mf.name
     target = p.resolve()
 
+    allowed, detail, scan_report = _scan_plugin_dir(target, name=mf.name, source="path", force=force)
+    if not allowed:
+        res: dict[str, Any] = {
+            "success": False,
+            "log": f"security scan blocked plugin {mf.name!r}: {detail}",
+        }
+        if scan_report is not None:
+            res["scan"] = scan_report.to_dict()
+        return res
+
     def _record_link_pin() -> str | None:
         from openprogram.state.safeguards.extension_supply_chain import (
             compute_directory_sha256,
@@ -242,6 +331,7 @@ def _install_path(abs_path: str) -> dict[str, Any]:
         try:
             digest = compute_directory_sha256(target)
             get_extension_supply_chain_store().record_pin("plugin", mf.name, digest, source="link")
+            _record_plugin_scan_override(mf.name, digest, scan_report, force=force)
             return None
         except Exception as exc:
             return str(exc)
@@ -250,7 +340,10 @@ def _install_path(abs_path: str) -> dict[str, Any]:
         pin_err = _record_link_pin()
         if pin_err is not None:
             return {"success": False, "log": f"pin failed: {pin_err}"}
-        return {"success": True, "name": mf.name, "log": f"{link} already links {target}"}
+        out: dict[str, Any] = {"success": True, "name": mf.name, "log": f"{link} already links {target}"}
+        if scan_report is not None:
+            out["scan"] = scan_report.to_dict()
+        return out
     if os.path.lexists(link):
         return {"success": False, "log": f"{link} already exists; uninstall {mf.name} first"}
     try:
@@ -265,7 +358,13 @@ def _install_path(abs_path: str) -> dict[str, Any]:
     if pin_err is not None:
         link.unlink(missing_ok=True)
         return {"success": False, "log": f"pin failed: {pin_err}"}
-    return {"success": True, "name": mf.name, "log": f"linked {link} -> {target}"}
+    log_msg = f"linked {link} -> {target}"
+    if detail and scan_report is not None and scan_report.verdict != "clean":
+        log_msg = f"{log_msg}\nsecurity scan ({scan_report.verdict}): {detail}"
+    out = {"success": True, "name": mf.name, "log": log_msg}
+    if scan_report is not None:
+        out["scan"] = scan_report.to_dict()
+    return out
 
 
 def uninstall(name: str) -> dict[str, Any]:
@@ -284,7 +383,10 @@ def uninstall(name: str) -> dict[str, Any]:
     paths.sanitize_name(name)
     result = _uninstall_files(name)
     if result["success"]:
+        from openprogram.state.safeguards.skill_scanner import remove_scan_override
+
         get_extension_supply_chain_store().remove_pin("plugin", name)
+        remove_scan_override("plugin", name)
         trust.forget(name)
         kept = [problem for problem in (_delete_settings(name), _set_data_aside(name)) if problem]
         if kept:

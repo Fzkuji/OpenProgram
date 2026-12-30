@@ -19,9 +19,9 @@ OWN_NAMES = frozenset("""
     deep-research delete detach diff doctor e effort exit export fast fetch-models fetch_models fork gateway goal h
     harness harnesses help hide-personal hooks import init jobs keybindings knowledge language login logout m machines mcp memory merge model
     models n new perm permission permissions persistent pr preview private profile programs project projects
-    pull-requests q quit r redaction references remote-access rename research reset resume retry review rewind routine run running s
+    pull-requests q quit r redaction redo references remote-access rename research reset resume retry review rewind routine run running s
     sandbox scheduler search security-review session sessions share simple-view skill skills spawn steer stop storage style t task
-    terminal-setup theme tools translate trust unattended usage vim voice w web welcome worktree worktrees
+    terminal-setup theme tools translate tree trust unattended undo usage vim voice w web welcome worktree worktrees
 """.split())
 
 

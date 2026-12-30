@@ -151,6 +151,14 @@ def complete_turn(
         runtime._memory_jobs.submit(sid, runtime._memory_write)
         from openprogram.runtime.conversation import cache_refresh  # it loads the token counter
         cache_refresh.turn_ended(req, user_msg_id)
+        from openprogram.runtime import extension_link
+        extension_link.notify_turn_ended(
+            req=req,
+            anchor_id=user_msg_id,
+            assistant_msg_id=assistant_msg_id,
+            tool_calls=tool_calls,
+            final_text=final_text,
+        )
     emit_safe("turn.end", "system", {
         "session_id": sid, "user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id,
         "usage": {} if cancelled else {

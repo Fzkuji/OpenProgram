@@ -567,6 +567,7 @@ class Fold:
         #: The calls whose result has not come, each with its turn.
         self._pending: dict[str, tuple[Turn, ToolBlock]] = {}
         self._model = ""
+        self._effort = ""
         self._turn_id: Optional[str] = None
         #: For each message Codex counts as a turn, whether it is among those of the session.
         self._asked: list[bool] = []
@@ -582,6 +583,8 @@ class Fold:
         if kind == "session_meta":
             session.source_id = str(payload.get("id") or session.source_id)
             session.cwd = payload.get("cwd") or session.cwd
+            if payload.get("history_base"):
+                session.continuation = True
             return
         if kind == "event_msg" and payload.get("type") == "thread_rolled_back":
             count = payload.get("num_turns")
@@ -590,6 +593,10 @@ class Fold:
             return
         if kind == "turn_context":
             self._model = payload.get("model") or self._model
+            effort = payload.get("effort") or payload.get("reasoning_effort")
+            if isinstance(effort, str) and effort.strip():
+                self._effort = effort.strip()
+                session.thinking_effort = self._effort
             self._begin(payload.get("turn_id"))
             return
         if kind == "event_msg" and payload.get("type") in ("task_started", "turn_started"):

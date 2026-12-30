@@ -11,6 +11,8 @@ _CHANNEL_LABELS = {
     "discord":  ("Discord", "Discord"),
     "slack":    ("Slack (Socket Mode)", "Slack（Socket Mode）"),
     "wechat":   ("WeChat (personal, QR login)", "微信（个人号，扫码登录）"),
+    "feishu":   ("Feishu / Lark (Enterprise App)", "飞书 / Lark（企业自建应用）"),
+    "dingtalk": ("DingTalk (Enterprise App)", "钉钉（企业内部应用）"),
 }
 
 
@@ -70,11 +72,45 @@ def _add_wechat_account(account_id: str) -> None:
     login_account(account_id)
 
 
+def _add_feishu_account(account_id: str) -> None:
+    from openprogram.interfaces.cli.setup_sections.prompts import _password, _text
+    from openprogram.interfaces.channels import accounts as _accts
+    if _accts.get("feishu", account_id) is None:
+        _accts.create("feishu", account_id)
+    app_id = _text(tr(f"Feishu / Lark App ID for `{account_id}`:", f"`{account_id}` 的飞书 / Lark App ID："), default="")
+    app_secret = _password(tr(f"Feishu / Lark App Secret for `{account_id}`:", f"`{account_id}` 的飞书 / Lark App Secret："))
+    patch: dict[str, Any] = {}
+    if app_id:
+        patch["app_id"] = app_id.strip()
+    if app_secret:
+        patch["app_secret"] = app_secret.strip()
+    if patch:
+        _accts.update_credentials("feishu", account_id, patch)
+
+
+def _add_dingtalk_account(account_id: str) -> None:
+    from openprogram.interfaces.cli.setup_sections.prompts import _password, _text
+    from openprogram.interfaces.channels import accounts as _accts
+    if _accts.get("dingtalk", account_id) is None:
+        _accts.create("dingtalk", account_id)
+    app_key = _text(tr(f"DingTalk AppKey for `{account_id}`:", f"`{account_id}` 的钉钉 AppKey："), default="")
+    app_secret = _password(tr(f"DingTalk AppSecret for `{account_id}`:", f"`{account_id}` 的钉钉 AppSecret："))
+    patch: dict[str, Any] = {}
+    if app_key:
+        patch["app_key"] = app_key.strip()
+    if app_secret:
+        patch["app_secret"] = app_secret.strip()
+    if patch:
+        _accts.update_credentials("dingtalk", account_id, patch)
+
+
 _NEW_ACCOUNT_FN = {
     "telegram": _add_telegram_account,
     "discord": _add_discord_account,
     "slack": _add_slack_account,
     "wechat": _add_wechat_account,
+    "feishu": _add_feishu_account,
+    "dingtalk": _add_dingtalk_account,
 }
 
 

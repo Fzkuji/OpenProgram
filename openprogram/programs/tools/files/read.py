@@ -12,6 +12,7 @@ import mimetypes
 import os
 import selectors
 import stat
+import sys
 import time
 from typing import Any, Callable
 
@@ -444,13 +445,27 @@ def _read_outline(
     return format_outline(file_path, text, offset, limit, shown=shown, warning=warning)
 
 
+def _use_hashline(hashline: bool | None = None, edit_mode: str | None = None) -> bool:
+    if hashline is not None:
+        return bool(hashline)
+    if edit_mode is not None and str(edit_mode).strip():
+        return str(edit_mode).strip().lower() == "hashline"
+    mod = sys.modules.get("openprogram.programs.tools.files.hashline")
+    if mod is not None:
+        return mod.is_hashline_enabled()
+    return os.environ.get("OPENPROGRAM_EDIT_MODE", "").strip().lower() == "hashline"
+
+
 def execute(file_path: str,
             offset: int | None = 1,
             limit: int | None = MAX_LINES_DEFAULT,
             region: list[int] | None = None,
             cells: str | None = None,
             outline: bool = False,
-            force: bool = False) -> Any:
+            force: bool = False,
+            *,
+            hashline: bool | None = None,
+            edit_mode: str | None = None) -> Any:
     """Read a file and return its contents with line numbers.
 
     Args:
@@ -470,6 +485,7 @@ def execute(file_path: str,
     limit = MAX_LINES_DEFAULT if limit is None else limit
     outline = bool(outline)
     force = bool(force)
+    use_hashline = _use_hashline(hashline, edit_mode)
 
     # An SSH conversation reads the remote disk.
     from ._remote import is_mesh_uri, mesh_read, remote_target
@@ -539,7 +555,8 @@ def execute(file_path: str,
             return format_outline(file_path, fifo_out, offset, limit, shown=file_path, warning=outside_warning)
         return numbered_page(
             fifo_out.splitlines(), offset, limit,
-            shown=file_path, path=file_path, warning=outside_warning)
+            shown=file_path, path=file_path, warning=outside_warning,
+            hashline=use_hashline)
 
     from . import _office
     if _office.is_office(file_path, native):
@@ -604,6 +621,8 @@ def execute(file_path: str,
         path=file_path,
         warning=outside_warning,
         force=force,
+        hashline=use_hashline,
+        hashline_explicit=hashline is True,
     )
 
 
@@ -731,6 +750,8 @@ def _read_text_streamed(
     path: str,
     warning: str | None = None,
     force: bool = False,
+    hashline: bool = False,
+    hashline_explicit: bool = False,
 ) -> str:
     """Stream text file line-by-line with bounded memory while preserving ``numbered_page`` output."""
     from openprogram.state.store.session.weight import quarters
@@ -749,7 +770,7 @@ def _read_text_streamed(
     # Unchanged-file re-read deduplication: when the active uncompacted branch
     # already holds this exact file hash covering the requested line range at
     # compatible line truncation, emit a cache-safe 1-line stub.
-    if active_session and not force:
+    if active_session and not force and not hashline_explicit:
         prior = _rt.delivered_ranges(file_path)
         if prior:
             hashed = _hash_file_sha1(native)
@@ -827,14 +848,18 @@ def _read_text_streamed(
     rows: list[str] = []
     used = 0
     any_line_truncated = False
-    for idx_offset, text in enumerate(window):
+    format_hl = None
+    if hashline:
+        from .hashline import format_line as format_hl
+    for idx_offset, raw_text in enumerate(window):
         i = start + idx_offset
         if i >= end:
             break
+        text = raw_text
         if len(text) > line_cap:
             text = text[:line_cap] + "…[truncated]"
             any_line_truncated = True
-        row = f"{i + 1:>6}\t{text}"
+        row = format_hl(i + 1, raw_text, display_line=text) if format_hl is not None else f"{i + 1:>6}\t{text}"
         weight = quarters(row) + 1
         if rows and used + weight > budget:
             break
@@ -872,7 +897,8 @@ def _read_text_streamed(
 
 
 def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
-                  path: str, warning: str | None = None) -> str:
+                  path: str, warning: str | None = None,
+                  hashline: bool = False) -> str:
     """Lines ``offset``..``offset+limit-1`` in ``cat -n`` form, as one page.
 
     The page is contiguous from ``offset``: when the asked range is longer
@@ -897,11 +923,15 @@ def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
     line_cap = max(80, min(MAX_LINE_LENGTH, (budget - quarters(f"{total:>6}\t…[truncated]")) // 4))
     rows: list[str] = []
     used = 0
+    format_hl = None
+    if hashline:
+        from .hashline import format_line as format_hl
     for i in range(start, end):
-        text = lines[i]
+        raw_text = lines[i]
+        text = raw_text
         if len(text) > line_cap:
             text = text[:line_cap] + "…[truncated]"
-        row = f"{i + 1:>6}\t{text}"
+        row = format_hl(i + 1, raw_text, display_line=text) if format_hl is not None else f"{i + 1:>6}\t{text}"
         weight = quarters(row) + 1
         if rows and used + weight > budget:
             break
@@ -919,12 +949,29 @@ def numbered_page(lines: list[str], offset: int, limit: int, *, shown: str,
     return body
 
 
+# Explicit resident schema keeps opt-in ``hashline`` / ``edit_mode`` out of the
+# default tool prefix (zero prompt-snapshot token regression).
+_READ_PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "file_path": {"type": "string", "description": "Absolute path."},
+        "offset": {"type": "integer", "description": "1-based start line/page/slide."},
+        "limit": {"type": "integer", "description": "Max lines (2000) or PDF pages (20)."},
+        "region": {"type": "array", "items": {"type": "integer"}, "description": "Image crop [l, t, r, b] px."},
+        "cells": {"type": "string", "description": 'Sheet/range (e.g. "Sheet1!A1:F40").'},
+        "outline": {"type": "boolean", "description": "AST symbol outline only."},
+        "force": {"type": "boolean", "description": "Bypass unchanged-file stub."},
+    },
+    "required": ["file_path"],
+}
+
 # Workflows import ``execute`` as a normal Python function; model tool
 # dispatch uses the separately registered ``read`` AgentTool.
 read = function(
     name="read",
     accept_edits_safe=True,
     description=_DESCRIPTION,
+    parameters=_READ_PARAMETERS,
     toolset=["core", "research"],
     path_params={"file_path": "read"},
 )(execute)

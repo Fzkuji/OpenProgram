@@ -96,15 +96,15 @@ export function SecureForm({ decision: q, onResolve }: {
 
   return (
     <div ref={panel} className={styles.panel} data-question-card data-secure-form onKeyDown={onKey}>
-      <div className={styles.header} data-fn-form-header data-decision>
+      <div className="relative box-border flex min-h-12 shrink-0 items-center gap-2.5 px-4 py-3 max-[480px]:gap-1.5 max-[480px]:px-3 max-[480px]:py-2.5" data-fn-form-header data-decision>
         <SolarIcon name="shield-check" size={16} aria-hidden="true" />
         {q.askedBy && <Badge variant="outline" className="max-w-[45%] min-w-0 shrink" data-asked-by aria-label={text(`Asked by ${q.askedBy}`, `由 ${q.askedBy} 请求`)}>
           <BotGlyph shape={subAgentShape(q.askedBy)} size={12} className="text-[var(--folder-color)]" /><span className="truncate">{q.askedBy}</span>
         </Badge>}
-        <div className={cn(styles.badge, "min-w-0 [overflow-wrap:anywhere]")}>{command
+        <div className="max-h-[4.5em] min-w-0 flex-1 overflow-y-auto font-sans text-fs-base font-semibold leading-normal text-text-primary [overflow-wrap:anywhere]">{command
           ? text("Protected form for a command", "命令的受保护表单")
           : text(`Protected form for ${form?.site ?? ""}`, `${form?.site ?? ""} 的受保护表单`)}</div>
-        <div className={styles.headerActions}>
+        <div className="flex shrink-0 gap-1">
           <HoverTip label={expand}>
             <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed} aria-label={expand}
               onClick={() => setCollapsed(!collapsed)}>
@@ -114,9 +114,9 @@ export function SecureForm({ decision: q, onResolve }: {
         </div>
       </div>
       <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
-        <div className={styles.body} data-fn-form-body>
-          {form?.reason && <div className={styles.groupPrompt}>{text(`The agent's reason: ${form.reason}`, `Agent 给出的原因：${form.reason}`)}</div>}
-          <div className={cn(styles.detail, "[overflow-wrap:anywhere]")} data-secure-target>
+        <div className={cn(styles.body, "box-border flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto px-4 pb-4 max-[480px]:px-3 max-[480px]:pb-3")} data-fn-form-body>
+          {form?.reason && <div className="whitespace-pre-wrap text-fs-base leading-normal text-text-primary [overflow-wrap:anywhere]">{text(`The agent's reason: ${form.reason}`, `Agent 给出的原因：${form.reason}`)}</div>}
+          <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-(--border) bg-(--bg-primary) px-2.5 py-2 font-sans text-fs-base leading-normal text-text-muted [overflow-wrap:anywhere]" data-secure-target>
             {command ? <>
               <div className="font-mono">{form?.command}</div>
               {form?.asks && <div className="font-mono">{form.asks}</div>}
@@ -161,8 +161,8 @@ export function SecureForm({ decision: q, onResolve }: {
             {closes && ` ${text(`Open until ${closes}.`, `${closes} 前有效。`)}`}</div>
           {error && <div role="alert" className="text-[var(--accent-red)]">{error}</div>}
         </div>
-        <div className={`${styles.actions} ${styles.footer}`} role="group" aria-label={text("Decision actions", "答复操作")}>
-          <div className={styles.actionButtons}>
+        <div className="mt-auto flex flex-none flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-4 max-[480px]:px-3 max-[480px]:pb-3" role="group" aria-label={text("Decision actions", "答复操作")}>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <Button type="button" variant="elevated" disabled={busy}
               onClick={() => { setValues({}); void sendAnswer("execution.wait.decline"); }}>{text("Cancel", "取消")}</Button>
             <Button type="button" aria-busy={sending} disabled={busy || !complete} onClick={() => void send()}>

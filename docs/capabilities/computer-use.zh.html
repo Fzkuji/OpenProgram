@@ -47,6 +47,7 @@ computer_use(type="window", app="Calculator", action="click", args={"element": 1
 <tr><th scope="row">上限</th><td>树 1500 个元素，截图长边 1568 像素，4.7 之前的 Claude 模型更小，这样模型服务不会再缩放，模型说的像素就是屏幕上的那个像素。<code translate="no">get_state</code> 加 <code translate="no">full=true</code> 返回完整树。</td></tr>
 <tr><th scope="row">等待稳定</th><td>至少 0.3 秒，直到树不再变化，最多 1.5 秒；有转圈或进度条时 5 秒</td></tr>
 <tr><th scope="row">元素稀少的窗口</th><td>少于 12 个元素（游戏、画布编辑器、远程桌面、部分 Electron 应用）：状态还列出从截图读到的文字，如 <code translate="no">"New Game" at (160, 215), 120x30</code>，以及无文字图标的轮廓，如 <code translate="no">(112, 169), 55x56</code>。识别在 Mac 上进行，首选语言优先，逐张判断。</td></tr>
+<tr><th scope="row">视觉定位回退</th><td>当辅助功能树为空或查不到目标，或向 <code translate="no">click</code>、<code translate="no">hover</code>、<code translate="no">scroll</code>、<code translate="no">drag</code>、<code translate="no">find</code> 传入 <code translate="no">target_description</code> / <code translate="no">ground_visual=true</code> 时，OpenProgram 截取有分辨率上限且追踪 DPI 比例的截图，通过配置的多模态模型（<code translate="no">computer_use.vision_model</code>）定位坐标，并在发送输入前做边界裁剪与低置信度拒绝。</td></tr>
 </tbody>
 </table>
 <h2 id="application-actions">应用动作</h2>

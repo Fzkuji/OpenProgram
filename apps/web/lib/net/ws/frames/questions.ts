@@ -26,6 +26,8 @@ function decision(asked: Record<string, unknown>, sessionId: string): PendingDec
     args: (asked.args as Record<string, unknown>) || undefined,
     allowedScopes: Array.isArray(asked.allowed_scopes)
       ? asked.allowed_scopes.filter((scope): scope is string => typeof scope === "string") : undefined,
+    keptRules: Array.isArray(asked.kept_rules)
+      ? asked.kept_rules.filter((rule): rule is string => typeof rule === "string" && rule.trim().length > 0) : undefined,
     risk_level: (asked.risk_level as PendingDecision["risk_level"]) || undefined,
     askedBy: text(asked.asked_by),
     reason: text(asked.reason),

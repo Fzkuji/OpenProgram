@@ -522,6 +522,8 @@ def function(
     # Layer 1 (Claude Code "conditional import") + Layer 6 ("deferred")
     available_if: Optional[Callable[[], bool]] = None,
     defer: bool = False,
+    search_hint: Optional[str] = None,
+    sends_on_behalf: bool = False,
     register_globally: bool = True,
     # Dispatch-layer sandbox / URL fail-closed. None = infer from
     # path/file_path + tool name. {} / [] = explicit exemption.
@@ -637,6 +639,7 @@ def function(
                 accept_edits_safe=accept_edits_safe,
                 toolset=toolset, unsafe_in=unsafe_in, expose=expose,
                 available_if=available_if, defer=defer,
+                search_hint=search_hint, sends_on_behalf=sends_on_behalf,
                 register_globally=register_globally,
                 path_params=path_params, url_params=url_params,
             )
@@ -886,6 +889,8 @@ def function(
         can_use=can_use,
         describe=describe,
         defer=defer,
+        search_hint=search_hint,
+        sends_on_behalf=sends_on_behalf,
         toolsets=toolset,
         unsafe_in=unsafe_in,
         expose=expose,
@@ -911,6 +916,8 @@ def _build_and_register_tool(
     can_use: Optional[Callable[[], bool]] = None,
     describe: Optional[Callable[[], dict[str, Any]]] = None,
     defer: bool = False,
+    search_hint: Optional[str] = None,
+    sends_on_behalf: bool = False,
     toolsets: Any = (),
     unsafe_in: Any = (),
     expose: bool = True,
@@ -949,6 +956,12 @@ def _build_and_register_tool(
     setattr(agent_tool, "_requires_env", tuple(requires_env))
     setattr(agent_tool, "_can_use", can_use)
     setattr(agent_tool, "_describe", describe)
+    if isinstance(search_hint, str):
+        clean_hint = " ".join(search_hint.split()).strip()
+        if clean_hint:
+            setattr(agent_tool, "_search_hint", clean_hint)
+    if sends_on_behalf:
+        setattr(agent_tool, "_sends_on_behalf", True)
     # Stream/DAG projections need the function's visibility policy before the
     # body enters. ``@function`` only has a boolean tool exposure switch;
     # false means no persisted node, while the agentic decorator overwrites

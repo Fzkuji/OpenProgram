@@ -406,6 +406,18 @@ class WorktreeManager:
             # worktree_create tool, job/plan-mode fan-out) routes through
             # here, so this is the one place that needs the hook.
             include_result = sync_include_files(source_repo, str(path))
+            init_candidate = Path(source_repo) / ".worktreeinit"
+            if init_candidate.is_symlink() or init_candidate.exists():
+                from openprogram.state.worktree.init_script import run_init_script
+
+                init_result = run_init_script(
+                    source_repo,
+                    str(path),
+                    branch_name=branch,
+                )
+                init_status, init_error = init_result.status, init_result.error
+            else:
+                init_status, init_error = None, None
             rc_base, base_out, _ = _run_git("rev-parse", "HEAD", cwd=str(path))
             base_sha = base_out.strip() if rc_base == 0 and base_out.strip() else None
 
@@ -424,6 +436,8 @@ class WorktreeManager:
                 pr_number=pr_number,
                 include_synced=include_result.copied,
                 include_failed=[f"{p}: {reason}" for p, reason in include_result.failed],
+                init_script_status=init_status,
+                init_script_error=init_error,
             )
             save_worktree(wt)
         except BaseException:
@@ -440,6 +454,20 @@ class WorktreeManager:
         # row explicitly. Right-rail panel relies on this to surface
         # newly-created worktrees without polling.
         _broadcast_worktree_status(wt)
+        from openprogram.state.event_sink import emit_safe
+        emit_safe(
+            "worktree.created",
+            "system",
+            {
+                "worktree_id": wt.id,
+                "path": wt.worktree_path,
+                "branch": wt.branch_name,
+                "base_ref": wt.base_ref,
+                "source_repo": wt.source_repo,
+                "session_id": wt.parent_session,
+            },
+            metadata={"session": wt.parent_session} if wt.parent_session else None,
+        )
         return wt
 
     def get_worktree(self, worktree_id: str) -> Optional[Worktree]:
@@ -750,6 +778,20 @@ class WorktreeManager:
             wt.files_changed = files_changed
             wt.error = None
             self._transition(wt, WorktreeStatus.MERGED)
+            from openprogram.state.event_sink import emit_safe
+            emit_safe(
+                "worktree.removed",
+                "system",
+                {
+                    "worktree_id": wt.id,
+                    "path": wt.worktree_path,
+                    "branch": wt.branch_name,
+                    "source_repo": wt.source_repo,
+                    "reason": "merged",
+                    "session_id": wt.parent_session,
+                },
+                metadata={"session": wt.parent_session} if wt.parent_session else None,
+            )
             return wt
         except WorktreeError:
             raise
@@ -829,6 +871,20 @@ class WorktreeManager:
 
         wt.error = None
         self._transition(wt, WorktreeStatus.DISCARDED)
+        from openprogram.state.event_sink import emit_safe
+        emit_safe(
+            "worktree.removed",
+            "system",
+            {
+                "worktree_id": wt.id,
+                "path": wt.worktree_path,
+                "branch": wt.branch_name,
+                "source_repo": wt.source_repo,
+                "reason": "discarded",
+                "session_id": wt.parent_session,
+            },
+            metadata={"session": wt.parent_session} if wt.parent_session else None,
+        )
         return wt
 
     def keep_worktree(self, worktree_id: str) -> Worktree:

@@ -538,3 +538,50 @@ def test_a_deepseek_session_is_locked_while_its_lock_file_is(tmp_path) -> None:
         locking.whole_file_flock(theirs.fileno(), locking.LOCK_EX)
         assert app_archive._dsh_locked(tmp_path, "s-1")
     assert not app_archive._dsh_locked(tmp_path, "s-1")
+
+
+def test_antigravity_annotations_sync_title_and_pin_without_launching_closed_app(tmp_path, store, monkeypatch) -> None:
+    from openprogram.runtime.harnesses.antigravity import client as ag_client
+
+    ag_home = tmp_path / "antigravity"
+    agy_home = tmp_path / "antigravity-cli"
+    ag_home.mkdir()
+    agy_home.mkdir()
+
+    sent: list[tuple[Path, str, dict]] = []
+    running = [True]
+
+    def fake_update(cid: str, annotations: dict, *, app_home=None, timeout=15.0):
+        if not running[0]:
+            return None
+        sent.append((Path(app_home), cid, dict(annotations)))
+        return True
+
+    monkeypatch.setattr(ag_client, "update_annotations", fake_update)
+    monkeypatch.setattr(ag_client, "running", lambda *a, **kw: pytest.fail("must not launch Antigravity.app"))
+
+    store.create_session(
+        "s-ag-ann", "main", title="Renamed", source=ANTIGRAVITY, pinned=True,
+        imported_from={"agent": ANTIGRAVITY, "source_id": "conv-ann", "path": str(ag_home / "brain/conv-ann/t.jsonl")},
+    )
+    [out] = app_archive.sync_antigravity_annotations(
+        "s-ag-ann", title="Renamed", pinned=True, store=store, antigravity_homes=[ag_home, agy_home],
+    )
+    assert out.status == app_archive.SYNCED
+    assert sent == [(ag_home, "conv-ann", {"title": "Renamed", "pinned": True})]
+
+    running[0] = False
+    [deferred] = app_archive.sync_antigravity_annotations(
+        "s-ag-ann", pinned=False, store=store, antigravity_homes=[ag_home, agy_home],
+    )
+    assert deferred.status == app_archive.DEFERRED
+
+    store.create_session(
+        "s-agy-ann", "main", title="CLI", source=ANTIGRAVITY,
+        imported_from={"agent": ANTIGRAVITY, "source_id": "conv-cli", "path": str(agy_home / "brain/conv-cli/t.jsonl")},
+        harness_threads={"antigravity-harness": {"main": {"thread_id": "conv-cli", "via": "agy"}}},
+    )
+    [unsupported] = app_archive.sync_antigravity_annotations(
+        "s-agy-ann", title="CLI", store=store, antigravity_homes=[ag_home, agy_home],
+    )
+    assert unsupported.status == app_archive.UNSUPPORTED

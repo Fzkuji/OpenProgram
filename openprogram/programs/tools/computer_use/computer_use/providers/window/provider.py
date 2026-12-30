@@ -20,7 +20,7 @@ from contextlib import contextmanager, nullcontext
 import logging
 import platform
 import time
-from typing import Callable
+from typing import Any, Callable
 
 _log = logging.getLogger(__name__)
 
@@ -49,6 +49,8 @@ ACTING = frozenset({
 })
 # Steps that read or record and return their own answer; each takes a call of its own.
 _ALONE = frozenset({"find", "zoom", "start_audio_recording", "stop_audio_recording"})
+_VISUAL_POINTER_ACTIONS = frozenset({"click", "hover", "scroll", "drag"})
+_VISUAL_STEP_KEYS = frozenset({"target_description", "to_target_description", "ground_visual"})
 
 _EXTRAS_EVERYWHERE = tuple(name for name in vocabulary.FAMILIES["window"].extras if name != "open_file")
 
@@ -338,22 +340,7 @@ class AppProvider(Provider):
         try:
             computer = self._computer()
             if action == "find":
-                query_text = step.get("text") or ""
-                query_role = step.get("role") or ""
-                prefix = ""
-                try:
-                    text = computer.find(call.agent, app, query_text, query_role)
-                except base.NotDispatched as exc:
-                    if (isinstance(exc, (base.BadArgument, base.PermissionMissing, base.NotAnswering))
-                            or "get_state" not in str(exc).lower()):
-                        raise
-                    observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
-                                                     claim=self._claim(call), launch=False)
-                    trace.recovered("auto_read")
-                    text = computer.find(call.agent, app, query_text, query_role)
-                    prefix = observation.text + "\n\n"
-                self._note_window(call, getattr(text, "window", None))
-                return ToolReturn(text=prefix + text)
+                return self._find(computer, app, step, call)
             if action == "zoom":
                 observation = computer.zoom(call.agent, app, step.get("x"), step.get("y"), step.get("width"),
                                             step.get("height"))
@@ -498,9 +485,169 @@ class AppProvider(Provider):
                           json_data={"status": "observation_required", "action_dispatched": changed,
                                      "next_step": number})
 
+    def _window_state_for_agent(self, computer, agent: str, app: str):
+        """Return the cached WindowState for ``(agent, app)``, or None if unavailable."""
+        states = getattr(computer, "_states", None)
+        if not isinstance(states, dict) or not states:
+            return None
+        resolve_app = getattr(computer, "resolve_app", None)
+        if callable(resolve_app):
+            try:
+                app_obj = resolve_app(app, launch=False)
+                pid = int(app_obj.processIdentifier())
+                found = states.get((agent, pid))
+                if found is not None:
+                    return found
+            except Exception:
+                _log.debug("resolving cached window state by pid failed for %r", app, exc_info=True)
+        matches = [val for key, val in states.items() if isinstance(key, tuple) and key and key[0] == agent]
+        if len(matches) == 1:
+            return matches[0]
+        wanted = normalized_app(app)
+        for candidate in matches:
+            if normalized_app(str(getattr(candidate, "window_title", "") or "")) == wanted:
+                return candidate
+        return matches[-1] if matches else None
+
+    def _unique_ax_element(self, computer, agent: str, app: str, description: str) -> int | None:
+        """Return a unique exact AX element index when the tree is populated and unambiguous."""
+        needle = " ".join(str(description or "").split()).lower()
+        if not needle:
+            return None
+        state = self._window_state_for_agent(computer, agent, app)
+        if state is None or getattr(state, "sparse", False):
+            return None
+        nodes = getattr(state, "nodes", None) or []
+        if not nodes:
+            return None
+        matches: list[int] = []
+        for node in nodes:
+            fields = (
+                getattr(node, "label", "") or "",
+                getattr(node, "value", "") or "",
+                getattr(node, "placeholder", "") or "",
+            )
+            if any(" ".join(str(f).split()).lower() == needle for f in fields if f):
+                idx = getattr(node, "index", None)
+                if idx is not None:
+                    matches.append(idx)
+                    if len(matches) > 1:
+                        return None
+        return matches[0] if len(matches) == 1 else None
+
+    def _capture_for_grounding(self, computer, app: str, subject: dict, call: Call):
+        """Capture a window screenshot and its DPI-aware coordinate metadata."""
+        from ... import vision_grounding
+
+        base = _base()
+        observation = computer.get_state(
+            call.agent,
+            app,
+            window=subject.get("window"),
+            window_id=subject.get("window_id"),
+            include="screenshot",
+            claim=self._claim(call),
+        )
+        self._note_window(call, observation)
+        if not observation.image:
+            raise base.NotDispatched(
+                "Vision grounding requires a screenshot of the window, but none could be captured "
+                "(the window may be minimized or Screen Recording permission may be missing)."
+            )
+        state = self._window_state_for_agent(computer, call.agent, app)
+        size = getattr(state, "size", None) if state is not None else None
+        origin = getattr(state, "origin", (0.0, 0.0)) if state is not None else (0.0, 0.0)
+        scale = float(getattr(state, "scale", 1.0) or 1.0) if state is not None else 1.0
+        dpi_scale = float(getattr(state, "dpi_scale", 0.0) or 0.0) if state is not None else 0.0
+        logical_w = float(size[0]) if isinstance(size, (tuple, list)) and len(size) == 2 and size[0] > 0 else None
+        logical_h = float(size[1]) if isinstance(size, (tuple, list)) and len(size) == 2 and size[1] > 0 else None
+        if dpi_scale <= 0:
+            backing_fn = getattr(computer, "_backing_scale", None)
+            if callable(backing_fn) and logical_w and logical_h:
+                try:
+                    dpi_scale = float(backing_fn((origin[0], origin[1], logical_w, logical_h)))
+                except Exception:
+                    dpi_scale = max(1.0, scale)
+            else:
+                dpi_scale = max(1.0, scale)
+        meta = vision_grounding.ScreenshotMeta.from_image(
+            observation.image,
+            logical_width=logical_w,
+            logical_height=logical_h,
+            origin=(float(origin[0]), float(origin[1])),
+            dpi_scale=dpi_scale,
+            capture_scale=scale,
+        )
+        return observation.image, meta
+
+    def _find(self, computer, app: str, step: dict, call: Call) -> ToolReturn:
+        base = _base()
+        query_text = str(step.get("text") or "").strip()
+        query_role = str(step.get("role") or "").strip()
+        target_desc = str(step.get("target_description") or "").strip()
+        ground_visual = bool(step.get("ground_visual"))
+
+        if ground_visual:
+            desc = target_desc or query_text
+            if not desc:
+                raise base.BadArgument("find with ground_visual=True requires target_description or text")
+            from ... import vision_grounding
+
+            image, meta = self._capture_for_grounding(computer, app, {}, call)
+            try:
+                res = vision_grounding.ground_visual(image, desc, meta=meta, context_hint=f"app={app} action=find")
+            except vision_grounding.GroundingError as exc:
+                raise base.NotDispatched(str(exc)) from None
+            return ToolReturn(
+                text=f"1 visual match:\n{res.format_match(desc)}\nAct with x={res.x}, y={res.y}.",
+                json_data={"vision_grounding": res.to_dict()},
+            )
+
+        lookup_text = query_text or target_desc
+        prefix = ""
+        try:
+            text = computer.find(call.agent, app, lookup_text, query_role)
+        except base.NotDispatched as exc:
+            if (isinstance(exc, (base.BadArgument, base.PermissionMissing, base.NotAnswering))
+                    or "get_state" not in str(exc).lower()):
+                raise
+            observation = computer.get_state(call.agent, app, full=True, as_diff=False, include="tree",
+                                             claim=self._claim(call), launch=False)
+            trace.recovered("auto_read")
+            text = computer.find(call.agent, app, lookup_text, query_role)
+            prefix = observation.text + "\n\n"
+        self._note_window(call, getattr(text, "window", None))
+
+        no_ax_match = "no element of the last tree matches" in str(text).lower()
+        if no_ax_match and lookup_text:
+            from ... import vision_grounding
+
+            if target_desc or vision_grounding.auto_fallback_enabled():
+                try:
+                    image, meta = self._capture_for_grounding(computer, app, {}, call)
+                    res = vision_grounding.ground_visual(
+                        image,
+                        target_desc or lookup_text,
+                        meta=meta,
+                        context_hint=f"app={app} action=find",
+                    )
+                    return ToolReturn(
+                        text=(
+                            f"{prefix}no element of the last tree matches, but vision grounding located it:\n"
+                            f"{res.format_match(target_desc or lookup_text)}\n"
+                            f"Act with x={res.x}, y={res.y}."
+                        ),
+                        json_data={"vision_grounding": res.to_dict()},
+                    )
+                except vision_grounding.GroundingError as exc:
+                    if target_desc:
+                        raise base.NotDispatched(str(exc)) from None
+        return ToolReturn(text=prefix + text)
+
     def _step(self, computer, app: str, subject: dict, action: str, step: dict, call: Call, run: _Run, *,
               foreground: bool = False):
         """One step, with what the backend lacks built from what it has."""
+        base = _base()
         args = {**step, "app": app}
         if action == "wait" and str(step.get("text") or "").strip():
             return self._wait_for(computer, app, step, call, run)
@@ -509,10 +656,100 @@ class AppProvider(Provider):
         if action == "show_window":
             args.setdefault("window", subject.get("window"))
             args.setdefault("window_id", subject.get("window_id"))
-        cleaned = {key: value for key, value in args.items() if key not in ("clear", "submit")}
-        if foreground:
-            return computer.act_in_foreground(call.agent, action, cleaned)
-        return computer.act(call.agent, action, cleaned)
+
+        ground_notes: list[str] = []
+        target_desc = str(step.get("target_description") or "").strip()
+        to_target_desc = str(step.get("to_target_description") or "").strip()
+        ground_visual = bool(step.get("ground_visual"))
+        fallback_target_after_ax = False
+
+        if action in _VISUAL_POINTER_ACTIONS and (ground_visual or target_desc or to_target_desc):
+            if ground_visual and not target_desc and not to_target_desc:
+                raise base.BadArgument("ground_visual=True requires target_description")
+            from ... import vision_grounding
+
+            captured: tuple[bytes, Any] | None = None
+
+            def _ensure_capture():
+                nonlocal captured
+                if captured is None:
+                    captured = self._capture_for_grounding(computer, app, subject, call)
+                return captured
+
+            need_start = bool(target_desc) and (
+                ground_visual or (args.get("element") is None and (args.get("x") is None or args.get("y") is None))
+            )
+            if not need_start and target_desc and args.get("element") is not None and not ground_visual:
+                fallback_target_after_ax = True
+
+            if need_start:
+                ax_idx = None if ground_visual else self._unique_ax_element(computer, call.agent, app, target_desc)
+                if ax_idx is not None:
+                    args["element"] = ax_idx
+                else:
+                    image, meta = _ensure_capture()
+                    try:
+                        res = vision_grounding.ground_visual(
+                            image, target_desc, meta=meta, context_hint=f"app={app} action={action}"
+                        )
+                    except vision_grounding.GroundingError as exc:
+                        raise base.NotDispatched(str(exc)) from None
+                    args.pop("element", None)
+                    args["x"], args["y"] = res.x, res.y
+                    ground_notes.append(res.format_match(target_desc))
+
+            need_end = action == "drag" and bool(to_target_desc) and (
+                ground_visual
+                or (args.get("to_element") is None and (args.get("to_x") is None or args.get("to_y") is None))
+            )
+            if need_end:
+                to_ax = None if ground_visual else self._unique_ax_element(computer, call.agent, app, to_target_desc)
+                if to_ax is not None:
+                    args["to_element"] = to_ax
+                else:
+                    image, meta = _ensure_capture()
+                    try:
+                        to_res = vision_grounding.ground_visual(
+                            image, to_target_desc, meta=meta, context_hint=f"app={app} action=drag destination"
+                        )
+                    except vision_grounding.GroundingError as exc:
+                        raise base.NotDispatched(str(exc)) from None
+                    args.pop("to_element", None)
+                    args["to_x"], args["to_y"] = to_res.x, to_res.y
+                    ground_notes.append(f"destination: {to_res.format_match(to_target_desc)}")
+
+        cleaned = {key: value for key, value in args.items() if key not in ("clear", "submit", *_VISUAL_STEP_KEYS)}
+        try:
+            summary = (
+                computer.act_in_foreground(call.agent, action, cleaned)
+                if foreground
+                else computer.act(call.agent, action, cleaned)
+            )
+        except (base.BadArgument, base.PermissionMissing, base.NotAnswering):
+            raise
+        except (base.StaleElement, base.NotDispatched):
+            if not fallback_target_after_ax:
+                raise
+            from ... import vision_grounding
+
+            image, meta = self._capture_for_grounding(computer, app, subject, call)
+            try:
+                res = vision_grounding.ground_visual(
+                    image, target_desc, meta=meta, context_hint=f"app={app} action={action}"
+                )
+            except vision_grounding.GroundingError as exc:
+                raise base.NotDispatched(str(exc)) from None
+            cleaned.pop("element", None)
+            cleaned["x"], cleaned["y"] = res.x, res.y
+            ground_notes.append(res.format_match(target_desc))
+            summary = (
+                computer.act_in_foreground(call.agent, action, cleaned)
+                if foreground
+                else computer.act(call.agent, action, cleaned)
+            )
+        if ground_notes and not isinstance(summary, base.Report):
+            return f"{summary} [{'; '.join(ground_notes)}]"
+        return summary
 
     def _type(self, computer, app: str, args: dict, call: Call) -> str:
         """type_text with clear (the field emptied first) and submit (Return pressed after)."""

@@ -45,6 +45,7 @@ async def invoke(request, name, arguments):
             or (name == 'set_project_config' and arguments.get('key') == 'permission_mode')
             or setting_key == 'tools.default_permission_mode'
             or setting_key.startswith('tools.permission_rules')
+            or setting_key.startswith('tools.auto_mode_')
             or setting_key == 'computer_use.ask_on_sensitive_pages'
             or setting_key.startswith('sandbox.')):
         raise refusal.framework_permission_settings(name)

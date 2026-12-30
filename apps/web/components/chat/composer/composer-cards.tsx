@@ -17,6 +17,8 @@ import { useCompare } from "@/lib/chat/compare/compare-state";
 import { useSideQuestions } from "@/lib/chat/side-question-state";
 import { harnessNeeds } from "@/lib/models/harnesses";
 import { useSessionResearch } from "@/lib/research/session-research";
+import { useSessionStore } from "@/lib/session-store";
+import { hasActiveSubAgents } from "./subagent-fleet-check";
 import { useHarnessSetup } from "./harness-sign-in/harness-setup-store";
 
 const SideQuestionPanel = shellPart(() => import("./side-question/side-question-panel").then((m) => m.SideQuestionPanel));
@@ -24,6 +26,7 @@ const CompareSetupCard = shellPart(() => import("../compare/compare-setup").then
 const ResearchBar = shellPart(() => import("@/components/research/research-bar").then((m) => m.ResearchBar));
 const HarnessSignInNotice = shellPart(() => import("./harness-sign-in/harness-sign-in").then((m) => m.HarnessSignInNotice));
 const LinkNotice = shellPart(() => import("./state/link-notice").then((m) => m.LinkNotice));
+const SubAgentFleetStrip = shellPart(() => import("./subagent-fleet-strip").then((m) => m.SubAgentFleetStrip));
 
 interface ComposerCardsProps {
   /** The conversation; null for a chat with no message yet. */
@@ -43,6 +46,9 @@ export const ComposerCards = memo(function ComposerCards({ sessionId, chat, comp
   const setup = useCompare((s) => Boolean(chat && s.setups[chat]));
   const research = useSessionResearch(chat);
   const linked = useLinkNotices((s) => Boolean(chat && s.byChat[chat]));
+  const activeFleet = useSessionStore((s) =>
+    Boolean(sessionId && hasActiveSubAgents(s.messageOrder[sessionId], s.rowsByView[sessionId])),
+  );
   return (
     <>
       {asking ? <SideQuestionPanel sessionId={sessionId!} key={sessionId} /> : null}
@@ -51,6 +57,7 @@ export const ComposerCards = memo(function ComposerCards({ sessionId, chat, comp
       <HarnessNotice />
       <FolderNotice />
       {linked ? <LinkNotice chat={chat} /> : null}
+      {activeFleet ? <SubAgentFleetStrip key={sessionId} sessionId={sessionId!} /> : null}
     </>
   );
 });

@@ -10,7 +10,7 @@ from ..branch_holder import Holder, place_of, stored_request
 from ..model import ExecutionRecord, ExecutionStatus
 
 #: Sources that are chat channels.
-CHANNEL_SOURCES = frozenset({"telegram", "discord", "slack", "wechat"})
+CHANNEL_SOURCES = frozenset({"telegram", "discord", "slack", "wechat", "feishu", "dingtalk"})
 
 _log = logging.getLogger(__name__)
 

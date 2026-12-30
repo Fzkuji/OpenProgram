@@ -39,6 +39,11 @@ READ_ONLY_TOOLS = frozenset({
     "lsp_hover",
     "lsp_symbols",
     "lsp_call_hierarchy",
+    "lsp_implementation",
+    "pr_list",
+    "pr_read",
+    "pr_diff",
+    "pr_checks",
     "dependency_docs",
     "search_knowledge",
 })

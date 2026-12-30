@@ -370,6 +370,77 @@ class LocalScreen(Provider):
         return (f"Zoomed region ({px:g}, {py:g}) {pw:g}x{ph:g} of the last screenshot, at {scale:g} pixels per "
                 "point. Coordinates for steps still refer to the last screenshot, not to this image."), image
 
+    def _ground_step(
+        self, action: str, step: dict, display, policy: Policy, call: Call
+    ) -> tuple[dict, Shot | None, str]:
+        """Resolve ``target_description`` / ``to_target_description`` via vision grounding."""
+        target_desc = str(step.get("target_description") or "").strip()
+        to_target_desc = str(step.get("to_target_description") or "").strip()
+        ground_visual = bool(step.get("ground_visual"))
+        if ground_visual and not target_desc and not to_target_desc:
+            raise errors.BadArgument("ground_visual=True requires target_description.")
+
+        cleaned = {
+            k: v for k, v in step.items()
+            if k not in ("target_description", "to_target_description", "ground_visual")
+        }
+        need_start = bool(target_desc) and (
+            ground_visual or cleaned.get("x") is None or cleaned.get("y") is None
+        )
+        need_end = action == "drag" and bool(to_target_desc) and (
+            ground_visual or cleaned.get("to_x") is None or cleaned.get("to_y") is None
+        )
+        if not need_start and not need_end:
+            return cleaned, self._shot(call, display), ""
+
+        from ...desktop.cross_platform.base import ComputerUseError
+        from ... import vision_grounding
+
+        scale = _scale(display)
+        shot = Shot(
+            display,
+            max(1, int(round(display.size[0] * scale))),
+            max(1, int(round(display.size[1] * scale))),
+        )
+        try:
+            image = self.driver.capture(display, scale, hidden=policy.hides)
+        except ComputerUseError as exc:
+            raise _Stopped(f"The screen could not be captured: {exc}") from None
+        with _shots_lock:
+            _shots[(call.agent, display.id)] = shot
+
+        meta = vision_grounding.ScreenshotMeta(
+            capture_width=shot.width,
+            capture_height=shot.height,
+            logical_width=float(display.size[0]),
+            logical_height=float(display.size[1]),
+            origin=(float(display.origin[0]), float(display.origin[1])),
+            dpi_scale=float(display.backing or 1.0),
+        )
+        notes: list[str] = []
+        try:
+            if need_start:
+                res = vision_grounding.ground_visual(
+                    image,
+                    target_desc,
+                    meta=meta,
+                    context_hint=f"display={display.id} action={action}",
+                )
+                cleaned["x"], cleaned["y"] = res.x, res.y
+                notes.append(res.format_match(target_desc))
+            if need_end:
+                to_res = vision_grounding.ground_visual(
+                    image,
+                    to_target_desc,
+                    meta=meta,
+                    context_hint=f"display={display.id} action=drag destination",
+                )
+                cleaned["to_x"], cleaned["to_y"] = to_res.x, to_res.y
+                notes.append(f"destination: {to_res.format_match(to_target_desc)}")
+        except vision_grounding.GroundingError as exc:
+            raise _Stopped(str(exc)) from None
+        return cleaned, shot, "; ".join(notes)
+
     def _step(self, action: str, step: dict, shot: Shot | None, policy: Policy, call: Call) -> str:
         """Send one step; what it did, in a few words. Every check comes before anything is sent."""
         driver = self.driver
@@ -489,7 +560,15 @@ class LocalScreen(Provider):
                         images.append(image)
                     done.append(label)
                     continue
-                said = self._step(action, step, self._shot(call, display), policy, call)
+                if action in _POINTER and (
+                    step.get("target_description") or step.get("to_target_description") or step.get("ground_visual")
+                ):
+                    resolved_step, shot, ground_note = self._ground_step(action, step, display, policy, call)
+                    said = self._step(action, resolved_step, shot, policy, call)
+                    if ground_note:
+                        said = f"{said} [{ground_note}]"
+                else:
+                    said = self._step(action, step, self._shot(call, display), policy, call)
             except (errors.CallError, Refused, _Stopped, NotDispatched) as exc:
                 if isinstance(exc, BadArgument):
                     # A key or modifier name the driver does not know: the step's arguments, as on app.

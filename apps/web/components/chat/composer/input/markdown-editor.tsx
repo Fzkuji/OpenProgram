@@ -69,6 +69,7 @@ class ChipWidget extends WidgetType {
   }
   eq(other: ChipWidget) {
     return other.chip.kind === this.chip.kind && other.chip.label === this.chip.label
+      && other.chip.detail === this.chip.detail
       && other.missing === this.missing && other.preview === this.preview;
   }
   toDOM() {
@@ -76,11 +77,18 @@ class ChipWidget extends WidgetType {
     el.className = `cm-md-chip cm-md-chip-${this.chip.kind}${this.missing ? " cm-md-chip-missing" : ""}`;
     const icon = document.createElement("span");
     icon.className = "cm-md-chip-icon";
-    icon.textContent = this.chip.kind === "paste" ? "¶" : "@";
+    icon.textContent = this.chip.kind === "paste"
+      ? "¶"
+      : this.chip.kind === "symbol"
+        ? "#"
+        : this.chip.kind === "git"
+          ? "±"
+          : "@";
     icon.setAttribute("aria-hidden", "true");
     el.append(icon, document.createTextNode(this.missing ? translateText("Pasted · lost", "已粘贴 · 已丢失") : this.chip.label));
     if (this.missing) el.title = translateText("Pasted content was lost. Delete this chip, then paste again.", "粘贴的内容已丢失。请删除此标记后重新粘贴。");
     else if (this.preview) el.title = this.preview;
+    else if (this.chip.detail) el.title = this.chip.detail;
     return el;
   }
   ignoreEvent() { return false; }

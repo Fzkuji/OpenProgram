@@ -768,6 +768,11 @@ def update_configured_session(
     if title is not None:
         clean_title = title.strip()
         db.update_session(sid, title=clean_title, _user_titled=True)
+        try:
+            from openprogram.runtime.harnesses.archive_sync import schedule_antigravity_annotations
+            schedule_antigravity_annotations(sid, title=clean_title)
+        except Exception:  # noqa: BLE001
+            _log.debug("Antigravity title sync skipped for %s", sid, exc_info=True)
         changes.append("title")
 
     if resolved_cwd is not None:

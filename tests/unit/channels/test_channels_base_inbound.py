@@ -303,6 +303,8 @@ def test_max_chars_table_values() -> None:
         "slack":    39000,   # chat.postMessage truncates past 40000
         "discord":  1800,    # hard cap 2000
         "wechat":   1800,
+        "feishu":   4000,
+        "dingtalk": 4000,
     }
 
 

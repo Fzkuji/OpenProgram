@@ -188,6 +188,21 @@ def wrap_with_approval(
     orig_execute = agent_tool.execute
     name = agent_tool.name
     prepared_by_call: OrderedDict[str, Any] = OrderedDict()
+    perm_hook_by_call: OrderedDict[str, tuple[dict, str, str, str | None]] = OrderedDict()
+    _NON_BYPASSABLE_ASK = frozenset({
+        "PLAN_EXIT",
+        "SANDBOX_ESCALATION",
+        "RULE_OUTBOUND_HOLD",
+        "HOOK_ASK",
+        "ABAC_APPROVAL",
+        "TAINT_FIREWALL_ASK",
+        "TAINT_ESCALATION",
+        "AUTO_REFUSAL_FALLBACK",
+        "AUTO_HIGH_RISK",
+        "AUTO_OUTSIDE_WORKSPACE",
+        "SITE_ASK",
+        "RULE_ASK",
+    })
 
     def _effective(args: dict):
         unwrapped = tool_profiles.unwrap_proxy(name, args)
@@ -195,28 +210,126 @@ def wrap_with_approval(
             return unwrapped
         return agent_tool, name, args, None
 
+    def _stored_perm_hook(call_id, args) -> tuple[str, str, str | None] | None:
+        entry = perm_hook_by_call.get(str(call_id))
+        if entry is None or entry[0] != args:
+            return None
+        return entry[1], entry[2], entry[3]
+
+    def _build_permission_request_event(ckey: str, *, ask_reason: str, eff_tool, eff_name: str, eff_args: dict):
+        import copy
+        import os
+        from openprogram.runtime.events.bus import make_event
+        from openprogram.runtime.permissions.auto_mode.risk_tier import card_level
+        from openprogram.state.worktree.context import current_worktree_path
+
+        sid = getattr(req, "session_id", "") or ""
+        return make_event(
+            "permission.request",
+            "system",
+            {
+                "session_id": sid,
+                "tool": eff_name,
+                "tool_call_id": ckey,
+                "args": copy.deepcopy(eff_args),
+                "approval_reason": ask_reason,
+                "risk_level": card_level(eff_name, eff_args, agent_tool=eff_tool),
+                "working_dir": current_worktree_path() or os.getcwd(),
+            },
+            metadata={"session": sid} if sid else None,
+        )
+
+    def _resolve_permission_request_outcome(ev, outcome, *, ask_reason: str) -> tuple[str, str, str | None]:
+        from openprogram.runtime.events.hook_protocol import get_hook_directives, merge_hook_directives
+
+        merged = merge_hook_directives(get_hook_directives(ev))
+        if not outcome.allowed:
+            return (
+                "deny",
+                "; ".join(outcome.reasons) or "denied by PermissionRequest hook",
+                outcome.sources[0] if outcome.sources else (merged.hook_name or None),
+            )
+        if (
+            merged.decision == "allow"
+            and ask_reason not in _NON_BYPASSABLE_ASK
+            and getattr(req, "permission_mode", None) != "plan"
+        ):
+            return (
+                "allow",
+                merged.reason or "allowed by PermissionRequest hook",
+                merged.hook_name or None,
+            )
+        return ("ask", merged.reason or "", merged.hook_name or None)
+
+    async def _run_permission_request_hook(call_id, args, *, ask_reason: str, eff_tool, eff_name: str, eff_args: dict) -> tuple[str, str, str | None] | None:
+        from openprogram.runtime.events.bus import get_event_bus
+
+        bus = get_event_bus()
+        if not can_approve(req) or not bus.has_gates("permission.request"):
+            return None
+        ckey = str(call_id)
+        existing = _stored_perm_hook(ckey, args)
+        if existing is not None:
+            return existing
+        import copy
+
+        ev = _build_permission_request_event(
+            ckey, ask_reason=ask_reason, eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+        )
+        outcome = await bus.emit_gate_async(ev)
+        result = _resolve_permission_request_outcome(ev, outcome, ask_reason=ask_reason)
+        perm_hook_by_call[ckey] = (copy.deepcopy(args), *result)
+        perm_hook_by_call.move_to_end(ckey)
+        while len(perm_hook_by_call) > 256:
+            perm_hook_by_call.popitem(last=False)
+        return result
+
     async def _permission_preflight(call_id, args, *, operation_id=None):
         ckey = str(call_id)
-        eff_tool, _eff_name, _eff_args, other = _effective(args)
+        eff_tool, eff_name, eff_args, other = _effective(args)
         if other is not None and getattr(eff_tool, "_unavailable_reason", None):
             prepared_by_call.pop(ckey, None)
+            perm_hook_by_call.pop(ckey, None)
             return
         if program_host.host().call_problem(name, args):
             prepared_by_call.pop(ckey, None)
+            perm_hook_by_call.pop(ckey, None)
             return
         from openprogram.runtime.permissions.auto_mode.auto_review import prepare_review
         with bind_call_hook_directives(agent_tool, ckey):
             review = await prepare_review(agent_tool, req, call_id, args, operation_id=operation_id)
+            verdict = permission_decision(agent_tool, req, args)
         prepared_by_call[ckey] = review
         prepared_by_call.move_to_end(ckey)
         while len(prepared_by_call) > 256:
             prepared_by_call.popitem(last=False)
+        ask_reason = None
+        if (verdict.outcome != "deny" and req.permission_mode != "bypass"
+                and _escalation_needed(eff_name, eff_args)
+                and not _escalation_granted_for(req, eff_args)):
+            ask_reason = "SANDBOX_ESCALATION"
+        elif verdict.outcome == "ask":
+            ask_reason = verdict.code
+        elif verdict.outcome == "auto" and _fallback(call_id, args):
+            ask_reason = "AUTO_REFUSAL_FALLBACK"
+        elif verdict.outcome == "auto" and _auto_asked(call_id, args):
+            ask_reason = "AUTO_CLASSIFIER_ASK"
+        if ask_reason is not None:
+            await _run_permission_request_hook(
+                call_id, args, ask_reason=ask_reason, eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+            )
 
     def _fallback(call_id, args):
         prepared = prepared_by_call.get(str(call_id))
         return bool(prepared is not None and prepared.matches(call_id, args)
                     and prepared.verdict.code == "AUTO_CLASSIFIER_DENY"
                     and prepared.record and prepared.record["fallback"] and can_approve(req))
+
+    def _auto_asked(call_id, args):
+        prepared = prepared_by_call.get(str(call_id))
+        return bool(prepared is not None and prepared.matches(call_id, args)
+                    and prepared.verdict.code == "AUTO_CLASSIFIER_ASK"
+                    and can_approve(req))
 
     def _interaction_manifest(call_id: str, args: dict) -> dict | None:
         """Describe an approval before the Agent loop dispatches its effect."""
@@ -229,6 +342,9 @@ def wrap_with_approval(
             verdict = permission_decision(agent_tool, req, args)
             hook_dir = active_hook_directive(eff_name) or active_hook_directive()
         decision, reason = verdict.outcome, verdict.code
+        stored_perm_hook = _stored_perm_hook(call_id, args)
+        if stored_perm_hook is not None and stored_perm_hook[0] == "deny":
+            return None
         if (decision != "deny" and req.permission_mode != "bypass"
                 and _escalation_needed(eff_name, eff_args)
                 and not _escalation_granted_for(req, eff_args)
@@ -248,7 +364,11 @@ def wrap_with_approval(
                 return asking.interaction_manifest(eff_args)
         if decision == "auto" and _fallback(call_id, args):
             decision, reason = "ask", "AUTO_REFUSAL_FALLBACK"
+        elif decision == "auto" and _auto_asked(call_id, args):
+            decision, reason = "ask", "AUTO_CLASSIFIER_ASK"
         if decision != "ask":
+            return None
+        if stored_perm_hook is not None and stored_perm_hook[0] == "allow" and reason not in _NON_BYPASSABLE_ASK:
             return None
         from openprogram.state.worktree.context import current_worktree_path
         import os
@@ -257,7 +377,7 @@ def wrap_with_approval(
         if asked_sites and reason == "SITE_ASK":
             # A yes to a website: for this call, or for that site in this conversation.
             scopes.append("session")
-        elif verdict.layer == "mode" and reason != "AUTO_REFUSAL_FALLBACK":
+        elif verdict.layer == "mode" and reason not in {"AUTO_REFUSAL_FALLBACK", "AUTO_CLASSIFIER_ASK"}:
             # An allow rule is read before the mode, so what the mode asks about can be kept.
             kept = kept_rules(name, args, getattr(req, "permission_rules", None), agent_tool=eff_tool)
             scopes += ["session", "always"] if kept else []
@@ -271,6 +391,12 @@ def wrap_with_approval(
             from openprogram.host.sandbox import code_isolation
             isolation = {"code_isolation": code_isolation()}
         hook_reason = hook_dir.reason if (reason == "HOOK_ASK" and hook_dir is not None and hook_dir.reason) else ""
+        auto_ask_reason = ""
+        if reason == "AUTO_CLASSIFIER_ASK":
+            prepared = prepared_by_call.get(str(call_id))
+            if prepared is not None and prepared.verdict.reason:
+                auto_ask_reason = prepared.verdict.reason
+        card_reason = hook_reason or auto_ask_reason
         return {
             # What the card says of it: ``approvals/card_text.py``.
             "kind": "approval",
@@ -283,7 +409,7 @@ def wrap_with_approval(
                 **_asker_metadata(req),
                 "risk_level": card_level(eff_name, eff_args, agent_tool=eff_tool),
                 "approval_reason": reason,
-                **({"reason": hook_reason} if hook_reason else {}),
+                **({"reason": card_reason} if card_reason else {}),
                 "kept_rules": kept,
                 **({"asked_sites": asked_sites} if asked_sites else {}),
                 "allowed_scopes": scopes,
@@ -485,7 +611,7 @@ def wrap_with_approval(
                                          "Could not save the approval rule, so the operation was not executed. Ask again."),
                            tool_name=eff_name)
         prepared = prepared_by_call.get(str(call_id))
-        if _fallback(call_id, args) and prepared is not None and prepared.history is not None:
+        if (_fallback(call_id, args) or _auto_asked(call_id, args)) and prepared is not None and prepared.history is not None:
             prepared.history.record(blocked=False, reason="owner approved operation",
                                code="AUTO_OWNER_APPROVED", approved=True)
         return await _run_original(call_id, args, cancel, on_update, asked_sites=asked_sites)
@@ -507,11 +633,32 @@ def wrap_with_approval(
                         # Waiting would park this run forever: the wait has no timeout.
                         return _malformed(program_host.host().CallProblem("PERMISSION_MISSING", missing))
                 if _escalation_needed(eff_name, eff_args):
+                    if req.permission_mode != "bypass" and not _escalation_granted_for(req, eff_args):
+                        perm_res = await _run_permission_request_hook(
+                            call_id, args, ask_reason="SANDBOX_ESCALATION",
+                            eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+                        )
+                        if perm_res is not None and perm_res[0] == "deny":
+                            return _denied(
+                                refusal.hook(eff_name, eff_args, perm_res[1], hook_name=perm_res[2]).refusal,
+                                tool_name=eff_name,
+                            )
                     if verdict.outcome == "ask" and (
                         req.permission_mode == "bypass" or _escalation_granted_for(req, eff_args)
                     ):
+                        perm_res = await _run_permission_request_hook(
+                            call_id, args, ask_reason=verdict.code,
+                            eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+                        )
+                        if perm_res is not None and perm_res[0] == "deny":
+                            return _denied(
+                                refusal.hook(eff_name, eff_args, perm_res[1], hook_name=perm_res[2]).refusal,
+                                tool_name=eff_name,
+                            )
                         from openprogram.host.sandbox import escalated_policy
                         with escalated_policy():
+                            if perm_res is not None and perm_res[0] == "allow" and verdict.code not in _NON_BYPASSABLE_ASK:
+                                return await _run_original(call_id, args, cancel, on_update)
                             return await _approve_then_run(
                                 call_id, args, cancel, on_update, layer=verdict.layer, code=verdict.code,
                             )
@@ -521,6 +668,18 @@ def wrap_with_approval(
                         call_id, args, cancel, on_update, esc_name=eff_name, esc_args=eff_args,
                     )
                 if verdict.outcome == "ask":
+                    perm_res = await _run_permission_request_hook(
+                        call_id, args, ask_reason=verdict.code,
+                        eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+                    )
+                    if perm_res is not None:
+                        if perm_res[0] == "deny":
+                            return _denied(
+                                refusal.hook(eff_name, eff_args, perm_res[1], hook_name=perm_res[2]).refusal,
+                                tool_name=eff_name,
+                            )
+                        if perm_res[0] == "allow" and verdict.code not in _NON_BYPASSABLE_ASK:
+                            return await _run_original(call_id, args, cancel, on_update)
                     return await _approve_then_run(call_id, args, cancel, on_update, layer=verdict.layer, code=verdict.code)
                 if verdict.outcome == "auto":
                     prepared = prepared_by_call.get(ckey)
@@ -544,8 +703,30 @@ def wrap_with_approval(
                         validate(prepared.files)
                     except (OSError, ValueError) as exc:
                         return _denied(refusal.stale("PERMISSION_REVIEW_STALE", str(exc)), tool_name=eff_name)
-                    if _fallback(call_id, args):
-                        return await _approve_then_run(call_id, args, cancel, on_update)
+                    if _fallback(call_id, args) or _auto_asked(call_id, args):
+                        ask_code = "AUTO_REFUSAL_FALLBACK" if _fallback(call_id, args) else "AUTO_CLASSIFIER_ASK"
+                        perm_res = await _run_permission_request_hook(
+                            call_id, args, ask_reason=ask_code,
+                            eff_tool=eff_tool, eff_name=eff_name, eff_args=eff_args,
+                        )
+                        if perm_res is not None:
+                            if perm_res[0] == "deny":
+                                return _denied(
+                                    refusal.hook(eff_name, eff_args, perm_res[1], hook_name=perm_res[2]).refusal,
+                                    tool_name=eff_name,
+                                )
+                            if perm_res[0] == "allow" and ask_code not in _NON_BYPASSABLE_ASK:
+                                if prepared.history is not None:
+                                    prepared.history.record(
+                                        blocked=False,
+                                        reason=perm_res[1],
+                                        code="AUTO_HOOK_APPROVED",
+                                        approved=False,
+                                    )
+                                return await _run_original(call_id, args, cancel, on_update)
+                        if ask_code == "AUTO_REFUSAL_FALLBACK":
+                            return await _approve_then_run(call_id, args, cancel, on_update)
+                        return await _approve_then_run(call_id, args, cancel, on_update, layer="mode", code="AUTO_CLASSIFIER_ASK")
                     blocked, reason = prepared.verdict
                     if blocked:
                         code = prepared.verdict.code
@@ -564,6 +745,7 @@ def wrap_with_approval(
                 return await _run_original(call_id, args, cancel, on_update)
         finally:
             prepared_by_call.pop(ckey, None)
+            perm_hook_by_call.pop(ckey, None)
             clear_call_hook_directives(agent_tool, ckey)
 
     async def _gated_execute(call_id, args, cancel, on_update):
@@ -745,7 +927,7 @@ async def await_user_approval(
                 or (current_execution and current_execution != wait.execution_id)
                 or (tool_call_id and wait.request.get("tool_call_id") != tool_call_id)):
             return False, "approval does not authorize this operation", "once"
-        if wait.request.get("approval_reason") == "AUTO_REFUSAL_FALLBACK":
+        if wait.request.get("approval_reason") in {"AUTO_REFUSAL_FALLBACK", "AUTO_CLASSIFIER_ASK"}:
             import os
             from openprogram.state.worktree.context import current_worktree_path
             if (wait.request.get("permission_version", 0) != getattr(req, "_permission_version", 0)

@@ -599,12 +599,38 @@ def _wrap_entry_match(fn, entry: dict):
 
 _CONFIG_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _NON_WEAK_HOOK_UNSUBS: dict[int, list] = {}
+_PROJECT_HOOK_UNSUBS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_NON_WEAK_PROJECT_HOOK_UNSUBS: dict[int, dict[str, list]] = {}
 _CONFIG_HOOKS_LOCK = threading.Lock()
+
+PROJECT_HOOKS_RELPATH = ".openprogram/hooks.json"
+_MAX_PROJECT_HOOKS_BYTES = 256 * 1024
 
 
 def _entry_cwd(entry: dict) -> str | None:
     folder = entry.get("cwd")
     return os.path.expanduser(folder) if isinstance(folder, str) and folder.strip() else None
+
+
+def _project_entry_cwd(entry: dict, scope_root) -> str:
+    """Resolve a project hook's cwd, keeping it inside *scope_root*."""
+    from pathlib import Path
+
+    root = Path(scope_root).resolve()
+    raw = entry.get("cwd")
+    if not isinstance(raw, str) or not raw.strip():
+        return str(root)
+    cand = Path(os.path.expanduser(raw))
+    if not cand.is_absolute():
+        cand = root / cand
+    try:
+        resolved = cand.resolve()
+        if resolved.is_dir() and resolved.is_relative_to(root):
+            return str(resolved)
+    except OSError:
+        pass
+    _log.warning("project hook cwd %r escapes project root %s; using project root", raw, root)
+    return str(root)
 
 
 def _parse_priority(entry: dict) -> int:
@@ -624,6 +650,134 @@ def _record_bus_unsubs(bus, unsubs: list) -> None:
             _NON_WEAK_HOOK_UNSUBS.pop(oldest, None)
 
 
+def _bus_project_unsubs(bus) -> dict[str, list]:
+    try:
+        return _PROJECT_HOOK_UNSUBS.setdefault(bus, {})
+    except TypeError:
+        bucket = _NON_WEAK_PROJECT_HOOK_UNSUBS.setdefault(id(bus), {})
+        if len(_NON_WEAK_PROJECT_HOOK_UNSUBS) > 64:
+            oldest = next(iter(_NON_WEAK_PROJECT_HOOK_UNSUBS))
+            _NON_WEAK_PROJECT_HOOK_UNSUBS.pop(oldest, None)
+        return bucket
+
+
+def _project_hooks_trusted(hooks_path, folder) -> bool:
+    """Return True only when project-scoped hooks.json is inside *folder* and explicitly trusted."""
+    from pathlib import Path
+
+    try:
+        resolved_folder = Path(folder).expanduser().resolve()
+        resolved_file = Path(hooks_path).resolve()
+        if not resolved_file.is_file() or not resolved_file.is_relative_to(resolved_folder):
+            return False
+    except OSError:
+        return False
+
+    from openprogram.state.store.project import folder_trust
+
+    if folder_trust._all_are_the_owners():
+        return True
+    if folder_trust.agreed_to(hooks_path):
+        return True
+    if folder_trust.asks():
+        # Surface the untrusted file in `folder_trust.review()` without trusting it.
+        folder_trust.allows(hooks_path, note=True)
+    return False
+
+
+def _normalize_hooks_map(raw_map: dict, *, label: str) -> dict[str, list[dict]]:
+    """Normalize a hooks mapping (accepting OpenProgram or Claude Code event names and matcher groups)."""
+    if not isinstance(raw_map, dict) or not raw_map:
+        return {}
+    from openprogram.runtime.events.claude_hooks import CLAUDE_EVENTS
+    inner = raw_map.get("hooks") if isinstance(raw_map.get("hooks"), dict) and len(raw_map) == 1 else raw_map
+    if not isinstance(inner, dict):
+        return {}
+    normalized: dict[str, list[dict]] = {}
+    for raw_event, entries in inner.items():
+        if not isinstance(raw_event, str) or not isinstance(entries, list):
+            continue
+        event_type = CLAUDE_EVENTS.get(raw_event, raw_event)
+        if event_type not in EVENTS:
+            _log.warning("%s: unknown event type %r skipped", label, raw_event)
+            continue
+        bucket = normalized.setdefault(event_type, [])
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            nested = entry.get("hooks")
+            if isinstance(nested, list):
+                group_matcher = entry.get("matcher")
+                group_if = entry.get("if")
+                for sub in nested:
+                    if not isinstance(sub, dict):
+                        continue
+                    merged = dict(sub)
+                    if group_matcher and "matcher" not in merged:
+                        merged["matcher"] = group_matcher
+                    if group_if and "if" not in merged:
+                        merged["if"] = group_if
+                    bucket.append(merged)
+            else:
+                bucket.append(entry)
+    return normalized
+
+
+def load_project_hooks_config(project_dir: str | os.PathLike) -> dict[str, list[dict]]:
+    """Load normalized hooks from a trusted ``<project>/.openprogram/hooks.json``.
+
+    Returns ``{}`` when the file is missing, oversized, invalid, symlink-escaped,
+    or not explicitly trusted by ``folder_trust``.
+    """
+    from pathlib import Path
+
+    try:
+        folder = Path(project_dir).expanduser().resolve()
+    except OSError:
+        return {}
+    hooks_path = folder / PROJECT_HOOKS_RELPATH
+    if not hooks_path.exists():
+        return {}
+    if not _project_hooks_trusted(hooks_path, folder):
+        _log.info("skipping untrusted project hooks at %s", hooks_path)
+        return {}
+    try:
+        if hooks_path.stat().st_size > _MAX_PROJECT_HOOKS_BYTES:
+            _log.warning("project hooks file %s exceeds %d bytes; skipped", hooks_path, _MAX_PROJECT_HOOKS_BYTES)
+            return {}
+        data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _log.warning("failed reading project hooks %s: %s", hooks_path, exc)
+        return {}
+    return _normalize_hooks_map(data, label=f"project hooks ({hooks_path})")
+
+
+def _wrap_project_scope(fn, scope_root, hooks_path, folder):
+    """Run *fn* only for events belonging to *scope_root* (or its linked worktrees) while still trusted."""
+    from pathlib import Path
+    from openprogram.runtime.events.claude_hooks import project_dir as event_project_dir
+    from openprogram.state.store.project import folder_trust
+
+    expected_root = folder_trust.root_of(scope_root)
+
+    def _scoped(ev):
+        ev_dir = event_project_dir(ev)
+        if not ev_dir:
+            return None
+        try:
+            ev_path = Path(ev_dir).expanduser().resolve()
+            ev_root = folder_trust.root_of(ev_path)
+            if ev_root != expected_root and not ev_path.is_relative_to(expected_root):
+                return None
+        except OSError:
+            return None
+        if not _project_hooks_trusted(hooks_path, folder):
+            return None
+        return fn(ev)
+
+    return _scoped
+
+
 def _subscribe_gate(bus, event_type: str, gate_fn, *, name: str, fail_closed: bool, priority: int):
     kwargs: dict = {"name": name}
     try:
@@ -637,47 +791,57 @@ def _subscribe_gate(bus, event_type: str, gate_fn, *, name: str, fail_closed: bo
     return bus.subscribe_gate(event_type, gate_fn, **kwargs)
 
 
-def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
-    """Register the user's config.json ``hooks`` on the bus.
-
-    Unknown event types are skipped with a warning. Returns the number of
-    subscribers registered.
-    """
-    if bus is None:
-        from openprogram.runtime.events.bus import get_event_bus
-        bus = get_event_bus()
-    with _CONFIG_HOOKS_LOCK:
-        return _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
-
-
-def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
-    if hooks_config is None:
-        from openprogram.state.user import config as user_config
-        hooks_config = user_config.read_config().get("hooks") or {}
+def _install_entries_on_bus(
+    bus,
+    hooks_config: dict | None,
+    *,
+    label: str = "hooks config",
+    trust_level: str = "verified",
+    allow_env_expansion: bool = True,
+    scope_wrapper: Callable[[Callable], Callable] | None = None,
+    cwd_resolver: Callable[[dict], str | None] = _entry_cwd,
+) -> tuple[int, list]:
+    if not hooks_config:
+        return 0, []
+    from openprogram.runtime.events.claude_hooks import CLAUDE_EVENTS
 
     count = 0
     new_unsubs: list = []
-    for event_type, entries in (hooks_config or {}).items():
+    for raw_event_type, entries in (hooks_config or {}).items():
+        event_type = CLAUDE_EVENTS.get(raw_event_type, raw_event_type) if isinstance(raw_event_type, str) else raw_event_type
         spec = EVENTS.get(event_type)
         if spec is None:
-            _log.warning("hooks config: unknown event type %r skipped "
+            _log.warning("%s: unknown event type %r skipped "
                          "(registered types: %s)",
-                         event_type, ", ".join(sorted(EVENTS)))
+                         label, raw_event_type, ", ".join(sorted(EVENTS)))
             continue
         for entry in entries or []:
             if isinstance(entry, dict) and entry.get("enabled") is False:
                 continue
-            if isinstance(entry, dict) and entry.get("type") in ("http", "prompt"):
+            if isinstance(entry, dict) and entry.get("type") in ("http", "prompt", "agent"):
                 from openprogram.runtime.events.hook_handlers import subscriber
-                made = subscriber(entry, spec.kind, f"hooks config: {event_type}")
+                run_async = entry.get("async") is True
+                effective_kind = (
+                    "notify"
+                    if spec.kind == "gate" and run_async and entry.get("type") in ("http", "agent")
+                    else spec.kind
+                )
+                made = subscriber(
+                    entry,
+                    effective_kind,
+                    f"{label}: {event_type}",
+                    allow_env_expansion=allow_env_expansion,
+                )
                 if made is None:
                     continue
                 how, function = made
                 wrapped = _wrap_entry_match(function, entry)
-                if how == "gate":
+                if scope_wrapper is not None:
+                    wrapped = scope_wrapper(wrapped)
+                if how == "gate" or (spec.kind == "gate" and run_async):
                     hook_name = str(entry.get("name") or f"{entry.get('type')}-hook").strip()
                     priority = _parse_priority(entry)
-                    fail_closed = bool(entry.get("fail_closed", False))
+                    fail_closed = False if run_async else bool(entry.get("fail_closed", False))
                     unsub = _subscribe_gate(
                         bus, event_type, wrapped,
                         name=hook_name, fail_closed=fail_closed, priority=priority,
@@ -692,17 +856,17 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                 continue
             command = (entry or {}).get("command")
             if not isinstance(command, str) or not command.strip():
-                _log.warning("hooks config: %s entry without a command "
-                             "skipped", event_type)
+                _log.warning("%s: %s entry without a command "
+                             "skipped", label, event_type)
                 continue
             timeout = clamp_hook_timeout(entry.get("timeout"), DEFAULT_SHELL_TIMEOUT_S)
-            runs_in = entry_shell(entry, f"hooks config: {event_type}")
+            runs_in = entry_shell(entry, f"{label}: {event_type}")
             if runs_in is None:
                 continue
             shell, args = runs_in
             if spec.kind == "transform":
-                _log.warning("hooks config: %s rewrites a value; shell hooks "
-                             "cannot, entry skipped", event_type)
+                _log.warning("%s: %s rewrites a value; shell hooks "
+                             "cannot, entry skipped", label, event_type)
                 continue
             entry_dict = entry if isinstance(entry, dict) else {}
             if spec.kind == "gate":
@@ -710,10 +874,18 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                 priority = _parse_priority(entry_dict)
                 fail_closed = bool(entry_dict.get("fail_closed", False))
                 # A background command starts when the gate is asked, and answers nothing.
-                given = dict(shell=shell, args=args, cwd=_entry_cwd(entry_dict), cursor_event=_cursor_event(entry_dict))
+                given = dict(
+                    shell=shell,
+                    args=args,
+                    cwd=cwd_resolver(entry_dict),
+                    cursor_event=_cursor_event(entry_dict),
+                    trust_level=trust_level,
+                )
                 made = (make_shell_notifier(command, timeout, **given) if entry_dict.get("async") is True
                         else make_shell_gate(command, timeout, fail_closed=fail_closed, **given))
                 gate_fn = _wrap_entry_match(made, entry_dict)
+                if scope_wrapper is not None:
+                    gate_fn = scope_wrapper(gate_fn)
                 unsub = _subscribe_gate(
                     bus, event_type, gate_fn,
                     name=hook_name, fail_closed=fail_closed, priority=priority,
@@ -722,14 +894,205 @@ def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
                     new_unsubs.append(unsub)
             else:
                 notify_fn = _wrap_entry_match(
-                    make_shell_notifier(command, timeout, shell=shell, args=args, cwd=_entry_cwd(entry_dict),
-                                        cursor_event=_cursor_event(entry_dict)),
+                    make_shell_notifier(
+                        command,
+                        timeout,
+                        shell=shell,
+                        args=args,
+                        cwd=cwd_resolver(entry_dict),
+                        cursor_event=_cursor_event(entry_dict),
+                        trust_level=trust_level,
+                    ),
                     entry_dict,
                 )
+                if scope_wrapper is not None:
+                    notify_fn = scope_wrapper(notify_fn)
                 unsub = bus.subscribe(notify_fn, types={event_type})
                 if callable(unsub):
                     new_unsubs.append(unsub)
             count += 1
+    return count, new_unsubs
+
+
+def install_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
+    """Install (or replace) trusted project-scoped ``.openprogram/hooks.json`` subscribers on *bus*."""
+    from pathlib import Path
+    from openprogram.state.store.project import folder_trust
+
+    if bus is None:
+        from openprogram.runtime.events.bus import get_event_bus
+        bus = get_event_bus()
+    folder = Path(project_dir).expanduser().resolve()
+    scope_root = folder_trust.root_of(folder)
+    scope_key = str(scope_root)
+    hooks_path = folder / PROJECT_HOOKS_RELPATH
+
+    with _CONFIG_HOOKS_LOCK:
+        bucket = _bus_project_unsubs(bus)
+        for unsub in bucket.pop(scope_key, []):
+            try:
+                unsub()
+            except Exception:
+                _log.debug("failed unregistering previous project hook", exc_info=True)
+        hooks_map = load_project_hooks_config(folder)
+        if not hooks_map:
+            return 0
+        count, unsubs = _install_entries_on_bus(
+            bus,
+            hooks_map,
+            label=f"project hooks ({hooks_path})",
+            trust_level="project",
+            allow_env_expansion=False,
+            scope_wrapper=lambda fn: _wrap_project_scope(fn, scope_root, hooks_path, folder),
+            cwd_resolver=lambda entry: _project_entry_cwd(entry, scope_root),
+        )
+        if unsubs:
+            bucket[scope_key] = unsubs
+        return count
+
+
+def uninstall_project_hooks(project_dir: str | os.PathLike, *, bus=None) -> int:
+    """Unsubscribe any project-scoped hooks installed for *project_dir* on *bus*."""
+    from pathlib import Path
+    from openprogram.state.store.project import folder_trust
+
+    if bus is None:
+        from openprogram.runtime.events.bus import get_event_bus
+        bus = get_event_bus()
+    scope_key = str(folder_trust.root_of(Path(project_dir).expanduser().resolve()))
+    with _CONFIG_HOOKS_LOCK:
+        old = _bus_project_unsubs(bus).pop(scope_key, [])
+    for unsub in old:
+        try:
+            unsub()
+        except Exception:
+            _log.debug("failed unregistering project hook", exc_info=True)
+    return len(old)
+
+
+def _candidate_project_hook_folders() -> list:
+    """Return local project / workdir folders that contain ``.openprogram/hooks.json``.
+
+    Avoids importing ``project_store`` or ``folder_trust`` during worker startup
+    when no registered project defines project-scoped hooks.
+    """
+    from pathlib import Path
+
+    folders: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add_if_hooks(raw_path: object) -> None:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return
+        try:
+            cand = Path(raw_path).expanduser()
+            if not (cand / PROJECT_HOOKS_RELPATH).exists():
+                return
+            resolved = cand.resolve()
+        except OSError:
+            return
+        if resolved not in seen and resolved.is_dir():
+            seen.add(resolved)
+            folders.append(resolved)
+
+    loaded_store = sys.modules.get("openprogram.state.store.project.project_store")
+    if loaded_store is not None:
+        try:
+            for proj in loaded_store.list_projects():
+                if not getattr(proj, "path", None) or not loaded_store.folder_is_here(proj):
+                    continue
+                _add_if_hooks(proj.path)
+        except Exception:
+            _log.debug("could not enumerate registered projects for project hooks", exc_info=True)
+    else:
+        try:
+            from openprogram.state.paths import get_state_dir
+
+            projects_dir = Path(get_state_dir()) / "projects"
+            if projects_dir.is_dir():
+                deferred_remote: list[str] = []
+                for entry in projects_dir.iterdir():
+                    if not entry.is_dir():
+                        continue
+                    record_path = entry / "project.json"
+                    if not record_path.is_file():
+                        continue
+                    try:
+                        row = json.loads(record_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    raw_path = row.get("path")
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        continue
+                    machine_id = str(row.get("machine_id") or "").strip()
+                    if not machine_id or machine_id == "local":
+                        _add_if_hooks(raw_path)
+                    else:
+                        try:
+                            if (Path(raw_path).expanduser() / PROJECT_HOOKS_RELPATH).exists():
+                                deferred_remote.append(str(row.get("id") or entry.name))
+                        except OSError:
+                            pass
+                if deferred_remote:
+                    from openprogram.state.store.project import project_store
+
+                    for proj in project_store.list_projects():
+                        if getattr(proj, "id", None) in deferred_remote and project_store.folder_is_here(proj):
+                            _add_if_hooks(getattr(proj, "path", None))
+        except Exception:
+            _log.debug("could not scan registered projects for project hooks", exc_info=True)
+
+    try:
+        from openprogram.state.paths import configured_workdir
+
+        wd = configured_workdir()
+        if wd:
+            _add_if_hooks(wd)
+    except Exception:
+        _log.debug("could not read configured_workdir for project hooks", exc_info=True)
+
+    return folders
+
+
+def install_registered_project_hooks(bus=None) -> int:
+    """Load trusted ``.openprogram/hooks.json`` for every registered local project and configured workdir."""
+    folders = _candidate_project_hook_folders()
+    if not folders:
+        return 0
+    if bus is None:
+        from openprogram.runtime.events.bus import get_event_bus
+        bus = get_event_bus()
+    total = 0
+    for folder in folders:
+        total += install_project_hooks(folder, bus=bus)
+    return total
+
+
+def install_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
+    """Register the user's config.json ``hooks`` (and trusted project hooks when loading from config) on the bus.
+
+    Unknown event types are skipped with a warning. Returns the number of
+    subscribers registered.
+    """
+    if bus is None:
+        from openprogram.runtime.events.bus import get_event_bus
+        bus = get_event_bus()
+    from_live_config = hooks_config is None
+    with _CONFIG_HOOKS_LOCK:
+        count = _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
+    if from_live_config:
+        count += install_registered_project_hooks(bus=bus)
+    return count
+
+
+def _install_config_hooks_locked(bus, hooks_config: dict | None = None) -> int:
+    if hooks_config is None:
+        from openprogram.state.user import config as user_config
+        hooks_config = user_config.read_config().get("hooks") or {}
+
+    count, new_unsubs = _install_entries_on_bus(bus, hooks_config, label="hooks config")
     _record_bus_unsubs(bus, new_unsubs)
     return count
 
@@ -739,6 +1102,8 @@ def reload_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
     if bus is None:
         from openprogram.runtime.events.bus import get_event_bus
         bus = get_event_bus()
+    from_live_config = hooks_config is None
+    stale_project_unsubs: list = []
     with _CONFIG_HOOKS_LOCK:
         try:
             old = _CONFIG_HOOK_UNSUBS.pop(bus, [])
@@ -749,4 +1114,19 @@ def reload_config_hooks(bus=None, hooks_config: dict | None = None) -> int:
                 unsub()
             except Exception:
                 _log.debug("failed unregistering previous config hook", exc_info=True)
-        return _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
+        if from_live_config:
+            try:
+                old_projects = _PROJECT_HOOK_UNSUBS.pop(bus, {})
+            except TypeError:
+                old_projects = _NON_WEAK_PROJECT_HOOK_UNSUBS.pop(id(bus), {})
+            for unsubs in old_projects.values():
+                stale_project_unsubs.extend(unsubs)
+        count = _install_config_hooks_locked(bus=bus, hooks_config=hooks_config)
+    for unsub in stale_project_unsubs:
+        try:
+            unsub()
+        except Exception:
+            _log.debug("failed unregistering previous project hook", exc_info=True)
+    if from_live_config:
+        count += install_registered_project_hooks(bus=bus)
+    return count

@@ -175,3 +175,28 @@ test("a pane on a branch that is not selected reads its own model back after a b
     assert.equal(state.composerSettingsBySession[sid]?.active_branch_id, "a", "and stays on its branch");
   } finally { globalThis.fetch = oldFetch; }
 });
+
+test("agent_settings updates Antigravity external_permission_preset live", async () => {
+  const { loadSessionAgentSettings } = await import("../../../lib/runtime-bridge/providers.ts");
+  const { getAntigravityPreset, seedAntigravityPreset, subscribeAntigravityPreset } = await import("../../../lib/session-store/session-ui-snapshot.ts");
+  seedAntigravityPreset("turbo");
+  const seen = [];
+  const unsubscribe = subscribeAntigravityPreset((preset) => seen.push(preset));
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    json: async () => ({
+      active_branch_id: null,
+      external_permission_preset: "auto",
+      chat: { provider: "antigravity-harness", model: "gemini-4-neon", harness: "antigravity" },
+    }),
+  });
+  try {
+    await loadSessionAgentSettings("ag-preset-live");
+    assert.equal(getAntigravityPreset(), "auto");
+    assert.deepEqual(seen, ["auto"]);
+  } finally {
+    unsubscribe();
+    seedAntigravityPreset(null);
+    globalThis.fetch = oldFetch;
+  }
+});

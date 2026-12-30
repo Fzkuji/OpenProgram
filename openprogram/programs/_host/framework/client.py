@@ -63,6 +63,7 @@ def call(action='describe', operation='', arguments=None):
         if (
             setting_key == 'tools.default_permission_mode'
             or setting_key.startswith('tools.permission_rules')
+            or setting_key.startswith('tools.auto_mode_')
             or setting_key.startswith('sandbox.')
         ):
             raise refusal.framework_permission_settings(operation)

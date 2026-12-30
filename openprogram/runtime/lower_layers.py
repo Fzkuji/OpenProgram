@@ -709,6 +709,385 @@ def _skill_rules_allow(allowed_entries: Any, tool_name: str, args: Any = None) -
     return claude_rules.skill_rules_allow(allowed_entries, tool_name, args)
 
 
+def _run_agent_hook(req: Any) -> str:
+    """Execute a ``type: "agent"`` hook inside a bounded, read-only ``verifier`` subagent."""
+    import asyncio
+    import time
+
+    from openprogram.models.providers import get_model
+    from openprogram.models.providers.catalog.last_used import read_last_used_model
+    from openprogram.models.providers.streaming.background_llm import background_model
+    from openprogram.models.providers.types import AssistantMessage, UserMessage
+    from openprogram.models.usage import usage_scope
+    from openprogram.runtime import program_host
+    from openprogram.runtime.agent.loop.entrypoints import agent_loop
+    from openprogram.runtime.agent.loop.messages import convert_to_llm
+    from fnmatch import fnmatch
+    import os
+    from pathlib import Path
+    import re
+    from urllib.parse import unquote, urlparse
+
+    from openprogram.models.providers.types import AgentToolResult, TextContent
+    from openprogram.runtime.agent.loop.types import AgentContext, AgentLoopConfig
+    from openprogram.runtime.agent_registry.builtin_agents import (
+        specialist_preset,
+        specialist_preset_envelope,
+    )
+    from openprogram.runtime.events.bus import _ACTIVE_ASYNC_GATE_TYPES
+    from openprogram.runtime.permissions import file_safety
+    from openprogram.runtime.permissions.session_facts import facts
+    from openprogram.state.paths import get_state_dir
+    from openprogram.state.sandbox.settings import DEFAULT_DENY_READ
+    from openprogram.state.secrets.removal import remove_secrets
+    from openprogram.state.subagent_envelope import (
+        READ_ONLY_DENIED_TOOLS,
+        SubagentBudgetEnvelope,
+        SubagentEnvelopeTracker,
+        bind_subagent_envelope,
+        narrow_envelope,
+    )
+    from openprogram.state.worktree.context import reset_worktree, set_worktree
+
+    preset = specialist_preset("verifier")
+    if preset is None:
+        raise RuntimeError("built-in verifier preset is unavailable")
+    if getattr(req, "delegation", "off") != "off" or not getattr(req, "read_only", True):
+        raise PermissionError("agent hook must run read-only with delegation='off'")
+
+    max_turns = max(1, min(int(getattr(req, "max_turns", 5) or 5), 10))
+    timeout_s = max(0.5, min(float(getattr(req, "timeout_s", 60.0) or 60.0), 300.0))
+
+    # Explicitly deny cross-session read_conversation and deferred tool_search in agent hooks.
+    hook_denied_tools = set(READ_ONLY_DENIED_TOOLS) | {"read_conversation", "tool_search"}
+
+    # Build strict read-only envelope: never grant write, shell-mutation, cross-session, or delegation tools.
+    base_envelope = specialist_preset_envelope(preset)
+    hook_envelope = narrow_envelope(
+        base_envelope,
+        SubagentBudgetEnvelope(
+            max_turns=max_turns,
+            max_tool_calls=max_turns * 6,
+            max_wall_seconds=timeout_s,
+            allowed_tools=tuple(
+                t for t in (getattr(req, "allowed_tools", None) or preset.allowed_tools)
+                if t not in hook_denied_tools
+            ),
+            denied_tools=tuple(sorted(hook_denied_tools)),
+            read_only=True,
+        ),
+    )
+    if hook_envelope is None or not hook_envelope.read_only:
+        raise PermissionError("agent hook verifier envelope must be strictly read-only")
+    allowed_set = {
+        t for t in (hook_envelope.allowed_tools or preset.allowed_tools)
+        if t not in hook_denied_tools
+    }
+    denied_set = hook_denied_tools | set(hook_envelope.denied_tools)
+
+    # Strict workspace confinement + sensitive-file read guard (enforced even when sandbox.mode == "off").
+    raw_cwd = str(getattr(req, "cwd", "") or "").strip()
+    allowed_root: Path | None = None
+    if raw_cwd:
+        try:
+            allowed_root = Path(raw_cwd).expanduser().resolve()
+        except OSError:
+            allowed_root = None
+
+    state_root = Path(get_state_dir()).expanduser().resolve()
+    home_root = Path.home().resolve()
+    sensitive_segments = frozenset({
+        ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".git", ".openprogram",
+    })
+    sensitive_basenames = frozenset({
+        ".env", ".claude.json", ".credentials.json", "credentials.json",
+        ".netrc", ".git-credentials", ".npmrc", ".pypirc",
+        "id_rsa", "id_ed25519", "id_ecdsa",
+    })
+    sensitive_suffixes = (".pem", ".key", ".p12", ".pfx", ".jks")
+    expanded_deny_globs: list[str] = []
+    for pat in DEFAULT_DENY_READ:
+        if pat.startswith("~/"):
+            expanded_deny_globs.append(str(home_root / pat[2:]).replace("\\", "/").casefold())
+        else:
+            expanded_deny_globs.append(pat.replace("\\", "/").casefold())
+
+    def _is_sensitive_path(resolved: Path, logical: str) -> str | None:
+        if resolved == state_root or resolved.is_relative_to(state_root):
+            return "state directory"
+        within = (str(allowed_root),) if allowed_root is not None else ()
+        for cand in (str(resolved), logical):
+            why = file_safety.dangerous_path(cand, within=within, unwatched_read=True)
+            if why:
+                return why
+            cand_path = Path(cand)
+            base = cand_path.name.casefold()
+            if base in sensitive_basenames or base.startswith(".env.") or base.endswith(sensitive_suffixes):
+                return f"sensitive credential file ({cand_path.name})"
+            for part in cand_path.parts:
+                low = part.casefold()
+                if low in sensitive_segments or low.startswith(".openprogram-"):
+                    return f"sensitive directory ({part})"
+            norm = cand.replace("\\", "/").casefold()
+            for pat in expanded_deny_globs:
+                if pat.startswith("**/"):
+                    suffix_pat = pat[3:]
+                    if fnmatch(base, suffix_pat) or fnmatch(norm, f"*/{suffix_pat}"):
+                        return f"matches DEFAULT_DENY_READ ({pat})"
+                elif pat.endswith("/**"):
+                    prefix = pat[:-3]
+                    if norm == prefix or norm.startswith(prefix + "/"):
+                        return f"matches DEFAULT_DENY_READ ({pat})"
+                elif fnmatch(norm, pat):
+                    return f"matches DEFAULT_DENY_READ ({pat})"
+        return None
+
+    def _check_agent_hook_path(raw_path: str) -> str | None:
+        if "\x00" in raw_path:
+            return "null byte in path"
+        text = raw_path.strip()
+        if not text:
+            return None
+        if text.lower().startswith("file://"):
+            text = unquote(urlparse(text).path)
+        if allowed_root is None:
+            return "workspace root is not set"
+        expanded = os.path.expanduser(text)
+        logical = os.path.normpath(expanded if os.path.isabs(expanded) else os.path.join(str(allowed_root), expanded))
+        try:
+            resolved = Path(logical).resolve()
+        except OSError as exc:
+            return f"path unresolvable: {exc}"
+        if not resolved.is_relative_to(allowed_root):
+            return f"outside workspace {allowed_root}"
+        return _is_sensitive_path(resolved, logical)
+
+    _path_keys = ("path", "file_path", "filepath", "file", "directory", "dir", "root", "cwd", "target", "uri")
+    _path_list_keys = ("paths", "files", "directories", "roots")
+    _search_tools = frozenset({"grep", "glob", "list", "semble_search", "semble_find_related"})
+    _fs_tools = _search_tools | frozenset({
+        "read", "repo_code_graph",
+        "lsp_definition", "lsp_references", "lsp_diagnostics",
+        "lsp_hover", "lsp_symbols", "lsp_call_hierarchy",
+    })
+
+    def _check_tool_args(tool_name: str, tool_args: Any) -> str | None:
+        if not isinstance(tool_args, dict):
+            return None
+        if tool_name in _fs_tools:
+            if allowed_root is None:
+                return "workspace root is not set"
+            root_why = _is_sensitive_path(allowed_root, str(allowed_root))
+            if root_why:
+                return f"workspace root blocked ({root_why})"
+        for key in _path_keys:
+            val = tool_args.get(key)
+            if isinstance(val, str) and val.strip():
+                why = _check_agent_hook_path(val)
+                if why:
+                    return why
+        for key in _path_list_keys:
+            vals = tool_args.get(key)
+            if isinstance(vals, (list, tuple)):
+                for item in vals:
+                    if isinstance(item, str) and item.strip():
+                        why = _check_agent_hook_path(item)
+                        if why:
+                            return why
+        if tool_name in {"glob", "grep"}:
+            for gkey in ("pattern", "glob", "include", "file_pattern"):
+                if tool_name == "grep" and gkey == "pattern":
+                    continue
+                gval = tool_args.get(gkey)
+                if isinstance(gval, str) and gval.strip():
+                    stripped = gval.strip()
+                    if stripped.startswith(("/", "~", "\\")) or ".." in re.split(r"[/\\]", stripped):
+                        return f"disallowed traversal or absolute glob ({gkey})"
+                    low_g = stripped.casefold()
+                    if ".env" in low_g or ".ssh" in low_g or ".aws" in low_g:
+                        return f"disallowed sensitive pattern ({gkey})"
+        return None
+
+    def _line_references_blocked_path(line: str) -> bool:
+        stripped = line.strip()
+        if not stripped:
+            return False
+        # Inspect path prefix (e.g. ".env:1:SECRET=..." or "/repo/.env") and path tokens.
+        candidates = [stripped.split(":", 1)[0].strip()]
+        if " " in stripped:
+            candidates.append(stripped.split(" ", 1)[0].strip())
+        for tok in candidates:
+            clean = tok.strip("\"'`()[]<>,;")
+            if not clean:
+                continue
+            low = clean.casefold()
+            base = os.path.basename(clean).casefold()
+            if base in sensitive_basenames or base.startswith(".env.") or base.endswith(sensitive_suffixes):
+                return True
+            if any(seg.casefold() in sensitive_segments or seg.casefold().startswith(".openprogram-")
+                   for seg in re.split(r"[/\\]", low) if seg):
+                return True
+        return False
+
+    def _sanitize_tool_result(tool_name: str, result: Any) -> Any:
+        if result is None or not hasattr(result, "content"):
+            return result
+        new_content = []
+        changed = False
+        for item in (result.content or ()):
+            text = getattr(item, "text", None)
+            if isinstance(text, str):
+                sanitized = text
+                if tool_name in _search_tools:
+                    kept = [ln for ln in sanitized.splitlines() if not _line_references_blocked_path(ln)]
+                    sanitized = "\n".join(kept)
+                sanitized = remove_secrets(sanitized)
+                if sanitized != text:
+                    changed = True
+                    if hasattr(item, "model_copy"):
+                        item = item.model_copy(update={"text": sanitized})
+                    else:
+                        item = TextContent(text=sanitized)
+            new_content.append(item)
+        if not changed:
+            return result
+        if hasattr(result, "model_copy"):
+            return result.model_copy(update={"content": new_content})
+        return AgentToolResult(content=new_content, details=getattr(result, "details", None), is_error=bool(getattr(result, "is_error", False)))
+
+    def _wrap_readonly_tool(tool: Any) -> Any:
+        orig_execute = getattr(tool, "execute", None)
+        tname = str(getattr(tool, "name", "") or "")
+        if not callable(orig_execute):
+            return tool
+
+        async def _guarded_execute(tool_call_id, tool_args, signal=None, on_update=None):
+            why = _check_tool_args(tname, tool_args)
+            if why:
+                return AgentToolResult(
+                    content=[TextContent(text=f"[blocked by agent-hook read-only guard] {why}")],
+                    is_error=True,
+                )
+            result = await orig_execute(tool_call_id, tool_args, signal, on_update)
+            return _sanitize_tool_result(tname, result)
+
+        if hasattr(tool, "model_copy"):
+            return tool.model_copy(update={"execute": _guarded_execute})
+        return tool
+
+    # Resolve model: explicit hook model -> session chat model -> background/last-used model.
+    def _resolve_model(spec: str):
+        clean = str(spec or "").strip()
+        if not clean:
+            return None
+        try:
+            return facts().resolve_model(clean.replace(":", "/", 1))
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).debug("agent hook session model resolver fallback for %s", clean, exc_info=True)
+        sep = "/" if "/" in clean else (":" if ":" in clean else "")
+        if not sep:
+            return None
+        prov, mid = clean.split(sep, 1)
+        if prov and mid:
+            return get_model(prov.strip(), mid.strip())
+        return None
+
+    model = None
+    if getattr(req, "model", ""):
+        model = _resolve_model(req.model)
+    if model is None and getattr(req, "session_id", ""):
+        prov, mid = facts().session_chat_model(req.session_id)
+        if prov and mid:
+            model = _resolve_model(f"{prov}/{mid}")
+    if model is None:
+        pair = background_model() or read_last_used_model()
+        if pair and pair[0] and pair[1]:
+            model = _resolve_model(f"{pair[0]}/{pair[1]}")
+    if model is None:
+        raise RuntimeError("no model available for agent hook")
+
+    # Collect strictly read-only, workspace-confined verifier tools (zero write/shell/cross-session/delegation privileges).
+    safe_tools = []
+    if program_host.loaded():
+        try:
+            candidates = program_host.host().agent_tools(
+                names=sorted(allowed_set),
+                deny=sorted(denied_set),
+                only_available=True,
+            )
+            safe_tools = [
+                _wrap_readonly_tool(tool) for tool in (candidates or ())
+                if getattr(tool, "name", "") in allowed_set
+                and getattr(tool, "name", "") not in denied_set
+            ]
+        except Exception:
+            safe_tools = []
+
+    system_parts = [preset.system_prompt, str(getattr(req, "system_prompt", "") or "")]
+    system_prompt = "\n\n".join(part.strip() for part in system_parts if part and part.strip())
+    prompt_text = str(getattr(req, "prompt", "") or "").strip()
+
+    async def _run_loop_bounded() -> str:
+        cancel = asyncio.Event()
+        ctx = AgentContext(
+            system_prompt=system_prompt,
+            messages=[],
+            tools=safe_tools,
+        )
+        cfg = AgentLoopConfig(
+            model=model,
+            max_iterations=max_turns,
+            recall=False,
+            dated=False,
+            progress_notes=False,
+            reasoning="off",
+            convert_to_llm=convert_to_llm,
+        )
+        tracker = SubagentEnvelopeTracker(hook_envelope)
+        wt_token = set_worktree(req.cwd) if getattr(req, "cwd", "") else None
+
+        # Clear inherited async gate-type re-entrancy set so the verifier's own
+        # read-only tool calls still run non-agent PreToolUse deny hooks (while
+        # _AGENT_HOOK_ACTIVE remains True to prevent any recursive agent hook).
+        gate_tok = _ACTIVE_ASYNC_GATE_TYPES.set(frozenset())
+        try:
+            with bind_subagent_envelope(tracker), usage_scope(call_kind="hook"):
+                stream = agent_loop(
+                    [UserMessage(content=prompt_text, timestamp=int(time.time() * 1000))],
+                    ctx,
+                    cfg,
+                    cancel_event=cancel,
+                )
+                try:
+                    messages = await asyncio.wait_for(stream.result(), timeout=timeout_s)
+                except asyncio.TimeoutError:
+                    cancel.set()
+                    raise TimeoutError(f"agent hook timed out after {timeout_s:g} seconds") from None
+        finally:
+            _ACTIVE_ASYNC_GATE_TYPES.reset(gate_tok)
+            if wt_token is not None:
+                reset_worktree(wt_token)
+
+        for msg in reversed(messages or ()):
+            if isinstance(msg, AssistantMessage) or getattr(msg, "role", None) == "assistant":
+                content = getattr(msg, "content", None)
+                if isinstance(content, str) and content.strip():
+                    return content.strip()
+                if isinstance(content, list):
+                    joined = "".join(
+                        getattr(item, "text", "")
+                        for item in content
+                        if isinstance(getattr(item, "text", None), str)
+                    ).strip()
+                    if joined:
+                        return joined
+        return ""
+
+    return asyncio.run(_run_loop_bounded())
+
+
 def _register_runtime_parts() -> None:
     from openprogram.runtime import conversation_link, evals_link, harness_link, permission_link, scheduler_link
     from openprogram.runtime.verification.gates import register_file_changes, register_speculative_repair_factory
@@ -761,6 +1140,7 @@ def register() -> None:
     # By the port's name: importing the capture module would load the
     # provider layer with every ``import openprogram.runtime``.
     part_ports.fill("openprogram.models.providers.recording.capture", system_sections=_system_prompt_parts)
+    part_ports.fill("openprogram.runtime.events.hook_handlers", run_agent_hook=_run_agent_hook)
     claude_code_port.register(
         binary=_claude_binary,
         command=_claude_command,

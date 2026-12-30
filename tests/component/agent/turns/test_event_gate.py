@@ -50,15 +50,17 @@ def test_registry_lists_the_wired_events_with_kinds():
     kinds = {name: spec.kind for name, spec in EVENTS.items()}
     assert kinds["tool.before"] == "gate"
     assert kinds["turn.stop"] == "gate"
-    # Claude Code's SubagentStart and PreCompact hooks subscribe to these.
+    # Claude Code's SubagentStart, PreCompact, and PermissionRequest hooks subscribe to these.
     assert kinds["subagent.start"] == "gate"
     assert kinds["context.pre_compact"] == "gate"
+    assert kinds["permission.request"] == "gate"
     assert kinds["tool.result"] == "transform"
     # Those hooks answer after a tool ran, before a message is answered and at a conversation's start.
     answered = {"tool.finished", "tool.finished_with_error", "turn.before", "session.context"}
     assert all(kinds[n] == "gate" for n in answered)
     notify_only = set(kinds) - answered - {
-        "tool.before", "turn.stop", "subagent.start", "context.pre_compact", "tool.result"}
+        "tool.before", "turn.stop", "subagent.start", "context.pre_compact",
+        "permission.request", "tool.result"}
     assert all(kinds[n] == "notify" for n in notify_only)
     for spec in EVENTS.values():
         assert isinstance(spec, EventSpec) and spec.payload_doc
@@ -72,8 +74,27 @@ def test_every_emitted_type_is_registered():
     source = "\n".join(
         path.read_text(encoding="utf-8") for path in root.rglob("*.py")
     )
-    emitted = set(re.findall(r'emit_safe\(\s*"([a-z_.]+)"', source))
+    emitted = set(re.findall(r"""emit_safe\(\s*["']([a-z_.]+)["']""", source))
     assert emitted <= set(EVENTS), f"unregistered: {emitted - set(EVENTS)}"
+
+
+def test_skill_guard_and_evolution_events_emit_without_warning(caplog):
+    bus = create_event_bus()
+    event_specs = (
+        ("security.extension_scan", "safeguards"),
+        ("skills.draft_staged", "skills.evolution"),
+        ("skills.curation_recommendations", "skills.curator"),
+    )
+    with caplog.at_level("WARNING", logger="openprogram.runtime.events.bus"):
+        for event_type, origin in event_specs:
+            assert event_type in EVENTS
+            assert EVENTS[event_type].kind == "notify"
+            eb._warned_unregistered.discard(event_type)
+            bus.emit(make_event(event_type, origin))
+    unregistered_warnings = [
+        r for r in caplog.records if "not in the events registry" in r.getMessage()
+    ]
+    assert unregistered_warnings == []
 
 
 def test_emit_of_unregistered_type_warns_once(caplog):

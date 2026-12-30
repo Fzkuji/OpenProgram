@@ -764,7 +764,10 @@ def _build_messaging(agent: Any) -> str:
     return (_GUIDES / "messaging.md").read_text(encoding="utf-8").strip()
 
 
-_CHANNEL_NAMES = {"telegram": "Telegram", "discord": "Discord", "slack": "Slack", "wechat": "WeChat"}
+_CHANNEL_NAMES = {
+    "telegram": "Telegram", "discord": "Discord", "slack": "Slack", "wechat": "WeChat",
+    "feishu": "Feishu", "dingtalk": "DingTalk",
+}
 _CHANNEL_SURFACE = (
     "This conversation is also delivered to {app} and read in that app. Write standard Markdown, "
     "which is converted for it; this replaces any formatting note above. Keep to one or two sentences "

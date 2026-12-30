@@ -103,6 +103,10 @@ class Item:
     external_project: Optional[dict[str, Any]] = None
     #: Whether the source app explicitly marks this conversation as projectless.
     projectless: bool = False
+    #: The thinking/reasoning effort the app lists for this conversation, if any.
+    thinking_effort: str = ""
+    #: Whether the source app pins this conversation, when the app exposes pin state.
+    pinned: Optional[bool] = None
 
     def parts(self, characters: Optional[int]) -> Iterator[ExternalSession]:
         """What ``read`` gives, up to where each ``characters`` or so end, at last whole."""
@@ -312,92 +316,42 @@ def _write_records(
     branch_id: Optional[str] = None,
     branch_switched: bool = False,
     known_branches: Optional[set[str]] = None,
+    shown: bool = True,
 ) -> None:
-    """Point the records of an agent session at ``new_tip``: each that was at the old tip, or the shared one.
+    """Delegate external-sync ``harness_threads`` updates to :func:`thread_records.sync_external_tip`."""
+    from . import thread_records
 
-    When ``branch_id`` is given (the active branch receiving the external turns) and the thread
-    was owned by a different non-shared branch record (either because ``set_head`` switched to a
-    new branch on an external rewind, or because ``branch_id`` is a recorded descendant branch
-    distinct from the previous owning branch), migrate ownership onto ``branch_id`` and mark the
-    abandoned branch record ``handed_over`` so the next OpenProgram turn resumes the same
-    external thread instead of forking it.
-    """
-    def update(current: dict[str, Any]) -> dict[str, Any]:
-        threads = dict(current or {})
-        records = dict(threads.get(provider) or {})
-        now = {"seen": new_tip, "at": time.time(), "synced_at": time.time()}
-
-        def kept(record: dict[str, Any]) -> dict[str, Any]:
-            # It went on in the app: a failed turn's retry position no longer holds.
-            return {name: value for name, value in record.items() if name not in ("prior", "held_text")}
-
-        moved = [name for name, record in records.items() if isinstance(record, dict)
-                 and record.get("thread_id") == source_id and record.get("seen") == old_tip
-                 and not record.get("handed_over")]
-        shared_moved = [name for name in moved if records[name].get("shared")]
-        owned_moved = [name for name in moved if not records[name].get("shared")]
-        for name in shared_moved:
-            records[name] = {**kept(records[name]), **now}
-        if owned_moved:
-            # Non-Codex harnesses do not call resolve_thread_key() to map omitted branch_id ("main")
-            # onto active_branch_id, so leave an owned "main" record in place on those harnesses.
-            can_migrate = [
-                name for name in owned_moved
-                if branch_id and name != branch_id
-                and (name != SHARED_KEY or provider == "codex-harness")
-                and (branch_switched or (known_branches is not None and name in known_branches))
-            ]
-            if can_migrate and branch_id:
-                newest_name = max(can_migrate, key=lambda n: float(records[n].get("at") or 0))
-                base = kept(records[newest_name])
-                existing = records.get(branch_id)
-                merged_own: list[str] = []
-                for src_rec in (
-                    *(records[n] for n in can_migrate),
-                    *([existing] if isinstance(existing, dict) and existing.get("thread_id") == source_id else ()),
-                ):
-                    for tid in src_rec.get("own_turns") or ():
-                        if tid and tid not in merged_own:
-                            merged_own.append(tid)
-                migrated = {
-                    **(kept(existing) if isinstance(existing, dict) and existing.get("thread_id") == source_id else {}),
-                    **base,
-                    "thread_id": source_id,
-                    "shared": False,
-                    **now,
-                }
-                migrated.pop("handed_over", None)
-                if merged_own:
-                    migrated["own_turns"] = merged_own[-1000:]
-                records[branch_id] = migrated
-                for name in can_migrate:
-                    records[name] = {**kept(records[name]), "handed_over": True}
-                for name in owned_moved:
-                    if name not in can_migrate:
-                        updated = {**kept(records[name]), **now}
-                        updated.pop("handed_over", None)
-                        records[name] = updated
-            else:
-                for name in owned_moved:
-                    updated = {**kept(records[name]), **now}
-                    updated.pop("handed_over", None)
-                    records[name] = updated
-        if not moved:
-            name, old = SHARED_KEY, records.get(SHARED_KEY)
-            if isinstance(old, dict) and old.get("thread_id") not in (None, source_id):
-                # The main branch runs another session: this one's record stands beside it.
-                name = f"shared:{source_id}"
-                old = records.get(name)
-            records[name] = {**(kept(old) if isinstance(old, dict) and old.get("thread_id") == source_id else {}),
-                             "thread_id": source_id, "shared": True, **now}
-        threads[provider] = records
-        return threads
-
-    store.update_session_dict(session_id, THREADS_FIELD, update)
+    thread_records.sync_external_tip(
+        store,
+        session_id,
+        source_id,
+        old_tip,
+        new_tip,
+        provider,
+        branch_id=branch_id,
+        branch_switched=branch_switched,
+        known_branches=known_branches,
+        shown=shown,
+    )
 
 
 #: The branch settings a switch back to OpenProgram puts back (as the Harness chip keeps them).
 _RETURN_FIELDS = ("provider_override", "model_override", "thinking_effort")
+_VALID_SYNC_EFFORTS = frozenset({
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
+})
+_SYNC_EFFORT_ALIASES = {
+    "none": "off",
+    "extra high": "xhigh",
+}
+
+
+def _normalize_thinking_effort(raw: Any) -> Optional[str]:
+    text = " ".join(str(raw or "").strip().lower().replace("_", " ").replace("-", " ").split())
+    if not text or text in ("auto", "default"):
+        return None
+    mapped = _SYNC_EFFORT_ALIASES.get(text, text)
+    return mapped if mapped in _VALID_SYNC_EFFORTS else None
 
 
 def _model_ref(item: Item, news: Optional[News]) -> Optional[str]:
@@ -406,21 +360,182 @@ def _model_ref(item: Item, news: Optional[News]) -> Optional[str]:
     return f"{news.model_provider}:{news.model}" if news.model and news.model_provider else news.model or None
 
 
-def _link(store: Any, session_id: str, item: Item, news: Optional[News], tip: str, row: Optional[dict[str, Any]] = None) -> None:
+def _model_and_effort(item: Item, news: Optional[News]) -> tuple[Optional[str], Optional[str]]:
+    """Canonical ``(model_override, thinking_effort)`` reported by the external source."""
+    raw_model = _model_ref(item, news)
+    raw_effort = (news.thinking_effort if news is not None and news.thinking_effort else "") or item.thinking_effort
+    if item.agent == ANTIGRAVITY and raw_model:
+        from .antigravity_db import parse_model_selection
+        parsed_model, parsed_effort = parse_model_selection(raw_model, "")
+        if parsed_model:
+            raw_model = parsed_model
+        if not raw_effort and parsed_effort:
+            raw_effort = parsed_effort
+    effort = _normalize_thinking_effort(raw_effort)
+    return (raw_model or None), effort
+
+
+_settings_listener: Optional[Callable[[str], None]] = None
+
+
+def install_settings_listener(callback: Optional[Callable[[str], None]]) -> None:
+    """Register a server callback invoked when external sync updates a session's branch settings."""
+    global _settings_listener
+    _settings_listener = callback
+
+
+def notify_settings_changed(session_id: str) -> None:
+    """Notify the registered live server listener that ``session_id``'s branch settings changed."""
+    listener = _settings_listener
+    if listener is None:
+        return
+    try:
+        listener(session_id)
+    except Exception:  # noqa: BLE001 - best-effort live mirror sync
+        _log.debug("external settings listener failed for %s", session_id, exc_info=True)
+
+
+def _is_primary_source(row: dict[str, Any], item: Item, entry: Optional[dict[str, Any]] = None) -> bool:
+    """Whether ``item`` is the primary external source of ``row`` (or the only one linked)."""
+    imported = row.get("imported_from")
+    if isinstance(imported, dict):
+        primary_id = str(imported.get("source_id") or "")
+        primary_agent = str(imported.get("agent") or "")
+        if primary_id and item.id != primary_id:
+            return False
+        if primary_agent and item.agent != primary_agent:
+            return False
+        return True
+    return True
+
+
+def _sync_external_model(
+    store: Any,
+    session_id: str,
+    row: dict[str, Any],
+    item: Item,
+    news: Optional[News],
+    entry: dict[str, Any],
+    *,
+    branch_id: Optional[str] = None,
+) -> bool:
+    """Sync model and thinking effort changes from an external app onto the session branch.
+
+    Tracks the last observed external ``(synced_model, synced_effort)`` in ``entry`` so that
+    local picks made in OpenProgram are never overwritten until the external app itself moves
+    to a different model or effort.
+    """
+    if not item.provider or item.agent not in ENGINES:
+        return False
+    if not _is_primary_source(row, item, entry):
+        return False
+    ext_model, ext_effort = _model_and_effort(item, news)
+    if not ext_model and not ext_effort:
+        return False
+
+    provider, harness = ENGINES[item.agent]
+    from openprogram.state.store.session.branch_config import config_for_branch
+    target_branch = branch_id or row.get("active_branch_id")
+    current = config_for_branch(row, target_branch)
+    if current.get("harness") != harness and current.get("provider_override") != provider:
+        return False
+
+    has_prior = "synced_model" in entry or "synced_effort" in entry
+    prev_model = str(entry.get("synced_model") or "")
+    prev_effort = str(entry.get("synced_effort") or "")
+    next_model = ext_model or prev_model
+    next_effort = ext_effort or ("" if (ext_model or "").startswith("gemini-pro-orchestrator") else prev_effort)
+    if has_prior and next_model == prev_model and next_effort == prev_effort:
+        return False
+
+    updates: dict[str, Any] = {}
+    if ext_model and ext_model != current.get("model_override"):
+        updates["model_override"] = ext_model
+    if ext_effort is not None and ext_effort != current.get("thinking_effort"):
+        updates["thinking_effort"] = ext_effort
+    elif ext_model and ext_model.startswith("gemini-pro-orchestrator") and current.get("thinking_effort") is not None:
+        updates["thinking_effort"] = None
+
+    entry["synced_model"] = next_model
+    entry["synced_effort"] = next_effort
+    if not updates:
+        return False
+    store.update_branch_config(session_id, target_branch, updates)
+    notify_settings_changed(session_id)
+    return True
+
+
+def sync_external_pinned(
+    store: Any,
+    session_id: str,
+    row: dict[str, Any],
+    agent: str,
+    source_id: str,
+    ext_pinned: Optional[bool],
+    entry: dict[str, Any],
+) -> bool:
+    """Sync inbound ``pinned`` changes from an external app with anti-clobber protection.
+
+    Tracks ``synced_pinned`` in ``entry``:
+    - On first observation (``synced_pinned`` not yet recorded), adopts ``True`` without
+      unpinning a conversation the user already pinned in OpenProgram.
+    - On subsequent passes, applies both pin and unpin transitions only when the external
+      app itself changed from ``synced_pinned``.
+    """
+    if ext_pinned is None:
+        return False
+    imported = row.get("imported_from")
+    if isinstance(imported, dict):
+        primary_id = str(imported.get("source_id") or "")
+        primary_agent = str(imported.get("agent") or "")
+        if primary_id and source_id != primary_id:
+            return False
+        if primary_agent and agent != primary_agent:
+            return False
+
+    desired = bool(ext_pinned)
+    has_prior = "synced_pinned" in entry
+    prev = bool(entry.get("synced_pinned")) if has_prior else None
+    if has_prior and desired == prev:
+        return False
+    entry["synced_pinned"] = desired
+    current = bool(row.get("pinned"))
+    if not has_prior and not desired and current:
+        return False
+    if current == desired:
+        return False
+    store.update_session(session_id, pinned=desired)
+    return True
+
+
+def _link(
+    store: Any,
+    session_id: str,
+    item: Item,
+    news: Optional[News],
+    tip: str,
+    row: Optional[dict[str, Any]] = None,
+    entry: Optional[dict[str, Any]] = None,
+) -> None:
     """Run the conversation on its agent's engine, in the agent's own session. ``row``: it was here
     before its agent had an engine; the session has not seen what was said here since."""
     provider, harness = ENGINES[item.agent]
     values: dict[str, Any] = {"provider_override": provider, "harness": harness}
-    model = _model_ref(item, news)
+    model, effort = _model_and_effort(item, news)
     if model:
         values["model_override"] = model
+    if effort:
+        values["thinking_effort"] = effort
     if row is not None and row.get("head_id"):
         from openprogram.state.store.session.branch_config import config_for_branch
         current = config_for_branch(row, row.get("active_branch_id"))
-        values.update(model_override=model, thinking_effort=None)
+        values.update(model_override=model, thinking_effort=effort)
         if not current.get("harness"):
             values["harness_return"] = {name: current.get(name) for name in _RETURN_FIELDS}
     store.update_branch_config(session_id, None, values)
+    if isinstance(entry, dict) and (model or effort):
+        entry["synced_model"] = model or ""
+        entry["synced_effort"] = effort or ""
     _write_records(store, session_id, item.id, None, tip, provider)
 
 
@@ -444,6 +559,7 @@ class _Bringing:
         #: How many turns were added, and whether anything else changed.
         self.added = 0
         self.changed = False
+        self.shown = True
 
     def _is_open(self, at: int) -> bool:
         """Whether the turn at ``at`` of the news is still being answered."""
@@ -466,6 +582,7 @@ class _Bringing:
             entry.update(news.position, node=None, own=self._last_own(own))
             return
         after, shown = self._after(row, tip)
+        self.shown = shown
         if news.whole:
             new, branch = self._align(tip, own)
         else:
@@ -510,6 +627,7 @@ class _Bringing:
                     branch_id=active_branch,
                     branch_switched=branch_switched,
                     known_branches=known_branches,
+                    shown=shown,
                 )
             entry["last_node_id"] = last
         elif tip:
@@ -596,6 +714,19 @@ class _Bringing:
         while place + 1 < len(turns) and turns[place + 1].turn_id in own:
             place += 1
             stands = next((last for number, _user, _reply, _facts, last in follow if number is None), stands)
+        # Paginated rollout continuation (e.g. Codex ``history_mode="paginated"`` rolling into a
+        # new segment file with non-null ``history_base``): none of the new segment's turns appear
+        # in the prior segment's history yet, so append seamlessly instead of branching from ROOT.
+        is_paginated_rollover = (
+            common is None
+            and not self.news.rolled_back
+            and bool(self.news.continuation)
+            and bool(self.news.path)
+            and bool(self.entry.get("path"))
+            and self.news.path != self.entry.get("path")
+        )
+        if is_paginated_rollover:
+            return range(place + 1, len(turns)), None
         lost = [entry for entry in here[0 if common is None else common + 1:]
                 if entry[0] is not None and entry[3]["state"] != "purged" and not str(entry[3].get("text")).startswith(_INTERRUPTED)]
         was_own = self.entry.get("own")
@@ -714,12 +845,15 @@ def create(store: Any, item: Item, news: News, reading: Reading, session_id: str
         store.create_session(
             session_id, agent_id, title=news.title or AGENT_LABELS.get(item.agent, item.agent), source=source or item.agent, created_at=created,
             imported_from=imported_meta,
+            **({"pinned": True} if item.pinned is True else {}),
             **({"project_id": project_id} if project_id else {}))
+        if item.pinned is not None:
+            bringing.entry["synced_pinned"] = bool(item.pinned)
         bringing.write.root(created)
         bringing.append({})
         last = bringing.entry.get("last_node_id")
         if last and item.provider:
-            _link(store, session_id, item, news, last)
+            _link(store, session_id, item, news, last, entry=bringing.entry)
         store.update_session(session_id, updated_at=item.updated_at or news.updated_at or time.time())
     return _write(store, item, news, reading, open_now=open_now, into=into, session_id=session_id, create=True)
 
@@ -732,8 +866,21 @@ def append(store: Any, item: Item, news: News, entry: dict[str, Any], reading: R
 
     def into(bringing: _Bringing) -> None:
         row = store.get_session_meta(session_id) or {}
-        bringing.changed |= _retitle(store, session_id, row, news.title)
+        bringing.changed |= _retitle(
+            store, session_id, row, news.title,
+            agent=item.agent, source_id=item.id, entry=bringing.entry,
+        )
+        if item.pinned is not None:
+            bringing.changed |= sync_external_pinned(
+                store, session_id, row, item.agent, item.id, item.pinned, bringing.entry,
+            )
         bringing.append(row)
+        if bringing.shown:
+            latest_row = store.get_session_meta(session_id) or row
+            bringing.changed |= _sync_external_model(
+                store, session_id, latest_row, item, news, bringing.entry,
+                branch_id=latest_row.get("active_branch_id"),
+            )
         if bringing.added or bringing.changed:
             store.update_session(session_id, updated_at=item.updated_at or time.time())
     return _write(store, item, news, reading, open_now=open_now, into=into, session_id=session_id)
@@ -750,15 +897,35 @@ def _only_grows(news: News, entry: dict[str, Any], open_now: bool) -> bool:
             and news.turns[0].skip == entry["blocks"] and news.turns[0].skip > 0 and news.title == entry.get("title"))
 
 
-def _retitle(store: Any, session_id: str, row: dict[str, Any], title: str) -> bool:
+def _retitle(
+    store: Any,
+    session_id: str,
+    row: dict[str, Any],
+    title: str,
+    *,
+    agent: str = "",
+    source_id: str = "",
+    entry: Optional[dict[str, Any]] = None,
+) -> bool:
     """Adopt the source app's newer title unless manually renamed here.
 
     Also repairs conversations whose external title was overwritten by OpenProgram's
     automatic background titler (``_auto_titled`` without ``_user_titled``).
+
+    When a session follows multiple external threads (e.g. a split-off ``engine`` thread alongside
+    the primary imported thread), only the primary ``imported_from`` source may retitle the session.
     """
     imported = row.get("imported_from")
     clean = (title or "").strip()
     if not isinstance(imported, dict) or not clean:
+        return False
+    primary_id = str(imported.get("source_id") or "")
+    primary_agent = str(imported.get("agent") or "")
+    if source_id and primary_id and source_id != primary_id:
+        return False
+    if agent and primary_agent and agent != primary_agent:
+        return False
+    if isinstance(entry, dict) and entry.get("engine") and not primary_id:
         return False
     extra = row.get("extra_meta") or {}
     if extra.get("_user_titled"):
@@ -874,6 +1041,8 @@ class _One:
         stamp = item.stamp(open_now) if reading is None else reading.stamp
         if not asked and not whole and at_rest(item, entry, stamp, open_now):
             retitled = False
+            model_synced = False
+            pinned_synced = False
             raw_title = getattr(item, "title", "")
             clean_title = remove_secret_values(raw_title).strip() if raw_title else ""
             if session_id and clean_title:
@@ -887,13 +1056,52 @@ class _One:
                         # Re-read in case place_once updated imported_from without moving the session.
                         fresh = store.get_session_meta(session_id)
                         if fresh is not None:
-                            retitled = _retitle(store, session_id, fresh, clean_title)
+                            retitled = _retitle(
+                                store, session_id, fresh, clean_title,
+                                agent=item.agent, source_id=item.id, entry=entry,
+                            )
+            need_model_sync = False
+            if session_id and item.provider and (item.model or item.thinking_effort):
+                ext_model, ext_effort = _model_and_effort(item, None)
+                has_prior = "synced_model" in entry or "synced_effort" in entry
+                prev_model = str(entry.get("synced_model") or "")
+                prev_effort = str(entry.get("synced_effort") or "")
+                next_model = ext_model or prev_model
+                next_effort = ext_effort or prev_effort
+                need_model_sync = not has_prior or next_model != prev_model or next_effort != prev_effort
+            need_pin_sync = (
+                bool(session_id)
+                and item.pinned is not None
+                and ("synced_pinned" not in entry or bool(entry.get("synced_pinned")) != bool(item.pinned))
+            )
+            if session_id and (need_model_sync or need_pin_sync):
+                fresh = store.get_session_meta(session_id)
+                if fresh is not None:
+                    pair = store._open(session_id)
+                    if pair is not None:
+                        conv_rec = pair[0]
+                        with store._head_file_lock(conv_rec), conv_rec.writing() as w:
+                            now_entry = w.get(SPACE, source_key(item.agent, item.id)) or {}
+                            before_entry = dict(now_entry)
+                            if need_model_sync:
+                                model_synced = _sync_external_model(
+                                    store, session_id, fresh, item, None, now_entry,
+                                    branch_id=fresh.get("active_branch_id"),
+                                )
+                            if need_pin_sync:
+                                pinned_synced = sync_external_pinned(
+                                    store, session_id, fresh, item.agent, item.id, item.pinned, now_entry,
+                                )
+                            if now_entry != before_entry:
+                                w.put(SPACE, source_key(item.agent, item.id), now_entry)
+                                entry = {**now_entry, "session_id": session_id}
             if session_id:
                 self._stands(item, entry)
-            if placed or retitled:
+            if placed or retitled or model_synced or pinned_synced:
                 return {
                     "status": "unchanged", "turns_added": 0, "session_id": session_id,
                     **({"refreshed": True, "title": clean_title} if retitled else {}),
+                    **({"refreshed": True} if (model_synced or pinned_synced) else {}),
                     **placed,
                 }
             return None

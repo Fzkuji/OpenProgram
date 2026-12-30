@@ -44,7 +44,7 @@
 </tbody>
 </table>
 <ul>
-<li>gate 是 <code translate="no">tool.before</code> 和 <code translate="no">turn.stop</code>；唯一的 transform 是 <code translate="no">tool.result</code>，shell 钩子不能订阅。其余都是 notify：<a href="event-reference.zh.html">事件参考</a>。</li>
+<li>gate 包括 <code translate="no">tool.before</code>、<code translate="no">tool.finished</code>、<code translate="no">tool.finished_with_error</code>、<code translate="no">turn.before</code>、<code translate="no">session.context</code>、<code translate="no">turn.stop</code>、<code translate="no">subagent.start</code>、<code translate="no">context.pre_compact</code> 和 <code translate="no">permission.request</code>；唯一的 transform 是 <code translate="no">tool.result</code>，shell 钩子不能订阅。其余都是 notify：<a href="event-reference.zh.html">事件参考</a>。</li>
 <li>gate 要快：不调 LLM，不做慢 I/O。</li>
 <li>同一线程内对同一类型嵌套 <code translate="no">emit_gate</code> 会立即放行并警告。</li>
 <li><code translate="no">timeout_s</code> 是软总预算；超过后其余 gate 被跳过并警告。</li>
@@ -86,9 +86,9 @@ class Event:
 </table>
 
 <pre translate="no"><code>{"hooks": {"turn.stop": [{"command": "python check_done.py", "timeout": 30}]}}</code></pre>
-<p class="note"><code translate="no">config.json</code> 顶层的 <code translate="no">hooks</code> 键。<code translate="no">install_config_hooks()</code> 把 gate 类注册为同步 shell gate，notify 类注册为后台运行器（守护线程，忽略退出码）。修改在 worker 下次重启时生效。</p>
+<p class="note"><code translate="no">config.json</code> 顶层的 <code translate="no">hooks</code> 键，以及已显式信任的项目级 <code translate="no">&lt;project&gt;/.openprogram/hooks.json</code>（限定在该项目仓库根目录、脱敏环境变量并禁用 HTTP 请求头 <code translate="no">$ENV</code> 展开）。<code translate="no">install_config_hooks()</code> 把 gate 类注册为同步 shell gate，notify 类注册为后台运行器（守护线程，忽略退出码）。</p>
 <p class="note">命令在 macOS 和 Linux 上由 <code translate="no">/bin/sh</code> 运行，在 Windows 上由 bash 运行，没有 bash 时改用 PowerShell 并提示一次。条目可以写 <code translate="no">"shell": "powershell"</code>，或给出 <code translate="no">args</code>，不经 shell 直接运行 <code translate="no">command</code>（<a href="../distribution/windows-command-shell.zh.html#hook-shell">hook 用哪个 shell</a>）。事件以 UTF-8 JSON 从标准输入送入。</p>
-<p class="note">写 <code translate="no">"type": "http"</code> 的条目改为把事件发到 <code translate="no">url</code>，gate 上回复 block 或 403 即拒绝。写 <code translate="no">"type": "prompt"</code> 的条目让后台模型判断 gate 事件，回答 <code translate="no">{"ok", "reason"}</code>。两者出错都放行（<code translate="no">hook_handlers.py</code>）。</p>
+<p class="note">写 <code translate="no">"type": "http"</code> 的条目改为把事件发到 <code translate="no">url</code>，gate 上回复 block 或 403 即拒绝。写 <code translate="no">"type": "prompt"</code> 的条目让后台模型判断 gate 事件，回答 <code translate="no">{"ok", "reason"}</code>。写 <code translate="no">"type": "agent"</code> 的条目运行受限只读 <code translate="no">verifier</code> 子 Agent（<code translate="no">delegation="off"</code>、防递归），返回 <code translate="no">{"ok", "decision", "reason"}</code> 并遵守 <code translate="no">fail_closed</code>（<code translate="no">hook_handlers.py</code>）。</p>
 
 <details>
 <summary><code translate="no">turn.stop</code> 续跑循环</summary>

@@ -69,6 +69,8 @@ export interface PendingDecision {
   /** approval-only: danger level for card highlighting. */
   risk_level?: "low" | "medium" | "high";
   allowedScopes?: string[];
+  /** approval-only: exact permission rules saved if allowed for conversation or always. */
+  keptRules?: string[];
   /** The sub-agent that asks, when it is not the conversation's own agent. */
   askedBy?: string;
   /** approval-only: why it is asked, and what allowing it for longer covers. */
@@ -269,6 +271,8 @@ export interface AgentBadgeInfo {
    *  and that harness's agent choice (lib/models/harnesses.ts). */
   harness?: string | null;
   harness_agent?: string | null;
+  /** Whether an Antigravity chat is already linked to a running Antigravity App conversation. */
+  antigravity_app_thread?: boolean;
 }
 export interface AgentSettingsState {
   chat?: AgentBadgeInfo;

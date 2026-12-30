@@ -324,15 +324,24 @@ DEFAULT_MODEL = {"id": "default", "label": "Default", "default": True, "efforts"
 
 
 def options_of(answer: Optional[dict]) -> list:
-    """A session's models (``models`` in ``session/new``'s answer) as one ACP select option."""
-    models = (answer or {}).get("models") if isinstance(answer, dict) else None
-    if not isinstance(models, dict):
+    """A session's models (``models`` or ACP ``configOptions`` in ``session/new``'s answer) as one ACP select option."""
+    if not isinstance(answer, dict):
         return []
-    rows = [{"value": str(m["modelId"]), "name": str(m.get("name") or m["modelId"])}
-            for m in models.get("availableModels") or [] if isinstance(m, dict) and m.get("modelId")]
-    if not rows:
-        return []
-    return [{"id": "model", "currentValue": models.get("currentModelId"), "options": rows}]
+    models = answer.get("models")
+    if isinstance(models, dict):
+        rows = [{"value": str(m["modelId"]), "name": str(m.get("name") or m["modelId"])}
+                for m in models.get("availableModels") or [] if isinstance(m, dict) and m.get("modelId")]
+        if rows:
+            return [{"id": "model", "currentValue": models.get("currentModelId"), "options": rows}]
+    for option in answer.get("configOptions") or []:
+        if not isinstance(option, dict) or option.get("type") not in (None, "select"):
+            continue
+        if option.get("category") == "model" or (not option.get("category") and option.get("id") == "model"):
+            from openprogram.runtime.harnesses.acp.client import _rows
+            rows = _rows(option.get("options"))
+            if rows:
+                return [{"id": "model", "currentValue": option.get("currentValue"), "options": rows}]
+    return []
 
 
 def model_id(value: str) -> str:

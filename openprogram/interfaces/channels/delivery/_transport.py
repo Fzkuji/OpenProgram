@@ -133,6 +133,8 @@ MAX_CHARS: dict[str, int] = {
                          # 建议 4000 内显示最佳 — 我们取硬上限防丢内容)
     "discord":  1800,    # 硬上限 2000
     "wechat":   1800,    # iLink 无公开数字, 沿用保守值
+    "feishu":   4000,    # Feishu/Lark interactive markdown card chunk cap
+    "dingtalk": 4000,    # DingTalk Markdown message chunk cap (hard limit ~20KB)
 }
 
 # 渲染后的平台硬上限 — HTML escape / 标签会让 telegram 的渲染结果超出
@@ -141,6 +143,8 @@ HARD_CAPS: dict[str, int] = {
     "telegram": 4096,
     "discord":  2000,
     "slack":    40000,
+    "feishu":   24000,
+    "dingtalk": 18000,
 }
 
 # rate_limit 重试: 总共尝试 _RETRY_ATTEMPTS 次; 平台没给 Retry-After
@@ -321,8 +325,8 @@ def post_file(
 
 
 #: 出站能发进 thread 的平台. 其他平台的 thread 要么本身就是独立
-#: channel (Discord), 要么没有 thread (WeChat).
-_THREADED_PLATFORMS = frozenset({"telegram", "slack"})
+#: channel (Discord), 要么没有 thread (WeChat / DingTalk).
+_THREADED_PLATFORMS = frozenset({"telegram", "slack", "feishu"})
 
 
 def _thread_kwargs(platform: str, thread_id: Optional[str]) -> dict:
@@ -1253,6 +1257,8 @@ def add_reaction(platform: str, account_id: str, chat_id: str,
             return SendResult.success(message_id)
         except Exception as e:  # noqa: BLE001
             return _classify_network_error(e)
+    if platform == "feishu":
+        return _add_reaction_feishu(account_id, message_id)
     return SendResult.fail("not_supported", f"{platform} has no reactions")
 
 
@@ -1339,6 +1345,425 @@ def _wechat_typing(account_id: str, user_id: str, *, status: int) -> SendResult:
 
 
 # ---------------------------------------------------------------------------
+# Feishu / Lark — interactive Markdown card + PATCH in-place edits
+# ---------------------------------------------------------------------------
+
+def _feishu_error_result(
+    code: int,
+    msg: str,
+    status_code: int,
+    body: str,
+    retry_after_header: str,
+    feishu_mod: Any,
+) -> SendResult:
+    if status_code == 429 or code in feishu_mod.FEISHU_RATE_LIMIT_CODES:
+        return SendResult.fail(
+            "rate_limit",
+            f"Feishu rate limited (HTTP {status_code}, code={code})",
+            retryable=True,
+            retry_after=_extract_retry_after(body, retry_after_header),
+        )
+    if status_code in (401, 403) or code in feishu_mod.FEISHU_AUTH_ERROR_CODES:
+        return SendResult.fail("auth", f"Feishu auth failed (code={code})")
+    if status_code == 404 or code in feishu_mod.FEISHU_BAD_TARGET_CODES:
+        return SendResult.fail("bad_target", f"Feishu target rejected (code={code})")
+    if 500 <= status_code < 600:
+        return SendResult.fail("network", f"HTTP {status_code}", retryable=True)
+    detail = f"Feishu API error (code={code})"
+    if msg:
+        detail = f"{detail}: {' '.join(msg.split())[:180]}"
+    return SendResult.fail("unknown", detail)
+
+
+def _feishu_request(
+    account_id: str,
+    method: str,
+    path_builder: Callable[[str], str],
+    payload: dict[str, Any],
+    *,
+    success_id: Optional[str] = None,
+) -> SendResult:
+    from openprogram.interfaces.channels.implementations import feishu as _feishu
+
+    creds = _accounts.load_credentials("feishu", account_id)
+    if not creds.get("app_id") or not creds.get("app_secret"):
+        return SendResult.fail("auth", f"account {account_id} has no Feishu app_id/app_secret")
+
+    for attempt in range(2):
+        try:
+            api_base, token = _feishu.get_tenant_access_token(
+                account_id, creds=creds, force_refresh=(attempt > 0),
+            )
+        except _feishu.FeishuAuthError as exc:
+            return SendResult.fail("auth", str(exc))
+        except _feishu.FeishuAPIError as exc:
+            if exc.status_code == 429 or exc.code in _feishu.FEISHU_RATE_LIMIT_CODES:
+                return SendResult.fail(
+                    "rate_limit", str(exc), retryable=True, retry_after=exc.retry_after,
+                )
+            kind = "network" if exc.retryable else "unknown"
+            return SendResult.fail(kind, str(exc), retryable=exc.retryable)
+        except ValueError as exc:
+            return SendResult.fail("auth", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            return _classify_network_error(exc)
+
+        url = path_builder(api_base)
+        try:
+            with _borrow_safe_client(
+                "channel.feishu.api",
+                lambda: safe_client("channel.feishu.api"),
+            ) as client:
+                resp = client.request(
+                    method,
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json; charset=utf-8",
+                    },
+                    json=payload,
+                    timeout=15,
+                )
+        except Exception as exc:  # noqa: BLE001
+            return _classify_network_error(exc)
+
+        data: dict[str, Any] = {}
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                data = parsed
+        except ValueError:
+            pass
+        if "code" in data:
+            code = _feishu.parse_feishu_code(data, default=-1)
+        else:
+            code = 0 if resp.is_success else -1
+        if attempt == 0 and (
+            resp.status_code == 401 or code in _feishu.FEISHU_TOKEN_RETRY_CODES
+        ):
+            _feishu.invalidate_tenant_access_token(account_id, creds=creds)
+            continue
+
+        if not resp.is_success or code != 0:
+            err_msg = str(data.get("msg") or "")
+            if not err_msg and code == -1 and "code" in data:
+                err_msg = f"invalid code={data.get('code')!r}"
+            return _feishu_error_result(
+                code,
+                err_msg,
+                resp.status_code,
+                resp.text,
+                resp.headers.get("Retry-After", ""),
+                _feishu,
+            )
+
+        if success_id is not None:
+            return SendResult.success(success_id)
+        raw_data = data.get("data")
+        mid = str(raw_data.get("message_id") or "") if isinstance(raw_data, dict) else ""
+        if mid:
+            _feishu.remember_sent_message(account_id, mid)
+        return SendResult.success(mid)
+
+    return SendResult.fail("auth", "Feishu token refresh exhausted")
+
+
+def _post_feishu(
+    account_id: str,
+    target: str,
+    text: str,
+    thread_id: Optional[str] = None,
+) -> SendResult:
+    from openprogram.interfaces.channels.implementations import feishu as _feishu
+
+    card_json = json.dumps(_feishu.build_interactive_card(text), ensure_ascii=False)
+    clean_thread = str(thread_id or "").strip()
+    if clean_thread:
+        if not _feishu.is_valid_message_id(clean_thread):
+            return SendResult.fail("bad_target", f"invalid Feishu thread_id {clean_thread!r}")
+        return _feishu_request(
+            account_id,
+            "POST",
+            lambda api_base: f"{api_base}/open-apis/im/v1/messages/{clean_thread}/reply",
+            {
+                "msg_type": "interactive",
+                "content": card_json,
+                "reply_in_thread": True,
+            },
+        )
+    receive_id_type, receive_id = _feishu.resolve_receive_id(target)
+    if not receive_id:
+        return SendResult.fail("bad_target", f"malformed Feishu target {target!r}")
+    return _feishu_request(
+        account_id,
+        "POST",
+        lambda api_base: f"{api_base}/open-apis/im/v1/messages?receive_id_type={receive_id_type}",
+        {
+            "receive_id": receive_id,
+            "msg_type": "interactive",
+            "content": card_json,
+        },
+    )
+
+
+def _patch_feishu(
+    account_id: str,
+    target: str,
+    message_id: str,
+    text: str,
+) -> SendResult:
+    from openprogram.interfaces.channels.implementations import feishu as _feishu
+
+    if not _feishu.is_valid_message_id(message_id):
+        return SendResult.fail("bad_target", "invalid Feishu message_id")
+    card_json = json.dumps(_feishu.build_interactive_card(text), ensure_ascii=False)
+    return _feishu_request(
+        account_id,
+        "PATCH",
+        lambda api_base: f"{api_base}/open-apis/im/v1/messages/{message_id}",
+        {"content": card_json},
+        success_id=message_id,
+    )
+
+
+def _add_reaction_feishu(account_id: str, message_id: str) -> SendResult:
+    from openprogram.interfaces.channels.implementations import feishu as _feishu
+
+    if not _feishu.is_valid_message_id(message_id):
+        return SendResult.fail("bad_target", "invalid Feishu message_id")
+    return _feishu_request(
+        account_id,
+        "POST",
+        lambda api_base: f"{api_base}/open-apis/im/v1/messages/{message_id}/reactions",
+        {"reaction_type": {"emoji_type": "EYES"}},
+        success_id=message_id,
+    )
+
+
+# ---------------------------------------------------------------------------
+# DingTalk — sessionWebhook reply + OpenAPI v1.0 fallback
+# ---------------------------------------------------------------------------
+
+def _dingtalk_classify_error(
+    status_code: int,
+    data: dict[str, Any],
+    body: str,
+    retry_after_header: str,
+    dingtalk_mod: Any,
+) -> SendResult:
+    code = str(data.get("code") or data.get("errcode") or "")
+    msg = str(data.get("message") or data.get("errmsg") or "")
+    low_msg = msg.lower()
+    if (
+        status_code == 429
+        or code in dingtalk_mod.DINGTALK_RATE_LIMIT_CODES
+        or "qps" in low_msg
+        or "throttl" in low_msg
+    ):
+        return SendResult.fail(
+            "rate_limit",
+            f"DingTalk rate limited (HTTP {status_code}, code={code or '429'})",
+            retryable=True,
+            retry_after=_extract_retry_after(body, retry_after_header),
+        )
+    if status_code in (401, 403) or code in dingtalk_mod.DINGTALK_AUTH_ERROR_CODES:
+        return SendResult.fail("auth", f"DingTalk auth failed (code={code or status_code})")
+    if status_code == 404 or code in ("invalidConversationId", "invalidUserId", "robotNotInChat"):
+        return SendResult.fail("bad_target", f"DingTalk target rejected (code={code or status_code})")
+    if 500 <= status_code < 600:
+        return SendResult.fail("network", f"HTTP {status_code}", retryable=True)
+    detail = f"DingTalk API error (HTTP {status_code}, code={code or 'unknown'})"
+    if msg:
+        detail = f"{detail}: {' '.join(msg.split())[:180]}"
+    return SendResult.fail("unknown", detail)
+
+
+def _post_dingtalk_session_webhook(
+    account_id: str,
+    target: str,
+    webhook_url: str,
+    title: str,
+    text: str,
+    dingtalk_mod: Any,
+) -> tuple[SendResult | None, bool]:
+    """Send via DingTalk ``sessionWebhook``.
+
+    Returns ``(result, should_fallback_to_openapi)``.
+    """
+    try:
+        with _borrow_safe_client(
+            "channel.dingtalk.api",
+            lambda: safe_client("channel.dingtalk.api"),
+        ) as client:
+            resp = client.post(
+                webhook_url,
+                headers={"Content-Type": "application/json"},
+                json={
+                    "msgtype": "markdown",
+                    "markdown": {"title": title, "text": text},
+                },
+                timeout=15,
+            )
+    except Exception as exc:  # noqa: BLE001
+        return _classify_network_error(exc), False
+
+    data: dict[str, Any] = {}
+    try:
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            data = parsed
+    except ValueError:
+        pass
+
+    errcode = data.get("errcode", 0) if "errcode" in data else (0 if resp.is_success else -1)
+    errcode_ok = not isinstance(errcode, bool) and errcode in (0, "0")
+    if resp.is_success and errcode_ok:
+        return SendResult.success(""), False
+
+    result = _dingtalk_classify_error(
+        resp.status_code,
+        data,
+        resp.text,
+        resp.headers.get("Retry-After", ""),
+        dingtalk_mod,
+    )
+    if result.error_kind == "rate_limit":
+        return result, False
+    # Expired or rejected sessionWebhook: drop cached URL and fall back to OpenAPI.
+    if resp.status_code in (400, 401, 403, 404, 410) or not errcode_ok:
+        dingtalk_mod.invalidate_session_webhook(account_id, target)
+        return result, True
+    return result, False
+
+
+def _dingtalk_target_kind(
+    account_id: str,
+    target: str,
+    dingtalk_mod: Any,
+) -> tuple[bool, str, str]:
+    """Resolve ``(is_group, clean_target, cached_robot_code)``."""
+    clean = str(target or "").strip()
+    if clean.startswith("group:"):
+        return True, clean[6:].strip(), ""
+    if clean.startswith("user:"):
+        return False, clean[5:].strip(), ""
+    ctx = dingtalk_mod.get_chat_context(account_id, clean)
+    if ctx:
+        return (
+            ctx.get("chat_type") == "group",
+            clean,
+            str(ctx.get("robot_code") or "").strip(),
+        )
+    return clean.startswith("cid"), clean, ""
+
+
+def _post_dingtalk(account_id: str, target: str, text: str) -> SendResult:
+    from openprogram.interfaces.channels.implementations import dingtalk as _dingtalk
+
+    title = _dingtalk.markdown_title(text)
+    webhook_url = _dingtalk.get_session_webhook(account_id, target)
+    webhook_failure: SendResult | None = None
+    if webhook_url:
+        res, should_fallback = _post_dingtalk_session_webhook(
+            account_id, target, webhook_url, title, text, _dingtalk,
+        )
+        if res is not None and (res.ok or not should_fallback):
+            return res
+        webhook_failure = res
+
+    creds = _accounts.load_credentials("dingtalk", account_id)
+    app_key, app_secret, robot_code = _dingtalk.credentials_pair(creds)
+    if not app_key or not app_secret:
+        if webhook_failure is not None:
+            return webhook_failure
+        return SendResult.fail("auth", f"account {account_id} has no DingTalk app_key/app_secret")
+
+    is_group, clean_target, cached_robot_code = _dingtalk_target_kind(
+        account_id, target, _dingtalk,
+    )
+    if not clean_target:
+        return SendResult.fail("bad_target", f"malformed DingTalk target {target!r}")
+    effective_robot_code = robot_code or cached_robot_code
+    msg_param = json.dumps({"title": title, "text": text}, ensure_ascii=False)
+    if is_group:
+        url = f"{_dingtalk.DINGTALK_API_BASE}/v1.0/robot/groupMessages/send"
+        payload: dict[str, Any] = {
+            "robotCode": effective_robot_code,
+            "openConversationId": clean_target,
+            "msgKey": "sampleMarkdown",
+            "msgParam": msg_param,
+        }
+    else:
+        url = f"{_dingtalk.DINGTALK_API_BASE}/v1.0/robot/oToMessages/batchSend"
+        payload = {
+            "robotCode": effective_robot_code,
+            "userIds": [clean_target],
+            "msgKey": "sampleMarkdown",
+            "msgParam": msg_param,
+        }
+
+    for attempt in range(2):
+        try:
+            access_token = _dingtalk.get_access_token(
+                account_id, creds=creds, force_refresh=(attempt > 0),
+            )
+        except _dingtalk.DingTalkAuthError as exc:
+            return SendResult.fail("auth", str(exc))
+        except _dingtalk.DingTalkAPIError as exc:
+            if exc.status_code == 429 or exc.code in _dingtalk.DINGTALK_RATE_LIMIT_CODES:
+                return SendResult.fail(
+                    "rate_limit", str(exc), retryable=True, retry_after=exc.retry_after,
+                )
+            kind = "network" if exc.retryable else "unknown"
+            return SendResult.fail(kind, str(exc), retryable=exc.retryable)
+        except Exception as exc:  # noqa: BLE001
+            return _classify_network_error(exc)
+
+        try:
+            with _borrow_safe_client(
+                "channel.dingtalk.api",
+                lambda: safe_client("channel.dingtalk.api"),
+            ) as client:
+                resp = client.post(
+                    url,
+                    headers={
+                        "x-acs-dingtalk-access-token": access_token,
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=15,
+                )
+        except Exception as exc:  # noqa: BLE001
+            return _classify_network_error(exc)
+
+        data: dict[str, Any] = {}
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                data = parsed
+        except ValueError:
+            pass
+        code = str(data.get("code") or "")
+        if attempt == 0 and (
+            resp.status_code == 401 or code in _dingtalk.DINGTALK_TOKEN_RETRY_CODES
+        ):
+            _dingtalk.invalidate_access_token(account_id, creds=creds)
+            continue
+
+        if not resp.is_success or (code and code not in ("0", "OK", "ok")):
+            return _dingtalk_classify_error(
+                resp.status_code,
+                data,
+                resp.text,
+                resp.headers.get("Retry-After", ""),
+                _dingtalk,
+            )
+        return SendResult.success(str(data.get("processQueryKey") or ""))
+
+    return SendResult.fail("auth", "DingTalk access_token refresh exhausted")
+
+
+# ---------------------------------------------------------------------------
 # Dispatch tables
 # ---------------------------------------------------------------------------
 
@@ -1347,13 +1772,16 @@ _POSTERS = {
     "discord":  _post_discord,
     "slack":    _post_slack,
     "wechat":   _post_wechat,
+    "feishu":   _post_feishu,
+    "dingtalk": _post_dingtalk,
 }
 
 _PATCHERS = {
     "telegram": _patch_telegram,
     "discord":  _patch_discord,
     "slack":    _patch_slack,
-    # wechat: 不支持 edit, 缺这一项 → patch_message 返回 not_supported
+    "feishu":   _patch_feishu,
+    # wechat / dingtalk: 不支持 edit, 缺这两项 → patch_message 返回 not_supported
 }
 
 _FILE_POSTERS = {

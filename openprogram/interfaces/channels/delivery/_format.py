@@ -263,6 +263,6 @@ def _render_plain(text: str) -> str:
 _RENDERERS = {
     "telegram": _render_telegram,
     "slack": _render_slack,
-    # discord: 原生 markdown, 无条目 → render() 原样返回
+    # discord / feishu / dingtalk: 原生 markdown, 无条目 → render() 原样返回
     "wechat": _render_plain,
 }

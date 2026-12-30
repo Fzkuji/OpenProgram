@@ -358,8 +358,12 @@ def read_claude_code(machine: Any = None) -> dict:
     entry["models"] = [{
         "id": str(row.get("value")), "label": str(row.get("displayName") or row.get("value")),
         "default": row.get("value") == "default",
-        "efforts": [str(level) for level in row.get("supportedEffortLevels") or []],
+        "efforts": (
+            [] if row.get("supportsEffort") is False
+            else [str(level) for level in row.get("supportedEffortLevels") or []]
+        ),
         "default_effort": None, "images": True, "personality": False,
+        **({"resolved_model": str(row["resolvedModel"])} if row.get("resolvedModel") else {}),
     } for row in answer.get("models") or [] if isinstance(row, dict) and row.get("value")]
     agents = [{"id": "default", "label": "Default", "kind": "default", "default": True}]
     for agent in answer.get("agents") or []:
@@ -577,11 +581,11 @@ def _stamp(harness_id: str) -> Optional[list]:
         return [kept.stamp_of(client.binary_path()), (home / "auth.json").exists(), kept.stamp_of(home / "config.toml")]
     if harness_id == "claude-code":
         from openprogram.runtime.harnesses.claude_code import account, client
-        return [kept.stamp_of(client.binary_path()), account.mark(), kept.stamp_of(account.folder() / "agents")]
+        return [2, kept.stamp_of(client.binary_path()), account.mark(), kept.stamp_of(account.folder() / "agents")]
     if harness_id == "deepseek-harness":
         from openprogram.runtime.harnesses.deepseek import client
         home = client.dsh_home()
-        return [kept.stamp_of(client.binary_path()), client.app_version(), kept.stamps_of(
+        return [2, kept.stamp_of(client.binary_path()), client.app_version(), kept.stamps_of(
             [*sorted(home.glob("*.yaml")), home / "cordis.patch.yml", *sorted(home.glob("profiles/*/*.yml"))])]
     if harness_id == "gemini-cli":
         from openprogram.runtime.harnesses.gemini_cli import client
@@ -591,7 +595,7 @@ def _stamp(harness_id: str) -> Optional[list]:
         return [kept.stamp_of(client.binary_path()), client.configured()]
     if harness_id == "cursor":
         from openprogram.runtime.harnesses.cursor import client
-        return [kept.stamp_of(client.binary_path())]
+        return [2, kept.stamp_of(client.binary_path())]
     if harness_id != "antigravity":
         return None
     from openprogram.runtime.harnesses.antigravity import agy, client
@@ -879,6 +883,13 @@ def harness_model(provider: str, model_id: Optional[str], machine: Any = None) -
                 return model
             if any(isinstance(v, dict) and v.get("id") == model_id for v in model.get("variants") or []):
                 return model
+        if model_id:
+            for model in models:
+                if model.get("resolved_model") == model_id and model.get("id") != "default":
+                    return model
+            for model in models:
+                if model.get("resolved_model") == model_id:
+                    return model
         if embedded is not None:
             for model in models:
                 if model.get("id") == base:

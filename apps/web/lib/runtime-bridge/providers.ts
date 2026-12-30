@@ -3,7 +3,7 @@ import { adoptBranchIdentity, adoptStoredControls } from "@/lib/agents/branch-se
 /** Reads the model settings of conversations into the store. */
 
 import { useSessionStore, type AgentBadgeInfo } from "@/lib/session-store";
-import { writeSessionUiSnapshot } from "@/lib/session-store/session-ui-snapshot";
+import { seedAntigravityPreset, writeSessionUiSnapshot } from "@/lib/session-store/session-ui-snapshot";
 
 /* ===== Agent settings ============================================ */
 
@@ -47,7 +47,14 @@ type AgentSettingsReply = {
   branch_id?: unknown;
   active_branch_id?: unknown;
   settings?: unknown;
+  external_permission_preset?: unknown;
 };
+
+function adoptExternalPermissionPreset(data: AgentSettingsReply): void {
+  if (!("external_permission_preset" in data)) return;
+  const raw = data.external_permission_preset;
+  seedAntigravityPreset(typeof raw === "string" && raw ? raw : null);
+}
 
 /** Keep one conversation's own model settings, for the composer of the pane
  *  that shows it; a slot without a provider and model hides its chip. */
@@ -105,6 +112,7 @@ export function applySessionAgentSettingsSnapshot(
     settingsBranch(data),
   );
   adoptStoredControls(sessionId, data.settings);
+  adoptExternalPermissionPreset(data);
   rememberSessionAgentSettings(sessionId, data);
   persistAgentSettingsUiSnapshot(sessionId, data);
   if (options?.updateFocused) {
@@ -125,6 +133,7 @@ export async function loadSessionAgentSettings(sessionId: string, options: Setti
     if (accept(data)) {
       adoptBranchIdentity(sessionId, useSessionStore.getState().composerSettingsBySession[sessionId]?.active_branch_id ?? null, settingsBranch(data));
       adoptStoredControls(sessionId, data.settings);
+      adoptExternalPermissionPreset(data);
       rememberSessionAgentSettings(sessionId, data);
       persistAgentSettingsUiSnapshot(sessionId, data);
     }
@@ -159,6 +168,7 @@ export async function loadAgentSettings(options: SettingsReadOptions = {}): Prom
     if (read && !read.accept(newSettings)) return;
     if (sid) adoptBranchIdentity(sid, useSessionStore.getState().composerSettingsBySession[sid]?.active_branch_id ?? null, settingsBranch(newSettings));
     if (sid) adoptStoredControls(sid, newSettings.settings);
+    adoptExternalPermissionPreset(newSettings);
     if (sid) {
       rememberSessionAgentSettings(sid, newSettings);
       persistAgentSettingsUiSnapshot(sid, newSettings);

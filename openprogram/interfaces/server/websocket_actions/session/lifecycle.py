@@ -201,6 +201,7 @@ async def handle_rename_session(ws, cmd: dict):
             return
         if session_id in _s._sessions:
             _s._sessions[session_id]["title"] = title
+        await run_for_conversation(session_id, _sync_antigravity_annotations, session_id, title=title)
         await reply("ok", title)
 
     if title:
@@ -334,6 +335,12 @@ async def handle_side_question(ws, cmd: dict):
     return task
 
 
+def _sync_antigravity_annotations(session_id: str, *, title: str | None = None, pinned: bool | None = None) -> None:
+    """Propagate manual title/pin updates to Antigravity App on a background worker thread."""
+    from openprogram.runtime.harnesses.archive_sync import schedule_antigravity_annotations
+    schedule_antigravity_annotations(session_id, title=title, pinned=pinned)
+
+
 def _llm_rename(session_id: str) -> tuple[str | None, list[str]]:
     """Generate a title via LLM for the current branch, from the same
     context background titling uses (``build_title_context``), and name
@@ -456,6 +463,8 @@ async def handle_update_session_flags(ws, cmd: dict):
             from openprogram.runtime.harnesses.archive_sync import schedule_sync
             await run_for_conversation(session_id, archive_changed, session_id, fields["archived"])
             await run_for_conversation(session_id, schedule_sync, session_id, fields["archived"])
+        if "pinned" in fields and bool(fields["pinned"]) != bool(before.get("pinned")):
+            await run_for_conversation(session_id, _sync_antigravity_annotations, session_id, pinned=bool(fields["pinned"]))
         await reply("ok", **fields)
 
 

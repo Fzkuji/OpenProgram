@@ -20,15 +20,21 @@ CLAUDE_EVENTS: dict[str, str] = {
     "PreToolUse": "tool.before",
     "PostToolUse": "tool.finished",
     "PostToolUseFailure": "tool.finished_with_error",
+    "PermissionRequest": "permission.request",
+    "PermissionDenied": "security.permission_denied",
+    "FileChanged": "file.changed",
     "UserPromptSubmit": "turn.before",
     "Stop": "turn.stop",
     "StopFailure": "turn.failed",
     "SessionStart": "session.context",
+    "SessionEnd": "session.end",
     "SubagentStart": "subagent.start",
     "SubagentStop": "subagent.stop",
     "PreCompact": "context.pre_compact",
     "PostCompact": "context.compacted",
     "Notification": "notification.emit",
+    "WorktreeCreate": "worktree.created",
+    "WorktreeRemove": "worktree.removed",
 }
 #: The notify events of the same moments, for an entry that names one: it is told in the
 #: background, reads the same input and answers nothing.
@@ -83,8 +89,24 @@ def _subjects(event: Any) -> tuple[str, ...]:
     """What a matcher is compared with for ``event``."""
     payload = getattr(event, "payload", None) or {}
     kind = str(getattr(event, "type", "") or "")
-    if kind.startswith("tool."):
+    if kind.startswith("tool.") or kind in ("permission.request", "security.permission_denied"):
         return tool_names(str(payload.get("tool") or ""))
+    if kind == "file.changed":
+        raw_path = str(payload.get("path") or "")
+        names = [raw_path]
+        if raw_path:
+            base = Path(raw_path).name
+            if base and base not in names:
+                names.append(base)
+        op = str(payload.get("op") or "")
+        if op and op not in names:
+            names.append(op)
+        return tuple(name for name in names if name)
+    if kind in ("worktree.created", "worktree.removed"):
+        names = (str(payload.get("branch") or ""), str(payload.get("path") or ""))
+        return tuple(name for name in names if name)
+    if kind == "session.end":
+        return (str(payload.get("reason") or ""),)
     if kind.startswith("subagent."):
         return (subagent_of(event),)
     if kind == "notification.emit":
@@ -133,7 +155,10 @@ def matcher_problem(matcher: Any) -> str:
 
 
 #: The tool events a condition (``if``) is read on; a hook that has one runs on no other event.
-_CONDITIONAL = frozenset({"tool.before", "tool.finished", "tool.finished_with_error", "tool.after", "tool.failed"})
+_CONDITIONAL = frozenset({
+    "tool.before", "tool.finished", "tool.finished_with_error", "tool.after", "tool.failed",
+    "permission.request",
+})
 
 
 def condition_holds(condition: Any, event: Any) -> bool:
@@ -169,6 +194,24 @@ def project_dir(event: Any) -> str:
     except Exception:  # noqa: BLE001 - a hook runs without it
         folder = None
     if not folder:
+        payload = getattr(event, "payload", None) or {}
+        kind = str(getattr(event, "type", "") or "")
+        for key in (
+            ("source_repo", "path", "working_dir", "cwd")
+            if kind in ("worktree.created", "worktree.removed")
+            else ("working_dir", "cwd", "source_repo")
+        ):
+            raw = payload.get(key)
+            if isinstance(raw, str) and raw.strip() and Path(raw).is_dir():
+                folder = raw
+                break
+        if not folder and kind == "file.changed":
+            raw_path = payload.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                parent = Path(raw_path).expanduser().parent
+                if parent.is_dir():
+                    folder = str(parent)
+    if not folder:
         from openprogram.state.paths import configured_workdir
         folder = configured_workdir()
     return str(folder) if folder and Path(folder).is_dir() else ""
@@ -182,10 +225,31 @@ def hook_input(event: Any) -> dict[str, Any]:
         return {}
     payload = getattr(event, "payload", None) or {}
     fields: dict[str, Any] = {"session_id": session_of(event), "cwd": project_dir(event), "hook_event_name": name}
-    if kind.startswith("tool."):
+    if kind.startswith("tool.") or kind == "permission.request":
         fields.update(tool_name=_claude_tool(str(payload.get("tool") or "")), tool_input=payload.get("args") or {},
                       tool_use_id=payload.get("tool_call_id") or "")
-    if kind in ("tool.finished", "tool.after"):
+    if kind == "permission.request":
+        fields.update(approval_reason=payload.get("approval_reason") or "",
+                      risk_level=payload.get("risk_level") or "")
+    elif kind == "security.permission_denied":
+        fields.update(tool_name=_claude_tool(str(payload.get("tool") or "")),
+                      reason=payload.get("reason_code") or "",
+                      layer=payload.get("layer") or "")
+    elif kind == "file.changed":
+        fields.update(file_path=payload.get("path") or "",
+                      event=payload.get("op") or "change")
+    elif kind in ("worktree.created", "worktree.removed"):
+        fields.update(worktree_id=payload.get("worktree_id") or "",
+                      worktree_path=payload.get("path") or "",
+                      branch=payload.get("branch") or "",
+                      source_repo=payload.get("source_repo") or "")
+        if kind == "worktree.created":
+            fields["base_ref"] = payload.get("base_ref") or ""
+        else:
+            fields["reason"] = payload.get("reason") or ""
+    elif kind == "session.end":
+        fields["reason"] = payload.get("reason") or ""
+    elif kind in ("tool.finished", "tool.after"):
         fields["tool_response"] = payload.get("result_text") or ""
     elif kind in ("tool.finished_with_error", "tool.failed"):
         fields["error"] = payload.get("error_text") or ""

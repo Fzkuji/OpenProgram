@@ -87,8 +87,14 @@ export function blockingText(
 
 export type RewindPoint = {
   msg_id: string;
+  assistant_msg_id?: string | null;
   user_text?: string;
   summary?: string;
+  created_at?: number;
+  files_affected?: string[];
+  file_count?: number;
+  additions?: number;
+  deletions?: number;
   code_available?: boolean;
 };
 

@@ -191,6 +191,10 @@
     "en": "Chat channels",
     "zh": "聊天渠道"
   },
+  "integrations/github-action.html": {
+    "en": "GitHub Action",
+    "zh": "GitHub Action"
+  },
   "integrations/anthropic.html": {
     "en": "Anthropic API",
     "zh": "Anthropic API"

@@ -56,7 +56,7 @@
 <thead class="sr"><tr><th scope="col">方面</th><th scope="col">规则</th></tr></thead>
 <tbody>
 <tr><th scope="row">形式（<code translate="no">plugins/hooks.py</code>）</th><td>内联或 JSON 文件。OpenProgram：<code translate="no">{event: [{command, timeout, shell, args}]}</code>，同 <code translate="no">config.json</code>；<code translate="no">shell</code> 和 <code translate="no">args</code> 可选（<a href="../../distribution/windows-command-shell.zh.html#hook-shell">hook 用哪个 shell</a>，包括在沙箱里）。Claude Code：<code translate="no">{hooks: {PreToolUse: [{matcher, hooks: [{type: "command", command, shell, args}]}]}}</code></td></tr>
-<tr><th scope="row"><code translate="no">CLAUDE_EVENTS</code></th><td><code translate="no">PreToolUse</code> → <code translate="no">tool.before</code>，<code translate="no">PostToolUse</code> → <code translate="no">tool.after</code>，<code translate="no">UserPromptSubmit</code> → <code translate="no">chat.before_send</code>，<code translate="no">Stop</code> → <code translate="no">turn.stop</code>，<code translate="no">SessionStart</code> → <code translate="no">session.start</code></td></tr>
+<tr><th scope="row"><code translate="no">CLAUDE_EVENTS</code></th><td>将 18 个 Claude Code 钩子事件映射到 OpenProgram 对应事件（含 <code translate="no">PreToolUse</code>、<code translate="no">PostToolUse</code>、<code translate="no">UserPromptSubmit</code>、<code translate="no">Stop</code>、<code translate="no">SessionStart</code>、<code translate="no">SessionEnd</code>、<code translate="no">PermissionRequest</code>、<code translate="no">PermissionDenied</code>、<code translate="no">FileChanged</code>、<code translate="no">WorktreeCreate</code> 与 <code translate="no">WorktreeRemove</code>）；见 <a href="../../../../capabilities/hooks.zh.html#events">Hook</a></td></tr>
 <tr><th scope="row">替换</th><td><code translate="no">${CLAUDE_PLUGIN_ROOT}</code> 是插件目录；<code translate="no">matcher</code> 是匹配事件 <code translate="no">tool</code> 的正则</td></tr>
 <tr><th scope="row">执行（<code translate="no">runtime/events/shell_hooks.py</code>）</th><td>事件以 JSON 传入 stdin。关卡事件上退出码 2 表示拒绝，stderr 为原因；其他退出码放行。到时限时结束 shell，在 Windows 上结束整个进程树。环境变量去掉凭据。<code translate="no">verified</code> 有操作系统沙箱时在沙箱里运行，否则在主机 shell 里运行；<code translate="no">community</code> 只在沙箱里运行</td></tr>
 <tr><th scope="row">没有沙箱时的 <code translate="no">community</code></th><td>在 Windows 上，除非 <code translate="no">sandbox.unavailable_policy</code> 是 <code translate="no">refuse</code>，<code translate="no">hooks.mount</code> 不挂载这个钩子，已加载插件的 <code translate="no">error</code> 说明原因。其他系统上照常挂载，关卡钩子拒绝</td></tr>
@@ -68,7 +68,7 @@
 <thead class="sr"><tr><th scope="col">事件类型（<code translate="no">runtime/events/registry.py</code>）</th><th scope="col">行为</th></tr></thead>
 <tbody>
 <tr><th scope="row">notify</th><td>观察者；忽略返回值</td></tr>
-<tr><th scope="row">gate</th><td>可否决（<code translate="no">tool.before</code>、<code translate="no">turn.stop</code>）</td></tr>
+<tr><th scope="row">gate</th><td>可否决（<code translate="no">tool.before</code>、<code translate="no">tool.finished</code>、<code translate="no">tool.finished_with_error</code>、<code translate="no">turn.before</code>、<code translate="no">session.context</code>、<code translate="no">turn.stop</code>、<code translate="no">subagent.start</code>、<code translate="no">context.pre_compact</code>、<code translate="no">permission.request</code>）</td></tr>
 <tr><th scope="row">transform</th><td>每个改写器收到 <code translate="no">(event, value)</code> 并返回新值；<code translate="no">None</code> 保持原值；抛异常的被跳过</td></tr>
 </tbody>
 </table>

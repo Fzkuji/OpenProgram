@@ -955,12 +955,7 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
         ctx.pushSystem(tr('Review is unavailable in this terminal session.', '此终端会话不能使用 review。'));
         return true;
       }
-      const target = args.join(' ').trim();
-      ctx.submitChat(
-        target
-          ? `Review the current code changes against ${target}. Focus on correctness, regressions, security, and missing tests. Report findings first with file and line references; do not modify files.`
-          : 'Review the current working-tree changes. Focus on correctness, regressions, security, and missing tests. Report findings first with file and line references; do not modify files.',
-      );
+      ctx.submitChat(reviewPrompt(args.join(' ')));
       return true;
     }
 
@@ -1286,6 +1281,22 @@ export function handleSlash(line: string, ctx: SlashContext): boolean {
 
 /** /context as text: the same five categories as the Web context panel
  *  (apps/web/components/chat/badges/context-breakdown-panel.tsx). */
+/** Structured read-only code-review prompt aligned with openprogram/runtime/commands/workflow_prompts.py. */
+export function reviewPrompt(rawArgs = ''): string {
+  const target = rawArgs.trim().replace(/\s+/g, ' ');
+  if (!target) {
+    return `Review the current working-tree code changes. Inspect the diff (\`git status\`, \`git diff\`, and \`git diff --cached\`, plus relevant untracked files; diff against the base branch when the working tree is clean), then read the surrounding code each change depends on.\n\nFocus on correctness, regressions, edge cases, security, and missing tests. Report findings first, most severe first, with concrete file and line references, the impact, and the fix. Leave out style nitpicks and issues the change did not touch. Say plainly when you find nothing; do not modify files.`;
+  }
+  const lowered = target.toLowerCase();
+  if (lowered === 'staged' || lowered === '--staged' || lowered === '--cached') {
+    return `Review the current staged code changes. Inspect the staged diff (\`git diff --cached\` and \`git status\`), then read the surrounding code each change depends on.\n\nFocus on correctness, regressions, edge cases, security, and missing tests. Report findings first, most severe first, with concrete file and line references, the impact, and the fix. Leave out style nitpicks and issues the change did not touch. Say plainly when you find nothing; do not modify files.`;
+  }
+  if (lowered === 'unstaged' || lowered === '--unstaged') {
+    return `Review the current unstaged working-tree code changes. Inspect the unstaged diff (\`git diff\` and \`git status\`), then read the surrounding code each change depends on.\n\nFocus on correctness, regressions, edge cases, security, and missing tests. Report findings first, most severe first, with concrete file and line references, the impact, and the fix. Leave out style nitpicks and issues the change did not touch. Say plainly when you find nothing; do not modify files.`;
+  }
+  return `Review the current code changes against ${target}. Inspect the relevant diff (e.g. \`git diff ${target}...HEAD\` or \`git diff ${target}\` when \`${target}\` is a branch or ref, or the matching paths/scope in the working tree), then read the surrounding code each change depends on.\n\nFocus on correctness, regressions, edge cases, security, and missing tests. Report findings first, most severe first, with concrete file and line references, the impact, and the fix. Leave out style nitpicks and issues the change did not touch. Say plainly when you find nothing; do not modify files.`;
+}
+
 /** What /init asks the agent to do, as Claude Code's and Codex's /init ask
  *  theirs: read the project and write the AGENTS.md every turn reads. */
 export const INIT_PROMPT = [

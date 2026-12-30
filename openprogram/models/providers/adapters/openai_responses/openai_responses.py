@@ -47,6 +47,12 @@ if TYPE_CHECKING:
 _ONE_TOOL_PER_NAME = frozenset({"xai", "xai-subscription"})
 
 
+def _partial_recovery_mod():
+    from openprogram.models.providers.streams import partial_recovery
+
+    return partial_recovery
+
+
 def stream_openai_responses(
     model: "Model",
     context: "Context",
@@ -102,48 +108,70 @@ def stream_openai_responses(
 
             ev_stream.push({"type": "start", "partial": output})
 
-            openai_stream = None
+            from openprogram.models.providers.types import Usage
             from openprogram.models.providers.usage_port import observe_headers
 
-            if responses_ws_enabled(getattr(model, "provider", None), resolved_base_url):
-                openai_stream = await try_open_responses_ws_turn(
-                    base_url=resolved_base_url,
-                    api_key=api_key,
-                    headers=resolved_headers,
-                    body=params,
-                    signal=opts.get("signal"),
-                    on_headers=lambda hdrs: observe_headers(
-                        model.provider,
-                        api_key,
-                        hdrs,
+            _raw_pr = opts.get("partial_recovery")
+            partial_recovery_on = (
+                bool(_raw_pr)
+                if isinstance(_raw_pr, bool)
+                else (
+                    str(_raw_pr).strip().lower() in ("1", "true", "yes", "on")
+                    if _raw_pr is not None
+                    else os.environ.get("OPENPROGRAM_PARTIAL_RECOVERY", "").strip().lower() in ("1", "true", "yes", "on")
+                )
+            )
+            continuations_used = 0
+            accumulated_usage = Usage()
+            base_params = params
+            base_input = list(params["input"]) if isinstance(params.get("input"), list) else None
+            active_params = params
+            _sig = opts.get("signal")
+
+            async def _open_stream(req_params: dict[str, Any]) -> Any:
+                stream_obj = None
+                if responses_ws_enabled(getattr(model, "provider", None), resolved_base_url):
+                    stream_obj = await try_open_responses_ws_turn(
+                        base_url=resolved_base_url,
+                        api_key=api_key,
+                        headers=resolved_headers,
+                        body=req_params,
+                        signal=_sig,
+                        on_headers=lambda hdrs: observe_headers(
+                            model.provider,
+                            api_key,
+                            hdrs,
+                            account=_conn.credential_id if _conn else None,
+                        ),
+                    )
+                if stream_obj is None:
+                    client = _create_client(
+                        model, context, api_key, opts.get("headers"),
+                        conn_base_url=conn_base_url, conn_headers=conn_headers,
+                        session_id=opts.get("session_id"),
+                        idempotency_key=(
+                            opts.get("idempotency_key")
+                            if opts.get("supports_idempotency_key") else None
+                        ),
+                    )
+                    try:
+                        stream_obj = await client.responses.create(**prebuilt(req_params))
+                    except Exception as create_exc:
+                        if "previous_response_id" not in req_params or not _is_stale_prev_response_err(create_exc):
+                            raise
+                        retry_params = dict(req_params)
+                        retry_params.pop("previous_response_id", None)
+                        retry_params["input"] = convert_responses_messages(model, context)
+                        stream_obj = await client.responses.create(**prebuilt(retry_params))
+                    # Per-minute headroom (``x-ratelimit-*``) the reply carries.
+                    observe_headers(
+                        model.provider, api_key,
+                        getattr(getattr(stream_obj, "response", None), "headers", None),
                         account=_conn.credential_id if _conn else None,
-                    ),
-                )
-            if openai_stream is None:
-                client = _create_client(
-                    model, context, api_key, opts.get("headers"),
-                    conn_base_url=conn_base_url, conn_headers=conn_headers,
-                    session_id=opts.get("session_id"),
-                    idempotency_key=(
-                        opts.get("idempotency_key")
-                        if opts.get("supports_idempotency_key") else None
-                    ),
-                )
-                try:
-                    openai_stream = await client.responses.create(**prebuilt(params))
-                except Exception as create_exc:
-                    if "previous_response_id" not in params or not _is_stale_prev_response_err(create_exc):
-                        raise
-                    retry_params = dict(params)
-                    retry_params.pop("previous_response_id", None)
-                    retry_params["input"] = convert_responses_messages(model, context)
-                    openai_stream = await client.responses.create(**prebuilt(retry_params))
-                # Per-minute headroom (``x-ratelimit-*``) the reply carries.
-                observe_headers(
-                    model.provider, api_key,
-                    getattr(getattr(openai_stream, "response", None), "headers", None),
-                    account=_conn.credential_id if _conn else None,
-                )
+                    )
+                return stream_obj
+
+            openai_stream = await _open_stream(active_params)
 
             if params.get("stream") is False and (
                 params.get("background") or not hasattr(openai_stream, "__aiter__")
@@ -154,7 +182,6 @@ def stream_openai_responses(
                     TextContent,
                     ThinkingContent,
                     ToolCall,
-                    Usage,
                 )
 
                 raw_dict = (
@@ -243,18 +270,90 @@ def stream_openai_responses(
                 ev_stream.end(output)
                 return
 
-            await read_responses_reply(
-                openai_stream,
-                output,
-                ev_stream,
-                model,
-                service_tier=opts.get("service_tier"),
-                apply_service_tier_pricing=_apply_service_tier_pricing,
-                signal=opts.get("signal"),
-            )
+            while True:
+                try:
+                    await read_responses_reply(
+                        openai_stream,
+                        output,
+                        ev_stream,
+                        model,
+                        service_tier=opts.get("service_tier"),
+                        apply_service_tier_pricing=_apply_service_tier_pricing,
+                        signal=_sig,
+                    )
+                    break
+                except Exception as stream_exc:
+                    if _sig is not None and callable(getattr(_sig, "is_set", None)) and _sig.is_set():
+                        raise
+                    if not partial_recovery_on or base_input is None:
+                        raise
+                    pr = _partial_recovery_mod()
+                    checked_exc = with_reported_status(stream_exc, model.provider)
+                    max_cont = pr.max_continuations(opts)
+                    if (
+                        continuations_used >= max_cont
+                        or not pr.is_recoverable_partial_failure(checked_exc)
+                    ):
+                        raise
+                    partial_text = pr.extract_continuable_text(
+                        output.content, min_chars=pr.min_partial_chars(opts),
+                    )
+                    if partial_text is None:
+                        raise
+                    # Close any still-open streaming dict blocks cleanly before resuming.
+                    for idx, blk in enumerate(output.content):
+                        if isinstance(blk, dict) and "index" in blk:
+                            blk.pop("index", None)
+                            if blk.get("type") == "text":
+                                ev_stream.push({
+                                    "type": "text_end",
+                                    "content_index": idx,
+                                    "content": blk.get("text", ""),
+                                    "partial": output,
+                                })
+                            elif blk.get("type") == "thinking":
+                                ev_stream.push({
+                                    "type": "thinking_end",
+                                    "content_index": idx,
+                                    "content": blk.get("thinking", ""),
+                                    "partial": output,
+                                })
+                    accumulated_usage = pr.accumulate_usage(accumulated_usage, output.usage)
+                    output.usage = Usage()
+                    continuations_used += 1
+                    active_params = {
+                        k: v for k, v in base_params.items() if k != "previous_response_id"
+                    }
+                    active_params["input"] = [
+                        *base_input,
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": partial_text, "annotations": []}],
+                        },
+                        {
+                            "role": "user",
+                            "content": [{"type": "input_text", "text": pr.CONTINUATION_USER_PROMPT}],
+                        },
+                    ]
+                    _log.info(
+                        "OpenAI Responses partial recovery continuation %d/%d after %s (%d chars preserved)",
+                        continuations_used, max_cont, type(stream_exc).__name__, len(partial_text),
+                    )
+                    capture_request(model, active_params, wire=RESPONSES)
+                    openai_stream = await _open_stream(active_params)
 
             if output.stop_reason in ("aborted", "error"):
                 raise RuntimeError("stream ended with error stop_reason")
+
+            if continuations_used > 0:
+                from openprogram.models.providers.catalog.models import calculate_cost
+
+                pr = _partial_recovery_mod()
+                output.content = pr.merge_adjacent_text_blocks(output.content)
+                output.usage = pr.accumulate_usage(accumulated_usage, output.usage)
+                calculate_cost(model, output.usage)
+                _apply_service_tier_pricing(output.usage, output.usage.service_tier or opts.get("service_tier"))
 
             ev_stream.push({"type": "done", "reason": output.stop_reason, "message": output})
             ev_stream.end(output)

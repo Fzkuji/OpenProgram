@@ -1,0 +1,200 @@
+name: "OpenProgram PR & Issue Bot"
+description: "Run OpenProgram in headless CI mode on @openprogram mentions, pull requests, review comments, or manual dispatches."
+author: "OpenProgram"
+
+branding:
+  icon: "cpu"
+  color: "blue"
+
+inputs:
+  prompt:
+    description: "Explicit prompt for pull_request or workflow_dispatch runs (optional on comment events where the @openprogram comment provides the instruction)."
+    required: false
+    default: ""
+  trigger_phrase:
+    description: "Mention phrase required in issue_comment and pull_request_review_comment events."
+    required: false
+    default: "@openprogram"
+  model:
+    description: "Primary model in PROVIDER/MODEL_ID format (for example, anthropic/claude-sonnet-4-6)."
+    required: false
+    default: ""
+  fallback_model:
+    description: "Fallback model(s) in PROVIDER/MODEL_ID format (comma- or newline-separated)."
+    required: false
+    default: ""
+  effort:
+    description: "Reasoning effort level (off, minimal, low, medium, high, xhigh)."
+    required: false
+    default: ""
+  max_turns:
+    description: "Maximum number of agent turns (--max-turns)."
+    required: false
+    default: "12"
+  max_budget_usd:
+    description: "Maximum model spend in USD (--max-budget-usd)."
+    required: false
+    default: "2.00"
+  allowed_tools:
+    description: "Restrict this run to these tools (comma- or newline-separated, passed to --allowed-tools)."
+    required: false
+    default: ""
+  disallowed_tools:
+    description: "Exclude these tools from this run (comma- or newline-separated, passed to --disallowed-tools)."
+    required: false
+    default: ""
+  append_system_prompt:
+    description: "Extra instructions appended to the system prompt for this run (--append-system-prompt)."
+    required: false
+    default: ""
+  permission_mode:
+    description: "Headless permission mode (ask, acceptEdits, plan, auto, bypass; omit or leave empty to use OpenProgram's default)."
+    required: false
+    default: ""
+  no_web:
+    description: "Disable web tools and provider web search (--no-web)."
+    required: false
+    default: "false"
+  allowed_associations:
+    description: "Comma-separated GitHub author_association values permitted to trigger the bot."
+    required: false
+    default: "OWNER,MEMBER,COLLABORATOR"
+  allow_fork_prs:
+    description: "Whether pull_request / review comment events from forked repositories may run (default false for security)."
+    required: false
+    default: "false"
+  mode:
+    description: "Output delivery mode: comment (issue/PR comment), review (PR review comment), or branch (commit & push fix branch when allow_push=true)."
+    required: false
+    default: "comment"
+  allow_push:
+    description: "Explicitly allow committing and pushing a fix branch when mode=branch (never allowed on fork PRs)."
+    required: false
+    default: "false"
+  branch_prefix:
+    description: "Branch prefix used when mode=branch commits fixes."
+    required: false
+    default: "openprogram/fix"
+  openprogram_bin:
+    description: "Path or executable name for OpenProgram CLI."
+    required: false
+    default: "openprogram"
+  install_openprogram:
+    description: "Install OpenProgram automatically if openprogram_bin is not already on PATH."
+    required: false
+    default: "true"
+  openprogram_version:
+    description: "Optional OpenProgram release version when install_openprogram=true (for example, 1.18.0)."
+    required: false
+    default: ""
+  working_directory:
+    description: "Working directory in which to run OpenProgram."
+    required: false
+    default: "."
+  github_token:
+    description: "GitHub token used by the runner to post comments or push fix branches (stripped from the agent subprocess by default)."
+    required: false
+    default: ${{ github.token }}
+  keep_github_token_in_agent:
+    description: "Keep GH_TOKEN/GITHUB_TOKEN visible to the openprogram subprocess (default false to prevent token exfiltration)."
+    required: false
+    default: "false"
+  dry_run:
+    description: "Evaluate triggers, security gates, and command assembly without running openprogram or posting comments."
+    required: false
+    default: "false"
+
+outputs:
+  triggered:
+    description: "Whether the event matched trigger rules and passed all security checks (true or false)."
+    value: ${{ steps.run.outputs.triggered }}
+  skip_reason:
+    description: "Reason the run was skipped when triggered=false."
+    value: ${{ steps.run.outputs.skip_reason }}
+  reply:
+    description: "The assistant reply returned by OpenProgram."
+    value: ${{ steps.run.outputs.reply }}
+  session_id:
+    description: "OpenProgram session ID recorded in the JSON output."
+    value: ${{ steps.run.outputs.session_id }}
+  ended:
+    description: "Run outcome status reported by OpenProgram (completed, failed, cancelled, dry_run, skipped)."
+    value: ${{ steps.run.outputs.ended }}
+  cost_usd:
+    description: "Model spend in USD reported by OpenProgram."
+    value: ${{ steps.run.outputs.cost_usd }}
+  comment_url:
+    description: "URL of the posted GitHub PR/issue comment, if any."
+    value: ${{ steps.run.outputs.comment_url }}
+  fix_branch:
+    description: "Name of the pushed fix branch when mode=branch produced commits."
+    value: ${{ steps.run.outputs.fix_branch }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Ensure OpenProgram CLI is available
+      if: ${{ inputs.dry_run != 'true' && inputs.install_openprogram == 'true' }}
+      shell: bash
+      env:
+        OPENPROGRAM_BIN: ${{ inputs.openprogram_bin }}
+        OPENPROGRAM_VERSION: ${{ inputs.openprogram_version }}
+      run: |
+        set -euo pipefail
+        if command -v "$OPENPROGRAM_BIN" >/dev/null 2>&1; then
+          exit 0
+        fi
+        CLEAN_VERSION="${OPENPROGRAM_VERSION#[vV]}"
+        case "$(printf '%s' "$CLEAN_VERSION" | tr '[:upper:]' '[:lower:]')" in
+          latest) CLEAN_VERSION="" ;;
+        esac
+        ACTION_ROOT="$GITHUB_ACTION_PATH/../../.."
+        if [ -f "$ACTION_ROOT/scripts/release/install-release.sh" ]; then
+          OPENPROGRAM_VERSION="$CLEAN_VERSION" sh "$ACTION_ROOT/scripts/install-release.sh"
+        elif [ -f "scripts/release/install-release.sh" ]; then
+          OPENPROGRAM_VERSION="$CLEAN_VERSION" sh scripts/install-release.sh
+        elif [ -n "$CLEAN_VERSION" ] && [ -f "$ACTION_ROOT/scripts/install-release.sh" ]; then
+          OPENPROGRAM_VERSION="$CLEAN_VERSION" sh "$ACTION_ROOT/scripts/install-release.sh"
+        elif [ -n "$CLEAN_VERSION" ] && [ -f "scripts/install-release.sh" ]; then
+          OPENPROGRAM_VERSION="$CLEAN_VERSION" sh scripts/install-release.sh
+        elif [ -n "$CLEAN_VERSION" ]; then
+          curl -fsSL https://openprogram.io/install | OPENPROGRAM_VERSION="$CLEAN_VERSION" sh
+        else
+          curl -fsSL https://openprogram.io/install | sh
+        fi
+        if [ -d "$HOME/.local/bin" ]; then
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        fi
+        if [ -d "$HOME/.openprogram/bin" ]; then
+          echo "$HOME/.openprogram/bin" >> "$GITHUB_PATH"
+        fi
+
+    - name: Run OpenProgram GitHub Action
+      id: run
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_TRIGGER_PHRASE: ${{ inputs.trigger_phrase }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_FALLBACK_MODEL: ${{ inputs.fallback_model }}
+        INPUT_EFFORT: ${{ inputs.effort }}
+        INPUT_MAX_TURNS: ${{ inputs.max_turns }}
+        INPUT_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+        INPUT_ALLOWED_TOOLS: ${{ inputs.allowed_tools }}
+        INPUT_DISALLOWED_TOOLS: ${{ inputs.disallowed_tools }}
+        INPUT_APPEND_SYSTEM_PROMPT: ${{ inputs.append_system_prompt }}
+        INPUT_PERMISSION_MODE: ${{ inputs.permission_mode }}
+        INPUT_NO_WEB: ${{ inputs.no_web }}
+        INPUT_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed_associations }}
+        INPUT_ALLOW_FORK_PRS: ${{ inputs.allow_fork_prs }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_ALLOW_PUSH: ${{ inputs.allow_push }}
+        INPUT_BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+        INPUT_OPENPROGRAM_BIN: ${{ inputs.openprogram_bin }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        INPUT_KEEP_GITHUB_TOKEN_IN_AGENT: ${{ inputs.keep_github_token_in_agent }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/runner.py"

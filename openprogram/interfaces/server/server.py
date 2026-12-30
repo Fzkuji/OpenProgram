@@ -1376,6 +1376,25 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     {"type": "archive_sync_state", "data": {"session_id": sid, **state}}, default=str))
             )
 
+            from openprogram.host._platform import changes as host_changes
+            from openprogram.interfaces.server.branch_settings import refresh_mirror
+            from openprogram.runtime.harnesses.antigravity import live_sync as antigravity_live_sync
+            from openprogram.state.store.session.external_import import bring as external_bring
+            from openprogram.state.store.session.session_store.index import ROWS_TOPIC
+
+            def _on_external_settings_changed(session_id: str) -> None:
+                refresh_mirror(session_id)
+                _broadcast(json.dumps({"type": "agent_settings_changed", "data": {}}))
+
+            def _on_external_row_updated(session_id: str, fields: dict[str, Any]) -> None:
+                with _sessions_lock:
+                    conv = _sessions.get(session_id)
+                    if conv is not None:
+                        conv.update(fields)
+                host_changes.signal(ROWS_TOPIC, session_id)
+
+            external_bring.install_settings_listener(_on_external_settings_changed)
+
             return [
                 # First: the loops below start turns, and none starts in a private chat of an earlier Worker.
                 lambda: follow("private-chats", private_chats.run(checkpoint_stop)),
@@ -1389,7 +1408,10 @@ def create_app(*, owner_auth=None, port: int = 18100):
                     lambda build: _broadcast(json.dumps({"type": "frontend_build", "data": {"id": build}})))),
                 lambda: follow("app-conversations", follow_app_conversations(
                     checkpoint_stop, broadcast_external_changes, publish_app_activity,
-                    on_projects_changed=_projects_changed), "answer"),
+                    on_projects_changed=_projects_changed,
+                    on_tick=lambda: antigravity_live_sync.sync_once(
+                        on_session_updated=_on_external_row_updated),
+                    tick_seconds=antigravity_live_sync.POLL_SECONDS), "answer"),
                 lambda: follow("auto-archive", run_auto_archive_loop(checkpoint_stop)),
                 lambda: follow("index-refresh", index_refresh.run(checkpoint_stop)),
                 lambda: follow("conversation-records", conversations.run(checkpoint_stop, broadcast_external_changes)),

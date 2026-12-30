@@ -14,16 +14,20 @@
  */
 import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type React from "react";
 import { vimModeLabel, type VimMode } from "@/lib/vim/vim";
 import { useTranslation } from "@/lib/i18n";
 import { useVimSetting } from "@/lib/vim/vim-setting";
 
-import { FileMenu, type FileMatch } from "../attach/mention/file-menu";
+import type { FileMatch } from "../attach/mention/file-menu";
 import { useFileMention } from "../attach/mention/use-file-mention";
 import { MarkdownEditor } from "./markdown-editor";
 import styles from "./chat-input-row.module.css";
+
+const LazyFileMenu = lazy(() =>
+  import("../attach/mention/file-menu").then((mod) => ({ default: mod.FileMenu })),
+);
 
 interface ChatInputRowProps {
   /* ---- textarea ---------------------------------------------------- */
@@ -56,6 +60,7 @@ interface ChatInputRowProps {
   setFileMenuIndex: (n: number | ((prev: number) => number)) => void;
   fileMenuLoading: boolean;
   fileMenuProblem: ReturnType<typeof useFileMention>["fileMenuProblem"];
+  fileMenuNote?: ReturnType<typeof useFileMention>["fileMenuNote"];
   fileMenuPos: { left: number; top: number; bottom?: number } | null;
   pickFile: (item: FileMatch) => void;
 }
@@ -81,6 +86,7 @@ export function ChatInputRow({
   setFileMenuIndex,
   fileMenuLoading,
   fileMenuProblem,
+  fileMenuNote,
   fileMenuPos,
   pickFile,
 }: ChatInputRowProps) {
@@ -136,16 +142,21 @@ export function ChatInputRow({
             {vimModeLabel(vimMode)}
           </Badge>
         ) : null}
-        <FileMenu
-          items={fileMatches}
-          selectedIndex={fileMenuIndex}
-          position={atToken ? fileMenuPos : null}
-          onHover={setFileMenuIndex}
-          onPick={pickFile}
-          loading={fileMenuLoading}
-          query={atToken?.partial ?? ""}
-          problem={fileMenuProblem}
-        />
+        {atToken && fileMenuPos ? (
+          <Suspense fallback={null}>
+            <LazyFileMenu
+              items={fileMatches}
+              selectedIndex={fileMenuIndex}
+              position={fileMenuPos}
+              onHover={setFileMenuIndex}
+              onPick={pickFile}
+              loading={fileMenuLoading}
+              query={atToken.partial}
+              problem={fileMenuProblem}
+              note={fileMenuNote}
+            />
+          </Suspense>
+        ) : null}
       </div>
     </>
   );

@@ -191,6 +191,12 @@ def _login_account(channel: str, account_id: str) -> None:
         "discord": {"bot_token": tr("Discord bot token: ", "Discord bot 令牌：")},
         "slack": {"bot_token": tr("Slack bot token (xoxb-...): ", "Slack bot 令牌（xoxb-...）："),
                   "app_token": tr("Slack app-level token (xapp-...): ", "Slack 应用级令牌（xapp-...）：")},
+        "feishu": {"app_id": tr("Feishu / Lark App ID (cli_...): ", "飞书 / Lark App ID（cli_...）："),
+                   "app_secret": tr("Feishu / Lark App Secret: ", "飞书 / Lark App Secret："),
+                   "verification_token": tr("Verification token (optional): ", "Verification Token（可选）："),
+                   "encrypt_key": tr("Encrypt key (optional): ", "Encrypt Key（可选）：")},
+        "dingtalk": {"app_key": tr("DingTalk AppKey (Client ID): ", "钉钉 AppKey（Client ID）："),
+                     "app_secret": tr("DingTalk AppSecret (Client Secret): ", "钉钉 AppSecret（Client Secret）：")},
     }.get(channel)
     if prompts is None:
         print(tr(f"Unknown channel {channel!r}", f"没有渠道 {channel!r}"))

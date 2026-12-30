@@ -7,17 +7,20 @@
 import { isAbsolute, relative } from 'node:path';
 import { folderTarget, runNamed } from '../screens/repl/panels/CommandsPanel.js';
 import { boardAct, boardPath, shortTaskId, type Board } from '../screens/repl/panels/BoardPanel.js';
+import { checkoutTreeTarget } from '../screens/repl/panels/TreePanel.js';
 import type { OpenPanel } from '../screens/repl/panels/index.js';
 import { limitText, type LimitContinuation } from '../screens/repl/useLimitContinuation.js';
 import { errorText, workerJson } from '../utils/workerApi.js';
 import type { BackendClient } from '../ws/client.js';
 import { askWorker } from './controlRequests.js';
+import { runTurnUndo } from './turnUndo.js';
 import { tr } from '../i18n.js';
 
 export interface WorkSlashContext {
   client: BackendClient;
   pushSystem: (text: string) => void;
   currentConversation?: string;
+  busy?: boolean;
   openPanel: (panel: OpenPanel) => void;
   /** False while an answer is awaited. */
   askSideQuestion: (question: string) => boolean;
@@ -25,6 +28,11 @@ export interface WorkSlashContext {
   /** Gives up the models chosen for the next message; false when none are. */
   stopComparing: () => boolean;
   limit: { view: LimitContinuation | null; change: (action: 'cancel' | 'continue') => Promise<LimitContinuation | null> };
+  lastFileTurn?: (direction: 'revert' | 'reapply') => { msgId: string; fileCount?: number; reverted?: boolean } | null;
+  lastRevertedTurnId?: () => string | null;
+  rememberRevertedTurn?: (msgId: string | null) => void;
+  reloadConversation?: (notice?: string) => void;
+  checkoutBranch?: (headMsgId: string) => void;
 }
 
 /** The folder of the conversation's project, with the machine that has it when
@@ -140,6 +148,43 @@ export function handleWorkSlash(line: string, ctx: WorkSlashContext): boolean {
       return true;
     case '/running': return ofConversation({ kind: 'running' }, 'running');
     case '/rewind': return ofConversation({ kind: 'rewind' }, 'rewind');
+    case '/tree': {
+      const target = rest.join(' ').trim();
+      if (target && ctx.currentConversation && ctx.checkoutBranch) {
+        void checkoutTreeTarget(target, {
+          client: ctx.client,
+          sessionId: ctx.currentConversation,
+          pushSystem: ctx.pushSystem,
+          checkoutBranch: ctx.checkoutBranch,
+        });
+        return true;
+      }
+      return ofConversation({ kind: 'tree' }, 'tree');
+    }
+    case '/undo':
+      void runTurnUndo('revert', rest.join(' ').trim(), {
+        client: ctx.client,
+        pushSystem: ctx.pushSystem,
+        currentConversation: ctx.currentConversation,
+        busy: ctx.busy,
+        lastFileTurn: ctx.lastFileTurn,
+        lastRevertedTurnId: ctx.lastRevertedTurnId,
+        rememberRevertedTurn: ctx.rememberRevertedTurn,
+        reload: ctx.reloadConversation,
+      });
+      return true;
+    case '/redo':
+      void runTurnUndo('reapply', rest.join(' ').trim(), {
+        client: ctx.client,
+        pushSystem: ctx.pushSystem,
+        currentConversation: ctx.currentConversation,
+        busy: ctx.busy,
+        lastFileTurn: ctx.lastFileTurn,
+        lastRevertedTurnId: ctx.lastRevertedTurnId,
+        rememberRevertedTurn: ctx.rememberRevertedTurn,
+        reload: ctx.reloadConversation,
+      });
+      return true;
     case '/preview': return ofConversation({ kind: 'preview' }, 'preview');
     case '/run':
       if (rest.length) void runNamed(ctx.client, folderTarget(ctx.currentConversation), line.trim().slice(head.length).trim(), ctx.pushSystem);

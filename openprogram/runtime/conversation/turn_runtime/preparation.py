@@ -72,6 +72,20 @@ _WARMUP_PROJECT_MARKERS = (
 )
 
 
+_RICH_MENTION_MARKERS = (
+    "@symbol:", "@sym:", "@diff", "@staged", "@git:", "@agent:",
+    '@"symbol:', '@"sym:', '@"git:', '@"agent:',
+)
+
+
+def _may_have_rich_mentions(text: Any) -> bool:
+    """Zero-import fast check before lazily loading ``rich_mentions``."""
+    if not isinstance(text, str) or "@" not in text:
+        return False
+    lowered = text.lower()
+    return any(marker in lowered for marker in _RICH_MENTION_MARKERS)
+
+
 def _may_schedule_auto_warm(root: Any) -> bool:
     """Zero-import fast check before loading ``code_index_warmup``."""
     import os
@@ -273,7 +287,7 @@ def prepare_turn(
             req.session_id, req.agent_id,
             title=_default_title(req),
             source=req.source,
-            channel=req.source if req.source in {"wechat", "telegram", "discord", "slack"} else None,
+            channel=req.source if req.source in {"wechat", "telegram", "discord", "slack", "feishu", "dingtalk"} else None,
             peer_display=req.peer_display,
             peer_id=req.peer_id,
         )
@@ -379,7 +393,8 @@ def prepare_turn(
         # below — the pair lets the UI tag both halves of a turn.
         "agent_id": req.agent_id,
     }
-    user_msg.update(stamp(req))
+    turn_stamp = stamp(req)
+    user_msg.update(turn_stamp)
     if req.spawn_caller and req.spawned_from_session:
         # A cross-session fork has two independent relations: predecessor is
         # the exact target-session context node, while caller identifies the
@@ -441,42 +456,83 @@ def prepare_turn(
     from openprogram.runtime.context.prompt_assembly import turn_context as _turn_context
     from openprogram.runtime.context.prompt_assembly.components import current_date_note
     current_date = current_date_note()
-    beside = _turn_context.put([], _turn_context.ATTACHMENT, "date", current_date)
-    beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "memory_prefetch", memory_prefetch or "")
-    beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "run_note", req.run_note or "")
-    beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "application",
-                               getattr(req, "application_note", None) or "")
-    beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "tool_guide",
-                               getattr(req, "guide_note", None) or "")
+    beside: list[dict[str, Any]] = []
+    for ident, text in (
+        ("date", current_date),
+        ("memory_prefetch", memory_prefetch),
+        ("run_note", req.run_note),
+        ("application", getattr(req, "application_note", None)),
+        ("tool_guide", getattr(req, "guide_note", None)),
+    ):
+        if isinstance(text, str) and text:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": ident, "text": text})
+
+    stored_loaded = False
+    stored_user: Any = {}
+    stored_entries: list[dict] = []
+
+    def _stored_user_and_entries() -> tuple[Any, list[dict]]:
+        nonlocal stored_loaded, stored_user, stored_entries
+        if not stored_loaded:
+            stored_loaded = True
+            if hasattr(db, "get_messages_by_id"):
+                stored_user = (db.get_messages_by_id(req.session_id, [user_msg_id]) or [{}])[0]
+            stored_entries = _turn_context.entries(stored_user)
+        return stored_user, stored_entries
+
+    user_text = req.user_text
+    if isinstance(user_text, str) and "@" in user_text and _may_have_rich_mentions(user_text):
+        rich_mentions_ctx = ""
+        if req.user_already_persisted:
+            _, se = _stored_user_and_entries()
+            rich_mentions_ctx = _turn_context.entry_text(se, "rich_mentions")
+        if not rich_mentions_ctx and not is_runtime_prompt(req):
+            try:
+                from openprogram.runtime.conversation.rich_mentions import resolve_rich_mentions
+
+                rich_mentions_ctx = resolve_rich_mentions(user_text, req=req, session=session, db=db)
+            except Exception as exc:
+                _log.debug("rich mention resolution failed (%s: %s)", type(exc).__name__, exc)
+                rich_mentions_ctx = ""
+        if rich_mentions_ctx:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "rich_mentions", "text": rich_mentions_ctx})
     if not req.restart_resume:
         # The reply this message follows was stopped: the note is written
         # now, onto this message, so every later request sends it unchanged.
-        beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "interrupted",
-                                   _interrupted_note(db, req, user_msg_id, user_caller_id))
+        interrupted = _interrupted_note(
+            db, req, user_msg_id, user_caller_id,
+            load_stored=_stored_user_and_entries if req.user_already_persisted else None,
+        )
+        if interrupted:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "interrupted", "text": interrupted})
     from openprogram.runtime.conversation.turn_runtime.loop_runner import owns_conversation_contract
     if owns_conversation_contract(req):
         # A rewind is told to the conversation's own next turn. It is taken
         # now, onto this message, so a turn that fails and is sent again
         # still carries it.
         from openprogram.runtime.conversation.rewinds.rewind_marks import take_rewind_note
-        if req.user_already_persisted:
-            stored = (db.get_messages_by_id(req.session_id, [user_msg_id]) or [{}])[0] \
-                if hasattr(db, "get_messages_by_id") else {}
-            earlier = _turn_context.entry_text(_turn_context.entries(stored), "rewind")
-        else:
-            earlier = ""
-        beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "rewind",
-                                   "\n\n".join(t for t in (earlier, take_rewind_note(req.session_id)) if t))
-        # What a view in the conversation last said it shows (MCP Apps'
-        # ``ui/update-model-context``) goes to this turn, taken the same way.
         from openprogram.runtime.conversation.view_context import take_view_context
         if req.user_already_persisted:
-            earlier_view = _turn_context.entry_text(_turn_context.entries(stored), "view_context")
+            _, se = _stored_user_and_entries()
+            earlier = _turn_context.entry_text(se, "rewind")
+            earlier_view = _turn_context.entry_text(se, "view_context")
         else:
+            earlier = ""
             earlier_view = ""
-        beside = _turn_context.put(beside, _turn_context.ATTACHMENT, "view_context",
-                                   "\n\n".join(t for t in (earlier_view, take_view_context(req.session_id)) if t))
-    user_msg.update(_turn_context.node_metadata(beside))
+        rewind_note = take_rewind_note(req.session_id)
+        if earlier and rewind_note:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "rewind", "text": f"{earlier}\n\n{rewind_note}"})
+        elif earlier or rewind_note:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "rewind", "text": earlier or rewind_note})
+        # What a view in the conversation last said it shows (MCP Apps'
+        # ``ui/update-model-context``) goes to this turn, taken the same way.
+        view_note = take_view_context(req.session_id)
+        if earlier_view and view_note:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "view_context", "text": f"{earlier_view}\n\n{view_note}"})
+        elif earlier_view or view_note:
+            beside.append({"kind": _turn_context.ATTACHMENT, "id": "view_context", "text": earlier_view or view_note})
+    beside_meta = _turn_context.node_metadata(beside)
+    user_msg.update(beside_meta)
     turn_settings = getattr(req, "turn_settings", None)
     if turn_settings:
         # What this turn ran with and where each value came from, frozen at
@@ -633,7 +689,7 @@ def prepare_turn(
             ("turn_settings", getattr(req, "turn_settings", None)),
             ("model_change", user_msg.get("model_change")),) if value}
         db.merge_node_metadata(req.session_id, user_msg_id, {
-            **stamp(req), **sent_before, **_turn_context.node_metadata(beside)})
+            **turn_stamp, **sent_before, **beside_meta})
     _record_last_branch(db, req)
     return session, history
 
@@ -653,7 +709,10 @@ def _record_last_branch(db, req: "TurnRequest") -> None:
         _log.debug("last branch not recorded for %s", req.session_id, exc_info=True)
 
 
-def _interrupted_note(db, req: "TurnRequest", user_msg_id: str, parent_id: Optional[str]) -> str:
+def _interrupted_note(
+    db, req: "TurnRequest", user_msg_id: str, parent_id: Optional[str],
+    *, load_stored=None,
+) -> str:
     """The note this message carries when the reply it follows was stopped.
 
     A message stored before this turn keeps the note it already has (a turn
@@ -669,8 +728,12 @@ def _interrupted_note(db, req: "TurnRequest", user_msg_id: str, parent_id: Optio
         return ""
     try:
         if req.user_already_persisted:
-            stored = (db.get_messages_by_id(req.session_id, [user_msg_id]) or [{}])[0]
-            kept = _turn_context.entry_text(_turn_context.entries(stored), "interrupted")
+            if load_stored is not None:
+                stored, se = load_stored()
+            else:
+                stored = (db.get_messages_by_id(req.session_id, [user_msg_id]) or [{}])[0]
+                se = _turn_context.entries(stored)
+            kept = _turn_context.entry_text(se, "interrupted")
             if kept or not isinstance(stored, dict):
                 return kept
             parent_id = stored.get("predecessor") or parent_id

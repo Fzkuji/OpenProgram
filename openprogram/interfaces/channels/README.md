@@ -4,18 +4,20 @@
 
 ## Overview
 
-A *channel* is a platform (wechat, telegram, discord, slack — plus any
-externally-registered platform).
+A *channel* is a platform (wechat, telegram, discord, slack, feishu,
+dingtalk — plus any externally-registered platform).
 A *channel account* is one specific bot login of that platform — e.g.
-a single Telegram bot token, one WeChat QR-scan session.
+a single Telegram bot token, one WeChat QR-scan session, or one Feishu /
+DingTalk enterprise bot app.
 
 Each channel class takes ``account_id`` in ``__init__`` and reads
 its credentials from
 ``<state>/channels/<channel>/accounts/<account_id>/credentials.json``.
 
-Built-in platforms (telegram / discord / slack / wechat) ship硬-coded
-in :data:`CHANNEL_CLASSES`. External plugins register additional
-platforms via:
+Built-in platforms (telegram / discord / slack / wechat / feishu /
+dingtalk) are registered lazily in :data:`CHANNEL_CLASSES` so importing
+the package does not eagerly load unused channel modules. External
+plugins register additional platforms via:
 
 1. ``importlib.metadata`` entry-points under group
    ``openprogram.channels``. Plugin ``pyproject.toml`` example::
@@ -32,7 +34,7 @@ platforms via:
 ## Files in this directory
 
 - **`_broadcast.py`** — Channel turn 完成后给 webui 推 WS event
-- **`_heartbeats.py`** — Channel adapter heartbeat registry
+- **`_heartbeats.py`** — Channel adapter running marks
 - **`_wechat_media.py`** — WeChat (iLink) 媒体
 - **`accounts.py`** — Multi-account channel credential store
 - **`base.py`** — Channel 抽象

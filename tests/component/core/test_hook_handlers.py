@@ -134,10 +134,12 @@ def test_config_hooks_take_http_and_prompt_entries(endpoint, monkeypatch):
     bus = Bus()
     count = install_config_hooks(bus, {
         "tool.before": [{"type": "http", "url": endpoint["url"]},
-                        {"type": "prompt", "prompt": "p"}],
-        "tool.after": [{"type": "prompt", "prompt": "p"}],
+                        {"type": "prompt", "prompt": "p"},
+                        {"type": "agent", "prompt": "verify safety", "max_turns": 3}],
+        "tool.after": [{"type": "prompt", "prompt": "p"},
+                       {"type": "agent", "prompt": "audit post tool"}],
     })
-    assert count == 2 and len(bus.gates) == 2 and not bus.subs
+    assert count == 4 and len(bus.gates) == 3 and len(bus.subs) == 1
     endpoint["reply"] = (200, json.dumps({"ok": False, "reason": "stop"}))
     assert bus.gates[0][1](_event()) == "stop"
-    assert hook_handlers.TYPES == ("command", "http", "prompt")
+    assert hook_handlers.TYPES == ("command", "http", "prompt", "agent")

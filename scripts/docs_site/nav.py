@@ -340,7 +340,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
     "integrations": [
         ("Services", "服务", [
             "integrations/anthropic.html", "integrations/openclaw.html",
-            "integrations/channels.html"]),
+            "integrations/channels.html", "integrations/github-action.html"]),
     ],
     "server": [
         ("Overview", "概览", ["server/README.html"]),
@@ -933,6 +933,7 @@ PAGE_ORDER: dict[str, int] = {
     "integrations/anthropic.html": 0,
     "integrations/openclaw.html": 1,
     "integrations/channels.html": 2,
+    "integrations/github-action.html": 3,
     "server/README.html": 0,
     "server/configuration.html": 1,
     "server/upgrading.html": 2,

@@ -416,6 +416,7 @@ def option_value(model: str) -> str:
 def read_options(config_options: list) -> tuple[list[dict], list[str], Optional[str]]:
     """Models, efforts and the default effort a session's ``configOptions`` offer."""
     models: list[dict] = []
+    groups_by_idx: list[str] = []
     efforts: list[str] = []
     default_effort: Optional[str] = None
     for option in config_options or []:
@@ -424,14 +425,26 @@ def read_options(config_options: list) -> tuple[list[dict], list[str], Optional[
         if option.get("id") == "model":
             current = option.get("currentValue")
             for group in option.get("options") or []:
-                for row in (group.get("options") if isinstance(group, dict) and "options" in group else [group]):
+                is_group = isinstance(group, dict) and "options" in group
+                group_name = str(group.get("name") or group.get("group") or "").strip() if is_group else ""
+                rows = group.get("options") if is_group else [group]
+                for row in rows or []:
                     # never a model on OpenProgram's gateway: its chats run on dsh's own
                     if isinstance(row, dict) and row.get("value") and not gateway_model(model_id(row["value"])):
                         models.append({"id": model_id(row["value"]), "label": str(row.get("name") or row["value"]),
                                        "default": row["value"] == current})
+                        groups_by_idx.append(group_name)
         elif option.get("id") == "reasoning_effort":
             efforts = [str(o.get("value")) for o in option.get("options") or [] if isinstance(o, dict) and o.get("value")]
             default_effort = option.get("currentValue")
-    for model in models:
+    # Disambiguate models from different provider groups that share the same display label
+    # (e.g. DeepSeek-V4.1-Flash under both "DeepSeek" and "DeepSeek Account").
+    label_groups: dict[str, set[str]] = {}
+    for model, group_name in zip(models, groups_by_idx):
+        if group_name:
+            label_groups.setdefault(model["label"], set()).add(group_name)
+    for model, group_name in zip(models, groups_by_idx):
+        if group_name and len(label_groups.get(model["label"], ())) > 1:
+            model["label"] = f"{model['label']} · {group_name}"
         model.update(efforts=efforts, default_effort=default_effort, images=_takes_images, personality=False)
     return models, efforts, default_effort

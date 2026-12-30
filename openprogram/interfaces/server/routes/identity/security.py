@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from openprogram.interfaces.server.rbac import authorize_route_actor
+from openprogram.interfaces.server.rbac import authorize_route_actor, require_owner_route
 from openprogram.state.authority import SCOPED_SPEAKER_KINDS
 from openprogram.state.safeguards.mcp_supply_chain import get_mcp_supply_chain_store
 from openprogram.state.org_hierarchy import workspace_belongs_to_org
@@ -402,6 +402,161 @@ def _quarantine_mcp_pin(request: Request, server: str, tool: str, body: dict[str
     else:
         registered = []
     return JSONResponse({"pin": pin.to_dict(), "registered_tools": registered})
+
+
+# -- Interactive Permission & Hook Dry-Run Inspector Endpoints ----------------
+
+
+def _parse_inspector_args_json(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
+    if raw is None or raw == "":
+        return {}, None
+    if isinstance(raw, dict):
+        return dict(raw), None
+    if isinstance(raw, str):
+        import json
+
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None, "args must be valid JSON"
+        if not isinstance(parsed, dict):
+            return None, "args must be a JSON object"
+        return parsed, None
+    return None, "args must be a JSON object"
+
+
+def _explain_permissions_sync(
+    *,
+    tool: str,
+    args: dict[str, Any],
+    session_id: str | None,
+    permission_mode: str | None,
+    cwd: str | None,
+    rules: Any = None,
+    authority: dict[str, Any] | None = None,
+) -> JSONResponse:
+    from openprogram.runtime.permissions.inspector import explain_permission_decision
+
+    try:
+        report = explain_permission_decision(
+            tool,
+            args,
+            session_id=session_id,
+            permission_mode=permission_mode,
+            cwd=cwd,
+            rules=rules,
+            authority=authority,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(report)
+
+
+@router.get("/api/permissions/explain")
+def explain_permissions_get(
+    request: Request,
+    tool: str = "",
+    args: str = "{}",
+    session_id: str = "",
+    permission_mode: str = "",
+    cwd: str = "",
+):
+    actor, auth_err = require_owner_route(request, "policies:read")
+    if auth_err is not None:
+        return auth_err
+    clean_tool = tool.strip()
+    if not clean_tool:
+        return JSONResponse({"error": "tool is required"}, status_code=400)
+    parsed_args, args_err = _parse_inspector_args_json(args)
+    if args_err is not None or parsed_args is None:
+        return JSONResponse({"error": args_err or "invalid args"}, status_code=400)
+    return _explain_permissions_sync(
+        tool=clean_tool,
+        args=parsed_args,
+        session_id=session_id.strip() or None,
+        permission_mode=permission_mode.strip() or None,
+        cwd=cwd.strip() or None,
+        authority=actor,
+    )
+
+
+@router.post("/api/permissions/explain")
+async def explain_permissions_post(request: Request):
+    actor, auth_err = require_owner_route(request, "policies:read")
+    if auth_err is not None:
+        return auth_err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    clean_tool = str(body.get("tool") or body.get("tool_name") or "").strip()
+    if not clean_tool:
+        return JSONResponse({"error": "tool is required"}, status_code=400)
+    parsed_args, args_err = _parse_inspector_args_json(body.get("args"))
+    if args_err is not None or parsed_args is None:
+        return JSONResponse({"error": args_err or "invalid args"}, status_code=400)
+    raw_rules = body.get("rules")
+    if raw_rules is not None and not isinstance(raw_rules, dict):
+        return JSONResponse({"error": "rules must be a JSON object"}, status_code=400)
+    return await asyncio.to_thread(
+        _explain_permissions_sync,
+        tool=clean_tool,
+        args=parsed_args,
+        session_id=str(body.get("session_id") or "").strip() or None,
+        permission_mode=str(body.get("permission_mode") or "").strip() or None,
+        cwd=str(body.get("cwd") or "").strip() or None,
+        rules=raw_rules,
+        authority=actor,
+    )
+
+
+def _test_hooks_sync(body: dict[str, Any]) -> JSONResponse:
+    from openprogram.runtime.events.hook_tester import dry_run_hooks
+
+    event_name = str(body.get("event") or body.get("event_name") or "").strip()
+    if not event_name:
+        return JSONResponse({"error": "event is required"}, status_code=400)
+    tool_name = str(body.get("tool") or body.get("tool_name") or "").strip()
+    parsed_args, args_err = _parse_inspector_args_json(body.get("args"))
+    if args_err is not None or parsed_args is None:
+        return JSONResponse({"error": args_err or "invalid args"}, status_code=400)
+    payload_overrides = body.get("payload")
+    if payload_overrides is not None and not isinstance(payload_overrides, dict):
+        return JSONResponse({"error": "payload must be a JSON object"}, status_code=400)
+    report = dry_run_hooks(
+        event_name,
+        tool_name=tool_name,
+        args=parsed_args,
+        cwd=str(body.get("cwd") or "").strip() or None,
+        session_id=str(body.get("session_id") or "").strip(),
+        execute=bool(body.get("execute") is True),
+        payload_overrides=payload_overrides,
+    )
+    status = 200 if report.get("ok") else 400
+    return JSONResponse(report, status_code=status)
+
+
+@router.post("/api/hooks/test")
+async def test_hooks_post(request: Request):
+    _, auth_err = require_owner_route(request, "policies:read")
+    if auth_err is not None:
+        return auth_err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "body_must_be_object"}, status_code=400)
+    raw_execute = body.get("execute", False)
+    if not isinstance(raw_execute, bool):
+        return JSONResponse({"error": "execute must be a boolean"}, status_code=400)
+    if raw_execute is True:
+        _, write_err = require_owner_route(request, "policies:write")
+        if write_err is not None:
+            return write_err
+    return await asyncio.to_thread(_test_hooks_sync, body)
 
 
 __all__ = ["router"]

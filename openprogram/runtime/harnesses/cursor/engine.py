@@ -129,11 +129,10 @@ class CursorTurn(HarnessTurn):
         """The branch's chat (a new one when it has none, or ``start_over``), its folder, and
         the message to send it; the record of it kept."""
         import os
-        key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, PROVIDER)
-        plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
-        if start_over:
-            plan = handoff.ThreadPlan("start", missed=list(self.history))
+        key, records, plan = handoff.resolve_turn_plan(
+            db, self.req, PROVIDER, self.history, fresh=start_over,
+        )
+        self.thread_key = key
         cwd = self._workdir()
         if plan.action == "resume" and plan.thread_id:
             record = next((r for r in records.values()
@@ -348,10 +347,7 @@ class CursorTurn(HarnessTurn):
             before = set(self.before)
             ran = [t for t in self._turn_ids() if t not in before]
             accepted = bool(self.taken or ran or self.blocks or self.tool_calls)
-            record = handoff.read_records(db, self.req.session_id, PROVIDER).get(key) or {}
-            own = list(record.get("own_turns") or []) if record.get("thread_id") == self.chat_id else []
-            own = (own + [t for t in ran if t not in own])[-_OWN_TURNS_KEPT:]
-            update: dict = {"thread_id": self.chat_id, "cwd": self.cwd, "own_turns": own}
+            update: dict = {"thread_id": self.chat_id, "cwd": self.cwd, "own_turns": ran}
             if seen and (not self.cancel_event.is_set() or accepted):
                 update.update(seen=self.assistant_msg_id, at=time.time())
             elif not seen and (self.taken or ran):

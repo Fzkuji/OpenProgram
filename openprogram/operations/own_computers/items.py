@@ -44,13 +44,13 @@ SHARED_SETTINGS = (
     "computer_use.refused_apps", "context.", "documents.", "editor.", "execution.auto_resume_window_seconds",
     "execution.code_change_policy", "execution.file_snapshots", "execution.instant_steer",
     "execution.trash_retention_days", "hooks", "interface.language", "interface.view", "knowledge.", "limits.", "live_control.", "memory.", "model_fallback.", "models.",
-    "privacy.", "projects.", "research.", "search.", "security.injection_keywords_escalate", "sessions.", "tools.", "tts.",
+    "privacy.", "projects.", "research.", "search.", "security.injection_keywords_escalate", "sessions.", "skills.", "tools.", "tts.",
     "voice.language",
 )
 #: Of the computer they are set on: its network, disk, screen, sandbox, programs and what it allows others.
 OWN_SETTINGS = (
     "backup.", "computer_use.", "execution.", "harnesses.", "interface.", "mcp_server.", "memory.backend", "mesh.",
-    "own_computers.", "record_replay.", "sandbox.", "security.", "shell.", "storage.", "telemetry.", "ui.", "update.", "usage.",
+    "own_computers.", "record_replay.", "sandbox.", "security.", "shell.", "skills.install_scan_policy", "storage.", "telemetry.", "ui.", "update.", "usage.",
     "voice.", "web.",
 )
 _RULES, _DISABLED, _SHORTCUTS, _SKILLS_OFF = "tools.permission_rules", "tools.disabled", "keybindings", "skills.disabled"

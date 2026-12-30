@@ -101,6 +101,10 @@ class WorkerTurnCancelled(RuntimeError):
     """The execution was cancelled before it produced a reply."""
 
 
+class _CallerCancel(Exception):
+    """Internal signal that a caller-provided ``cancel_event`` fired."""
+
+
 class WorkerTurnStopped(KeyboardInterrupt):
     """Ctrl-C or SIGTERM stopped the relay; says what became of the turn.
 
@@ -316,7 +320,8 @@ class _Relay:
 
     def __init__(self, session_id: str, request_id: str, on_text, ask, on_stop=None,
                  on_execution=None, on_server=None, on_ack=None, on_notice=None,
-                 on_stream_event=None, on_status=None, reply_deadline: ReplyDeadline | None = None):
+                 on_stream_event=None, on_status=None, reply_deadline: ReplyDeadline | None = None,
+                 cancel_event: threading.Event | None = None):
         self.session_id = session_id
         self.request_id = request_id
         self.on_text = on_text
@@ -337,6 +342,7 @@ class _Relay:
         # Called with ``(status, reason_code, detail_dict)`` on execution state changes.
         self.on_status = on_status
         self.reply_deadline = reply_deadline or ReplyDeadline()
+        self.cancel_event = cancel_event
         self.pending: _PendingSend | None = None
         self.execution_id: str | None = None
         self.reply_id: str | None = None
@@ -838,6 +844,9 @@ class _Relay:
         """
         try:
             return self._follow(ws)
+        except _CallerCancel:
+            self.stop(ws, reconnect)
+            raise WorkerTurnCancelled("turn cancelled by caller") from None
         except WorkerTurnStopped:
             raise
         except KeyboardInterrupt:
@@ -870,13 +879,18 @@ class _Relay:
 
     def _follow(self, ws) -> WorkerTurn:
         while True:
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise _CallerCancel()
             unrecorded = self.ending.given_up()
             if unrecorded is not None:
                 raise WorkerTurnError(unrecorded, code="ending_not_recorded")
             # _poll may send a pending retry or a state query. Once the
             # caller stops waiting, neither should leave this socket.
             self._check_reply_deadline()
-            wait = self.reply_deadline.limit(self._poll(ws))
+            poll_wait = self._poll(ws)
+            if self.cancel_event is not None:
+                poll_wait = min(poll_wait, 0.05)
+            wait = self.reply_deadline.limit(poll_wait)
             try:
                 raw = ws.recv(timeout=wait)
             except TimeoutError:
@@ -1238,6 +1252,7 @@ def run_turn_via_worker(
     on_status: Callable[[str, str | None, dict], None] | None = None,
     reply_deadline: ReplyDeadline | None = None,
     private: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> WorkerTurn:
     """Send one chat turn to the worker and wait for its result.
 
@@ -1341,8 +1356,10 @@ def run_turn_via_worker(
 
     relay = _Relay(session_id, request_id, on_text, ask, on_stop, on_execution, on_server,
                    on_ack, on_notice, on_stream_event=on_stream_event, on_status=on_status,
-                   reply_deadline=reply_deadline)
+                   reply_deadline=reply_deadline, cancel_event=cancel_event)
     find = reconnect or resolve_worker
+    if cancel_event is not None and cancel_event.is_set():
+        raise WorkerTurnCancelled("turn cancelled by caller")
     ws = _open_for_reply(endpoint, relay.reply_deadline)
     try:
         relay.pending = _PendingSend(command, time.monotonic() + _ACK_TIMEOUT_S)

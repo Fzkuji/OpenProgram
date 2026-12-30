@@ -68,7 +68,7 @@ def test_a_paired_speaker_may_use_it_and_only_channels_see_it() -> None:
     decision = decide_tool_authority(auth, "chat_send")
     assert decision.allowed and decision.capability == "reply"
     assert "chat_send" in SAFE_AUTO_ALLOWLIST
-    assert tool.CHANNEL_SOURCES == {"telegram", "discord", "slack", "wechat"}
+    assert tool.CHANNEL_SOURCES == {"telegram", "discord", "slack", "wechat", "feishu", "dingtalk"}
 
 
 def test_only_the_asker_answers_in_a_group(monkeypatch) -> None:

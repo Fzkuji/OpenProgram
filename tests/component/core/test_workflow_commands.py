@@ -28,10 +28,44 @@ def isolated_commands(monkeypatch: pytest.MonkeyPatch):
     yield
 
 
-@pytest.mark.parametrize("name", ["security-review", "commit-push-pr", "translate", "usage"])
+@pytest.mark.parametrize("name", ["review", "security-review", "commit-push-pr", "translate", "usage"])
 def test_the_commands_are_local_built_ins(isolated_commands, name):
     result = invoke(f"/{name}")
     assert (result.ok, result.kind, result.command_name) == (True, "local", name)
+
+
+def test_review_command_supports_working_tree_staged_unstaged_and_target(isolated_commands):
+    spec = registry.get("review")
+    assert spec is not None
+    view = spec.to_view()
+    assert view["source"] == "builtin"
+    assert view["type"] == "local"
+    assert view["argument_hint"] == "[target|branch|staged]"
+
+    default_out = local_commands.run(local_commands.resolve("/review", "s1"), "s1")
+    assert default_out.send_text
+    assert "working-tree code changes" in default_out.send_text
+    assert "git diff --cached" in default_out.send_text
+    assert "Do not modify files." in default_out.send_text
+
+    for flag in ("staged", "--staged", "--cached"):
+        staged_out = local_commands.run(local_commands.resolve(f"/review {flag}", "s1"), "s1")
+        assert staged_out.send_text
+        assert "currently staged code changes" in staged_out.send_text
+        assert "git diff --cached" in staged_out.send_text
+        assert "Do not modify files." in staged_out.send_text
+
+    unstaged_out = local_commands.run(local_commands.resolve("/review unstaged", "s1"), "s1")
+    assert unstaged_out.send_text
+    assert "currently unstaged working-tree code changes" in unstaged_out.send_text
+    assert "Do not modify files." in unstaged_out.send_text
+
+    branch_out = local_commands.run(local_commands.resolve("/review main", "s1"), "s1")
+    assert branch_out.send_text
+    assert "against main" in branch_out.send_text
+    assert "git diff main...HEAD" in branch_out.send_text
+    assert "file and line references" in branch_out.send_text
+    assert "Do not modify files." in branch_out.send_text
 
 
 def test_security_review_becomes_a_read_only_model_turn(isolated_commands):

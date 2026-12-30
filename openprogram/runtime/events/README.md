@@ -30,7 +30,7 @@ bus does not know webui.
 - **`claude_hooks.py`** — Claude Code's hook format: its event names, its matchers and the input its commands read
 - **`cursor_hooks.py`** — Cursor's hook format: the events of its ``hooks.json``, the input its commands read and their answers
 - **`event_log.py`** — Event log
-- **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint or a model judgment
+- **`hook_handlers.py`** — Hooks that are not shell commands: an HTTP endpoint, a model judgment, or a read-only verifier subagent
 - **`hook_protocol.py`** — Bidirectional Claude-Code JSON hook protocol helpers
 - **`registry.py`** — Central event registry
 - **`rule_engine.py`** — Declarative proactive rule engine for the typed EventBus

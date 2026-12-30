@@ -33,7 +33,7 @@ installLoader({
       "export const DropdownMenuContent = ({ children }) => h('div', { 'data-menu-content': '' }, children);",
     ].join("\n"),
     "/components/ui/tooltip.tsx": `${passthrough} export const HoverTip = ({ label, children }) => h('div', { 'data-hover-tip': '' }, label, children); export const TipBody = ({ title, detail }) => h('span', { 'data-tip-body': '' }, title, '|', detail);`,
-    "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ composerSettingsBySession: {}, conversations: {} });",
+    "/lib/session-store/index.ts": "export const useSessionStore = (select) => select({ composerSettingsBySession: {}, conversations: {}, ...(globalThis.__sessionStore ?? {}) });",
     "/components/chat/top-bar/menus/project-menu.tsx": "export const ProjectBadge = () => null;",
     "/components/chat/top-bar/chips/working-dir-chips.tsx": "export const WorkingDirChips = () => null;",
     "/components/chat/top-bar/menus/permission-menu.tsx": "export const PermissionBadge = () => null;",
@@ -394,4 +394,18 @@ test("in Antigravity models open submenus for thinking efforts and Orchestrator 
   assert.match(html, /Antigravity → Settings → Models/);
   assert.match(html, /data-harness-model="claude-opus-5-5"[\s\S]*?data-mark="anthropic"/);
   assert.doesNotMatch(html, /Through OpenProgram/);
+  assert.doesNotMatch(html, /data-antigravity-app-sync-note/);
+
+  globalThis.__sessionStore = {
+    agentSettingsBySession: { s1: { chat: { antigravity_app_thread: true } } },
+  };
+  try {
+    const linkedHtml = renderToStaticMarkup(h(AgentSelector, {
+      currentProvider: "antigravity-harness", currentModel: "gemini-4-neon", onClose() {},
+      harness: { id: "antigravity", provider: "antigravity-harness", entry },
+    }));
+    assert.match(linkedHtml, /data-antigravity-app-sync-note=""/);
+  } finally {
+    delete globalThis.__sessionStore;
+  }
 });

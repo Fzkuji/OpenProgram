@@ -266,11 +266,11 @@ class ClaudeTurn(HarnessTurn):
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
-        plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
-        if self.fresh:
-            plan = handoff.ThreadPlan("start", missed=list(self.history))
+        key, records, plan = handoff.resolve_turn_plan(
+            db, self.req, PROVIDER, self.history,
+            machine=machines.id_of(self.machine), fresh=self.fresh,
+        )
+        self.thread_key = key
         self.action = plan.action
         self.records = records
         cwd = self._workdir()
@@ -645,6 +645,20 @@ class ClaudeTurn(HarnessTurn):
     def _failed(self, said: object, **known: Any):
         return agent_failed("Claude Code", HARNESS_ID, PROVIDER, said, model=self.model_id, machine=self.machine, **known)
 
+    def _resolve_thread_key(self) -> None:
+        if self.thread_key.startswith("agent:"):
+            return
+        try:
+            from openprogram.runtime.context.session_database import default_db
+
+            resolved, _ = handoff.resolve_turn_key(
+                default_db(), self.req, PROVIDER, self.history,
+                machine=machines.id_of(self.machine),
+            )
+            self.thread_key = resolved
+        except Exception:  # noqa: BLE001 - keep default key on lookup error
+            _log.debug("Claude Code thread key resolution skipped for %s", self.req.session_id, exc_info=True)
+
     def run(self) -> tuple[str, dict, list[dict]]:
         from openprogram.models.providers.failures.errors import ErrorReason, LLMError
 
@@ -658,6 +672,7 @@ class ClaudeTurn(HarnessTurn):
         if binary is None:
             raise LLMError(**not_installed("Claude Code", HARNESS_ID),
                            reason=ErrorReason.INVALID_REQUEST, provider=PROVIDER, model=self.model_id)
+        self._resolve_thread_key()
         key = f"{self.req.session_id}:{self.thread_key}"
         client.pool().wait_closed(key, self.cancel_event)
         self._wait_for_app()
@@ -838,9 +853,7 @@ class ClaudeTurn(HarnessTurn):
             db = default_db()
             key = self.thread_key
             record = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine)).get(key) or {}
-            own = list(record.get("own_turns") or []) if record.get("thread_id") == self.session_id else []
-            own = (own + [u for u in self.own if u not in own])[-_OWN_TURNS_KEPT:]
-            update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own}
+            update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": list(self.own)}
             if self.machine is not None:
                 update["machine"] = self.machine.id
             if seen:

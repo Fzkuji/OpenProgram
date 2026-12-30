@@ -446,3 +446,200 @@ def test_harness_model_and_thinking_config_resolve_antigravity_efforts_and_varia
     orch_cfg = thinking_effort.get_thinking_config_for_model("antigravity-harness", "gemini-pro-orchestrator-neon")
     assert orch_cfg["options"] == []
     models.forget()
+
+
+def test_parse_model_selection_normalizes_db_and_transcript_formats():
+    from openprogram.runtime.harnesses.antigravity import client
+
+    assert client.parse_model_selection("gemini-4-neon", "Gemini Neon (XHigh)") == ("gemini-4-neon", "xhigh")
+    assert client.parse_model_selection("gemini-4-hydrogen-tiered-high", "") == ("gemini-4-hydrogen", "high")
+    assert client.parse_model_selection("", "Gemini 4 Hydrogen (High)") == ("gemini-4-hydrogen", "high")
+    assert client.parse_model_selection("", "Claude Opus 5.5 (Medium)") == ("claude-opus-5-5", "medium")
+    assert client.parse_model_selection("", "Orchestrator (Neon)") == ("gemini-pro-orchestrator-neon", None)
+    assert client.parse_model_selection("", "Gemini Neon (Extra High)") == ("gemini-4-neon", "xhigh")
+
+
+def test_permission_preset_change_emits_agent_settings_changed(monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+
+    client.clear_permission_preset_cache()
+    frames: list[dict] = []
+    presets = iter([
+        "AGENT_PERMISSION_PRESET_AUTO",
+        "AGENT_PERMISSION_PRESET_AUTO",
+        "AGENT_PERMISSION_PRESET_TURBO",
+    ])
+    monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+    monkeypatch.setattr(client, "_post", lambda *a, **kw: {"globalPreset": next(presets)})
+    monkeypatch.setattr("openprogram.runtime.events.emit_ws_frame", frames.append)
+
+    assert client.permission_preset(refresh=True) == "AGENT_PERMISSION_PRESET_AUTO"
+    assert frames == []  # Initial read establishes baseline without spurious broadcast.
+    assert client.permission_preset(refresh=True) == "AGENT_PERMISSION_PRESET_AUTO"
+    assert frames == []  # Unchanged preset does not broadcast.
+    assert client.permission_preset(refresh=True) == "AGENT_PERMISSION_PRESET_TURBO"
+    assert frames == [{"type": "agent_settings_changed", "data": {}}]
+    client.clear_permission_preset_cache()
+
+
+def test_app_turn_reconciles_executed_model_and_effort_from_db(app, monkeypatch):
+    import sqlite3
+    from openprogram.state.store.session.branch_config import config_for_branch
+
+    def _varint(n: int) -> bytes:
+        out = b""
+        while True:
+            byte = n & 0x7F
+            n >>= 7
+            if not n:
+                return out + bytes([byte])
+            out += bytes([byte | 0x80])
+
+    def _field(num: int, data: bytes) -> bytes:
+        return _varint(num << 3 | 2) + _varint(len(data)) + data
+
+    # Pre-create conversation db showing Antigravity actually ran Claude Opus 5.5 (Medium) on step 1.
+    db_path = app.home / "conversations" / "c1.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    kv = _field(1, b"last_step_index") + _field(2, b"0")
+    gen = _field(1, _field(19, b"claude-opus-5-5") + _field(20, kv) + _field(21, b"Claude Opus 5.5 (Medium)"))
+    con = sqlite3.connect(db_path)
+    con.executescript(
+        "CREATE TABLE steps (idx integer PRIMARY KEY, metadata blob);"
+        "CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob);"
+    )
+    con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (gen,))
+    con.commit()
+    con.close()
+
+    app.sessions.update_branch_config("s1", None, {
+        "harness": "antigravity",
+        "provider_override": "antigravity-harness",
+        "model_override": "gemini-4-neon",
+        "thinking_effort": "xhigh",
+    })
+    app.reply = [{"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Done."}]
+    req = _request("hi", model="antigravity-harness/gemini-4-neon")
+    req.thinking_effort = "xhigh"
+    _run(req)
+
+    row = app.sessions.get_session("s1")
+    cfg = config_for_branch(row, row.get("active_branch_id"))
+    assert cfg["model_override"] == "claude-opus-5-5"
+    assert cfg["thinking_effort"] == "medium"
+
+
+def test_list_annotations_paginates_and_never_launches_closed_app(monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client
+
+    monkeypatch.setattr(client, "hub", lambda app_home=None: None)
+    monkeypatch.setattr(client, "running", lambda *a, **kw: pytest.fail("must not launch closed app"))
+    assert client.list_annotations() is None
+
+    pages = [
+        {
+            "conversations": [
+                {"id": "c1", "annotations": {"title": "First", "pinned": True, "archived": False}},
+            ],
+            "nextPageToken": "p2",
+        },
+        {
+            "conversations": [
+                {"id": "c2", "annotations": {"title": "Second", "pinned": False}},
+            ],
+            "nextPageToken": "",
+        },
+    ]
+    seen_tokens: list[str] = []
+
+    def fake_post(port, token, service, method, body, timeout=5.0):
+        assert service == client.CONVERSATIONS and method == "ListConversations"
+        seen_tokens.append(str(body.get("pageToken") or ""))
+        return pages.pop(0)
+
+    monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+    monkeypatch.setattr(client, "_post", fake_post)
+    result = client.list_annotations()
+    assert seen_tokens == ["", "p2"]
+    assert result == {
+        "c1": {"pinned": True, "title": "First", "archived": False},
+        "c2": {"pinned": False, "title": "Second", "archived": False},
+    }
+
+
+def test_live_sync_refreshes_preset_and_syncs_pinned_with_anti_clobber(tmp_path, monkeypatch):
+    from openprogram.runtime.harnesses.antigravity import client, live_sync
+    from openprogram.state.store import SessionStore
+    from openprogram.state.store.session.external_import import live as ext_live
+    from openprogram.state.store.session.external_import.model import ANTIGRAVITY
+    from tests.support.sources import put_entry
+
+    store = SessionStore(tmp_path / "sessions")
+    try:
+        # s1 starts unpinned locally; s2 starts pinned locally (must not be unpinned on first observation).
+        store.create_session("s1", "main", title="One", source=ANTIGRAVITY, pinned=False,
+                             imported_from={"agent": ANTIGRAVITY, "source_id": "c1"})
+        store.create_session("s2", "main", title="Two", source=ANTIGRAVITY, pinned=True,
+                             imported_from={"agent": ANTIGRAVITY, "source_id": "c2"})
+        put_entry(store, "s1", ANTIGRAVITY, "c1", {"turns": 1})
+        put_entry(store, "s2", ANTIGRAVITY, "c2", {"turns": 1})
+
+        # Closed app -> no-op, never launches.
+        monkeypatch.setattr(client, "hub", lambda app_home=None: None)
+        monkeypatch.setattr(client, "running", lambda *a, **kw: pytest.fail("must not launch closed app"))
+        assert live_sync.sync_once(store=store) == set()
+
+        # Running app -> refreshes preset and syncs pins.
+        preset_calls: list[bool] = []
+        annotations = {
+            "c1": {"pinned": True, "title": "One", "archived": False},
+            "c2": {"pinned": False, "title": "Two", "archived": False},
+        }
+        updated_events: list[tuple[str, dict]] = []
+        monkeypatch.setattr(client, "hub", lambda app_home=None: (4242, "tok"))
+        monkeypatch.setattr(client, "permission_preset", lambda **kw: preset_calls.append(bool(kw.get("refresh"))) or "AGENT_PERMISSION_PRESET_AUTO")
+        monkeypatch.setattr(client, "list_annotations", lambda **kw: dict(annotations))
+        monkeypatch.setattr(ext_live, "sync_enabled", lambda: True)
+
+        changed = live_sync.sync_once(store=store, on_session_updated=lambda sid, fields: updated_events.append((sid, fields)))
+        assert preset_calls == [True]
+        assert changed == {"s1"}
+        assert store.get_session("s1")["pinned"] is True
+        assert store.get_session("s2")["pinned"] is True  # first observation never unpins local pin
+        assert updated_events == [("s1", {"pinned": True})]
+
+        # Local user unpins s1 in OpenProgram; Antigravity still reports pinned=True -> anti-clobber keeps False.
+        store.update_session("s1", pinned=False)
+        assert live_sync.sync_once(store=store) == set()
+        assert store.get_session("s1")["pinned"] is False
+
+        # Re-pin locally, then Antigravity itself unpins c1 -> sync propagates False.
+        store.update_session("s1", pinned=True)
+        annotations["c1"] = {"pinned": False, "title": "One", "archived": False}
+        assert live_sync.sync_once(store=store) == {"s1"}
+        assert store.get_session("s1")["pinned"] is False
+    finally:
+        store.close()
+
+
+def test_picked_reply_preserves_antigravity_app_thread_flag():
+    from openprogram.interfaces.server.routes.execution.runtime import picked_reply
+
+    row = {
+        "id": "s-ag-app",
+        "harness": "antigravity",
+        "provider_override": "antigravity-harness",
+        "model_override": "gemini-4-neon",
+        "harness_threads": {"antigravity-harness": {"main": {"thread_id": "conv-1"}}},
+    }
+    reply = picked_reply(row)
+    assert reply["chat"].get("antigravity_app_thread") is True
+
+    agy_row = {
+        "id": "s-agy",
+        "harness": "antigravity",
+        "provider_override": "antigravity-harness",
+        "model_override": "gemini-4-neon",
+        "harness_threads": {"antigravity-harness": {"main": {"thread_id": "conv-2", "via": "agy"}}},
+    }
+    assert "antigravity_app_thread" not in picked_reply(agy_row)["chat"]

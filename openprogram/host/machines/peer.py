@@ -385,6 +385,9 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
         if _is_self(route, own_port):
             raise PairingError(Both("That link is this computer's own; open it on another computer.",
                                     "这是这台电脑自己的链接，请在另一台电脑上打开它。"))
+    def _post(url: str, payload: dict[str, Any], request_options: dict[str, Any]):
+        return httpx.post(url, json=payload, **request_options)
+
     failures: list[Both] = []
     for route in parsed.routes:
         url = f"{route}/api/auth/pair"
@@ -398,14 +401,14 @@ def redeem(link: str, *, own_port: int | None = None) -> dict:
         try:
             for attempt in range(attempts):
                 try:
-                    response = httpx.post(url, json=payload, **options)
+                    response = _post(url, payload, options)
                     break
                 except httpx.HTTPError as exc:
                     if used_proxy and _is_proxy_connect_error(exc, proxied=True) and _allows_direct_fallback():
                         proxy_failed = True
                         used_proxy = False
                         direct_options = {key: value for key, value in options.items() if key != "proxy"}
-                        response = httpx.post(url, json=payload, **direct_options)
+                        response = _post(url, payload, direct_options)
                         break
                     if isinstance(exc, httpx.ConnectTimeout) and attempt + 1 < attempts:
                         continue

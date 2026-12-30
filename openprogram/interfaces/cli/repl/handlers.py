@@ -99,7 +99,7 @@ def register_repl_builtins() -> None:
         )
 
 
-_VALID_CHANNELS = ("wechat", "telegram", "discord", "slack")
+_VALID_CHANNELS = ("wechat", "telegram", "discord", "slack", "feishu", "dingtalk")
 
 
 def _parse_kv_args(args: list[str]) -> tuple[list[str], dict[str, str]]:
@@ -842,6 +842,30 @@ def _handle_login(args: list[str], console, agent) -> bool:
                 patch["app_token"] = app
             if not patch:
                 console.print(tr("[yellow]No token entered.[/]", "[yellow]没有输入 token。[/]"))
+                return False
+            _accts.update_credentials(channel, account_id, patch)
+        elif channel == "feishu":
+            app_id = read_secret(tr("Feishu / Lark App ID (cli_...): ", "飞书 / Lark App ID（cli_...）："))
+            app_secret = read_secret(tr("Feishu / Lark App Secret: ", "飞书 / Lark App Secret："))
+            patch = {}
+            if app_id:
+                patch["app_id"] = app_id
+            if app_secret:
+                patch["app_secret"] = app_secret
+            if not patch:
+                console.print(tr("[yellow]No credentials entered.[/]", "[yellow]没有输入凭据。[/]"))
+                return False
+            _accts.update_credentials(channel, account_id, patch)
+        elif channel == "dingtalk":
+            app_key = read_secret(tr("DingTalk AppKey: ", "钉钉 AppKey："))
+            app_secret = read_secret(tr("DingTalk AppSecret: ", "钉钉 AppSecret："))
+            patch = {}
+            if app_key:
+                patch["app_key"] = app_key
+            if app_secret:
+                patch["app_secret"] = app_secret
+            if not patch:
+                console.print(tr("[yellow]No credentials entered.[/]", "[yellow]没有输入凭据。[/]"))
                 return False
             _accts.update_credentials(channel, account_id, patch)
         else:

@@ -9,7 +9,9 @@ See ``docs/reference/design/integrations/extensions/skills-and-plugins.html`` se
 ## Files in this directory
 
 - **`commands.py`** — Project every loaded skill into the slash-command registry
+- **`curator.py`** — Idle skill curator: usage analytics, overlap detection, and reversible archiving
 - **`discovery.py`** — Remote skill discovery
+- **`evolution.py`** — Opt-in post-turn skill evolution with cache-safe fork review and static scanner gating
 - **`loader.py`** — The skill registry: one loader, one prompt renderer
 - **`remote_library.py`** — The Library shared between OpenPrograms: this one's skills told, another's taken in
 - **`routines.py`** — Routines: work that was done once, written down so that it can be repeated

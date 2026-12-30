@@ -353,10 +353,13 @@ class Stream:
     ``seq`` counting from 1 with no holes across live state transitions,
     optional deltas, the stored events and the closing ``result``."""
 
-    def __init__(self, out: Any = None, *, partial: bool = False) -> None:
+    def __init__(self, out: Any = None, *, partial: bool = False,
+                 emit: Any = None,
+                 extra_init: dict[str, Any] | None = None,
+                 extra_result: dict[str, Any] | None = None) -> None:
         import sys
 
-        if out is None:
+        if out is None and emit is None:
             out = sys.stdout
             enc = str(getattr(out, "encoding", "") or "").lower().replace("-", "")
             if enc != "utf8" and hasattr(out, "reconfigure"):
@@ -366,6 +369,9 @@ class Stream:
                     pass
         self.out = out
         self.partial = partial
+        self._emit = emit
+        self._extra_init = dict(extra_init) if extra_init else {}
+        self._extra_result = dict(extra_result) if extra_result else {}
         self.seq = 0
         self.started = False
         self.ended = False
@@ -375,6 +381,9 @@ class Stream:
 
     def _write(self, kind: str, data: dict[str, Any], execution_id: str | None = None,
                parent: str | None = None) -> None:
+        if self._emit is not None:
+            self.seq = self._emit(kind, data, execution_id, parent)
+            return
         self.seq += 1
         line = json.dumps({
             "schema_version": SCHEMA_VERSION, "seq": self.seq, "execution_id": execution_id,
@@ -406,7 +415,10 @@ class Stream:
         """Write ``init`` once, as soon as the run knows its transport."""
         if not self.started:
             self.started = True
-            self._write("init", init_data(run), run.execution_id)
+            payload = init_data(run)
+            if self._extra_init:
+                payload = {**payload, **self._extra_init}
+            self._write("init", payload, run.execution_id)
 
     def delta(self, run: Any, kind: str, text: str) -> None:
         """A text or reasoning delta, written only with partial messages."""
@@ -554,7 +566,8 @@ class Stream:
             self._write(event["type"], event["data"], event.get("execution_id"),
                         event.get("parent_execution_id"))
         self.ended = True
-        self._write("result", record, run.execution_id)
+        payload = {**record, **self._extra_result} if self._extra_result else record
+        self._write("result", payload, run.execution_id)
 
 
 def _request_rows(run: Any, executions: frozenset[str]) -> list[dict[str, Any]] | None:

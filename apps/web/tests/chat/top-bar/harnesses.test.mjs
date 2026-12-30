@@ -105,4 +105,17 @@ test("Antigravity effort-suffixed models and Orchestrator variants resolve label
   assert.equal(H.listedModelProvider(antigravity, "claude-opus-5-5", "antigravity-harness"), "anthropic");
   assert.equal(H.listedModelProvider(antigravity, "gemini-pro-orchestrator", "antigravity-harness"), "antigravity-color");
   assert.equal(H.listedModelProvider(antigravity, "gemini-pro-orchestrator-neon", "antigravity-harness"), "google");
+  assert.deepEqual(H.splitEffortModelId("gemini-4-hydrogen-tiered-high"), { base: "gemini-4-hydrogen", effort: "high" });
+  assert.deepEqual(H.splitEffortModelId("Gemini Neon (XHigh)"), { base: "Gemini Neon", effort: "xhigh" });
+  assert.equal(H.listedModel(antigravity, "Gemini Neon (XHigh)")?.id, "gemini-4-neon");
+
+  const claudeCode = {
+    id: "claude-code", provider: "claude-code-harness", label: "Claude Code", installed: true, version: "2.1.358", signedIn: true,
+    models: [
+      { id: "default", label: "Default", default: true, efforts: ["low", "medium", "high"], resolved_model: "claude-opus-5-6" },
+      { id: "opus", label: "Opus", default: false, efforts: ["low", "medium", "high"], resolved_model: "claude-opus-5-6" },
+    ],
+    agents: [],
+  };
+  assert.equal(H.listedModel(claudeCode, "claude-opus-5-6")?.id, "opus");
 });

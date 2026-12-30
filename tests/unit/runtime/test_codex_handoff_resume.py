@@ -175,3 +175,217 @@ def test_helper_thread_key_ignores_assistant_replies_with_agent_spawn_source():
         {"id": "u1_reply", "role": "assistant", "content": "hello", "source": "agent_spawn"},
     ]
     assert handoff.thread_key(branch_req, main_history) == "branch_main"
+
+
+def test_plan_thread_self_heals_hijacked_branch_when_real_external_thread_advanced_ahead():
+    """Reproduces the exact Legion state: branch_52c2 stayed pinned to a split-off orphan thread
+    (``01a2c0a1`` at turn 19), while the real Codex thread (``01a26d5f``) appended newer turns
+    onto branch_52c2 and updated its shared record at turn 311. ``plan_thread`` must resume
+    ``01a26d5f`` with zero missed history instead of misrouting to ``01a2c0a1`` with a huge
+    ``<conversation_so_far>`` handoff dump."""
+    history = [
+        {"id": "imp_0700", "role": "user", "content": "what dataset"},
+        {"id": "imp_0700_reply", "role": "assistant", "content": "LongBench"},
+        {"id": "op_latex", "role": "user", "content": "我是让你吧latex文本发我"},
+        {"id": "op_latex_reply", "role": "assistant", "content": "latex table"},
+        {"id": "imp_orphan_0005", "role": "user", "content": "autodl status"},
+        {"id": "imp_orphan_0005_reply", "role": "assistant", "content": "checked"},
+        {"id": "imp_0704", "role": "user", "content": "optimize fig2"},
+        {"id": "imp_0704_reply", "role": "assistant", "content": "done"},
+        {"id": "imp_0848", "role": "user", "content": "what happened to triton"},
+        {"id": "imp_0848_reply", "role": "assistant", "content": "checked triton"},
+    ]
+    records = {
+        "branch_99c5": {
+            "thread_id": "01a26d5f",
+            "seen": "old_branch_reply",
+            "own_turns": ["t-old"],
+            "at": 100.0,
+            "shared": False,
+        },
+        "branch_52c2": {
+            "thread_id": "01a2c0a1",
+            "seen": "imp_orphan_0005_reply",
+            "own_turns": ["t-orphan"],
+            "at": 200.0,
+            "shared": False,
+        },
+        "shared:01a26d5f": {
+            "thread_id": "01a26d5f",
+            "seen": "imp_0848_reply",
+            "at": 300.0,
+            "synced_at": 300.0,
+            "shared": True,
+        },
+    }
+    plan = handoff.plan_thread(records, "branch_52c2", history, "继续完成呀")
+    assert plan.action == "resume"
+    assert plan.thread_id == "01a26d5f"
+    assert plan.missed == []
+
+
+def test_plan_thread_does_not_steal_thread_from_newer_sibling_branch():
+    """Guard for ``_record_ahead``: if a sibling branch ran in ``t1`` *more recently* than a
+    stale ``shared`` record synced, a new branch must NOT resume ``t1`` via the stale shared record."""
+    history = [
+        {"id": "m1", "role": "user", "content": "q1"},
+        {"id": "m1_reply", "role": "assistant", "content": "a1"},
+    ]
+    records = {
+        "main": {"thread_id": "t1", "seen": "m1_reply", "shared": True, "at": 100.0, "synced_at": 100.0},
+        "branch_1": {"thread_id": "t1", "seen": "m2_reply", "own_turns": ["op1"], "shared": False, "at": 200.0},
+    }
+    plan = handoff.plan_thread(records, "branch_2", history, "diverge here")
+    assert plan.action != "resume"
+
+
+def test_plan_thread_recovers_unmigrated_external_rollover_record():
+    """On a legacy store where an external sync advanced ``shared:<tid>`` onto a new branch
+    more recently than an abandoned branch's owned record, ``plan_thread`` resumes ``<tid>``."""
+    history = [
+        {"id": "imp_0700", "role": "user", "content": "after rollover"},
+        {"id": "imp_0700_reply", "role": "assistant", "content": "replied"},
+    ]
+    records = {
+        "branch_old": {"thread_id": "01a26d5f", "seen": "old_turn", "own_turns": ["op1"], "shared": False, "at": 100.0},
+        "shared:01a26d5f": {"thread_id": "01a26d5f", "seen": "imp_0700_reply", "shared": True, "at": 200.0, "synced_at": 200.0},
+    }
+    plan = handoff.plan_thread(records, "branch_new", history, "continue")
+    assert plan.action == "resume"
+    assert plan.thread_id == "01a26d5f"
+    assert plan.missed == []
+
+
+def test_write_record_enforces_single_owner_and_cleans_shared_shadow():
+    """When a branch claims non-shared ownership of a thread, any earlier live non-shared branch
+    record for the same thread is marked ``handed_over`` and its ``shared:<tid>`` shadow is removed."""
+    class MemDB:
+        def __init__(self, initial):
+            self._row = {"harness_threads": initial}
+
+        def get_session(self, _sid):
+            return self._row
+
+        def update_session(self, _sid, **fields):
+            self._row.update(fields)
+
+    db = MemDB({
+        "codex-harness": {
+            "branch_old": {"thread_id": "tid-1", "seen": "m1", "own_turns": ["t1"], "shared": False},
+            "shared:tid-1": {"thread_id": "tid-1", "seen": "m2", "shared": True},
+        },
+    })
+    handoff.write_record(db, "s1", "codex-harness", "branch_new", {
+        "thread_id": "tid-1", "seen": "m3", "own_turns": ["t2"],
+    })
+    recs = db.get_session("s1")["harness_threads"]["codex-harness"]
+    assert recs["branch_new"]["thread_id"] == "tid-1"
+    assert recs["branch_new"]["seen"] == "m3"
+    assert recs["branch_old"]["handed_over"] is True
+    assert "shared:tid-1" not in recs
+
+
+def test_sync_external_tip_active_branch_takeover_and_migration_across_all_harnesses():
+    """``sync_external_tip`` must work identically across every harness provider:
+    1. Take over ``active_branch`` when a real external thread advances it past a stray split thread.
+    2. Migrate owned thread records across rewound/new branches without any Codex-only special case.
+    """
+    class MemStore:
+        def __init__(self, initial):
+            self._row = {"harness_threads": initial}
+
+        def update_session_dict(self, _sid, field, fn):
+            self._row[field] = fn(self._row.get(field) or {})
+
+    providers = (
+        "codex-harness",
+        "claude-code-harness",
+        "antigravity-harness",
+        "cursor-harness",
+        "deepseek-harness",
+        "hermes-harness",
+    )
+    for provider in providers:
+        # 1. Active-branch takeover from a stray split thread.
+        store = MemStore({
+            provider: {
+                "branch_old": {"thread_id": "real-tid", "seen": "m0", "own_turns": ["t0"], "shared": False, "at": 10.0},
+                "branch_active": {"thread_id": "stray-tid", "seen": "m1", "own_turns": ["s1"], "shared": False, "at": 20.0, "cwd": "/repo"},
+                "shared:real-tid": {"thread_id": "real-tid", "seen": "m2", "shared": True, "at": 30.0},
+            },
+        })
+        handoff.sync_external_tip(
+            store, "s1", "real-tid", "m2", "m3", provider,
+            branch_id="branch_active", branch_switched=False, known_branches={"branch_old", "branch_active"}, shown=True,
+        )
+        recs = store._row["harness_threads"][provider]
+        assert recs["branch_active"]["thread_id"] == "real-tid"
+        assert recs["branch_active"]["seen"] == "m3"
+        assert recs["branch_active"]["shared"] is False
+        assert "t0" in recs["branch_active"]["own_turns"]
+        assert any(lt["id"] == "stray-tid" for lt in recs["branch_active"].get("left_threads") or [])
+        assert recs["branch_old"]["handed_over"] is True
+        assert "shared:real-tid" not in recs
+
+        # 2. Cross-branch migration from "main" on branch_switched=True (works for EVERY harness).
+        store2 = MemStore({
+            provider: {
+                "main": {"thread_id": "real-tid", "seen": "m1", "own_turns": ["t1"], "shared": False, "at": 10.0},
+            },
+        })
+        handoff.sync_external_tip(
+            store2, "s1", "real-tid", "m1", "m2_rewound", provider,
+            branch_id="branch_rewound", branch_switched=True, known_branches={"branch_rewound"}, shown=True,
+        )
+        recs2 = store2._row["harness_threads"][provider]
+        assert recs2["branch_rewound"]["thread_id"] == "real-tid"
+        assert recs2["branch_rewound"]["seen"] == "m2_rewound"
+        assert recs2["branch_rewound"]["shared"] is False
+        assert recs2["main"]["handed_over"] is True
+
+
+def test_resolve_turn_plan_aligns_cli_and_web_across_all_harness_providers():
+    """Every harness provider using ``resolve_turn_plan`` must keep CLI (omitted ``branch_id``)
+    and Web (explicit ``active_branch_id``) on the exact same thread record without forking."""
+    class FakeDB:
+        def __init__(self, active, refs, threads):
+            self._row = {"active_branch_id": active, "branch_refs": refs, "harness_threads": threads}
+
+        def get_session(self, _sid):
+            return self._row
+
+    history = [{"id": "u1", "role": "user", "content": "hi"}, {"id": "u1_reply", "role": "assistant", "content": "yo"}]
+    providers = (
+        "codex-harness",
+        "claude-code-harness",
+        "antigravity-harness",
+        "cursor-harness",
+        "deepseek-harness",
+        "hermes-harness",
+        "gemini-cli-harness",
+        "opencode-harness",
+    )
+    for provider in providers:
+        # Web wrote under branch_active -> CLI (branch_id=None) resolves to branch_active and resumes.
+        db_web_first = FakeDB(
+            "branch_active",
+            {"branch_active": {"head_id": "u1_reply"}},
+            {provider: {"branch_active": {"thread_id": "tid-1", "seen": "u1_reply", "own_turns": ["x"]}}},
+        )
+        key, _, plan = handoff.resolve_turn_plan(
+            db_web_first, SimpleNamespace(session_id="s1", branch_id=None, user_text="next"), provider, history,
+        )
+        assert key == "branch_active"
+        assert plan.action == "resume" and plan.thread_id == "tid-1" and plan.missed == []
+
+        # CLI wrote under "main" on a single-branch session -> Web (branch_id=branch_active) reuses "main".
+        db_cli_first = FakeDB(
+            "branch_active",
+            {"branch_active": {"head_id": "u1_reply"}},
+            {provider: {"main": {"thread_id": "tid-1", "seen": "u1_reply", "own_turns": ["x"]}}},
+        )
+        key2, _, plan2 = handoff.resolve_turn_plan(
+            db_cli_first, SimpleNamespace(session_id="s1", branch_id="branch_active", user_text="next"), provider, history,
+        )
+        assert key2 == "main"
+        assert plan2.action == "resume" and plan2.thread_id == "tid-1" and plan2.missed == []

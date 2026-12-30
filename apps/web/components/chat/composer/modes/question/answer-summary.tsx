@@ -3,7 +3,6 @@
 import type { PendingDecision } from "@/lib/session-store";
 import { inReadersLanguage } from "@/lib/chat/decisions/decision-text";
 import { useTranslation } from "@/lib/i18n";
-import styles from "./question-mode.module.css";
 
 /** Present the actual submitted values alongside their original questions. */
 export function AnswerSummary({ decision: asked, answer }: { decision: PendingDecision; answer: unknown }) {
@@ -45,11 +44,11 @@ export function AnswerSummary({ decision: asked, answer }: { decision: PendingDe
       : answer;
     items = [{ prompt: decision.prompt, value: approval }];
   }
-  return <div className={styles.questionList}>
-    {intro && <div className={styles.groupPrompt}>{intro}</div>}
-    {items.map((item, index) => <div className={styles.summaryItem} key={index}>
-      <div className={styles.summaryPrompt}>{item.prompt}</div>
-      {answer !== undefined && <div className={styles.summaryAnswer}>{valueText(item.value)}</div>}
+  return <div className="flex min-w-0 flex-col gap-[18px]">
+    {intro && <div className="whitespace-pre-wrap text-fs-base leading-normal text-text-primary [overflow-wrap:anywhere]">{intro}</div>}
+    {items.map((item, index) => <div className="flex min-w-0 flex-col gap-1" key={index}>
+      <div className="whitespace-pre-wrap font-sans text-fs-base leading-normal text-text-secondary [overflow-wrap:anywhere]">{item.prompt}</div>
+      {answer !== undefined && <div className="whitespace-pre-wrap font-sans text-fs-base leading-normal text-text-primary [overflow-wrap:anywhere]">{valueText(item.value)}</div>}
     </div>)}
   </div>;
 }

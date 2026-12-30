@@ -114,7 +114,16 @@ def _summaries(agent: str, home: Any, *, starting: Optional[Callable[[Any], bool
         save_scans(scans)
     else:
         titles = codex.thread_titles(home)
-        found = (codex.summarize(p, titles) for p in filter(wanted, codex.discover(home)))
+        # Paginated Codex threads can span multiple rollout segment files with the same source_id:
+        # keep the newest rollout file per thread id, matching Claude Code's deduplication.
+        latest: dict[str, Candidate] = {}
+        for candidate in (codex.summarize(p, titles) for p in filter(wanted, codex.discover(home))):
+            if candidate is None:
+                continue
+            prev = latest.get(candidate.source_id)
+            if prev is None or candidate.updated_at >= prev.updated_at:
+                latest[candidate.source_id] = candidate
+        found = latest.values()
     rows = [c for c in found if c is not None]
     if starting is not None:
         starting(None)

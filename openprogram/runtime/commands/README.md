@@ -39,16 +39,17 @@ See ``docs/reference/design/cli/slash-commands.html`` for the full design.
 - **`directory_references.py`** — ``/references``: list, add, remove and refresh directory references
 - **`dispatch.py`** — Resolve + render a slash-command invocation into the next action
 - **`frontmatter.py`** — Frontmatter parsing for command files
-- **`hooks.py`** — ``/hooks``: the commands that run at an event (the setting ``hooks``), listed, switched and removed
+- **`hooks.py`** — ``/hooks``: the commands that run at an event (the setting ``hooks``), listed, switched, removed and dry-run tested
 - **`interface_view.py`** — ``/simple-view [on|off]`` and ``/hide-personal [on|off]``
 - **`keybindings.py`** — ``/keybindings``: show or change keyboard shortcuts
 - **`loader.py`** — Scan command source directories and yield parsed entries
 - **`own_names.py`** — The slash names OpenProgram uses itself, in any of its interfaces
+- **`permissions.py`** — ``/permissions`` built-in slash command: interactive 12-layer permission decision inspector
 - **`registry.py`** — Process-wide merge of every command source
 - **`template.py`** — Render a command body with user-supplied arguments and env
 - **`terminal_setup.py`** — ``/terminal-setup [apply] [TERMINAL]``: Shift+Enter for the terminal OpenProgram runs in
 - **`usage_report.py`** — ``/usage [DAYS]``: where the tokens went, from the usage ledger
 - **`vim_mode.py`** — ``/vim [on|off]``: Vim keybindings for the prompt input
-- **`workflow_prompts.py`** — Built-ins that become a model turn: ``/security-review``, ``/commit-push-pr`` and ``/translate``
+- **`workflow_prompts.py`** — Built-ins that become a model turn: ``/review``, ``/security-review``, ``/commit-push-pr`` and ``/translate``
 
 _Auto-generated from `__init__.py` docstring — keep that as the source of truth; re-run `python scripts/generators/gen_dir_readmes.py` from the repo root to refresh._

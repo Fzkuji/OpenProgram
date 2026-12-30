@@ -1,0 +1,74 @@
+# Example workflow template for the official OpenProgram GitHub Action.
+# Copy this file to `.github/workflows/openprogram.yml` in your repository.
+#
+# Required repository secrets:
+#   - ANTHROPIC_API_KEY (or OPENAI_API_KEY / GEMINI_API_KEY matching `model`)
+#
+# Security defaults enforced by the action:
+#   - Only OWNER, MEMBER, and COLLABORATOR authors may trigger comment or PR runs.
+#   - Fork pull requests are blocked by default (`allow_fork_prs: "false"`).
+#   - GH_TOKEN / GITHUB_TOKEN is stripped from the OpenProgram subprocess by default.
+
+name: OpenProgram Bot
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request:
+    types: [opened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Prompt to execute with OpenProgram"
+        required: true
+        type: string
+      pr_number:
+        description: "Optional PR number to post the reply to"
+        required: false
+        type: string
+
+concurrency:
+  group: openprogram-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  openprogram:
+    runs-on: ubuntu-latest
+    # Fast-path guard before checkout so unrelated comments or fork PRs do not spin up work.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@openprogram')) ||
+      (github.event_name == 'pull_request_review_comment' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.comment.body, '@openprogram'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Run OpenProgram
+        uses: Fzkuji/OpenProgram/.github/actions/openprogram@main
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        with:
+          trigger_phrase: "@openprogram"
+          prompt: ${{ inputs.prompt }}
+          model: "anthropic/claude-sonnet-4-6"
+          fallback_model: "openai/gpt-5.4"
+          max_turns: "12"
+          max_budget_usd: "2.00"
+          allowed_tools: "read,grep,glob,bash"
+          disallowed_tools: "computer_use"
+          # Optional permission_mode: ask | acceptEdits | plan | auto | bypass
+          allowed_associations: "OWNER,MEMBER,COLLABORATOR"
+          allow_fork_prs: "false"
+          mode: "comment"
+          github_token: ${{ secrets.GITHUB_TOKEN }}

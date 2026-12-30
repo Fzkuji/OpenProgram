@@ -38,12 +38,14 @@ SOURCE_ORDER: list[str] = ["builtin", "plugin", "mcp", "skill", "user", "project
 _DESCRIPTIONS_ZH = {
     "commit-message": "根据当前的 Git 差异生成提交说明",
     "terminal-setup": "设置此终端，使 Shift+Enter 换行",
+    "review": "审查当前代码更改中的问题、回归、安全隐患与缺失测试",
     "security-review": "审查当前更改中的安全漏洞",
     "commit-push-pr": "提交并推送当前更改，然后创建拉取请求",
     "translate": "把 Word、PowerPoint、Excel 或 PDF 文件翻译成另一种语言，保存为新文件",
     "usage": "显示最近几天的 token 用量和费用",
     "references": "列出、添加或移除 @名称 所指的文件夹",
-    "hooks": "列出事件发生时运行的命令，打开、关闭或移除其中一个",
+    "hooks": "列出事件发生时运行的命令，打开、关闭、移除或预检 Hook",
+    "permissions": "检查并说明各权限层级如何判定一次工具调用",
     "vim": "打开或关闭输入框的 Vim 键位",
     "simple-view": "用平常的话说明每一步，不显示分支、差异、工具细节和终端",
     "hide-personal": "在屏幕上遮住你的姓名、邮箱地址、账号标签和电脑名称",
@@ -331,14 +333,18 @@ def register_shared_builtins() -> None:
     from .hooks import hooks_builtin_handler
     from .interface_view import hide_personal_builtin_handler, simple_view_builtin_handler
     from .keybindings import keybindings_builtin_handler
+    from .permissions import permissions_builtin_handler
     from .terminal_setup import terminal_setup_handler
     from .usage_report import usage_builtin_handler
     from .vim_mode import vim_builtin_handler
-    from .workflow_prompts import commit_push_pr_handler, security_review_handler, translate_handler
+    from .workflow_prompts import commit_push_pr_handler, review_handler, security_review_handler, translate_handler
 
     for name, handler, description, hint in (
         ("terminal-setup", terminal_setup_handler,
          "set up this terminal so Shift+Enter adds a new line", "[apply] [TERMINAL]"),
+        ("review", review_handler,
+         "review code changes for correctness, regressions, security, and missing tests",
+         "[target|branch|staged]"),
         ("security-review", security_review_handler,
          "review the current changes for security vulnerabilities", "[focus]"),
         ("commit-push-pr", commit_push_pr_handler,
@@ -352,8 +358,11 @@ def register_shared_builtins() -> None:
          "list, add or remove the folders @name mentions refer to",
          "[add NAME FOLDER [--writable] | remove NAME | refresh NAME]"),
         ("hooks", hooks_builtin_handler,
-         "list the commands that run at an event, switch one on or off, or remove it",
-         "[on N | off N | remove N]"),
+         "list the commands that run at an event, switch one on or off, remove it, or dry-run test matching hooks",
+         "[on N | off N | remove N | test <event> [tool] [args_json] [--execute]]"),
+        ("permissions", permissions_builtin_handler,
+         "inspect and explain how permission layers decide a tool call",
+         "explain <tool> [args_json] [--mode MODE]"),
         ("vim", vim_builtin_handler,
          "turn Vim keybindings for the message input on or off", "[on|off]"),
         ("simple-view", simple_view_builtin_handler,

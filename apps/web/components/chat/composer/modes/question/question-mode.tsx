@@ -8,7 +8,7 @@ import { askedTool, COMMAND_TOOLS } from "./approvals/approval-display-text";
  */
 
 import { lazy, Suspense, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { SolarIcon } from "@/components/solar-icons";
 import { unwrapToolSearch } from "@/components/chat/messages/execution/tool-presentation";
 import { ExecutionDetails, OperationCode } from "./approvals/operation-code";
@@ -16,6 +16,7 @@ import { ComputerUseApproval } from "./approvals/computer-use-approval";
 import { asksAboutComputerUse } from "./approvals/computer-use-step";
 import { TerminalApproval } from "./approvals/terminal-approval";
 import { PlainApproval, PlainParameters } from "./approvals/plain-approval";
+import { extractApprovalRulePreview } from "./approvals/saved-rule-preview";
 import { callStep, callTarget } from "@/lib/computer-use/computer-use-call";
 import { Badge } from "@/components/ui/badge";
 import { BotGlyph } from "@/components/avatar/bot/bot-glyph";
@@ -132,9 +133,20 @@ function ApprovalInlineEditDiff({ block }: { block: AssistantBlock }) {
   );
 }
 
+export interface ApprovalQueueNav {
+  /** 0-based index of the currently inspected pending approval. */
+  index: number;
+  /** Total pending approvals queued in this session. */
+  total: number;
+  onPrev: () => void;
+  onNext: () => void;
+}
+
 interface QuestionModeProps {
   decision: PendingDecision;
   onResolve: (id: string) => void;
+  /** Present when multiple permission approvals are queued simultaneously. */
+  queue?: ApprovalQueueNav;
 }
 
 /** Wire pick for an approval card. ``session`` lasts this conversation. */
@@ -221,7 +233,7 @@ function stepAnswered(step: Step, a: Answer): boolean {
   return true; // form 字段都有默认/可空，恒算已答
 }
 
-export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
+export function QuestionMode({ decision, onResolve, queue }: QuestionModeProps) {
   const { text } = useTranslation();
   const q = inReadersLanguage(decision, text);
   const isMac = useIsMacPlatform();
@@ -356,21 +368,78 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
   const extraScopes = cur.kind === "approval"
     ? (["session", "always"] as const).filter((scope) => cur.allowedScopes?.includes(scope))
     : [];
+  const rulePreview = cur.kind === "approval"
+    ? extractApprovalRulePreview({
+      tool: cur.tool,
+      args: cur.args,
+      allowedScopes: cur.allowedScopes,
+      keptRules: q.keptRules,
+      reason: cur.reason,
+    })
+    : { rules: [], displayReason: undefined };
+  const displayStep: Step = cur.kind === "approval"
+    ? { ...cur, reason: rulePreview.displayReason }
+    : cur;
+  const showApprovalQueue = cur.kind === "approval" && Boolean(queue && queue.total > 1);
 
   return (
     <div className={styles.panel} data-question-card onKeyDown={onKey}>
-      <div className={styles.header} data-fn-form-header data-decision>
-        {!discussionOpen && <Badge variant="secondary"
-          aria-label={text(`Question ${stepIndex + 1} of ${steps.length}`, `第 ${stepIndex + 1} 题，共 ${steps.length} 题`)}>
-          {stepIndex + 1}/{steps.length}
-        </Badge>}
+      <div className="relative box-border flex min-h-12 shrink-0 items-center gap-2.5 px-4 py-3 max-[480px]:gap-1.5 max-[480px]:px-3 max-[480px]:py-2.5" data-fn-form-header data-decision>
+        {showApprovalQueue && queue ? (
+          <div
+            className="flex shrink-0 items-center gap-0.5"
+            role="group"
+            data-approval-queue=""
+            aria-label={text("Pending approvals", "待处理审批")}
+          >
+            <HoverTip label={text("Previous approval", "上一条审批")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={queue.index <= 0}
+                aria-label={text("Previous approval", "上一条审批")}
+                onClick={queue.onPrev}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </Button>
+            </HoverTip>
+            <Badge
+              variant="secondary"
+              data-approval-queue-count=""
+              aria-label={text(
+                `Approval ${queue.index + 1} of ${queue.total}`,
+                `第 ${queue.index + 1} 条审批，共 ${queue.total} 条`,
+              )}
+            >
+              {`${queue.index + 1} / ${queue.total}`}
+            </Badge>
+            <HoverTip label={text("Next approval", "下一条审批")}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={queue.index >= queue.total - 1}
+                aria-label={text("Next approval", "下一条审批")}
+                onClick={queue.onNext}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </Button>
+            </HoverTip>
+          </div>
+        ) : !discussionOpen ? (
+          <Badge variant="secondary"
+            aria-label={text(`Question ${stepIndex + 1} of ${steps.length}`, `第 ${stepIndex + 1} 题，共 ${steps.length} 题`)}>
+            {stepIndex + 1}/{steps.length}
+          </Badge>
+        ) : null}
         {q.askedBy && <Badge variant="outline" className="max-w-[45%] min-w-0 shrink" data-asked-by aria-label={text(`Asked by ${q.askedBy}`, `由 ${q.askedBy} 请求`)}>
           <BotGlyph shape={subAgentShape(q.askedBy)} size={12} className="text-[var(--folder-color)]" /><span className="truncate">{q.askedBy}</span>
         </Badge>}
-        <div className={styles.badge}>{discussionOpen ? (cur.kind === "approval"
+        <div className="max-h-[4.5em] min-w-0 flex-1 overflow-y-auto font-sans text-fs-base font-semibold leading-normal text-text-primary [overflow-wrap:anywhere]">{discussionOpen ? (cur.kind === "approval"
           ? text("Deny with a note", "拒绝并说明") : text("Discuss this request", "讨论这个请求"))
           : cur.kind === "approval" ? text("Approval required", "需要审批") : cur.prompt}</div>
-        <div className={styles.headerActions}>
+        <div className="flex shrink-0 gap-1">
           <HoverTip label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}>
             <Button type="button" variant="ghost" size="icon-xs" aria-expanded={!collapsed}
               aria-label={collapsed ? text("Expand request", "展开请求") : text("Collapse request", "折叠请求")}
@@ -381,20 +450,20 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
         </div>
       </div>
       <MotionDrawer open={!collapsed} className={styles.drawer} innerClassName={styles.drawerInner}>
-      {submission && <div className={styles.submissionStatus} role="status" aria-live="polite" data-answer-status={submission.status}>
+      {submission && <div className="px-4 pt-3 text-fs-base leading-normal text-text-secondary [overflow-wrap:anywhere]" role="status" aria-live="polite" data-answer-status={submission.status}>
         {answerPending ? text("Submitting answer…", "正在提交回答…") : submission.error}
       </div>}
-      <div className={styles.body} data-fn-form-body>
-        {cur.kind === "approval" ? (
-          <StepBody step={cur} answer={curAns} onChange={(a) => patch(0, a)} />
+      <div className={cn(styles.body, "box-border flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto px-4 pb-4 max-[480px]:px-3 max-[480px]:pb-3")} data-fn-form-body>
+        {displayStep.kind === "approval" ? (
+          <StepBody step={displayStep} answer={curAns} onChange={(a) => patch(0, a)} />
         ) : discussionOpen ? (
           <AnswerSummary decision={decision} answer={undefined} />
         ) : answerLocked && submittedAnswer(submission) !== undefined ? (
           <AnswerSummary decision={decision} answer={submittedAnswer(submission)} />
         ) : (
-          <div className={styles.questionList}>
-            {q.kind === "ask_many" && q.prompt && <div className={styles.groupPrompt}>{q.prompt}</div>}
-            <fieldset key={stepIndex} disabled={discussionPending || answerLocked} className={styles.questionItem}>
+          <div className="flex min-w-0 flex-col gap-[18px]">
+            {q.kind === "ask_many" && q.prompt && <div className="whitespace-pre-wrap text-fs-base leading-normal text-text-primary [overflow-wrap:anywhere]">{q.prompt}</div>}
+            <fieldset key={stepIndex} disabled={discussionPending || answerLocked} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
               <StepBody step={cur} answer={curAns} onChange={(answer) => patch(stepIndex, answer)} />
             </fieldset>
           </div>
@@ -402,7 +471,7 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
         {discussionOpen && (
           <label className={formStyles.field}>
             <span className="sr-only">{text("Discussion", "讨论内容")}</span>
-            <Textarea className={styles.discussionInput} autoFocus rows={4} value={feedback} readOnly={feedbackLocked}
+            <Textarea className="mx-0 min-h-24 w-full resize-y" autoFocus rows={4} value={feedback} readOnly={feedbackLocked}
               onChange={(event) => setFeedback(event.target.value)}
               placeholder={cur.kind === "approval"
                 ? text("Tell the Agent what to do instead, e.g. keep build/ and just run npm run build", "告诉 Agent 应该怎么做，例如：别删 build，直接 npm run build")
@@ -417,9 +486,9 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
           </label>
         )}
       </div>
-        <div className={`${styles.actions} ${styles.footer}`} role="group" aria-label={text("Decision actions", "答复操作")}>
+        <div className="mt-auto flex flex-none flex-wrap items-center justify-between gap-2 px-4 pt-2 pb-4 max-[480px]:px-3 max-[480px]:pb-3" role="group" aria-label={text("Decision actions", "答复操作")}>
           {cur.kind === "approval" && !discussionOpen && (
-            <div className={styles.actionButtons}>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               <HoverTip label={text("Deny with a note", "拒绝并说明")}>
                 <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
                   onClick={() => setDiscussionOpen(true)} aria-label={text("Deny with a note", "拒绝并说明")}>
@@ -456,7 +525,31 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
               </Button>
             </div>
           )}
-          {discussionOpen && <div className={styles.actionButtons}>
+          {cur.kind === "approval" && !discussionOpen && extraScopes.length > 0 && rulePreview.rules.length > 0 ? (
+            <div
+              className="flex w-full flex-wrap items-center gap-1.5 border-t border-(--border-light) pt-2"
+              data-saved-rule-preview=""
+            >
+              <span className="shrink-0 text-fs-2xs text-text-muted">
+                {extraScopes.includes("always") && extraScopes.includes("session")
+                  ? text("Saves rule (conversation / always):", "允许此对话 / 始终允许将保存规则：")
+                  : extraScopes.includes("always")
+                    ? text("Always allow saves:", "始终允许将保存规则：")
+                    : text("Allow this conversation saves:", "允许此对话将保存规则：")}
+              </span>
+              {rulePreview.rules.map((rule) => (
+                <code
+                  key={rule}
+                  className="max-w-full break-all rounded-xs border border-(--border-light) bg-(--bg-secondary) px-1.5 py-0.5 font-mono text-fs-2xs leading-4 text-text-muted"
+                  title={rule}
+                  data-saved-rule-pattern=""
+                >
+                  {rule}
+                </code>
+              ))}
+            </div>
+          ) : null}
+          {discussionOpen && <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <Button type="button" variant="elevated" disabled={feedbackLocked}
               onClick={() => setDiscussionOpen(false)}>{text("Cancel", "取消")}</Button>
             <Button type="button"
@@ -473,7 +566,7 @@ export function QuestionMode({ decision, onResolve }: QuestionModeProps) {
           </div>}
           {cur.kind !== "approval" && !discussionOpen && stepIndex > 0 && <Button type="button" variant="elevated" disabled={answerLocked || discussionPending}
             onClick={() => updateDraft({ stepIndex: stepIndex - 1 })}>{text("Back", "上一题")}</Button>}
-          {cur.kind !== "approval" && !discussionOpen && <div className={styles.actionButtons}>
+          {cur.kind !== "approval" && !discussionOpen && <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             <HoverTip label={text("Discuss", "先讨论")}>
               <Button type="button" variant="elevated" size="icon" disabled={answerLocked}
                 onClick={() => setDiscussionOpen(true)} aria-label={text("Discuss", "先讨论")}>
@@ -515,7 +608,7 @@ function StepBody({
     return (
       <>
         <div className={styles.prompt}>{step.prompt}</div>
-        {step.detail ? <div className={styles.detail}>{step.detail}</div> : null}
+        {step.detail ? <div className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-(--border) bg-(--bg-primary) px-2.5 py-2 font-sans text-fs-base leading-normal text-text-muted">{step.detail}</div> : null}
         <div className={formStyles.fields}>
           {Object.keys(step.schema).map((name) => {
             const f = step.schema[name];
@@ -628,7 +721,7 @@ function StepBody({
   };
   return (
     <>
-      {step.multi && <div className={styles.choiceHint}>{text("Select one or more", "可选择一项或多项")}</div>}
+      {step.multi && <div className="leading-normal text-text-secondary">{text("Select one or more", "可选择一项或多项")}</div>}
       {step.options.length > 0 ? (
         <div className={styles.options}>
           {step.options.map((opt, index) => (
@@ -640,11 +733,11 @@ function StepBody({
               aria-pressed={aa.picked.has(opt)} aria-label={opt} data-choice-number={index + 1}
               onClick={() => toggle(opt)}
             >
-              <span className={styles.optionContent}>
-                <span className={styles.optionTitle}>{opt}</span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="font-medium text-text-primary">{opt}</span>
                 {step.optionDescriptions && Object.hasOwn(step.optionDescriptions, opt)
                   && typeof step.optionDescriptions[opt] === "string"
-                  && <span className={styles.optionDescription}>{step.optionDescriptions[opt]}</span>}
+                  && <span className="leading-normal text-text-secondary">{step.optionDescriptions[opt]}</span>}
               </span>
               <Kbd aria-hidden="true">{index + 1}</Kbd>
             </Button>
@@ -652,8 +745,8 @@ function StepBody({
         </div>
       ) : null}
       {step.allowCustom ? (
-        <label className={styles.customOption}>
-          {step.options.length > 0 && <span className={styles.customTitle}>
+        <label className="flex flex-col gap-2">
+          {step.options.length > 0 && <span className="flex justify-between gap-3 text-fs-base">
             {text("Other", "其他")}<Kbd aria-hidden="true">{step.options.length + 1}</Kbd>
           </span>}
         <Input

@@ -156,6 +156,10 @@ class StreamOptions(BaseModel):
     # resolved provider explicitly advertises support for it.
     supports_idempotency_key: bool = False
     idempotency_key: str | None = None
+    # Opt-in mid-stream partial-output continuation recovery (default OFF).
+    partial_recovery: bool | None = None
+    partial_recovery_max_continuations: int | None = None
+    partial_recovery_min_chars: int | None = None
     # The credential this request is sent with (``models/auth/selection.py``
     # ``Lease``: id, label, kind, auth value, base URL, headers), set by the
     # credential layer every adapter is wrapped in; ``api_key`` holds the

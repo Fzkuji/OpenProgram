@@ -21,7 +21,7 @@ import { PromptInput } from '../components/PromptInput/PromptInput.js';
 import { announceHiddenSecrets } from '../commands/redactionCommand.js';
 import { handleSlash, THINKING_EFFORTS } from '../commands/handler.js';
 import { handleWorkSlash } from '../commands/workCommands.js';
-import { handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
+import { applySessionChoice, handleDomainSlash, isUrgentSlashCommand, type SessionPickerContext } from '../commands/domainCommands.js';
 import {
   loadBackendCommands,
   findBackendCommand,
@@ -252,6 +252,8 @@ export const REPL: React.FC<REPLProps> = ({
   const limit = useLimitContinuation(client, conversationId, limitedReply);
   /** A recorded task chosen under /storage: it goes with the next message. */
   const nextRecording = useRef<{ id: string; steps: number } | null>(null);
+  /** Most recently reverted assistant turn id on this conversation (for quick /redo). */
+  const lastRevertedTurnRef = useRef<string | null>(null);
   const accessWait = useSystemAccessWaits(client, conversationId);
   const questions = useOpenQuestions(client, conversationId, setPickerKind);
   const modelChoice = useModelChoice(client, conversationId);
@@ -384,6 +386,7 @@ export const REPL: React.FC<REPLProps> = ({
     setFastModeState(false);
     privateChat.setDraft(false);
     setActivity(null);
+    lastRevertedTurnRef.current = null;
     transcript.leave();
     selectConversation(value);
   };
@@ -818,6 +821,7 @@ export const REPL: React.FC<REPLProps> = ({
       }
       const isWork = handleWorkSlash(text, {
         client, pushSystem, currentConversation: conversationId,
+        busy: Boolean(activity) || turn.busy,
         openPanel: next => { if (selectedId.current === conversationId) setPanel(next); },
         askSideQuestion: question => !!conversationId && sideQuestions.ask(conversationId, question),
         stopComparing: () => { compare.choose(null); return !!compare.chosen; },
@@ -827,6 +831,11 @@ export const REPL: React.FC<REPLProps> = ({
           pushSystem(PRIVATE_STARTED());
         },
         limit,
+        lastFileTurn: (direction) => transcript.lastFileTurn(direction),
+        lastRevertedTurnId: () => lastRevertedTurnRef.current,
+        rememberRevertedTurn: (msgId) => { lastRevertedTurnRef.current = msgId; },
+        reloadConversation,
+        checkoutBranch: (headMsgId) => applySessionChoice(controls, 'branch', headMsgId),
       });
       if (isWork) return;
       const handledDomain = handleDomainSlash(text, {
@@ -1093,6 +1102,7 @@ export const REPL: React.FC<REPLProps> = ({
       panel={panel} client={client} sessionId={conversationId} say={pushSystem} close={closePanel} write={setPromptDraft}
       giveBack={message => queue.giveBack([{ id: randomLocalId(), ...message }])}
       reload={reloadConversation}
+      checkoutBranch={headMsgId => applySessionChoice(controls, 'branch', headMsgId)}
       sendRecording={recording => { nextRecording.current = recording; }}
       open={id => { setConversationId(id); if (conversationId !== id) transcript.reset(); setPanel(null); }}
       compare={{

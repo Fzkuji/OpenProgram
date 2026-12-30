@@ -32,6 +32,7 @@ _log = logging.getLogger(__name__)
 SETTING = "rule_files"
 #: Whose file it is, and where it is: a file, or a folder with the suffix of its rules.
 PLACES: tuple[tuple[str, str, str], ...] = (
+    ("openprogram", ".openprogram/rules", ".md"),
     ("claude-code", "CLAUDE.md", ""),
     ("claude-code", ".claude/CLAUDE.md", ""),
     ("claude-code", "CLAUDE.local.md", ""),
@@ -44,8 +45,8 @@ PLACES: tuple[tuple[str, str, str], ...] = (
     ("windsurf", ".windsurf/rules", ".md"),
     ("gemini", "GEMINI.md", ""),
 )
-OWNERS = {"claude-code": "Claude Code", "cursor": "Cursor", "copilot": "GitHub Copilot",
-          "windsurf": "Windsurf", "gemini": "Gemini CLI"}
+OWNERS = {"openprogram": "OpenProgram", "claude-code": "Claude Code", "cursor": "Cursor",
+          "copilot": "GitHub Copilot", "windsurf": "Windsurf", "gemini": "Gemini CLI"}
 MAX_FILES = 100
 MAX_RULE_BYTES = 256 * 1024
 #: A file that only points at AGENTS.md, which is read already.
@@ -102,7 +103,10 @@ def read(folder: Path, relative: str) -> Optional[RuleFile]:
 def available(folder: Path) -> list[RuleFile]:
     """The rule files of the project in ``folder`` that are not read anyway."""
     paths: list[str] = []
-    for _owner, place, suffix in PLACES:
+    for owner, place, suffix in PLACES:
+        if owner == "openprogram":
+            # Native `.openprogram/rules/*.md` are auto-discovered when trusted.
+            continue
         here = folder / place
         if not suffix:
             # Without an AGENTS.md beside it a CLAUDE.md is read as one (``agents_md.FALLBACK``).
@@ -113,6 +117,28 @@ def available(folder: Path) -> list[RuleFile]:
                            if name.endswith(suffix))
             paths += [path.relative_to(folder).as_posix() for path in found]
     return [rule for rule in (read(folder, path) for path in paths[:MAX_FILES]) if rule is not None]
+
+
+def native_rules(folder: Path) -> list[RuleFile]:
+    """Auto-discovered trusted native ``.openprogram/rules/*.md`` files under ``folder``."""
+    here = folder / ".openprogram/rules"
+    if not here.is_dir():
+        return []
+    found = sorted(
+        Path(root) / name
+        for root, _dirs, names in walk(here)
+        for name in names
+        if name.endswith(".md")
+    )
+    out: list[RuleFile] = []
+    for path in found[:MAX_FILES]:
+        rel = path.relative_to(folder).as_posix()
+        if not folder_trust.allows(folder / rel, note=True):
+            continue
+        rule = read(folder, rel)
+        if rule is not None:
+            out.append(rule)
+    return out
 
 
 # --- what the person chose ----------------------------------------------------
@@ -146,19 +172,101 @@ def choose(project_id: str, paths: Iterable[str], used: bool) -> list[str]:
     return settings.get(SETTING, [])
 
 
-def in_use() -> tuple[Optional[Path], list[RuleFile]]:
-    """The folder of the running conversation's project, and the rule files it uses."""
+def _checkout_root(directory: Path) -> Path:
+    resolved = directory.expanduser().resolve()
+    for candidate in (resolved, *resolved.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return resolved
+
+
+def _is_worktree_of(candidate: Path, main_folder: Path) -> bool:
+    try:
+        if candidate.resolve() == main_folder.resolve():
+            return True
+        return folder_trust.root_of(candidate) == folder_trust.root_of(main_folder)
+    except OSError:
+        return False
+
+
+def _read_trusted_rule(primary: Path, fallback: Optional[Path], rel: str) -> Optional[RuleFile]:
+    for base in (primary, fallback):
+        if base is None:
+            continue
+        candidate = base / rel
+        if candidate.is_file():
+            if folder_trust.allows(candidate, note=True):
+                return read(base, rel)
+            return None
+    return None
+
+
+def in_use(cwd: Optional[Path] = None) -> tuple[Optional[Path], list[RuleFile]]:
+    """The folder of the running conversation's project (or active checkout), and the rule files it uses.
+
+    Includes both explicitly chosen third-party rule files for the registered
+    project and auto-discovered trusted native ``.openprogram/rules/*.md`` files
+    (which also load outside a registered project record, such as ``-p`` runs).
+    """
     from openprogram.state.store.project.current import current_project, folder_of
+    from openprogram.state.worktree.context import current_worktree_path
+
+    active_root: Optional[Path] = None
+    if cwd is not None:
+        active_root = _checkout_root(cwd)
+    else:
+        wt_ctx = current_worktree_path()
+        if wt_ctx:
+            active_root = _checkout_root(Path(wt_ctx))
 
     project = current_project()
-    if project is None:
+    if project is not None:
+        proj_folder = folder_of(project)
+        paths = chosen_paths(project.id)
+        if proj_folder is None and active_root is None:
+            return None, []
+        # Prefer the active worktree checkout when it belongs to this project so
+        # branch-local rule edits and worktree-relative paths resolve cleanly.
+        if active_root is not None and (proj_folder is None or _is_worktree_of(active_root, proj_folder)):
+            primary = active_root
+            fallback = proj_folder if (proj_folder is not None and proj_folder.resolve() != active_root.resolve()) else None
+        else:
+            primary = proj_folder
+            fallback = None
+        assert primary is not None
+        rules: list[RuleFile] = []
+        seen_paths: set[str] = set()
+        for rule in native_rules(primary):
+            seen_paths.add(rule.path)
+            rules.append(rule)
+        if fallback is not None:
+            for rule in native_rules(fallback):
+                if rule.path not in seen_paths:
+                    seen_paths.add(rule.path)
+                    rules.append(rule)
+        for path in paths:
+            if path in seen_paths:
+                continue
+            rule = _read_trusted_rule(primary, fallback, path)
+            if rule is not None:
+                seen_paths.add(rule.path)
+                rules.append(rule)
+        if not rules:
+            return None, []
+        return primary, rules
+
+    # Outside a registered project record (for example CLI `-p`): auto-discover
+    # trusted `.openprogram/rules/*.md` from the active checkout or working dir.
+    if active_root is None:
+        from openprogram.state.paths import get_default_workdir
+
+        active_root = _checkout_root(Path(get_default_workdir()))
+    if not active_root.is_dir():
         return None, []
-    paths = chosen_paths(project.id)
-    folder = folder_of(project) if paths else None
-    if folder is None:
+    found_native = native_rules(active_root)
+    if not found_native:
         return None, []
-    return folder, [rule for rule in (read(folder, path) for path in paths
-                                      if folder_trust.allows(folder / path, note=True)) if rule is not None]
+    return active_root, found_native
 
 
 # --- which files a rule is for --------------------------------------------------
@@ -200,4 +308,4 @@ def matches(rule: RuleFile, relative: str) -> bool:
     return False
 
 
-__all__ = ["OWNERS", "PLACES", "RuleFile", "SETTING", "available", "choose", "chosen_paths", "in_use", "matches", "read"]
+__all__ = ["OWNERS", "PLACES", "RuleFile", "SETTING", "available", "choose", "chosen_paths", "in_use", "matches", "native_rules", "read"]

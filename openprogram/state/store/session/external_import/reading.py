@@ -88,11 +88,13 @@ def decode_news(values: dict[str, Any]) -> News:
 #: The fields of an item ``sync`` uses, beside its reading.
 _ITEM_FIELDS = (
     "agent", "id", "title", "cwd", "updated_at", "engine", "path", "model", "model_provider", "originator",
-    "external_project", "projectless",
+    "external_project", "projectless", "thinking_effort", "pinned",
 )
 
 
-_OPTIONAL_ITEM_DEFAULTS: dict[str, Any] = {"external_project": None, "projectless": False}
+_OPTIONAL_ITEM_DEFAULTS: dict[str, Any] = {
+    "external_project": None, "projectless": False, "thinking_effort": "", "pinned": None,
+}
 
 
 def encode(item: Any, reading: Reading) -> dict[str, Any]:

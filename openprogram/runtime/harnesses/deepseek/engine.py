@@ -230,14 +230,32 @@ class DshTurn(HarnessTurn):
         access = host_tools.current()
         return access.acp_servers() if access is not None else []
 
+    def _resolve_thread_key(self) -> None:
+        if self.thread_key.startswith("agent:"):
+            return
+        try:
+            from openprogram.runtime.context.session_database import default_db
+
+            resolved, _ = handoff.resolve_turn_key(
+                default_db(), self.req, self.provider, self.history,
+                machine=id_of(self.machine),
+            )
+            if resolved != self.thread_key:
+                self.thread_key = resolved
+                self.pool_key = f"{self.req.session_id}:{self.thread_key}"
+        except Exception:  # noqa: BLE001 - keep default key on lookup error
+            _log.debug("%s thread key resolution skipped for %s", self.label, self.req.session_id, exc_info=True)
+
     def _session(self, server: AppServer, fresh: bool) -> tuple[Optional[str], list]:
         """Open the branch's session; returns the handoff for its prompt and its config options."""
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, self.provider, id_of(self.machine))
-        plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
+        key, records, plan = handoff.resolve_turn_plan(
+            db, self.req, self.provider, self.history, machine=id_of(self.machine),
+        )
+        self.thread_key = key
+        self.pool_key = f"{self.req.session_id}:{self.thread_key}"
         loaded: set = server.__dict__.setdefault("loaded_sessions", set())
         loaded_at: dict = server.__dict__.setdefault("loaded_at", {})
         options: list = server.__dict__.setdefault("options", {}).get(plan.thread_id or "", [])
@@ -381,6 +399,7 @@ class DshTurn(HarnessTurn):
     # -- the turn ---------------------------------------------------------
 
     def run(self) -> tuple[str, dict, list[dict]]:
+        self._resolve_thread_key()
         self.acp.pool().wait_closed(self.pool_key, self.cancel_event)
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls  # stopped before it started
@@ -485,9 +504,12 @@ class DshTurn(HarnessTurn):
             from openprogram.runtime.context.session_database import default_db
             db = default_db()
             key = self.thread_key
-            own = list((handoff.read_records(db, self.req.session_id, self.provider).get(key) or {}).get("own_turns") or [])
-            own = (own + [m for m in self.message_ids if m not in own])[-_OWN_TURNS_KEPT:]
-            update: dict = {"thread_id": self.session_id, "cwd": self.cwd, "own_turns": own, **_machine_field(self.machine)}
+            update: dict = {
+                "thread_id": self.session_id,
+                "cwd": self.cwd,
+                "own_turns": list(self.message_ids),
+                **_machine_field(self.machine),
+            }
             if seen:
                 update.update(seen=self.assistant_msg_id, at=time.time())
             elif holds:

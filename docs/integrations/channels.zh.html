@@ -1,5 +1,5 @@
 <title>聊天渠道</title>
-<meta name="description" content="把 Telegram、Discord、Slack 和微信连到你的 Agent：设置、访问、群聊、路由、回复和错误。">
+<meta name="description" content="把 Telegram、Discord、Slack、微信、飞书/Lark 和钉钉连到你的 Agent：设置、访问、群聊、路由、回复和错误。">
 <h1>聊天渠道</h1>
 <p>发给机器人的消息运行一轮 agent，回复回到同一个聊天。渠道运行在后台服务里，所以对话在 Web 和 TUI 里也实时可见。</p>
 <figure>
@@ -41,6 +41,8 @@
 <tr><th scope="row">Discord</th><td>discord.py Gateway</td><td>bot token</td><td>有</td><td>有</td><td>有</td></tr>
 <tr><th scope="row">Slack</th><td>Socket Mode（<code translate="no">slack_sdk</code>）</td><td>bot token <code translate="no">xoxb-</code> 和 app token <code translate="no">xapp-</code></td><td>有</td><td>有，<code translate="no">files:read</code></td><td>有，<code translate="no">files:write</code></td></tr>
 <tr><th scope="row">微信</th><td>iLink 长轮询</td><td>个人微信扫码</td><td>无：不能编辑已发消息</td><td>图片、语音、文件、视频</td><td>图片、视频、文件</td></tr>
+<tr><th scope="row">飞书 / Lark</th><td>事件订阅 webhook（<code translate="no">/hooks/channels/feishu/&lt;id&gt;</code>）</td><td>App ID 和 App Secret（另配 verification token 或 encrypt key）</td><td>有（交互式 Markdown 卡片）</td><td>无</td><td>无</td></tr>
+<tr><th scope="row">钉钉</th><td>企业内部应用机器人 webhook（<code translate="no">/hooks/channels/dingtalk/&lt;id&gt;</code>）</td><td>AppKey 和 AppSecret</td><td>无：不能编辑已发消息</td><td>无</td><td>无</td></tr>
 </tbody></table>
 <p class="note">发行版和完整的源码开发安装都包含 Discord 和 Slack 依赖。</p>
 <h2 id="quick-start">快速开始</h2>
@@ -59,6 +61,8 @@
 <tr><th scope="row">Discord</th><td>在 <a href="https://discord.com/developers/applications">Developer Portal</a> 创建应用和 bot。在 <strong>Bot</strong> 页开启 <strong>Message Content Intent</strong>，否则网关拒绝连接。把 bot 邀请到服务器。</td></tr>
 <tr><th scope="row">Slack</th><td>在 <a href="https://api.slack.com/apps">api.slack.com/apps</a> 创建并安装应用。开启 <strong>Socket Mode</strong>。bot token 权限：<code translate="no">chat:write</code>、<code translate="no">app_mentions:read</code> 和所订阅事件需要的 history 权限，如 <code translate="no">im:history</code>。app token 在 <strong>Basic Information → App-Level Tokens</strong>，带 <code translate="no">connections:write</code>。订阅 <code translate="no">message</code> 和 <code translate="no">app_mention</code>，适配器只处理这两种。两个 token 都必须有。</td></tr>
 <tr><th scope="row">微信</th><td>个人微信，不需要公众号。在<strong>设置 → 渠道 → 添加 bot</strong> 里选微信并点<strong>获取二维码</strong>，或运行登录命令；用微信扫码并确认。二维码过期后点<strong>换新码</strong>。扫码人直接放行，无需配对码。凭证保留到出现 <code translate="no">bot token invalid — relogin required</code>。走腾讯 iLink 后端，其条款限个人使用。</td></tr>
+<tr><th scope="row">飞书 / Lark</th><td>在 <a href="https://open.feishu.cn">open.feishu.cn</a> 或 <a href="https://open.larksuite.com">open.larksuite.com</a> 创建企业自建应用。订阅 <code translate="no">im.message.receive_v1</code>，把回调地址指向 <code translate="no">/hooks/channels/feishu/&lt;account_id&gt;</code>，并配置 verification token 或 encrypt key（用于 <code translate="no">X-Lark-Signature</code> 验签与 AES-256-CBC 解密）。</td></tr>
+<tr><th scope="row">钉钉</th><td>在 <a href="https://open-dev.dingtalk.com">open-dev.dingtalk.com</a> 创建企业内部应用机器人。把消息回调地址指向 <code translate="no">/hooks/channels/dingtalk/&lt;account_id&gt;</code> 并保存 <code translate="no">app_key</code> 与 <code translate="no">app_secret</code>。回调使用 HMAC-SHA256（<code translate="no">timestamp</code> 与 <code translate="no">sign</code>）验签，回复优先走 <code translate="no">sessionWebhook</code> 并自动回退到 OpenAPI。</td></tr>
 </tbody></table>
 <h2 id="two-ways-to-configure">命令</h2>
 <p>每个 <code translate="no">--id</code> 是一个 bot 登录，有自己的凭证和绑定。</p>
@@ -98,7 +102,7 @@ openprogram channels access revoke telegram 123456789  # 移除一个发信人</
 <pre translate="no" tabindex="0"><code>openprogram --profile alice</code></pre>
 <p class="note"><a href="../install/profiles.zh.html">Profile</a></p>
 <h3 id="群聊">群聊</h3>
-<p>Telegram、Discord 和 Slack。微信 bot 只收私聊。</p>
+<p>Telegram、Discord、Slack、飞书/Lark 和钉钉。微信 bot 只收私聊。</p>
 <table class="grid">
 <thead><tr><th scope="col">发送者</th><th scope="col">回复</th><th scope="col">记忆</th><th scope="col">所有工具，代表你</th></tr></thead>
 <tbody>

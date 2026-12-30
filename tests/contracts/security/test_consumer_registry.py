@@ -35,6 +35,7 @@ EXPECTED_CONSUMERS = {
     "channel.wechat.api",
     "channel.wechat.cdn",
     "channel.feishu.api",
+    "channel.dingtalk.api",
     "channel.matrix.configured",
     "channel.generated_asset.download",
     "skills.github.catalog",
@@ -121,6 +122,9 @@ EXPECTED_FIXED_ORIGINS = {
     "channel.wechat.cdn": frozenset({"https://novac2c.cdn.weixin.qq.com"}),
     "channel.feishu.api": frozenset(
         {"https://open.feishu.cn", "https://open.larksuite.com"}
+    ),
+    "channel.dingtalk.api": frozenset(
+        {"https://api.dingtalk.com", "https://oapi.dingtalk.com"}
     ),
     "skills.github.catalog": frozenset(
         {"https://clawhub.ai", "https://codeload.github.com", "https://github.com"}
@@ -292,6 +296,7 @@ def test_sdk_consumers_have_managed_dispositions():
     expected = {
         "channel.discord.api",
         "channel.discord.gateway_sdk",
+        "channel.dingtalk.api",
         "channel.feishu.api",
         "channel.matrix.configured",
         "channel.slack.api",

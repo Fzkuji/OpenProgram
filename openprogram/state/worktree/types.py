@@ -131,6 +131,10 @@ class Worktree:
     # Both empty when no .worktreeinclude exists in source_repo.
     include_synced: list[str] = field(default_factory=list)
     include_failed: list[str] = field(default_factory=list)
+    # .worktreeinit setup script outcome at create time (see worktree/init_script.py):
+    # None when no .worktreeinit exists; else "ok", "skipped", "failed", or "timed_out".
+    init_script_status: Optional[str] = None
+    init_script_error: Optional[str] = None
     # The files and folders Git ignores that were in it when it was removed, and
     # where they are now: ``trash``, or the folder of the worktree, which then stayed.
     results: list[str] = field(default_factory=list)

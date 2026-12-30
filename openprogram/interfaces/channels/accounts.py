@@ -36,7 +36,7 @@ from openprogram.host._platform.changes import signal
 from openprogram.host._platform.language import Both
 
 
-SUPPORTED_CHANNELS = ("wechat", "telegram", "discord", "slack")
+SUPPORTED_CHANNELS = ("wechat", "telegram", "discord", "slack", "feishu", "dingtalk")
 DEFAULT_ACCOUNT_ID = "default"
 _VALID_ID = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 
@@ -373,6 +373,8 @@ def is_configured(channel: str, account_id: str) -> bool:
       discord  — bot_token non-empty
       slack    — bot_token AND app_token non-empty (Socket Mode)
       wechat   — ilink_bot_id + bot_token (populated after QR login)
+      feishu   — app_id AND app_secret non-empty
+      dingtalk — app_key (or client_id) AND app_secret (or client_secret) non-empty
     """
     ch = _norm_channel(channel)
     acct = _norm_account_id(account_id) or DEFAULT_ACCOUNT_ID
@@ -385,6 +387,12 @@ def is_configured(channel: str, account_id: str) -> bool:
         return bool(creds.get("bot_token")) and bool(creds.get("app_token"))
     if ch == "wechat":
         return bool(creds.get("bot_token")) and bool(creds.get("ilink_bot_id"))
+    if ch == "feishu":
+        return bool(creds.get("app_id")) and bool(creds.get("app_secret"))
+    if ch == "dingtalk":
+        return bool(creds.get("app_key") or creds.get("client_id")) and bool(
+            creds.get("app_secret") or creds.get("client_secret")
+        )
     return False
 
 
@@ -432,6 +440,8 @@ ACCOUNT_SETTINGS: dict[str, dict[str, tuple[str, ...]]] = {
     "discord": {**_GROUP_SETTINGS, "sender_access": SENDER_ACCESS},
     "slack": {**_GROUP_SETTINGS, "sender_access": SENDER_ACCESS},
     "wechat": {"sender_access": SENDER_ACCESS},
+    "feishu": {**_GROUP_SETTINGS, "sender_access": SENDER_ACCESS},
+    "dingtalk": {**_GROUP_SETTINGS, "sender_access": SENDER_ACCESS},
 }
 
 

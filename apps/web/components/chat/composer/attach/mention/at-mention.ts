@@ -139,13 +139,35 @@ function extOf(name: string): string {
   return name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
 }
 
+/** Whether a parsed `@` token body is a backend-resolved rich context mention
+ *  (`@symbol:...`, `@sym:...`, `@diff`, `@staged`, `@git:...`, `@agent:...`).
+ *  Rich mentions are kept verbatim in the user message and resolved safely on
+ *  the worker into bounded turn-scoped context rather than via `/api/file-resolve`. */
+export function isRichMentionToken(raw: string): boolean {
+  const head = raw.trim().split(/[，。；：！？、（）［］【】《》「」『』]/, 1)[0] ?? "";
+  if (!head) return false;
+  const lower = head.toLowerCase();
+  if (
+    lower.startsWith("symbol:")
+    || lower.startsWith("sym:")
+    || lower.startsWith("git:")
+    || lower.startsWith("agent:")
+  ) {
+    return head.indexOf(":") < head.length - 1;
+  }
+  const clean = lower.replace(/[.,;:!?]+$/, "");
+  return clean === "diff" || clean === "staged";
+}
+
 /** Replace every ``@path`` token in ``text`` with a path-reference
  *  ``[attachment: name (type, KB) @ <abs path>]`` mention. The absolute
  *  path is resolved via the worker's ``/api/file-resolve`` endpoint
  *  (stat only — the bytes are NOT read). The agent reads the file on
  *  demand. Paths that fail (404 / outside root / network error) are
  *  left as the original ``@path`` token and reported via
- *  :attr:`ExpandResult.missing`. */
+ *  :attr:`ExpandResult.missing`. Rich context mentions (`@symbol:`,
+ *  `@diff`, `@staged`, `@git:`, `@agent:`) are left verbatim for safe
+ *  bounded resolution on the backend. */
 export async function expandAtMentions(
   text: string,
   scope: MentionScope | null,
@@ -159,7 +181,9 @@ export async function expandAtMentions(
   while ((match = SUBMIT_TOKEN_RE.exec(text)) !== null) {
     if (inQuiet(quiet, match.index + match[1].length)) continue;
     if (seen.size >= MAX_MENTION_RESOLVES) break;
-    seen.add(match[2] ?? match[3]);
+    const candidate = match[2] ?? match[3];
+    if (isRichMentionToken(candidate)) continue;
+    seen.add(candidate);
   }
   if (seen.size === 0) {
     return { text, expanded: [], missing: [] };
@@ -191,7 +215,7 @@ export async function expandAtMentions(
                                             bare: string | undefined, offset: number) => {
     if (inQuiet(quiet, offset + lead.length)) return full;
     const path = quoted ?? bare!;
-    // Past the lookup cap: left as typed, not reported missing.
+    // Rich mentions and tokens past the lookup cap stay verbatim, not reported missing.
     if (!seen.has(path)) return full;
     const got = resolved.get(path);
     if (got && got.ok) {

@@ -677,9 +677,11 @@ class CodexTurn(HarnessTurn):
         from openprogram.runtime.context.session_database import default_db
 
         db = default_db()
-        key = self.thread_key
-        records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
-        plan = handoff.plan_thread(records, key, self.history, getattr(self.req, "user_text", None))
+        key, records, plan = handoff.resolve_turn_plan(
+            db, self.req, PROVIDER, self.history, machine=machines.id_of(self.machine),
+        )
+        self.thread_key = key
+        self.pool_key = f"{self.req.session_id}:{self.thread_key}"
         own = records.get(key) if isinstance(records, dict) else None
         if (plan.action == "start" and isinstance(own, dict) and own.get("thread_id")
                 and not own.get("seen") and not own.get("shared")):
@@ -808,9 +810,9 @@ class CodexTurn(HarnessTurn):
         try:
             from openprogram.runtime.context.session_database import default_db
 
-            db = default_db()
-            records = handoff.read_records(db, self.req.session_id, PROVIDER, machines.id_of(self.machine))
-            resolved = handoff.resolve_thread_key(db, self.req, self.history, records)
+            resolved, _ = handoff.resolve_turn_key(
+                default_db(), self.req, PROVIDER, self.history, machine=machines.id_of(self.machine),
+            )
             if resolved != self.thread_key:
                 self.thread_key = resolved
                 self.pool_key = f"{self.req.session_id}:{self.thread_key}"
@@ -1405,18 +1407,17 @@ class CodexCompaction:
             machine = machines.of_session(self.session_id)
         except machines.MachineAgentError:
             return None  # no Codex to ask: OpenProgram compacts the conversation itself
-        records = handoff.read_records(db, self.session_id, PROVIDER, machines.id_of(machine))
-        resolved_branch = handoff.resolve_thread_key(
+        resolved_branch, records, plan = handoff.resolve_turn_plan(
             db,
             SimpleNamespace(session_id=self.session_id, branch_id=self.branch_id if self._explicit_branch else None),
+            PROVIDER,
             self.history,
-            records,
+            machine=machines.id_of(machine),
         )
         if resolved_branch != self.branch_id:
             self.branch_id = resolved_branch
             self.req.branch_id = self.branch_id
             self.pool_key = f"{self.session_id}:{self.branch_id}"
-        plan = handoff.plan_thread(records, self.branch_id, self.history)
         if plan.action not in ("resume", "fork") or not plan.thread_id:
             return None
 

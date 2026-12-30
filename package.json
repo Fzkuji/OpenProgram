@@ -9,7 +9,8 @@
   "workspaces": [
     "apps/web",
     "apps/desktop",
-    "apps/cli"
+    "apps/cli",
+    "apps/sdk"
   ],
   "devDependencies": {
     "@types/react": "19.3.3",
@@ -23,7 +24,8 @@
   "scripts": {
     "check:web": "npm run check --workspace apps/web",
     "check:desktop": "npm run check --workspace apps/desktop",
-    "check:cli": "npm test --workspace apps/cli"
+    "check:cli": "npm test --workspace apps/cli",
+    "check:sdk": "npm test --workspace apps/sdk"
   },
   "overrides": {
     "@electron/get": "^5.1.0",

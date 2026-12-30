@@ -1,4 +1,4 @@
-"""Built-ins that become a model turn: ``/security-review``, ``/commit-push-pr`` and ``/translate``.
+"""Built-ins that become a model turn: ``/review``, ``/security-review``, ``/commit-push-pr`` and ``/translate``.
 
 Each answers with ``send_text``, so the typed command is replaced by its
 prompt and the agent does the work with its ordinary tools and approval.
@@ -6,6 +6,41 @@ prompt and the agent does the work with its ordinary tools and approval.
 from __future__ import annotations
 
 from typing import Any
+
+_REVIEW_INSTRUCTIONS = """\
+Focus on correctness, regressions, edge cases, security, and missing tests.
+
+Report findings first, most severe first, with concrete file and line references, the impact, and the fix. Leave out style nitpicks and issues the change did not touch. Say plainly when you find nothing. Do not modify files."""
+
+REVIEW_WORKING_TREE = (
+    "Review the current working-tree code changes. Inspect the diff "
+    "(`git status`, `git diff`, and `git diff --cached`, plus relevant untracked files; "
+    "diff against the base branch when the working tree is clean), then read the "
+    "surrounding code each change depends on.\n\n"
+    + _REVIEW_INSTRUCTIONS
+)
+
+REVIEW_STAGED = (
+    "Review the currently staged code changes. Inspect the staged diff "
+    "(`git diff --cached` and `git status`), then read the surrounding code "
+    "each change depends on.\n\n"
+    + _REVIEW_INSTRUCTIONS
+)
+
+REVIEW_UNSTAGED = (
+    "Review the currently unstaged working-tree code changes. Inspect the unstaged diff "
+    "(`git diff` and `git status`), then read the surrounding code "
+    "each change depends on.\n\n"
+    + _REVIEW_INSTRUCTIONS
+)
+
+REVIEW_TARGET = (
+    "Review the current code changes against {target}. Inspect the relevant diff "
+    "(e.g. `git diff {target}...HEAD` or `git diff {target}` when `{target}` is a branch "
+    "or ref, or the matching paths/scope in the working tree), then read the surrounding "
+    "code each change depends on.\n\n"
+    + _REVIEW_INSTRUCTIONS
+)
 
 SECURITY_REVIEW = """\
 Do a security review of the current code changes{target}. Read the diff (staged and unstaged, plus untracked files; against the base branch when the working tree is clean), then the surrounding code each change depends on.
@@ -37,6 +72,24 @@ Translate a document with the translate_document tool{target}.
 def _target(raw_args: str) -> str:
     text = " ".join(str(raw_args or "").split())
     return f" ({text})" if text else ""
+
+
+def review_prompt(raw_args: str = "") -> str:
+    """Build the structured read-only code-review prompt for ``/review``."""
+    target = " ".join(str(raw_args or "").split())
+    if not target:
+        return REVIEW_WORKING_TREE
+    lowered = target.lower()
+    if lowered in {"staged", "--staged", "--cached"}:
+        return REVIEW_STAGED
+    if lowered in {"unstaged", "--unstaged"}:
+        return REVIEW_UNSTAGED
+    return REVIEW_TARGET.format(target=target)
+
+
+def review_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:
+    del session_ctx
+    return {"send_text": review_prompt(raw_args)}
 
 
 def security_review_handler(session_ctx: dict[str, Any], raw_args: str) -> dict[str, str]:

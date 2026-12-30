@@ -811,6 +811,14 @@ button.tl-step-link:focus-visible {
 .tl-inline-diff-tag.is-muted {
   color: var(--text-muted);
 }
+.tl-inline-diff-tag.is-kept {
+  color: var(--accent-green);
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+}
+.tl-inline-diff-tag.is-reverted {
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+}
 .tl-inline-diff-head-right {
   flex: none;
   display: inline-flex;

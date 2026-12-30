@@ -52,6 +52,20 @@ describe('handleSlash', () => {
     expect(submitChat).toHaveBeenCalledWith(expect.stringContaining('do not modify files'));
   });
 
+  it('/review handles working tree, staged, and unstaged targets', () => {
+    const submitChat = vi.fn();
+    const ctx = makeCtx({ submitChat });
+    expect(handleSlash('/review', ctx)).toBe(true);
+    expect(submitChat).toHaveBeenLastCalledWith(expect.stringContaining('working-tree code changes'));
+    expect(handleSlash('/review staged', ctx)).toBe(true);
+    expect(submitChat).toHaveBeenLastCalledWith(expect.stringContaining('staged code changes'));
+    expect(submitChat).toHaveBeenLastCalledWith(expect.stringContaining('git diff --cached'));
+    expect(handleSlash('/review --cached', ctx)).toBe(true);
+    expect(submitChat).toHaveBeenLastCalledWith(expect.stringContaining('staged code changes'));
+    expect(handleSlash('/review unstaged', ctx)).toBe(true);
+    expect(submitChat).toHaveBeenLastCalledWith(expect.stringContaining('unstaged working-tree code changes'));
+  });
+
   it('/memory lists topics through the owner API', async () => {
     vi.stubEnv('OPENPROGRAM_BACKEND_URL', 'http://backend.test');
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

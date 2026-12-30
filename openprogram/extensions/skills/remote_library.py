@@ -116,22 +116,34 @@ def _stored(path: PurePosixPath) -> PurePosixPath | None:
     return None if None in names else PurePosixPath(*names)
 
 
-def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
+def take(provider_id: str, remote_name: str, body: bytes, *, force: bool = False) -> dict[str, Any]:
     """Keep the Library ``body`` the remote ``provider_id`` (named
     ``remote_name``) shares, in place of what was taken in of it before;
-    ``{"added", "kept", "left_out"}``, the last being the skills whose names
-    this system cannot store. Raises ``ValueError`` for a body that isn't one."""
+    ``{"added", "kept", "left_out", "blocked"}``, the last being skills
+    refused by static security scanning. Raises ``ValueError`` for a body
+    that isn't one."""
     del remote_name  # its skills are named by their folders, as there
     data = json.loads(body or b"null")
     if not isinstance(data, dict) or not isinstance(data.get("skills"), list):
         raise ValueError("not a Library")
     from .loader import skill_text, user_dir
+    from openprogram.state.safeguards.skill_scanner import (
+        compute_skill_directory_sha256,
+        evaluate_scan_policy,
+        get_install_scan_policy,
+        record_scan_override,
+        scan_directory,
+    )
+
     root = deep_directory(remotes_dir())  # another system's file names may pass MAX_PATH here
     target = root / provider_id
     stage = root / f".{provider_id}.{secrets.token_hex(6)}"
     own = deep_directory(user_dir())
-    added, kept, left_out = [], [], []
+    added, kept, left_out, blocked = [], [], [], []
+    forced_overrides: dict[str, tuple[Any, ...]] = {}
     folders: set[str] = set()
+    scan_policy = get_install_scan_policy()
+    src_label = f"openprogram:{provider_id}"
     try:
         for skill in data["skills"]:
             if not isinstance(skill, dict) or not isinstance(skill.get("files"), dict):
@@ -145,12 +157,28 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
                 left_out.append(told.as_posix())
                 continue
             folders.add(folder)
-            if (own / name / "SKILL.md").exists():
-                kept.append(name.as_posix())  # the user's own of that name wins
+            skill_stage = stage / name
             for rel, encoded in files:
-                path = stage / name / rel
+                path = skill_stage / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(base64.b64decode(str(encoded), validate=True))
+            if scan_policy != "off":
+                report = scan_directory(skill_stage, trust_tier=src_label)
+                allowed, _detail = evaluate_scan_policy(
+                    report,
+                    kind="skill",
+                    subject=f"{src_label}:{name.as_posix()}",
+                    policy=scan_policy,
+                    force=force,
+                )
+                if not allowed:
+                    shutil.rmtree(skill_stage, ignore_errors=True)
+                    blocked.append(name.as_posix())
+                    continue
+                if report.verdict == "block" and force:
+                    forced_overrides[name.as_posix()] = report.blocking_findings
+            if (own / name / "SKILL.md").exists():
+                kept.append(name.as_posix())  # the user's own of that name wins
             added.append(name.as_posix())
         stage.mkdir(parents=True, exist_ok=True)
         old = None
@@ -164,12 +192,20 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
             from openprogram.state.safeguards.extension_supply_chain import get_extension_supply_chain_store
 
             pin_store = get_extension_supply_chain_store()
-            src_label = f"openprogram:{provider_id}"
             for skill_name in set(added):
                 skill_md = target / Path(*_safe(skill_name).parts) / "SKILL.md"
                 if skill_md.is_file() and not skill_md.is_symlink():
                     sha = hashlib.sha256(skill_text(skill_md).encode("utf-8")).hexdigest()
                     pin_store.record_pin("skill", f"{src_label}:{skill_name}", sha, source=src_label)
+                    if skill_name in forced_overrides:
+                        dir_digest = compute_skill_directory_sha256(skill_md.parent, skip_nested_skills=True)
+                        record_scan_override(
+                            "skill",
+                            f"{src_label}:{skill_name}",
+                            dir_digest,
+                            reason="remote_library_force_override",
+                            findings=forced_overrides[skill_name],
+                        )
         except Exception:
             _log.warning("failed recording supply-chain pins for remote library %s", provider_id, exc_info=True)
     except (ValueError, TypeError) as exc:
@@ -179,7 +215,12 @@ def take(provider_id: str, remote_name: str, body: bytes) -> dict[str, Any]:
         shutil.rmtree(stage, ignore_errors=True)
         raise
     _changed()
-    return {"added": sorted(set(added) - set(kept)), "kept": sorted(kept), "left_out": sorted(left_out)}
+    return {
+        "added": sorted(set(added) - set(kept)),
+        "kept": sorted(kept),
+        "left_out": sorted(left_out),
+        "blocked": sorted(blocked),
+    }
 
 
 def drop(provider_id: str) -> None:

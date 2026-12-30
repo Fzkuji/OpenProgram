@@ -243,6 +243,10 @@ export function AgentSelector({
   const { chatKey } = useBoundChat();
   const thinkingKey = currentSessionId || (chatKey && chatKey !== "__new__" ? chatKey : "");
   const currentThinking = useSessionStore((s) => (thinkingKey ? s.composerSettingsBySession?.[thinkingKey]?.thinking : "") || "");
+  const antigravityAppThread = useSessionStore((s) => {
+    const own = thinkingKey ? s.agentSettingsBySession?.[thinkingKey] : undefined;
+    return Boolean((own ?? s.agentSettings)?.chat?.antigravity_app_thread);
+  });
   const [search, setSearch] = useState("");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [hasMoreBelow, setHasMoreBelow] = useState(false);
@@ -435,6 +439,17 @@ export function AgentSelector({
             />
           ))}
           {harness.entry ? <HarnessUpdateRows harness={harness.entry} /> : null}
+          {harness.id === "antigravity" && antigravityAppThread ? (
+            <>
+              <DropdownMenuSeparator className={MENU_SEPARATOR} />
+              <div className={MENU_NOTE} data-antigravity-app-sync-note="">
+                {text(
+                  "Active Antigravity App chats switch models inside Antigravity and sync back here automatically.",
+                  "已连接的 Antigravity App 对话需在 Antigravity 中切换模型，切换后会自动同步到这里。",
+                )}
+              </div>
+            </>
+          ) : null}
           {gateway ? (
             <>
               <DropdownMenuSeparator className={MENU_SEPARATOR} />

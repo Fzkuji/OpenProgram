@@ -44,11 +44,15 @@ def _profile_says(question: str, tool: Any, args: Any) -> bool | None:
         if "write" in (getattr(tool, "_path_params", None) or {}).values():
             return False
         profile = tool_profiles.profile(name)
-        if profile is not None and (profile.written_paths is not None or profile.file_changes is not None):
-            return False
+        arg_map = args if isinstance(args, dict) else {}
+        if profile is not None:
+            if profile.file_changes is not None:
+                return False
+            if profile.written_paths is not None and profile.written_paths(arg_map):
+                return False
         ask = getattr(profile, question, None)
         if ask is not None:
-            return bool(ask(args if isinstance(args, dict) else {}))
+            return bool(ask(arg_map))
     except Exception:
         _log.debug("%s check failed for tool %s", question, name, exc_info=True)
         return False

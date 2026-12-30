@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowLeft, ChevronDown, Eye, FileDiff, Minus, MoreHorizontal, Plus, Sparkles, Square } from "lucide-react";
 import { FileTypeIcon } from "@/components/files/file-type-icon";
 import { FileViewer } from "@/components/files/file-viewer";
@@ -10,6 +10,7 @@ import { besideLine, noSnapshotLine } from "@/lib/files/project-snapshots";
 import { OpenInEditorButton, useOpenInEditor } from "@/components/files/open-in-editor";
 import { Button } from "@/components/ui/button";
 import { SearchInput } from "@/components/ui/search-input";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { HoverTip } from "@/components/ui/tooltip";
 
 import {
@@ -51,10 +52,15 @@ import {
   findingFixText,
   hunkFirstChange,
   hunkRange,
+  isElementVisible,
+  resolveReviewShortcut,
   reviewHunks,
   reviewCommentsMessage,
   rowLine,
+  stepFileIndex,
+  stepHunkIndex,
   type DiffLine,
+  type ReviewDiffLayout,
   type ReviewHunk,
 } from "./review-diff-rows.ts";
 import { finishReview, sessionComments, sessionFindings, startReview, stopReview, useReviewNotes } from "./review-notes-store";
@@ -81,6 +87,7 @@ type ReviewMemory = {
   query: string;
   sort: ReviewSort;
   view: "changes" | "preview";
+  diffLayout: ReviewDiffLayout;
   scopeState: ScopeState;
   diffState: DiffState;
 };
@@ -155,11 +162,15 @@ export function ReviewTabPane({
   // Documents and images can be read rendered; the choice carries over
   // to the next file that supports it.
   const [view, setView] = useState<"changes" | "preview">(memory?.view ?? "changes");
+  const [diffLayout, setDiffLayout] = useState<ReviewDiffLayout>(memory?.diffLayout ?? "unified");
   // A line of the diff shows the whole working file at it, in place of the
   // diff, which stands where it was when the person comes back.
   const [fileLine, setFileLine] = useState<{ path: string; line: number } | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const filesAsideRef = useRef<HTMLElement>(null);
   const diffBody = useRef<HTMLDivElement>(null);
   const diffScroll = useRef(0);
+  const [activeHunkState, setActiveHunkState] = useState<{ key: string; index: number }>({ key: "", index: -1 });
   const [queryInput, setQueryInput] = useState(memory?.query ?? "");
   const [query, setQuery] = useState(memory?.query ?? "");
   const [sort, setSort] = useState<ReviewSort>(memory?.sort ?? "path");
@@ -184,8 +195,8 @@ export function ReviewTabPane({
   }, []);
   useEffect(() => {
     if (scopeState.loading || diffState.loading) return;
-    remember(source, { opening, scope, selectedPath, category, query, sort, view, scopeState, diffState });
-  }, [source, opening, scope, selectedPath, category, query, sort, view, scopeState, diffState]);
+    remember(source, { opening, scope, selectedPath, category, query, sort, view, diffLayout, scopeState, diffState });
+  }, [source, opening, scope, selectedPath, category, query, sort, view, diffLayout, scopeState, diffState]);
 
   const clearReviewForStale = useCallback(() => {
     setSelectedPath("");
@@ -569,13 +580,93 @@ const data = await requestReviewScope({
       commitQuery(nextRaw);
     }, QUERY_DEBOUNCE_MS);
   }, [commitQuery]);
-  const chooseFile = (path: string) => {
+  const chooseFile = useCallback((path: string) => {
     diffScroll.current = 0;
     setFileLine(null);
     setSelectedPath(path);
     setDiffCursor(null);
     setDiffHistory([]);
+  }, []);
+
+  const hunkScopeKey = `${selectedPath}\u0000${diffCursor ?? ""}\u0000${diffState.diff ?? ""}`;
+  const activeHunk = activeHunkState.key === hunkScopeKey ? activeHunkState.index : -1;
+
+  const runShortcutEvent = (event: {
+    key: string;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+    defaultPrevented?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    target?: EventTarget | null;
+    preventDefault: () => void;
+  }) => {
+    const action = resolveReviewShortcut(
+      event,
+      typeof document !== "undefined" ? document.activeElement : null,
+    );
+    if (!action) return;
+    if (action === "prev-file" || action === "next-file") {
+      const nextIdx = stepFileIndex(selectedIndex, scopeState.files.length, action === "next-file" ? "next" : "prev");
+      if (nextIdx < 0 || nextIdx === selectedIndex) return;
+      const nextFile = scopeState.files[nextIdx];
+      if (!nextFile) return;
+      event.preventDefault();
+      chooseFile(nextFile.path);
+      if (diffBody.current) diffBody.current.scrollTop = 0;
+      const aside = filesAsideRef.current;
+      const buttons = aside?.querySelectorAll<HTMLElement>("button[data-review-file]");
+      buttons?.[nextIdx]?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    if (fileShown || !diffDrawn) return;
+    const hunkEls = diffBody.current?.querySelectorAll<HTMLElement>("[data-review-hunk]");
+    if (!hunkEls?.length) return;
+    const nextHunk = stepHunkIndex(activeHunk, hunkEls.length, action === "next-hunk" ? "next" : "prev");
+    if (nextHunk < 0) return;
+    event.preventDefault();
+    setActiveHunkState({ key: hunkScopeKey, index: nextHunk });
+    hunkEls[nextHunk]?.scrollIntoView?.({ block: "nearest" });
   };
+
+  const handleGlobalShortcut = useEffectEvent((event: KeyboardEvent) => {
+    runShortcutEvent(event);
+  });
+
+  const onReviewKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    runShortcutEvent({
+      key: event.key,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      altKey: event.altKey,
+      defaultPrevented: event.defaultPrevented,
+      isComposing: event.nativeEvent.isComposing,
+      keyCode: event.nativeEvent.keyCode,
+      target: event.target,
+      preventDefault: () => event.preventDefault(),
+    });
+  };
+
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      const pane = paneRef.current;
+      if (!pane) return;
+      const target = event.target as Node | null;
+      // Events inside the pane are already handled by onReviewKeyDown.
+      if (target && pane.contains(target)) return;
+      // Only handle unfocused document-level keypresses when this pane is visibly
+      // mounted (ignoring hidden/inactive center tabs with `display: none`) and unambiguous.
+      if (target !== document.body && target !== document.documentElement) return;
+      if (!isElementVisible(pane)) return;
+      const visiblePanes = [...document.querySelectorAll<HTMLElement>('[data-testid="review-tab-pane"]')]
+        .filter((candidate) => isElementVisible(candidate));
+      if (visiblePanes.length !== 1 || visiblePanes[0] !== pane) return;
+      handleGlobalShortcut(event);
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, []);
   const filePages = scopeState.prev_cursor != null || scopeState.next_cursor != null;
   const unlisted: Record<string, string> = {
     no_folder: folder
@@ -763,7 +854,13 @@ const data = await requestReviewScope({
   };
 
   return (
-    <div className={styles.page} data-testid="review-tab-pane">
+    <div
+      ref={paneRef}
+      className={styles.page}
+      data-testid="review-tab-pane"
+      tabIndex={-1}
+      onKeyDown={onReviewKeyDown}
+    >
       <header className={styles.header}>
         {/* One row, as in Codex's Changes pane: the scope menu is the title
             and carries the totals; everything used less often sits in the
@@ -833,6 +930,26 @@ const data = await requestReviewScope({
             </HoverTip>
           </span>
         ) : null}
+        <ToggleGroup
+          type="single"
+          variant="segmented"
+          size="sm"
+          value={diffLayout}
+          onValueChange={(value) => {
+            if (value === "unified" || value === "split") {
+              setDiffLayout(value);
+              if (showPreview) setView("changes");
+            }
+          }}
+          aria-label={text("Diff layout", "差异布局")}
+        >
+          <ToggleGroupItem value="unified" aria-label={text("Unified diff", "统一视图")}>
+            {text("Unified", "统一")}
+          </ToggleGroupItem>
+          <ToggleGroupItem value="split" aria-label={text("Split diff", "分栏视图")}>
+            {text("Split", "分栏")}
+          </ToggleGroupItem>
+        </ToggleGroup>
         <DropdownMenu>
           <HoverTip label={text("Review options", "审阅选项")}>
             <DropdownMenuTrigger asChild>
@@ -897,7 +1014,7 @@ const data = await requestReviewScope({
       ) : null}
 
       <div className={`${styles.body} grid grid-cols-[minmax(0,1fr)] flex-1 min-h-0`}>
-        <aside className={styles.files} aria-label={text("Changed files", "修改的文件")}>
+        <aside ref={filesAsideRef} className={styles.files} aria-label={text("Changed files", "修改的文件")}>
           {showFileFilter ? (
             <SearchInput
               value={queryInput}
@@ -925,6 +1042,7 @@ const data = await requestReviewScope({
             <button
               type="button"
               key={file.path}
+              data-review-file={file.path}
               className={file.path === selectedPath ? styles.fileActive : styles.file}
               aria-current={file.path === selectedPath ? "true" : undefined}
               onClick={() => chooseFile(file.path)}
@@ -1144,6 +1262,8 @@ const data = await requestReviewScope({
               <div className={fileShown ? "hidden" : undefined}><ReviewDiff
                 diff={diffState.diff!}
                 filePath={selected.rel || selected.path}
+                layout={diffLayout}
+                activeHunk={activeHunk}
                 continued={diffState.continued}
                 op={selected?.op}
                 // Revert writes the working file on this computer, so not the

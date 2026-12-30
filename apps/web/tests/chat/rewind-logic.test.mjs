@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 const logic = await import("../../lib/chat/rewind/rewind-logic.ts");
+const pointStats = await import("../../lib/chat/rewind/rewind-point-stats.ts");
 const text = (en) => en;
 
 test("a fast check with nothing to restore rewinds at once", () => {
@@ -211,4 +212,28 @@ test("a rewind that restores files names the branch in its way", () => {
     "Another branch is running. Rewinding files now could undo its work; stop it, then rewind.",
   );
   assert.match(logic.blockingText({ selected: true }, text), /^A turn on this branch is paused/);
+});
+
+test("checkpoint diff stats and timestamps format cleanly for picker rows", () => {
+  const now = 1_700_000_600_000;
+  assert.equal(pointStats.pointFileCount({ file_count: 3, files_affected: ["a.ts"] }), 3);
+  assert.equal(pointStats.pointFileCount({ files_affected: ["a.ts", "b.ts"] }), 2);
+  assert.equal(pointStats.pointFileCount({}), 0);
+
+  assert.deepEqual(
+    pointStats.pointDiffStats({ file_count: 2, additions: 14, deletions: 3 }),
+    { files: 2, additions: 14, deletions: 3 },
+  );
+  assert.equal(pointStats.pointDiffStats({ file_count: 0, additions: 0, deletions: 0 }), null);
+
+  assert.equal(pointStats.pointFilesLabel(1, text), "1 file");
+  assert.equal(pointStats.pointFilesLabel(3, text), "3 files");
+  assert.equal(pointStats.pointFilesLabel(2, (_en, zh) => zh), "2 个文件");
+
+  assert.equal(pointStats.pointTimeText({ created_at: 1_700_000_300 }, text, now), "5 min ago");
+  assert.equal(pointStats.pointTimeText({ created_at: 0 }, text, now), "");
+  assert.equal(pointStats.pointTimeText({}, text, now), "");
+  assert.notEqual(pointStats.pointTimeText({ created_at: 1_699_000_000 }, text, now), "");
+  assert.notEqual(pointStats.pointExactTimeText({ created_at: 1_700_000_300 }, text), "");
+  assert.equal(pointStats.pointExactTimeText({ created_at: 0 }, text), "");
 });

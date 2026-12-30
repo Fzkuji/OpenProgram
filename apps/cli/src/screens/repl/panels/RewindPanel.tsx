@@ -5,11 +5,13 @@
  * why the project has no snapshots, and which other conversation worked in the
  * folder. The wording is that of the web dialog (apps/web/lib/chat/rewind).
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  applyErrorText, blockingText, noCodeLine, observedLabels, pickerLabel, planOutcome, refusalText, requiredPaths, shellGapLine,
-  skippedLine, snapshotLines, statsLine, type RewindMark, type RewindMode, type RewindPlan, type RewindPoint, type RewindResult,
+  applyErrorText, blockingText, noCodeLine, observedLabels, pickerLabel, planOutcome,
+  refusalText, requiredPaths, shellGapLine, skippedLine, snapshotLines, statsLine,
+  type RewindMark, type RewindMode, type RewindPlan, type RewindPoint, type RewindResult,
 } from '../../../../../web/lib/chat/rewind/rewind-logic.ts';
+import { pointDiffStats, pointFilesLabel, pointTimeText } from '../../../../../web/lib/chat/rewind/rewind-point-stats.ts';
 import { extractAttachmentMentions } from '../../../../../web/lib/chat/send/attachment-marker.ts';
 import { Picker, type PickerItem } from '../../../components/Picker.js';
 import { Box, Text } from '../../../runtime/index';
@@ -47,6 +49,18 @@ async function keptImage(path: string, sessionId: string): Promise<Buffer | null
 function pointLabel(point: RewindPoint): string {
   const { mentions, text } = extractAttachmentMentions((point.user_text || point.summary || '').replace(PREVIEW_BLOCK, ''));
   return plainText(pickerLabel(text, mentions.map((one) => one.filename)), 120);
+}
+
+/** Checkpoint row metadata: file count, +N −M line stats, timestamp, and code availability. */
+export function pointDescription(point: RewindPoint, now: number = Date.now()): string {
+  const stats = pointDiffStats(point);
+  const files = stats && stats.files > 0 ? pointFilesLabel(stats.files, tr) : '';
+  const diff = stats && (stats.additions > 0 || stats.deletions > 0)
+    ? `+${stats.additions} −${stats.deletions}`
+    : '';
+  const time = pointTimeText(point, tr, now);
+  const code = point.code_available === false ? tr('conversation only', '仅对话') : '';
+  return [files, diff, time, code].filter(Boolean).join(' · ');
 }
 
 /** What the plan says before anything changes, a line for each fact. */
@@ -110,6 +124,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
   const [chosen, setChosen] = useState<RewindPoint | null>(null);
   const [isSwitching, setSwitching] = useState(false);
   const isOpen = useIsOpen();
+  const now = useMemo(() => (data ? Date.now() : 0), [data]);
 
   if (chosen) {
     return (
@@ -144,7 +159,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
   };
   const items: PickerItem<RewindPoint | RewindMark>[] = [
     ...data.points.map((point) => ({
-      label: pointLabel(point), description: point.code_available === false ? tr('conversation only', '仅对话') : '', value: point,
+      label: pointLabel(point), description: pointDescription(point, now), value: point,
     })),
     ...(mark ? [{
       label: mark.variant === 'forward' ? tr('Redo the rewind', '重做回退') : tr('Undo the last rewind', '撤销上次回退'),
@@ -158,7 +173,7 @@ export function RewindPanel({ sessionId, say, close, giveBack, reload }: Props) 
       key="points"
       title={tr("Rewind to before a message", '回退到某条消息之前')}
       items={items}
-      labelShare={0.6}
+      labelShare={0.5}
       onSelect={({ value }) => { if ('msg_id' in value) setChosen(value); else change(value); }}
       onCancel={close}
     />

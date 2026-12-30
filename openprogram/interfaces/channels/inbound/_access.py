@@ -67,12 +67,14 @@ from openprogram.interfaces.channels.inbound._room import (
 DEFAULT_POLICY = "pairing"
 
 #: 有群聊的渠道 (WeChat iLink 只有私聊).
-GROUP_CHANNELS = ("telegram", "discord", "slack")
+GROUP_CHANNELS = ("telegram", "discord", "slack", "feishu", "dingtalk")
 #: 名单只认平台的稳定 user id; 用户名和显示名能改, 也会撞名.
 _GROUP_USER_ID = {
     "telegram": re.compile(r"^[0-9]+$"),
     "discord": re.compile(r"^[0-9]+$"),
     "slack": re.compile(r"^[UW][A-Z0-9]+$"),
+    "feishu": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"),
+    "dingtalk": re.compile(r"^[A-Za-z0-9$+:_./=-]{1,128}$"),
 }
 
 #: 配对码字符集 — 去掉易混淆的 0/O/1/I.

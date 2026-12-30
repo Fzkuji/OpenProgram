@@ -41,7 +41,8 @@ class AutoHistory:
             return self._existing(connection, self.action_id)
 
     def record(self, *, blocked, reason, code, approved=False):
-        action_id = self.action_id + (":approved" if approved else "")
+        suffix = ":approved" if approved else (":hook_approved" if code == "AUTO_HOOK_APPROVED" else "")
+        action_id = self.action_id + suffix
         with self.store._transaction() as connection:
             existing = self._existing(connection, action_id)
             if existing is not None:
@@ -51,19 +52,25 @@ class AutoHistory:
                 raise ValueError("auto review session mismatch")
             row = connection.first("execution_events", kind=_EVENT, order="-sequence", where=self._in_this_epoch)
             previous = json.loads(row["payload_json"]) if row else {}
-            total = int(previous.get("total", 0)) + int(blocked)
+            counted_block = bool(blocked and code != "AUTO_CLASSIFIER_ASK")
+            total = int(previous.get("total", 0)) + int(counted_block)
             if approved and int(previous.get("total", 0)) >= 20:
                 total = 0
-            consecutive = int(previous.get("consecutive", 0)) + 1 if blocked else 0
+            if counted_block:
+                consecutive = int(previous.get("consecutive", 0)) + 1
+            elif not blocked and code != "AUTO_HOOK_APPROVED":
+                consecutive = 0
+            else:
+                consecutive = int(previous.get("consecutive", 0))
             value = dict(action_id=action_id, session_id=self.session_id, epoch=self.epoch,
                          blocked=blocked, reason=reason, code=code, total=total,
-                         consecutive=consecutive, fallback=blocked and (consecutive >= 3 or total >= 20))
+                         consecutive=consecutive, fallback=counted_block and (consecutive >= 3 or total >= 20))
             self.store._append_event(connection, execution_id=self.execution_id,
                 execution_version=execution.status_version, kind=_EVENT, payload=value, created_at=time.time())
             return value
 
 
-def for_operation(request, name, call_id, args, operation_id=None, *, files=None):
+def for_operation(request, name, call_id, args, operation_id=None, *, files=None, custom_rules=None):
     from openprogram.runtime.permissions.session_facts import facts
     execution_id = facts().current_execution_id()
     if not execution_id:
@@ -76,5 +83,6 @@ def for_operation(request, name, call_id, args, operation_id=None, *, files=None
     epoch = _digest([request.principal_id, getattr(request, "_permission_version", 0), request.permission_mode])
     action_id = _digest([execution_id, operation_id, call_id, name, args, epoch,
                          repr(request.permission_rules), request.user_text,
-                         current_worktree_path() or os.getcwd(), request.additional_working_dirs, files])
+                         current_worktree_path() or os.getcwd(), request.additional_working_dirs, files,
+                         custom_rules])
     return AutoHistory(store, execution_id, request.session_id, epoch, action_id)

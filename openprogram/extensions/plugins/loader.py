@@ -506,9 +506,9 @@ def _split_frontmatter(text: str) -> tuple[dict[str, str], str]:
     return fm, "\n".join(lines[end + 1:])
 
 
-def _check(p: Plugin) -> None:
-    """Refuse a plugin that names code, or whose trust, compatibility or
-    dependencies fail."""
+def _check(p: Plugin, *, force: bool = False) -> None:
+    """Refuse a plugin that names code, or whose trust, static security scan,
+    compatibility or dependencies fail."""
     name = p.name
     refusal = code_refusal(p.manifest)
     if refusal:
@@ -525,18 +525,67 @@ def _check(p: Plugin) -> None:
 
     pin_mode = os.environ.get("OPENPROGRAM_EXTENSION_PIN_MODE", "warn").strip().lower() or "warn"
     store = get_extension_supply_chain_store()
-    if pin_mode != "off" and store.get_pin("plugin", name) is not None and p.manifest.root:
+    obs_digest = ""
+    pin_verified = False
+    if p.manifest.root:
         root_path = Path(p.manifest.root)
-        try:
-            obs_digest = compute_directory_sha256(root_path)
-            pin_ok, pin_reason = store.verify_pin("plugin", name, obs_digest)
-        except Exception as exc:
-            pin_ok, pin_reason = False, f"plugin SHA-256 verification error: {exc}"
-        if not pin_ok:
-            if pin_mode == "strict":
-                p.error = pin_reason
-                raise PermissionError(pin_reason)
-            _log.warning("plugin %s supply-chain warning: %s", name, pin_reason)
+        if pin_mode != "off" and store.get_pin("plugin", name) is not None:
+            try:
+                obs_digest = compute_directory_sha256(root_path)
+                pin_ok, pin_reason = store.verify_pin("plugin", name, obs_digest)
+            except Exception as exc:
+                pin_ok, pin_reason = False, f"plugin SHA-256 verification error: {exc}"
+            pin_verified = pin_ok
+            if not pin_ok:
+                if pin_mode == "strict":
+                    p.error = pin_reason
+                    raise PermissionError(pin_reason)
+                _log.warning("plugin %s supply-chain warning: %s", name, pin_reason)
+
+        from openprogram.state.safeguards.skill_scanner import (
+            SecurityScanBlockedError,
+            evaluate_scan_policy,
+            get_install_scan_policy,
+            has_scan_override,
+            record_scan_override,
+            scan_directory,
+        )
+
+        scan_policy = get_install_scan_policy()
+        if scan_policy != "off" and root_path.is_dir():
+            report = scan_directory(root_path, trust_tier=f"plugin:{p.manifest.source_kind or 'local'}")
+            if report.verdict != "clean":
+                if not obs_digest:
+                    try:
+                        obs_digest = compute_directory_sha256(root_path)
+                    except Exception:
+                        obs_digest = ""
+                owner_override = bool(
+                    report.verdict == "block"
+                    and (
+                        (obs_digest and has_scan_override("plugin", name, obs_digest))
+                        or (level == "verified" and pin_verified)
+                    )
+                )
+                allowed, detail = evaluate_scan_policy(
+                    report,
+                    kind="plugin",
+                    subject=name,
+                    policy=scan_policy,
+                    force=force,
+                    owner_override=owner_override,
+                )
+                if not allowed:
+                    p.error = f"plugin {name!r} blocked by static security scanner: {detail}"
+                    raise SecurityScanBlockedError(report, p.error)
+                if report.verdict == "block" and force and obs_digest:
+                    record_scan_override(
+                        "plugin",
+                        name,
+                        obs_digest,
+                        reason="activation_force_override",
+                        findings=report.blocking_findings,
+                    )
     ok, reason = check_compatibility(p.manifest.compatibility, _HOST_VERSION)
     if not ok:
         p.error = f"incompatible: {reason}"
@@ -562,8 +611,8 @@ def _check(p: Plugin) -> None:
         raise RuntimeError(p.error)
 
 
-def load_plugin(name: str) -> Plugin:
-    """加载并启用单个 plugin。trust 不足时拒绝。"""
+def load_plugin(name: str, *, force: bool = False) -> Plugin:
+    """加载并启用单个 plugin。trust 或静态安全扫描不通过时拒绝。"""
     paths.sanitize_name(name)
     with _lock:
         p = _plugins.get(name)
@@ -573,7 +622,7 @@ def load_plugin(name: str) -> Plugin:
             return p
         p.error = ""
         try:
-            _check(p)
+            _check(p, force=force)
             notice = _activate(p)
         except Exception as e:
             p.enabled = False

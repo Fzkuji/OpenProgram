@@ -41,10 +41,14 @@ from openprogram.state.files.text_encoding import read_text
 
 #: The models a turn can ask for (``--model``); the first, Auto, is Cursor's own choice.
 MODELS = (
-    {"id": "auto", "label": "Auto", "default": True},
-    {"id": "sonnet-4", "label": "Claude Sonnet 4"},
-    {"id": "sonnet-4-thinking", "label": "Claude Sonnet 4 Thinking"},
-    {"id": "gpt-5", "label": "GPT-5"},
+    {"id": "auto", "label": "Auto", "default": True, "provider": "cursor",
+     "efforts": [], "default_effort": None, "images": False, "personality": False},
+    {"id": "sonnet-4", "label": "Claude Sonnet 4", "default": False, "provider": "anthropic",
+     "efforts": [], "default_effort": None, "images": False, "personality": False},
+    {"id": "sonnet-4-thinking", "label": "Claude Sonnet 4 Thinking", "default": False, "provider": "anthropic",
+     "efforts": [], "default_effort": None, "images": False, "personality": False},
+    {"id": "gpt-5", "label": "GPT-5", "default": False, "provider": "openai",
+     "efforts": [], "default_effort": None, "images": False, "personality": False},
 )
 #: How long a Stop waits for the process to end before it is killed.
 STOP_GRACE_SECONDS = 3.0

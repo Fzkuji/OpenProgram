@@ -51,6 +51,7 @@ _CODE_READ = [
     "lsp_symbols",
     "lsp_call_hierarchy",
 ]
+_PR_READ = ["lsp_implementation", "pr_list", "pr_read", "pr_diff", "pr_checks"]
 _LANGUAGES = {"en", "zh"}
 # What every always-on built-in has besides its job's tools: report, set its
 # own next wake, keep the user's report preferences, and save finished work
@@ -154,7 +155,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "description_zh": "只读探查：搜索并阅读代码、文件和网页，带路径汇报发现，不做任何修改。",
         "tools": {
             "mode": "selected",
-            "allowed": _READ + _CODE_READ + [
+            "allowed": _READ + _CODE_READ + _PR_READ + [
                 "repo_code_graph", "semble_search", "semble_find_related",
                 "web_search", "web_fetch", "read_conversation",
             ],
@@ -180,7 +181,7 @@ _SPECIALISTS: tuple[dict[str, Any], ...] = (
         "description_zh": "只读差异、测试与契约审计：检查代码、符号与诊断信息，返回带 file:line 证据的简明 PASS/FAIL 结论，不做任何修改。",
         "tools": {
             "mode": "selected",
-            "allowed": _READ + _CODE_READ + [
+            "allowed": _READ + _CODE_READ + _PR_READ + [
                 "repo_code_graph", "semble_search", "semble_find_related",
                 "read_conversation",
             ],
@@ -825,10 +826,14 @@ _KNOWN_FINGERPRINTS: dict[str, dict[str, str]] = {
         "ef6f9c42a827c1e8ca5e917f2cd0b73b8a75401cc5f655a35ca9d8eb607ba1c4": "zh",
         "6004b3e2712a5866e18b0430226891d51b0fedcc56dc05199b009ea9eac30c95": "en",
         "36705df86efc1cf12147ba111f6659389ff383a15fa587b4a6f35fff13bd08d0": "zh",
+        "8fe543a1c7c0309412d396fbb7fa27d5f9489d845c847cfc8aba963e46affbfb": "en",
+        "16d3d224d67608653e477ebe3940a84350a64f383db7a245688e25b930b68a4f": "zh",
     },
     "verifier": {
         "90299aefd36bac17b868fcaf59f85688026b1ae2fc75e432e7c91f0183c41e9b": "en",
         "7dd528f7ebb8cf9ad44bff5b5b2b5d241e73bc264c19408544558db10e43897c": "zh",
+        "1083448ab9ca0e7f9f037bc795ed6bd55f74192f946083d9f93e932546607c13": "en",
+        "9b7e66a48d0e124ebcfc97d9c2814f229f88ea82255806cf46972a854cc17d7a": "zh",
     },
     "deep-research": {
         "5e8bcdc06c73814bed479cb92587b3d2ff1965ffe7694523197d2a839a3f6700": "en",

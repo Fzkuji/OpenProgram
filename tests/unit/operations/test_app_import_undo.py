@@ -64,7 +64,7 @@ def test_hooks_are_copied_with_their_tools_and_taken_back(home, state):  # noqa:
             {"type": "command", "command": "~/check.sh", "timeout": 5},
             {"type": "command", "command": "x", "if": "Bash(git *)"}, {"type": "agent", "prompt": "p"}]}],
         "Stop": [{"hooks": [{"type": "http", "url": "https://a.example/h", "headers": {"Authorization": f"Bearer {KEY}"}}]}],
-        "WorktreeCreate": [{"hooks": [{"command": "y"}]}]}}))
+        "TeammateIdle": [{"hooks": [{"command": "y"}]}]}}))
     mine = {"command": "mine"}
     from openprogram.state.settings import set_setting
     assert not set_setting("hooks", {"tool.before": [mine]}).get("error")

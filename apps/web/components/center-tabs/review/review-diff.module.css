@@ -13,11 +13,26 @@
   color: var(--text-primary);
 }
 .oneNumber { --review-numbers: 48px; --review-inset: 66px; }
+.split { --review-inset: 64px; --review-split-cols: 44px 16px minmax(0, 1fr); }
 
 .line {
   display: grid;
   grid-template-columns: var(--review-numbers) 18px minmax(0, 1fr);
 }
+.splitCell {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--review-split-cols);
+  min-width: 0;
+  border-right: 1px solid var(--border-light);
+}
+.splitCell:last-child { border-right: 0; }
+.splitEmpty {
+  min-width: 0;
+  border-right: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--bg-secondary) 55%, transparent);
+}
+.splitEmpty:last-child { border-right: 0; }
 .add { background: color-mix(in srgb, var(--accent-green) 9%, transparent); }
 .del { background: color-mix(in srgb, var(--accent-red) 9%, transparent); }
 
@@ -49,6 +64,12 @@
   line-height: 18px;
   color: var(--text-muted);
 }
+.hunk[data-active-hunk="true"] {
+  padding-left: 14px;
+  border-left: 2px solid var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  color: var(--text-bright);
+}
 .diff > .hunk:first-child { margin-top: 4px; }
 .hunkContext {
   min-width: 0;
@@ -75,7 +96,8 @@
 }
 .hunkAction { color: var(--text-muted); }
 .line { position: relative; }
-.line:focus-visible {
+.line:focus-visible,
+.splitCell:focus-visible {
   outline: 1.5px solid var(--focus-ring);
   outline-offset: -1.5px;
 }
@@ -91,7 +113,9 @@
   transition: opacity 0.12s;
 }
 .line:hover .lineActions,
-.line:focus-within .lineActions {
+.line:focus-within .lineActions,
+.splitCell:hover .lineActions,
+.splitCell:focus-within .lineActions {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -177,6 +201,10 @@
   .oneNumber {
     --review-numbers: 36px;
     --review-inset: 12px;
+  }
+  .split {
+    --review-inset: 12px;
+    --review-split-cols: 32px 14px minmax(0, 1fr);
   }
   .comment,
   .card {

@@ -29,6 +29,7 @@ repositories. See ``docs/design/runtime/agent-worktree.md`` Part 1 D4.
 - **`github_problems.py`** — What a refusal of ``gh`` or of a push to GitHub means
 - **`gitlab_api.py`** — Requests to the API of the GitLab server a folder's repository is on
 - **`include_sync.py`** — ``.worktreeinclude``
+- **`init_script.py`** — ``.worktreeinit``
 - **`manager.py`** — WorktreeManager
 - **`merge_requests.py`** — The merge requests of a folder's GitLab project, in the form of :mod:`.pull_requests`
 - **`merge_train.py`** — Multi-worktree merge train: overlap matrix, isolated integration worktree, and 3-way conflict extraction

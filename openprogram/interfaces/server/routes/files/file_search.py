@@ -407,6 +407,83 @@ def register(app) -> None:
 
         return JSONResponse(content=await _off_loop(session_id, resolve))
 
+    @app.get("/api/symbol-search")
+    async def symbol_search(
+        request: Request,
+        q: str = "",
+        root: str | None = None,
+        kind: str | None = None,
+        limit: int = 12,
+        session_id: str = "",
+        project_id: str = "",
+    ):
+        """Read-only symbol autocomplete for ``@symbol:`` mentions.
+
+        Runs off the event loop, enforces workspace root containment and sandbox
+        read policy, and never blocks on cold repositories (schedules warmup
+        and returns empty gracefully).
+        """
+        within = await asyncio.to_thread(folders_within, request, session_id)
+        if not root:
+            remote = await asyncio.to_thread(_remote_project, session_id, project_id)
+            if remote is not None:
+                return JSONResponse(content={
+                    "root": remote.root,
+                    "symbols": [],
+                    "warm": False,
+                    "warming": False,
+                })
+        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id, within))
+
+        def _search() -> dict[str, Any]:
+            from openprogram.runtime.conversation.rich_mentions import search_symbol_mentions
+
+            return search_symbol_mentions(
+                cwd,
+                q,
+                kind=(kind or "").strip() or None,
+                limit=int(limit),
+            )
+
+        return JSONResponse(content=await asyncio.to_thread(_search))
+
+    @app.get("/api/git-mentions")
+    async def git_mentions(
+        request: Request,
+        q: str = "",
+        root: str | None = None,
+        limit: int = 12,
+        session_id: str = "",
+        project_id: str = "",
+    ):
+        """Read-only git context autocomplete for ``@diff`` / ``@staged`` / ``@git:`` mentions."""
+        within = await asyncio.to_thread(folders_within, request, session_id)
+        if not root:
+            remote = await asyncio.to_thread(_remote_project, session_id, project_id)
+            if remote is not None:
+                return JSONResponse(content={"root": remote.root, "is_git": False, "items": []})
+        cwd = await _off_loop(session_id, lambda: _resolve_root(root, session_id, project_id, within))
+
+        def _list_git() -> dict[str, Any]:
+            from openprogram.runtime.conversation.rich_mentions import list_git_mentions
+
+            return list_git_mentions(cwd, q, limit=int(limit))
+
+        return JSONResponse(content=await asyncio.to_thread(_list_git))
+
+    @app.get("/api/agent-mentions")
+    async def agent_mentions(
+        q: str = "",
+        limit: int = 12,
+    ):
+        """Read-only autocomplete of built-in (``explorer``, ``verifier``) and user agents."""
+        def _list_agents() -> dict[str, Any]:
+            from openprogram.runtime.conversation.rich_mentions import list_agent_mentions
+
+            return {"agents": list_agent_mentions(q, limit=int(limit))}
+
+        return JSONResponse(content=await asyncio.to_thread(_list_agents))
+
 
 def _refuse_changed_name(path: str) -> None:
     """Refuse a name that Windows opens as another file."""

@@ -740,7 +740,7 @@ def check_matrix(path: Path) -> MatrixResult:
     )
     if published_gap_rows != expected_gap_rows:
         raise MatrixError("published gap detail rows do not match the canonical table")
-    if set(declared) != set(actual) or any(actual[key] != value for key, value in declared.items()):
+    if any(actual[key] != value for key, value in declared.items()) or set(actual) - set(declared):
         raise MatrixError("published gap detail group count does not match its rows")
     if any(keys != sorted(keys, reverse=True) for keys in order.values()):
         raise MatrixError("published gap detail rows are not sorted by how many harnesses have them")

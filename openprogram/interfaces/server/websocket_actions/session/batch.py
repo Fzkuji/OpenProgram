@@ -217,6 +217,23 @@ async def batch_update_sessions(
     return updated_ids
 
 
+def _emit_archived_session_end(session_id: str) -> None:
+    """Emit ``session.end`` off the event loop when a session is archived."""
+    from openprogram.host import runtime_facts
+    from openprogram.runtime.events import emit_safe
+
+    try:
+        workdir = str(runtime_facts.session_workdir(session_id) or "")
+    except Exception:
+        workdir = ""
+    emit_safe(
+        "session.end",
+        "system",
+        {"session_id": session_id, "reason": "archived", **({"cwd": workdir} if workdir else {})},
+        metadata={"session": session_id},
+    )
+
+
 async def archive_sessions_batch(
     session_ids: Sequence[str],
     *,
@@ -226,13 +243,17 @@ async def archive_sessions_batch(
     completed_ids: list[str] | None = None,
 ) -> list[str]:
     """Archive or unarchive multiple sessions."""
-    return await batch_update_sessions(
+    updated = await batch_update_sessions(
         session_ids,
         fields={"archived": bool(archived)},
         sync_external=sync_external,
         raise_on_error=raise_on_error,
         completed_ids=completed_ids,
     )
+    if archived and updated:
+        for sid in updated:
+            await run_for_conversation(sid, _emit_archived_session_end, sid)
+    return updated
 
 
 def _project_scope_ids(project_id: str) -> set[str]:

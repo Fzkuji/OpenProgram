@@ -25,6 +25,8 @@ export interface HarnessModel {
   default_effort?: string | null;
   /** Maker logo provider for this model row (e.g. "google" vs "anthropic" in Antigravity). */
   provider?: string;
+  /** Concrete resolved model id for alias-based harnesses (e.g. Claude Code "opus" -> "claude-opus-5-6"). */
+  resolved_model?: string;
   /** Submenu variants (e.g. Antigravity's Orchestrator presets). */
   variants?: HarnessModelVariant[];
   images?: boolean;
@@ -307,14 +309,21 @@ export function startProblem(harness: Harness, text: (en: string, zh: string) =>
   return text(said, `${harness.label} 未能启动：${silent ? `${silent} 在运行，但没有作为 Agent Client Protocol 服务应答。` : why}`);
 }
 
-const EFFORT_SUFFIX_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i;
+const EFFORT_SUFFIX_RE = /^(.+?)(?:-tiered)?-(minimal|low|medium|high|xhigh|max)$/i;
+const DISPLAY_EFFORT_RE = /^(.+?)\s*\((minimal|low|medium|high|xhigh|extra\s+high|max)\)$/i;
 
-/** Split an effort-suffixed harness model id (e.g. ``gemini-4-neon-xhigh``). */
+/** Split an effort-suffixed harness model id (e.g. ``gemini-4-neon-xhigh``,
+ *  ``gemini-4-hydrogen-tiered-high``, or legacy display form ``Gemini Neon (XHigh)``). */
 export function splitEffortModelId(id: string | null | undefined): { base: string; effort: string | null } {
   const raw = (id ?? "").trim();
   const match = raw.match(EFFORT_SUFFIX_RE);
-  if (!match) return { base: raw, effort: null };
-  return { base: match[1], effort: match[2].toLowerCase() };
+  if (match) return { base: match[1], effort: match[2].toLowerCase() };
+  const display = raw.match(DISPLAY_EFFORT_RE);
+  if (display) {
+    const rawEffort = display[2].toLowerCase().replace(/\s+/g, " ");
+    return { base: display[1].trim(), effort: rawEffort === "extra high" ? "xhigh" : rawEffort };
+  }
+  return { base: raw, effort: null };
 }
 
 /** The listed model `id` is, or the one listed alias a full id names
@@ -327,11 +336,21 @@ export function listedModel(harness: Harness | undefined, id: string | null | un
   if (exact) return exact;
   const byVariant = models.find((m) => m.variants?.some((v) => v.id === id));
   if (byVariant) return byVariant;
+  const byResolved = models.find((m) => m.resolved_model === id && m.id !== "default")
+    ?? models.find((m) => m.resolved_model === id);
+  if (byResolved) return byResolved;
   const { base, effort } = splitEffortModelId(id);
   if (effort) {
-    const byBase = models.find((m) => m.id === base);
+    const byBase = models.find((m) => m.id === base || m.label.toLowerCase() === base.toLowerCase());
     if (byBase) return byBase;
+    const baseLower = base.toLowerCase();
+    const byNormalizedLabel = models.find((m) =>
+      m.label.toLowerCase().replace(/\s+/g, " ") === baseLower.replace(/^gemini\s+4\s+/, "gemini "),
+    );
+    if (byNormalizedLabel) return byNormalizedLabel;
   }
+  const byLabel = models.find((m) => m.label.toLowerCase() === id.trim().toLowerCase());
+  if (byLabel) return byLabel;
   const tokens = new Set(id.toLowerCase().split(/[-[\]]/));
   const named = models.filter((m) => tokens.has(m.id.toLowerCase()));
   return named.length === 1 ? named[0] : undefined;

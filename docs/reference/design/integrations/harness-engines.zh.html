@@ -74,10 +74,10 @@
 <table class="stack fixed">
 <thead class="sr"><tr><th scope="col">要点</th><th scope="col">规则</th></tr></thead>
 <tbody>
-<tr><th scope="row">Claude Code</th><td>模型列出它自己的别名；同步来的记录里的完整 id 显示成对应别名。Through OpenProgram 用 <code translate="no">--settings</code> 加一份指向网关的专用文件启动它。Agent 列出默认和它的具名 agent。权限有跳过授权、自动、自动接受编辑、询问和 Plan；批准它的计划后，菜单回到 Plan 之前的模式，和 OpenProgram 自己的计划模式一样。</td></tr>
-<tr><th scope="row">DeepSeek Harness</th><td>模型列出会话提供的模型，不带 provider 前缀。没有 Through OpenProgram。权限有完全访问和询问。</td></tr>
-<tr><th scope="row">Gemini CLI</th><td>某一轮看到模型后列出会话提供的模型，之前只有 Default。没有 Through OpenProgram，也没有思考强度。权限有完全访问和询问。</td></tr>
-<tr><th scope="row">其他 ACP 智能体</th><td>选择智能体时或某一轮中读到会话提供的模型后列出它们，之前只有 Default；会话显示过模型的档位后，该模型才显示力度。没有 Through OpenProgram。权限有完全访问（自动同意智能体请求批准的操作）和询问（询问用户）；哪些操作需要请求批准由智能体自己的设置决定，菜单中写明每个智能体询问什么。</td></tr>
+<tr><th scope="row">Claude Code</th><td>模型列出它自己的别名；<code translate="no">resolvedModel</code> 把同步记录中的完整 id 映射回别名，<code translate="no">supportsEffort: false</code> 时隐藏思考力度。Through OpenProgram 用 <code translate="no">--settings</code> 传网关文件。Agent 列出默认和具名 agent。权限有跳过授权、自动、自动接受编辑、询问和 Plan；批准计划后恢复 Plan 之前的模式。</td></tr>
+<tr><th scope="row">DeepSeek Harness</th><td>模型列出会话提供的模型，不带 provider 前缀，不同分组中重名的模型以 <code translate="no">&lt;名称&gt; · &lt;分组&gt;</code> 区分。没有 Through OpenProgram。权限有完全访问和询问。</td></tr>
+<tr><th scope="row">Gemini CLI</th><td>某一轮看到模型后从 <code translate="no">models.availableModels</code> 或 ACP <code translate="no">configOptions</code> 列出会话提供的模型，之前只有 Default。没有 Through OpenProgram，也没有思考强度。权限有完全访问和询问。</td></tr>
+<tr><th scope="row">其他 ACP 智能体</th><td>选择智能体时或某一轮中读到会话提供的模型后列出它们（不同分组中重名的模型附带分组名），之前只有 Default；会话显示过模型的档位后，该模型才显示力度。没有 Through OpenProgram。权限有完全访问和询问，菜单注明各智能体询问范围。</td></tr>
 <tr><th scope="row">力度</th><td>没有思考力度档位的 Harness 模型不显示力度控件，也不发送力度。Harness 第一次读取之前控件先等着；读完后刷新每个会话的设置。Codex 和 DeepSeek Harness 的力度跟着线程走，所以选 Auto 时发送模型的默认档位；Codex 的 Default 智能体同样发送 <code translate="no">config.toml</code> 里设的人格。</td></tr>
 <tr><th scope="row">选项</th><td>不提供网页搜索和沙箱，选项的提示也只说添加文件：智能体用自己的方式搜索和运行命令。开了无人值守时，智能体的提问会被告知没人可问。</td></tr>
 <tr><th scope="row">芯片</th><td>Agent 芯片用 Agent 图标，Harness 的标只在 Harness 芯片上。它只显示模型接受的选项，默认和 Codex 的性格按界面语言显示。手机上，对话的设置菜单有 Harness 一行。</td></tr>
@@ -267,8 +267,9 @@
 <tr><th scope="row">消息没有送到</th><td>对话记录里 120 秒既没有出现这条消息，也没有正在进行的步骤，这一轮就失败；模型已经说的内容保留</td></tr>
 <tr><th scope="row">停止</th><td><code translate="no">CancelCascadeInvocation</code>；没结束的卡片记为已停止</td></tr>
 <tr><th scope="row">分开记</th><td>这里跑的每一轮按用户消息所在的步骤记下（<code translate="no">step:&lt;n&gt;</code>），同步不会再写一遍；之后在 App 里聊的回合进到开启它的那个对话</td></tr>
-<tr><th scope="row">模型</th><td>App 运行时（关闭时不拉起），OpenProgram 读取 <code translate="no">CreateConversation</code> 接受的模型，把带思考力度后缀的 id（<code translate="no">gemini-4-neon-*</code>、<code translate="no">claude-opus-5-5-*</code> 等）聚合为带思考力度二级菜单与品牌图标的条目，并列出 <code translate="no">Orchestrator</code> 变体；桌面端模型按钮直接内联显示当前力度并隐藏独立思考强度按钮。App 未运行时回退到 <code translate="no">agy models</code>、缓存或默认列表</td></tr>
-<tr><th scope="row">权限</th><td>执行沿用 App 自己的设置：试过消息里的 <code translate="no">permissionsConfig</code> 和预设覆盖，都不生效。App 运行时（关闭时不拉起），OpenProgram 通过 <code translate="no">GetPermissionSettings</code> 只读读取当前预设来标注执行项（如 <code translate="no">Turbo</code> 配 <code translate="no">Antigravity</code> 标签与“在 Antigravity 中修改”说明，读不到时回退为“按 Antigravity 的设置”），同时在菜单里提供单会话的 <code translate="no">Plan</code>（只读规划前缀）</td></tr>
+<tr><th scope="row">模型</th><td>App 运行时（关闭时不拉起），OpenProgram 读取 <code translate="no">CreateConversation</code> 模型并按思考力度二级菜单与品牌图标分组，同时列出 <code translate="no">Orchestrator</code> 变体。已连接的 App 对话需在 Antigravity 内切换模型（菜单附说明），每轮结束后自动从对话 <code translate="no">.db</code> 对齐实际执行的模型与力度。</td></tr>
+<tr><th scope="row">权限</th><td>执行沿用 App 预设：App 运行时（关闭时不拉起），<code translate="no">antigravity/live_sync.py</code> 每 15 秒轮询 <code translate="no">GetPermissionSettings</code> 并在变更时广播 <code translate="no">agent_settings_changed</code>；<code translate="no">/api/agent_settings</code> 返回 <code translate="no">external_permission_preset</code>，实时刷新权限按钮，同时保留单会话 <code translate="no">Plan</code> 模式。</td></tr>
+<tr><th scope="row">注释属性同步</th><td>手动改名、置顶与归档变更在 Antigravity App 运行时经 <code translate="no">ConversationService/UpdateConversation</code> 出站同步；置顶状态同时经 <code translate="no">ConversationService/ListConversations</code>（以及 Codex <code translate="no">threads.is_pinned</code>）入站同步，并通过 <code translate="no">synced_pinned</code> 防覆盖，从不拉起已关闭的 App。</td></tr>
 </tbody>
 </table>
 
@@ -423,6 +424,7 @@
 <tr><th scope="row">App 轮次的去处</th><td>DeepSeek Harness、Antigravity、Hermes 或 <code translate="no">cursor-agent</code> 的引擎在这里新建的会话里，App 之后的轮次接到持有它的对话里；Claude Code 的分叉开头复制了这里已有的轮次，不读。显示的是另一个分支时，接在这个线程自己的分支上，显示的分支不变</td><td>Codex 在这里开的线程</td></tr>
 <tr><th scope="row">出站归档同步</th><td>由 <code translate="no">harnesses.sync_archive</code> 控制（<code translate="no">runtime/harnesses/archive_sync.py</code>）：Codex 走 <code translate="no">thread/archive</code> 与 <code translate="no">thread/unarchive</code> RPC；Antigravity App 运行中走 <code translate="no">UpdateConversation</code>；Claude Desktop 与 DeepSeek Harness 空闲时分别更新 <code translate="no">local_*.json</code> 与 <code translate="no">workspace.json</code>。CLI、Cursor 与 Hermes 仅本地归档</td><td>T3 Code</td></tr>
 <tr><th scope="row">入站归档与重试</th><td>Antigravity App（<code translate="no">conversations_fts.archived</code>）与 Cursor 编辑器（<code translate="no">composerData.isArchived</code>）连同 Codex、Claude Desktop 与 DeepSeek 支持入站归档同步。待同步的出站状态会阻止 <code translate="no">app_removals</code> 回弹，并在巡检周期自动重试</td><td>T3 Code</td></tr>
+<tr><th scope="row">实时模型与力度同步</th><td>从 Antigravity（<code translate="no">.db</code> 字段 1.21 与 <code translate="no">&lt;USER_REQUEST&gt;</code> 之外的 <code translate="no">&lt;USER_SETTINGS_CHANGE&gt;</code>）、Codex（<code translate="no">threads.reasoning_effort</code> 与 <code translate="no">turn_context</code>）、Claude Desktop（<code translate="no">local_*.json</code>）与 DeepSeek Harness（<code translate="no">model/selection</code>）实时同步模型和思考力度，并保留 OpenProgram 本地选择直至外部应用本身切换</td><td>OpenProgram</td></tr>
 <tr><th scope="row">历史页</th><td>和 OpenProgram 的对话混在一起，每行同样的标；有别的智能体的对话时出现“来源”筛选</td><td>T3 Code</td></tr>
 </tbody>
 </table>

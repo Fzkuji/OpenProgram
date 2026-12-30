@@ -45,6 +45,9 @@ READ_ONLY_DENIED_TOOLS: frozenset[str] = frozenset({
     "close_agent",
     "archive_agent",
     "agent",
+    "pr_review",
+    "pr_reply_thread",
+    "lsp_rename",
 })
 
 READ_ONLY_ALLOWED_TOOLS: frozenset[str] = frozenset({
@@ -59,6 +62,11 @@ READ_ONLY_ALLOWED_TOOLS: frozenset[str] = frozenset({
     "lsp_hover",
     "lsp_symbols",
     "lsp_call_hierarchy",
+    "lsp_implementation",
+    "pr_list",
+    "pr_read",
+    "pr_diff",
+    "pr_checks",
     "dependency_docs",
     "semble_search",
     "semble_find_related",

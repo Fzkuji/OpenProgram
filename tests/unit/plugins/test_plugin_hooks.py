@@ -24,17 +24,21 @@ def test_claude_code_shape_maps_events_matchers_and_the_plugin_root():
 
 
 def test_unknown_events_and_unknown_hook_types_are_skipped():
-    value = {"Nope": [{"command": "x"}], "PostToolUse": [{"hooks": [{"type": "agent", "prompt": "p"}]}]}
+    value = {"Nope": [{"command": "x"}], "PostToolUse": [{"hooks": [{"type": "unknown_type", "prompt": "p"}]}]}
     assert command_hooks(value) == []
     assert command_hooks("not a mapping") == []
 
 
-def test_http_and_prompt_hooks_keep_their_entry():
+def test_http_prompt_and_agent_hooks_keep_their_entry():
     value = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
         {"type": "prompt", "prompt": "No rm -rf"},
+        {"type": "agent", "prompt": "Verify changes safely", "max_turns": 4, "model": "anthropic/claude-haiku-4-5"},
         {"type": "http", "url": "http://127.0.0.1:9/hook", "timeout": 3}]}]}}
-    prompt, http = command_hooks(value)
+    prompt, agent, http = command_hooks(value)
     assert (prompt.event, prompt.matcher, prompt.entry["prompt"]) == ("tool.before", "Bash", "No rm -rf")
+    assert (agent.event, agent.matcher, agent.entry["type"], agent.entry["prompt"], agent.entry["max_turns"]) == (
+        "tool.before", "Bash", "agent", "Verify changes safely", 4,
+    )
     assert (http.entry["url"], http.timeout) == ("http://127.0.0.1:9/hook", 3.0)
 
 

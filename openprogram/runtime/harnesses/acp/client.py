@@ -455,13 +455,24 @@ def check_later(agent_id: str, machine: Any = None) -> None:
 # -- models and thinking levels ---------------------------------------------
 
 def _rows(options: Any) -> list[dict]:
-    """A select option's values, its groups flattened."""
+    """A select option's values, its groups flattened; duplicate labels across groups are qualified."""
     rows: list[dict] = []
+    groups: list[str] = []
     for entry in options if isinstance(options, list) else []:
         if isinstance(entry, dict):
-            for row in entry["options"] if isinstance(entry.get("options"), list) else [entry]:
+            is_group = isinstance(entry.get("options"), list)
+            group_name = str(entry.get("name") or entry.get("group") or "").strip() if is_group else ""
+            for row in entry["options"] if is_group else [entry]:
                 if isinstance(row, dict) and row.get("value"):
                     rows.append({"value": str(row["value"]), "name": str(row.get("name") or row["value"])})
+                    groups.append(group_name)
+    name_groups: dict[str, set[str]] = {}
+    for row, group_name in zip(rows, groups):
+        if group_name:
+            name_groups.setdefault(row["name"], set()).add(group_name)
+    for row, group_name in zip(rows, groups):
+        if group_name and len(name_groups.get(row["name"], ())) > 1:
+            row["name"] = f"{row['name']} · {group_name}"
     return rows
 
 

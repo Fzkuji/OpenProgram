@@ -196,8 +196,8 @@ class MessageHandle:
 
     @property
     def editable(self) -> bool:
-        """该 handle 是否能用来 edit_text. WeChat 永远 False."""
-        return bool(self.message_id) and self.platform != "wechat"
+        """该 handle 是否能用来 edit_text. WeChat / DingTalk 永远 False."""
+        return bool(self.message_id) and self.platform not in ("wechat", "dingtalk")
 
 
 class Channel(abc.ABC):

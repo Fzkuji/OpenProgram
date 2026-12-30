@@ -244,7 +244,7 @@ def _parse_skill_md(path: Path, source: str, root: Path) -> Skill | None:
 
 #: Directories that hold no skill of their own: a project's ``skills`` folder
 #: can carry installed packages, and each directory costs a ``stat`` per listing.
-_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv"})
+_SKIPPED_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", ".drafts", ".archived"})
 
 
 def walk_skill_files(root: str | os.PathLike) -> Iterable[tuple[str, bool]]:

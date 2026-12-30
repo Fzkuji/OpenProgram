@@ -70,6 +70,108 @@ async def _visual_session_open(
     return ToolReturn(text=json.dumps(res, separators=(",", ":"), sort_keys=True))
 
 
+def _extract_snapshot_frame(snap: Any) -> tuple[bytes | None, float | None, float | None, float]:
+    """Extract raw image bytes and CSS viewport geometry from a visual snapshot payload.
+
+    Handles both the nested ``VisualSessionManager.capture_snapshot()`` shape
+    (``{"session": {...}, "snapshot": {"frame": {...}}}``) and flat/legacy dicts
+    (``{"frame": {...}}`` or top-level image fields).
+    """
+    if not isinstance(snap, dict):
+        return None, None, None, 1.0
+    import base64
+
+    frame_bytes: bytes | None = None
+    viewport_w: float | None = None
+    viewport_h: float | None = None
+    frame_w: float | None = None
+    frame_h: float | None = None
+    dpi_scale: float | None = None
+
+    def _read_viewport(obj: dict[str, Any]) -> None:
+        nonlocal viewport_w, viewport_h, dpi_scale
+        if viewport_w is None and isinstance(obj.get("viewport_width"), (int, float)) and obj["viewport_width"] > 0:
+            viewport_w = float(obj["viewport_width"])
+        if viewport_h is None and isinstance(obj.get("viewport_height"), (int, float)) and obj["viewport_height"] > 0:
+            viewport_h = float(obj["viewport_height"])
+        if dpi_scale is None:
+            for dk in ("dpi_scale", "device_scale_factor", "scale"):
+                if isinstance(obj.get(dk), (int, float)) and obj[dk] > 0:
+                    dpi_scale = float(obj[dk])
+                    break
+
+    def _read_frame_dims(obj: dict[str, Any]) -> None:
+        nonlocal frame_w, frame_h
+        if frame_w is None and isinstance(obj.get("width"), (int, float)) and obj["width"] > 0:
+            frame_w = float(obj["width"])
+        if frame_h is None and isinstance(obj.get("height"), (int, float)) and obj["height"] > 0:
+            frame_h = float(obj["height"])
+
+    session_obj = snap.get("session") if isinstance(snap.get("session"), dict) else None
+    snapshot_obj = snap.get("snapshot") if isinstance(snap.get("snapshot"), dict) else None
+
+    for container in (session_obj, snapshot_obj, snap):
+        if isinstance(container, dict):
+            _read_viewport(container)
+
+    # Prefer nested snapshot.frame (real VisualSessionManager layout), then top-level frame, then snapshot/snap.
+    frame_sources: list[Any] = []
+    if snapshot_obj is not None and "frame" in snapshot_obj:
+        frame_sources.append(snapshot_obj["frame"])
+    if "frame" in snap:
+        frame_sources.append(snap["frame"])
+
+    candidates: list[dict[str, Any]] = []
+    for src in frame_sources:
+        if isinstance(src, (bytes, bytearray)) and src and frame_bytes is None:
+            frame_bytes = bytes(src)
+        elif isinstance(src, dict):
+            _read_viewport(src)
+            _read_frame_dims(src)
+            candidates.append(src)
+    for container in (snapshot_obj, snap):
+        if isinstance(container, dict):
+            _read_frame_dims(container)
+            candidates.append(container)
+
+    if frame_bytes is None:
+        for container in candidates:
+            for key in ("image_bytes", "frame_bytes", "png_bytes", "jpeg_bytes"):
+                raw = container.get(key)
+                if isinstance(raw, (bytes, bytearray)) and raw:
+                    frame_bytes = bytes(raw)
+                    break
+            if frame_bytes is not None:
+                break
+            for key in ("data_b64", "frame_b64", "image_b64", "png_b64", "jpeg_b64", "screenshot_b64", "data"):
+                raw = container.get(key)
+                if isinstance(raw, str) and raw.strip():
+                    text = raw.strip()
+                    if text.startswith("data:") and "," in text:
+                        text = text.split(",", 1)[1]
+                    try:
+                        frame_bytes = base64.b64decode(text, validate=True)
+                        break
+                    except ValueError:
+                        continue
+            if frame_bytes is not None:
+                break
+
+    logical_w = viewport_w if viewport_w is not None else frame_w
+    logical_h = viewport_h if viewport_h is not None else frame_h
+    eff_dpi = dpi_scale if dpi_scale is not None else 1.0
+    if dpi_scale is None and frame_bytes and logical_w and logical_w > 0:
+        from openprogram.models.providers.shared.image_scaling import sides
+
+        header_w, _header_h = sides(lambda count: frame_bytes[:count])
+        if header_w > 0 and header_w > logical_w * 1.05:
+            eff_dpi = round(header_w / logical_w, 4)
+    return frame_bytes, logical_w, logical_h, eff_dpi
+
+
+_VISUAL_GROUNDABLE_ACTIONS = frozenset({"click", "double_click", "move", "scroll"})
+
+
 async def _visual_act(
     visual_id: str,
     action: str,
@@ -82,19 +184,99 @@ async def _visual_act(
     mgr = _visual_mgr()
     eff_ws = str(workspace_id or "default").strip() or "default"
     eff_session_id, _ = _resolve_run_ids(session_id, None)
+    eff_args = dict(args) if isinstance(args, dict) else args
+    grounding_payload: dict[str, Any] | None = None
+
+    fallback_ref_desc: str | None = None
+
+    async def _run_visual_grounding(desc: str, base_args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        def _load_grounding():
+            from .computer_use import vision_grounding
+
+            return vision_grounding
+
+        snap = await asyncio.to_thread(
+            mgr.capture_snapshot,
+            visual_id,
+            workspace_id=eff_ws,
+            session_id=eff_session_id,
+            actor="agent",
+            actor_principal="agent",
+        )
+        frame_bytes, vw, vh, dpi_scale = _extract_snapshot_frame(snap)
+        if not frame_bytes:
+            raise ValueError("vision grounding requires a snapshot frame")
+        vg = await asyncio.to_thread(_load_grounding)
+        meta = vg.ScreenshotMeta.from_image(
+            frame_bytes,
+            logical_width=vw,
+            logical_height=vh,
+            dpi_scale=dpi_scale,
+        )
+        grounded = await vg.ground_visual_async(
+            frame_bytes,
+            desc,
+            meta=meta,
+            context_hint=f"visual_id={visual_id} action={action}",
+        )
+        next_args = {
+            k: v for k, v in base_args.items() if k not in ("target_description", "ground_visual", "ref")
+        }
+        # CDP Input.dispatchMouseEvent and VirtualViewportDriver operate in CSS viewport logical pixels.
+        next_args["x"] = int(round(grounded.logical_x))
+        next_args["y"] = int(round(grounded.logical_y))
+        return next_args, grounded.to_dict()
+
+    if action in _VISUAL_GROUNDABLE_ACTIONS and isinstance(eff_args, dict):
+        target_desc = str(eff_args.get("target_description") or "").strip()
+        ground_visual_flag = bool(eff_args.get("ground_visual"))
+        if ground_visual_flag and not target_desc:
+            return ToolReturn(
+                text="Error executing visual action: ground_visual=True requires target_description",
+                is_error=True,
+            )
+        if target_desc and (
+            ground_visual_flag
+            or (eff_args.get("x") is None and eff_args.get("y") is None and eff_args.get("ref") is None)
+        ):
+            try:
+                eff_args, grounding_payload = await _run_visual_grounding(target_desc, eff_args)
+            except Exception as exc:
+                return ToolReturn(text=f"Error executing visual action: {exc}", is_error=True)
+        elif target_desc and eff_args.get("ref") is not None:
+            fallback_ref_desc = target_desc
+            eff_args = {k: v for k, v in eff_args.items() if k not in ("target_description", "ground_visual")}
+
     try:
         res = await asyncio.to_thread(
             mgr.execute_action,
             visual_id,
             action=action,
-            args=args,
+            args=eff_args,
             actor="agent",
             actor_principal="agent",
             workspace_id=eff_ws,
             session_id=eff_session_id,
         )
     except Exception as exc:
-        return ToolReturn(text=f"Error executing visual action: {exc}", is_error=True)
+        if fallback_ref_desc is None or not isinstance(eff_args, dict):
+            return ToolReturn(text=f"Error executing visual action: {exc}", is_error=True)
+        try:
+            grounded_args, grounding_payload = await _run_visual_grounding(fallback_ref_desc, eff_args)
+            res = await asyncio.to_thread(
+                mgr.execute_action,
+                visual_id,
+                action=action,
+                args=grounded_args,
+                actor="agent",
+                actor_principal="agent",
+                workspace_id=eff_ws,
+                session_id=eff_session_id,
+            )
+        except Exception as fallback_exc:
+            return ToolReturn(text=f"Error executing visual action: {fallback_exc}", is_error=True)
+    if grounding_payload is not None and isinstance(res, dict):
+        res = {**res, "vision_grounding": grounding_payload}
     return ToolReturn(text=json.dumps(res, separators=(",", ":"), sort_keys=True))
 
 

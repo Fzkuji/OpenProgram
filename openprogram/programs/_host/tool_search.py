@@ -685,8 +685,14 @@ def _target_reads_only(tool: Any, args: dict[str, Any]) -> bool:
         return False
     target_profile = tool_profiles.profile(tool.name)
     if target_profile is not None:
-        if target_profile.written_paths is not None or target_profile.file_changes is not None:
+        if target_profile.file_changes is not None:
             return False
+        if target_profile.written_paths is not None:
+            try:
+                if target_profile.written_paths(args):
+                    return False
+            except Exception:
+                return False
         if target_profile.reads_only is not None:
             return bool(target_profile.reads_only(args))
     return tool.name in tool_profiles.READ_ONLY_TOOLS
@@ -698,8 +704,14 @@ def _target_runs_beside_others(tool: Any, args: dict[str, Any]) -> bool:
     if tool is None or "write" in (getattr(tool, "_path_params", None) or {}).values():
         return False
     target_profile = tool_profiles.profile(tool.name)
-    if target_profile is None or target_profile.written_paths is not None or target_profile.file_changes is not None:
+    if target_profile is None or target_profile.file_changes is not None:
         return False
+    if target_profile.written_paths is not None:
+        try:
+            if target_profile.written_paths(args):
+                return False
+        except Exception:
+            return False
     return bool(target_profile.runs_beside_others and target_profile.runs_beside_others(args))
 
 

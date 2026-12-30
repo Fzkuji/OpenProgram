@@ -561,7 +561,6 @@ BOUNDARY_MANIFEST = (
 # pretending that a non-existent implementation was detected by the scanner.
 EXPLICIT_CONSUMER_DECLARATIONS: Mapping[str, str] = MappingProxyType(
     {
-        "channel.feishu.api": "channel adapter is not shipped",
         "channel.matrix.configured": "channel adapter is not shipped",
         "channel.generated_asset.download": "legacy registry compatibility key",
         "channel.attachment.download": "attachment helper selects the channel consumer dynamically",

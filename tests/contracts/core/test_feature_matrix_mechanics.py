@@ -124,11 +124,11 @@ def test_feature_matrix_published_values_match_canonical_table(matrix_path: Path
 
     assert result.feature_count == 160
     assert result.harness_count == 18
-    assert result.openprogram_score == 128.5
+    assert result.openprogram_score == 129.0
     assert result.openprogram_full == 122
-    assert result.openprogram_partial == 13
-    assert result.openprogram_gaps == 21
-    assert result.openprogram_evaluate == 1
+    assert result.openprogram_partial == 14
+    assert result.openprogram_gaps == 20
+    assert result.openprogram_evaluate == 0
     assert result.openprogram_only == 0
     assert result.openprogram_only_full == 9
     assert result.json_schema_status == "●"
@@ -176,12 +176,12 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        (lambda text: text.replace("</svg>128.5</td>", "</svg>999.0</td>", 1), "score"),
+        (lambda text: text.replace("</svg>129.0</td>", "</svg>999.0</td>", 1), "score"),
         (_pi_score, "published score for Pi"),
         (_promote_alma_feedback, "published score for Alma"),
         (
             lambda text: _replace_number(
-                text, "OpenProgram 未确认的 21 项", "21 features unconfirmed in OpenProgram", "21"
+                text, "OpenProgram 未确认的 20 项", "20 features unconfirmed in OpenProgram", "20"
             ),
             "published gaps",
         ),
@@ -261,7 +261,7 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
                 text,
                 '<h2 id="gaps"',
                 '<h2 id="bycat"',
-                _label(text, "外部依赖与文档研究 agent", "External dependency/documentation research agent"),
+                _label(text, "CI 集成", "CI integration"),
                 "伪造的明细项",
             ),
             "gap detail",
@@ -271,10 +271,10 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
                 text,
                 '<h2 id="gaps"',
                 '<h2 id="bycat"',
-                _label(text, "<td>完整：GitHub Copilot CLI<br>部分：OpenCode、Maka、DeepSeek Harness、Grok Build、Alma、Claude Code</td>",
-                       "<td>Full: GitHub Copilot CLI<br>Partial: OpenCode, Maka, DeepSeek Harness, Grok Build, Alma, Claude Code</td>"),
-                _label(text, "<td>完整：GitHub Copilot CLI</td>",
-                       "<td>Full: GitHub Copilot CLI</td>"),
+                _label(text, "<td>完整：OpenCode、Claude Code<br>部分：Cline CLI、GitHub Copilot CLI<br>默认关闭：DeepSeek Harness</td>",
+                       "<td>Full: OpenCode, Claude Code<br>Partial: Cline CLI, GitHub Copilot CLI<br>Off by default: DeepSeek Harness</td>"),
+                _label(text, "<td>完整：OpenCode</td>",
+                       "<td>Full: OpenCode</td>"),
             ),
             "gap detail",
         ),
@@ -284,7 +284,7 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
         ),
         (_swap_first_gap_rows, "not sorted"),
         (
-            lambda text: _replace_number(text, "值得评估，1", "Worth evaluating, 1", "1"),
+            lambda text: _replace_number(text, "值得评估，0", "Worth evaluating, 0", "0"),
             "gap detail group count",
         ),
         (
@@ -292,12 +292,12 @@ def test_summary_changes_reuse_rows_but_still_check_both_sides_of_the_heading() 
             "summary tiles",
         ),
         (
-            lambda text: text.replace('<li data-count="evaluate"><b>1</b>', '<li data-count="evaluate"><b>3</b>', 1),
+            lambda text: text.replace('<li data-count="evaluate"><b>0</b>', '<li data-count="evaluate"><b>3</b>', 1),
             "summary tiles",
         ),
         (
             lambda text: _replace_in_section(
-                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="122" width="13"', 'class="s-part" x="122" width="14"'
+                text, '<h2 id="summary"', '<h2 id="gaps"', 'class="s-part" x="122" width="14"', 'class="s-part" x="122" width="15"'
             ),
             "summary bar",
         ),

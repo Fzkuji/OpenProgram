@@ -902,8 +902,17 @@ def _decide(agent_tool, req, args: dict, *, allowed_by: str | None = None, shell
         return _deny(refusal.rule_deny(name, args, rule, rule_origin(req.session_id, rule, "deny")), rule=rule)
     # 8. Plan's read-only promise outranks the owner's ask and allow rules. The
     # tools stay in the array in every mode; the call is what is refused.
-    if req.permission_mode == "plan" and "plan" in program_host.host().unsafe_in_for(name):
-        return _deny(refusal.plan(name, args))
+    if req.permission_mode == "plan":
+        from openprogram.runtime.permissions.file_safety import written_targets
+
+        _plan_profile = tool_profiles.profile(name)
+        _writes_in_call = bool(written_targets(name, args)) or (
+            _plan_profile is not None
+            and _plan_profile.capability is not None
+            and _plan_profile.capability(args if isinstance(args, dict) else {}) == "fs.write"
+        )
+        if "plan" in program_host.host().unsafe_in_for(name) or _writes_in_call:
+            return _deny(refusal.plan(name, args))
     # 8.5 PreToolUse hook "ask" directive: routes to approval waits (fail-closed when
     # no approver is available) while remaining subordinate to Layers 1-8 denials.
     from openprogram.runtime.events.hook_protocol import active_hook_directive

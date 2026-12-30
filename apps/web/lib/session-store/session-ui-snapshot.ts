@@ -239,6 +239,7 @@ export function writeCachedLocalHarnesses(harnesses: Harness[]): void {
             efforts: Array.isArray(m.efforts) ? m.efforts : [],
             ...(m.default_effort !== undefined ? { default_effort: m.default_effort } : {}),
             ...(m.provider ? { provider: m.provider } : {}),
+            ...(m.resolved_model ? { resolved_model: m.resolved_model } : {}),
             ...(Array.isArray(m.variants) && m.variants.length
               ? {
                   variants: m.variants.map((v) => ({

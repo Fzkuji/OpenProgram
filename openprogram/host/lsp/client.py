@@ -413,13 +413,35 @@ class LanguageServer:
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
                     "callHierarchy": {},
-                    "codeAction": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": [
+                                    "",
+                                    "quickfix",
+                                    "refactor",
+                                    "refactor.extract",
+                                    "refactor.inline",
+                                    "refactor.rewrite",
+                                    "source",
+                                    "source.organizeImports",
+                                    "source.fixAll",
+                                ],
+                            },
+                        },
+                        "resolveSupport": {"properties": ["edit"]},
+                    },
+                    "rename": {"prepareSupport": True},
                     "references": {},
                 },
                 "workspace": {
                     "workspaceFolders": True,
                     "configuration": True,
                     "symbol": {},
+                    "workspaceEdit": {
+                        "documentChanges": True,
+                        "resourceOperations": ["create", "rename", "delete"],
+                    },
                 },
             },
         })
@@ -547,16 +569,68 @@ class LanguageServer:
         uri: str,
         range_dict: dict,
         diagnostics: list[dict] | None = None,
+        *,
+        only: list[str] | None = None,
     ) -> list[dict]:
+        context: dict[str, Any] = {"diagnostics": list(diagnostics or ())}
+        if only:
+            context["only"] = [str(item) for item in only if str(item).strip()]
         res = self.request(
             "textDocument/codeAction",
             {
                 "textDocument": {"uri": uri},
                 "range": range_dict,
-                "context": {"diagnostics": list(diagnostics or ())},
+                "context": context,
             },
         )
         return list(res) if isinstance(res, list) else []
+
+    def supports_code_action_resolve(self) -> bool:
+        """Whether the server advertised ``codeActionProvider.resolveProvider``."""
+        caps = getattr(self, "_server_capabilities", None)
+        if not isinstance(caps, dict):
+            return False
+        provider = caps.get("codeActionProvider")
+        return isinstance(provider, dict) and bool(provider.get("resolveProvider"))
+
+    def resolve_code_action(self, action: dict) -> dict:
+        """Resolve a lazy LSP ``CodeAction`` via ``codeAction/resolve``."""
+        res = self.request("codeAction/resolve", dict(action))
+        return res if isinstance(res, dict) else dict(action)
+
+    def supports_prepare_rename(self) -> bool:
+        """Whether the server advertised ``renameProvider.prepareProvider``."""
+        caps = getattr(self, "_server_capabilities", None)
+        if not isinstance(caps, dict):
+            return False
+        provider = caps.get("renameProvider")
+        return isinstance(provider, dict) and bool(provider.get("prepareProvider"))
+
+    def prepare_rename(self, uri: str, pos: dict) -> dict | None:
+        """Call ``textDocument/prepareRename`` when supported.
+
+        Returns the server's prepare result dict, or ``None`` when the server
+        does not advertise prepare support or returns null (meaning the symbol
+        cannot be renamed; callers should check ``supports_prepare_rename()`` to
+        distinguish unsupported vs non-renameable).
+        """
+        res = self.request(
+            "textDocument/prepareRename",
+            {"textDocument": {"uri": uri}, "position": pos},
+        )
+        return res if isinstance(res, dict) else None
+
+    def rename(self, uri: str, pos: dict, new_name: str) -> dict | None:
+        """Request a workspace-wide symbol rename (``textDocument/rename``)."""
+        res = self.request(
+            "textDocument/rename",
+            {
+                "textDocument": {"uri": uri},
+                "position": pos,
+                "newName": str(new_name),
+            },
+        )
+        return res if isinstance(res, dict) else None
 
     def open_file(self, file_path: str) -> str:
         """Send the file's current on-disk text, so answers reflect the

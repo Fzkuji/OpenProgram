@@ -100,8 +100,8 @@ LISTS = (CATALOG, DEVICES)
 # This is the order the old keys were sent in, so an old node renders the
 # same bytes.
 _ATTACHMENT_RANK = {"date": 0, "interrupted": 5, "rewind": 10, "plan_mode": 60, "goal": 65,
-                   "todo_reminder": 70, "application": 75, "view_context": 77, "tool_guide": 78,
-                   "session_hooks": 55, "message_hooks": 79,
+                   "todo_reminder": 70, "application": 75, "rich_mentions": 76, "view_context": 77,
+                   "tool_guide": 78, "session_hooks": 55, "message_hooks": 79,
                    "clm_budget_cue": 80, "memory_prefetch": 81, "run_note": 90}
 _SECTION_RANK = 50
 _SECTION_ORDER = (*MOVABLE_SECTIONS, *BESIDE_ONLY_SECTIONS)

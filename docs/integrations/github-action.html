@@ -1,0 +1,84 @@
+<title>GitHub Action</title>
+<meta name="description" content="Run OpenProgram in headless CI mode on @openprogram mentions, pull requests, review comments, or manual workflow dispatches.">
+<h1>GitHub Action</h1>
+<p>The official composite GitHub Action runs <code translate="no">openprogram -p --output-format json --private</code> inside GitHub Actions on <code translate="no">@openprogram</code> mentions, pull request events, inline review comments, or <code translate="no">workflow_dispatch</code> runs.</p>
+
+<h2 id="workflow">Workflow setup</h2>
+<p>Copy <a href="https://github.com/Fzkuji/OpenProgram/blob/main/.github/actions/openprogram/examples/pr-bot.yml">the example workflow template</a> to <code translate="no" data-claim="example">.github/workflows/openprogram.yml</code> in your repository and add your model provider key as a repository secret.</p>
+<pre translate="no" tabindex="0"><code>name: OpenProgram Bot
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request:
+    types: [opened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "Prompt to execute with OpenProgram"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  openprogram:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Fzkuji/OpenProgram/.github/actions/openprogram@main
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        with:
+          model: "anthropic/claude-sonnet-4-6"
+          fallback_model: "openai/gpt-5.4"
+          max_turns: "12"
+          max_budget_usd: "2.00"
+          allowed_tools: "read,grep,glob,bash"
+          disallowed_tools: "computer_use"
+          github_token: ${{ secrets.GITHUB_TOKEN }}</code></pre>
+
+<h2 id="triggers">Supported triggers</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Event</th><th scope="col">Behavior</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">issue_comment</code></th><td>Runs on <code translate="no">created</code> comments containing <code translate="no">@openprogram</code> outside HTML comments and code blocks; strips the mention and posts a structured reply.</td></tr>
+<tr><th scope="row"><code translate="no">pull_request_review_comment</code></th><td>Runs on inline PR review comments mentioning <code translate="no">@openprogram</code>, includes the file path, line number, and diff hunk, and replies in the review thread.</td></tr>
+<tr><th scope="row"><code translate="no">pull_request</code></th><td>Runs on <code translate="no">opened</code>, <code translate="no">synchronize</code>, <code translate="no">reopened</code>, and <code translate="no">ready_for_review</code> with <code translate="no">prompt</code> (or a built-in review prompt).</td></tr>
+<tr><th scope="row"><code translate="no">workflow_dispatch</code></th><td>Runs manually with <code translate="no">inputs.prompt</code> and an optional <code translate="no">pr_number</code> or <code translate="no">issue_number</code> target.</td></tr>
+</tbody>
+</table>
+
+<h2 id="security">Security gates</h2>
+<table class="stack fixed">
+<thead><tr><th scope="col">Guard</th><th scope="col">Default</th></tr></thead>
+<tbody>
+<tr><th scope="row">Author association</th><td>Only <code translate="no">OWNER</code>, <code translate="no">MEMBER</code>, and <code translate="no">COLLABORATOR</code> authors may trigger comment or pull request runs (<code translate="no">allowed_associations</code>).</td></tr>
+<tr><th scope="row">Fork pull requests</th><td>Refused by default (<code translate="no">allow_fork_prs: "false"</code>). Pushing fix branches is unconditionally disabled for fork pull requests.</td></tr>
+<tr><th scope="row">Bot loop prevention</th><td>Comments and pull requests authored by bots (<code translate="no">[bot]</code> or <code translate="no">type: Bot</code>) are ignored, and outbound replies escape accidental <code translate="no">@openprogram</code> mentions.</td></tr>
+<tr><th scope="row">Prompt-injection boundaries</th><td>HTML comments, fenced code blocks, and inline code spans cannot trigger mentions. Untrusted GitHub text is stripped of control, ANSI, and bidi override characters and wrapped in XML data boundaries paired with a hardened <code translate="no">--append-system-prompt</code>.</td></tr>
+<tr><th scope="row">Credential isolation</th><td><code translate="no">GH_TOKEN</code> and <code translate="no">GITHUB_TOKEN</code> are stripped from the <code translate="no">openprogram</code> subprocess environment by default (<code translate="no">keep_github_token_in_agent: "false"</code>), and outbound comments redact common token patterns.</td></tr>
+</tbody>
+</table>
+
+<h2 id="inputs">Inputs and headless CI flags</h2>
+<table class="stack">
+<thead><tr><th scope="col">Input</th><th scope="col">CLI flag</th><th scope="col">Purpose</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code translate="no">model</code></th><td><code translate="no">--model</code></td><td>Primary model as <code translate="no">PROVIDER/MODEL_ID</code></td></tr>
+<tr><th scope="row"><code translate="no">fallback_model</code></th><td><code translate="no">--fallback-model</code></td><td>Comma- or newline-separated fallback models</td></tr>
+<tr><th scope="row"><code translate="no">max_turns</code></th><td><code translate="no">--max-turns</code></td><td>Maximum agent turns (default <code translate="no">12</code>)</td></tr>
+<tr><th scope="row"><code translate="no">max_budget_usd</code></th><td><code translate="no">--max-budget-usd</code></td><td>Maximum model spend in USD (default <code translate="no">2.00</code>)</td></tr>
+<tr><th scope="row"><code translate="no">allowed_tools</code> / <code translate="no">disallowed_tools</code></th><td><code translate="no">--allowed-tools</code> / <code translate="no">--disallowed-tools</code></td><td>Restrict or exclude tools for this run</td></tr>
+<tr><th scope="row"><code translate="no">append_system_prompt</code></th><td><code translate="no">--append-system-prompt</code></td><td>Extra instructions appended after the CI security rules</td></tr>
+<tr><th scope="row"><code translate="no">permission_mode</code></th><td><code translate="no">--permission-mode</code></td><td>Optional mode (<code translate="no">ask</code>, <code translate="no">acceptEdits</code>, <code translate="no">plan</code>, <code translate="no">auto</code>, <code translate="no">bypass</code>); omitted when unset</td></tr>
+<tr><th scope="row"><code translate="no">mode</code> / <code translate="no">allow_push</code></th><td>—</td><td><code translate="no">comment</code> (default), <code translate="no">review</code>, or <code translate="no">branch</code> (commits and pushes a fix branch under <code translate="no">branch_prefix</code> when <code translate="no">allow_push: "true"</code>; modifications under <code translate="no">.github/workflows/</code> are refused)</td></tr>
+</tbody>
+</table>
+<p class="note">Source: <a href="https://github.com/Fzkuji/OpenProgram/blob/main/.github/actions/openprogram/action.yml">.github/actions/openprogram/action.yml</a> and <a href="https://github.com/Fzkuji/OpenProgram/blob/main/.github/actions/openprogram/runner.py">runner.py</a>.</p>
+<p class="next"><a href="../reference/cli.html">CLI reference</a> · <a href="../capabilities/commit-push-pr.html">Commit, push, and PR</a></p>

@@ -22,6 +22,7 @@ the engine reads as it grows (``state.store.session.external_import.antigravity`
 from __future__ import annotations
 
 import json
+import logging
 import os
 import plistlib
 import re
@@ -35,6 +36,12 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from openprogram.runtime.harnesses.failure import not_installed, not_started
+from openprogram.state.store.session.external_import.antigravity_db import (
+    parse_model_selection,
+    split_effort_model,
+)
+
+_log = logging.getLogger(__name__)
 
 APP = Path("/Applications/Antigravity.app")
 #: How long the app is waited for after it is opened.
@@ -224,6 +231,30 @@ def call(service: str, method: str, body: dict, timeout: float = 60.0) -> dict:
     return _post(port, token, service, method, body, timeout=timeout)
 
 
+def update_annotations(
+    cid: str,
+    annotations: dict[str, Any],
+    *,
+    app_home: Optional[Path] = None,
+    timeout: float = 15.0,
+) -> Optional[bool]:
+    """Update user-editable ``annotations`` (``title``, ``archived``, ``pinned``, …) on
+    conversation ``cid`` via the running app's ``ConversationService/UpdateConversation``.
+
+    Returns ``True`` when applied, or ``None`` when the app is not currently running
+    (never launches the app just to sync metadata).
+    """
+    if not cid or not annotations:
+        return None
+    known = hub(app_home)
+    if known is None:
+        return None
+    port, token = known
+    _post(port, token, CONVERSATIONS, "UpdateConversation",
+          {"conversationId": cid, "annotations": dict(annotations)}, timeout=timeout)
+    return True
+
+
 def set_archived(cid: str, archived: bool, *, app_home: Optional[Path] = None,
                  timeout: float = 15.0) -> Optional[bool]:
     """Archive or unarchive conversation ``cid`` via the running app's local server.
@@ -231,13 +262,52 @@ def set_archived(cid: str, archived: bool, *, app_home: Optional[Path] = None,
     Returns ``True`` when applied, or ``None`` when the app is not currently running
     (never launches the app just to sync an archive flag).
     """
+    return update_annotations(cid, {"archived": bool(archived)}, app_home=app_home, timeout=timeout)
+
+
+def list_annotations(
+    *,
+    app_home: Optional[Path] = None,
+    timeout: float = 5.0,
+    max_pages: int = 5,
+    page_size: int = 100,
+) -> Optional[dict[str, dict[str, Any]]]:
+    """Read user-editable ``annotations`` (``pinned``, ``title``, ``archived``, …) for active
+    conversations via documented ``ConversationService/ListConversations``.
+
+    Returns ``None`` when Antigravity App is not running (never launches a closed app).
+    """
     known = hub(app_home)
     if known is None:
         return None
     port, token = known
-    _post(port, token, CONVERSATIONS, "UpdateConversation",
-          {"conversationId": cid, "annotations": {"archived": bool(archived)}}, timeout=timeout)
-    return True
+    out: dict[str, dict[str, Any]] = {}
+    page_token = ""
+    for _ in range(max(1, max_pages)):
+        body: dict[str, Any] = {"pageSize": page_size, "includeArchived": False}
+        if page_token:
+            body["pageToken"] = page_token
+        answer = _post(port, token, CONVERSATIONS, "ListConversations", body, timeout=timeout)
+        rows = answer.get("conversations")
+        if not isinstance(rows, list):
+            break
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            cid = str(row.get("id") or "").strip()
+            if not cid:
+                continue
+            ann = row.get("annotations") if isinstance(row.get("annotations"), dict) else {}
+            out[cid] = {
+                "pinned": bool(ann.get("pinned")),
+                "title": str(ann.get("title") or "").strip(),
+                "archived": bool(ann.get("archived")),
+            }
+        next_token = str(answer.get("nextPageToken") or "").strip()
+        if not next_token or next_token == page_token:
+            break
+        page_token = next_token
+    return out
 
 
 def create(*, title: Optional[str] = None, model: Optional[str] = None) -> str:
@@ -322,7 +392,15 @@ def _fetch_permission_preset(cache_key: tuple[str, int, str], port: int, token: 
         return None
     val = str(answer.get("globalPreset") or "") or None
     with _preset_lock:
+        previous = _preset_cache.get(cache_key)
+        prev_norm = normalize_permission_preset(previous[1]) if previous is not None else None
         _preset_cache[cache_key] = (time.monotonic(), val)
+    if previous is not None and normalize_permission_preset(val) != prev_norm:
+        try:
+            from openprogram.runtime.events import emit_ws_frame
+            emit_ws_frame({"type": "agent_settings_changed", "data": {}})
+        except Exception:  # noqa: BLE001 - best-effort UI notification
+            _log.debug("Antigravity permission preset change notification skipped", exc_info=True)
     return val
 
 
@@ -367,7 +445,6 @@ TIER_ALIASES = ("flash", "pro", "flash_lite")
 
 _EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max")
 _EFFORT_RANK = {level: idx for idx, level in enumerate(_EFFORT_ORDER)}
-_EFFORT_SUFFIX_RE = re.compile(r"^(?P<base>.+)-(?P<effort>minimal|low|medium|high|xhigh|max)$")
 _AVAILABLE_MODELS_RE = re.compile(r"available models:\s*(.+?)(?:\s*\(error ID:[^)]*\))?\s*$", re.IGNORECASE)
 _CATALOG_PROBE_MODEL = "__openprogram_model_catalog_probe__"
 _PLANNER_BASES = frozenset({"gemini-4-neon", "gemini-4-carbon", "gemini-4-argon"})
@@ -390,16 +467,6 @@ _KNOWN_MODELS: dict[str, tuple[int, str, str, Optional[str]]] = {
 }
 
 _INTERNAL_SUBAGENT_BASES = frozenset({"gemini-3.5-flash-lite"})
-
-
-def split_effort_model(model_id: str) -> tuple[str, Optional[str]]:
-    """Split a trailing effort suffix from an Antigravity model id, e.g.
-    ``gemini-4-neon-xhigh`` -> ``("gemini-4-neon", "xhigh")``."""
-    cleaned = str(model_id or "").strip()
-    match = _EFFORT_SUFFIX_RE.match(cleaned)
-    if not match:
-        return cleaned, None
-    return match.group("base"), match.group("effort")
 
 
 def _provider_mark_for(base_id: str) -> str:

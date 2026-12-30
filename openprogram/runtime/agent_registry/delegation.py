@@ -31,7 +31,7 @@ from openprogram.runtime.agent_registry import manager
 # Tools that change files or run commands; an Agent with any of them is a
 # writer for the default isolation rule.
 WRITE_TOOLS = frozenset({
-    "write", "edit", "apply_patch", "bash", "exec", "shell", "execute_code",
+    "write", "edit", "apply_patch", "lsp_rename", "lsp_code_actions", "bash", "exec", "shell", "execute_code",
     "ptc_execute", "write_stdin", "project_preview", "notebook_edit", "translate_document",
 })
 ROSTER_MAX = 30

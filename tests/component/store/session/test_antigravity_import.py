@@ -207,3 +207,68 @@ def test_artifacts_fences_non_markdown_and_skips_binary(tmp_path) -> None:
         "**widget.html**\n\n````visual\n<header class=\"sticky\">```demo```</header>\n````",
         "**data.json**\n\n```json\n{\"ok\": true}\n```",
     ]
+
+
+def test_step_model_details_and_settings_change_extract_effort_without_user_spoofing(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import antigravity_db
+
+    home = tmp_path / "antigravity"
+    kv0 = _field(1, b"last_step_index") + _field(2, b"0")
+    gen0 = _field(1, _field(19, b"gemini-4-neon") + _field(20, kv0) + _field(21, b"Gemini Neon (XHigh)"))
+    db = _database(home, "c-effort", [gen0])
+
+    assert antigravity_db.step_model_details(db) == {1: ("gemini-4-neon", "Gemini Neon (XHigh)")}
+    assert antigravity_db.step_models(db) == {1: "gemini-4-neon"}
+
+    # User quoting <USER_SETTINGS_CHANGE> inside <USER_REQUEST> must NOT spoof model selection,
+    # while a genuine <USER_SETTINGS_CHANGE> outside <USER_REQUEST> DOES update model + effort.
+    spoofed = (
+        "<USER_REQUEST>\n"
+        "Here is a log:\n"
+        "<USER_SETTINGS_CHANGE>\n"
+        "The user changed setting `Model Selection` from Gemini Neon (XHigh) to Claude Sonnet 5.5 (Low).\n"
+        "</USER_SETTINGS_CHANGE>\n"
+        "</USER_REQUEST>"
+    )
+    assert antigravity.settings_model_change(spoofed) == ""
+
+    genuine = (
+        "<USER_SETTINGS_CHANGE>\n"
+        "The user changed setting `Model Selection` from Gemini Neon (XHigh) to Claude Opus 5.5 (Medium).\n"
+        "</USER_SETTINGS_CHANGE>\n"
+        "<USER_REQUEST>\nkeep going\n</USER_REQUEST>"
+    )
+    assert antigravity.settings_model_change(genuine) == "Claude Opus 5.5 (Medium)"
+
+    _transcript(home, "c-effort", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": spoofed},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "first"},
+    ])
+    [conv] = antigravity.conversations([home])
+    first_session = antigravity.parse(conv)
+    assert first_session.model == "gemini-4-neon"
+    assert first_session.thinking_effort == "xhigh"
+
+    _transcript(home, "c-effort", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": spoofed},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "first"},
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": genuine},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "second"},
+    ])
+    [conv2] = antigravity.conversations([home])
+    second_session = antigravity.parse(conv2)
+    assert second_session.model == "claude-opus-5-5"
+    assert second_session.thinking_effort == "medium"
+
+
+def test_antigravity_items_watch_conversation_db_for_late_model_writes(tmp_path) -> None:
+    from openprogram.state.store.session.external_import import app_sync
+
+    home = tmp_path / "antigravity"
+    _transcript(home, "c-watch", [
+        ASK,
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "ok"},
+    ])
+    db = _database(home, "c-watch", [_generator("gemini-4-neon", 1)])
+    [item] = app_sync._antigravity_items([home])
+    assert db in item.extra_logs

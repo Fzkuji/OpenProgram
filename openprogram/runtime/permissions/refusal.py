@@ -329,6 +329,11 @@ def plan(name: str, args: Any) -> Refusal:
                    "the conversation is in Plan mode, which only reads", _SELECTOR)
 
 
+def plan_write(name: str, args: Any) -> Refused:
+    """Raised by a dual-mode tool whose mutating branch runs during Plan mode."""
+    return Refused(plan(name, args))
+
+
 def read_only_reference(name: str, args: Any, reason: str) -> Refusal:
     """A write into a reference the user registered read-only, in any mode."""
     return Refusal("setting", "READ_ONLY_REFERENCE", describe(name, args), reason,

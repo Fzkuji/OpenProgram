@@ -26,6 +26,8 @@ OWN_PLACES: tuple[tuple[str, str, str, bool], ...] = (
     # What other agents run in a new worktree; offered as the command that prepares one (``host.project_commands``).
     (".cursor/worktrees.json", "", "setup", False), ("conductor.json", "", "setup", False),
     (".codex/environments", ".toml", "setup", False),
+    (".openprogram/rules", ".md", "instructions", True),
+    (".openprogram/hooks.json", "", "settings", False),
 )
 _CLAUDE = (
     (".claude/settings.json", "", "settings", False), (".claude/settings.local.json", "", "settings", False),

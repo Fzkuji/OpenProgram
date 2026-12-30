@@ -216,6 +216,10 @@ class News:
     more: bool = False
     #: A last message was left out that has no answer yet.
     waiting: bool = False
+    #: Paginated continuation segment (e.g. Codex rollout rollover with non-null ``history_base``).
+    continuation: bool = False
+    #: The thinking/reasoning effort the source last used, where recorded.
+    thinking_effort: str = ""
 
     @property
     def started_at(self) -> Optional[float]:
@@ -293,7 +297,8 @@ def _news(session: ExternalSession, first: int, turns: list[NewTurn], *, whole: 
         if session.agent == CODEX:
             position["message_id"] = session.turns[-1].message_id
     return News(session.agent, session.source_id, str(session.path), session.cwd, _title(session), session.model,
-                session.model_provider, session.rolled_back, first, turns, position, whole, session.more, waiting)
+                session.model_provider, session.rolled_back, first, turns, position, whole, session.more, waiting,
+                session.continuation, thinking_effort=session.thinking_effort)
 
 
 def _title(session: ExternalSession) -> str:

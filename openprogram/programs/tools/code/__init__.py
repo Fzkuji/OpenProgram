@@ -1,5 +1,5 @@
-"""Code execution, language-server, and semantic-search functions."""
+"""Code execution, language-server, PR/MR, and semantic-search functions."""
 
-from . import execute_code, lsp, ptc_execute, repo_graph, semble
+from . import execute_code, lsp, pr, ptc_execute, repo_graph, semble
 
-__all__ = ["execute_code", "lsp", "ptc_execute", "repo_graph", "semble"]
+__all__ = ["execute_code", "lsp", "pr", "ptc_execute", "repo_graph", "semble"]

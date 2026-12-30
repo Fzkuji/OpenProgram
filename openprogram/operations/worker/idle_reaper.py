@@ -85,6 +85,16 @@ def _compaction_requests() -> int:
     return drop_expired()
 
 
+def _skill_curator() -> int:
+    from openprogram.state.settings import setting_value
+
+    if not setting_value("skills.curator_enabled"):
+        return 0
+    from openprogram.extensions.skills.curator import run_idle_curation_if_due
+
+    return run_idle_curation_if_due()
+
+
 #: What is looked after at the same times; each owner knows what is due.
 PASSES = {
     "abandoned worktrees": _worktrees,
@@ -92,6 +102,7 @@ PASSES = {
     "MCP sign-ins": _mcp_sign_ins,
     "expired sandboxes": _sandboxes,
     "compaction requests": _compaction_requests,
+    "skill curator": _skill_curator,
 }
 
 

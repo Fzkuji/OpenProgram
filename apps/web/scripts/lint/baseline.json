@@ -71,7 +71,6 @@
   },
   "react-hooks/immutability": {
     "components/center-tabs/pip/web-tab-pip.tsx": 2,
-    "components/center-tabs/review/review-diff.tsx": 1,
     "components/center-tabs/window/window-tab-pane.tsx": 1,
     "components/chat/badges/context-breakdown-panel.tsx": 1,
     "components/chat/composer/input/markdown-editor.tsx": 2,

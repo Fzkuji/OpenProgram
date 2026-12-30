@@ -18,6 +18,7 @@ import {
   FileDiff,
   FileMinus2,
   FilePlus2,
+  Undo2,
 } from "lucide-react";
 
 import { UnifiedDiff } from "@/components/chat/messages/turn-files/unified-diff";
@@ -37,6 +38,12 @@ import {
   type InlineDiffOp,
   type InlineDiffSection,
 } from "./inline-edit-diff-model";
+import {
+  revertInlineDiffFile,
+  setInlineFileDecision,
+  undoInlineRevert,
+  useInlineFileDecision,
+} from "./inline-edit-revert";
 
 const MULTI_FILE_AUTO_OPEN_LIMIT = 3;
 
@@ -69,6 +76,8 @@ function DiffSectionView({
   defaultOpen,
   statusNote,
   canReview,
+  sessionId,
+  assistantMsgId,
   onOpenReview,
 }: {
   section: InlineDiffSection;
@@ -76,21 +85,31 @@ function DiffSectionView({
   defaultOpen: boolean;
   statusNote?: "not_applied" | "pending";
   canReview: boolean;
+  sessionId?: string;
+  assistantMsgId?: string;
   onOpenReview: (path?: string) => void;
 }) {
   const { text } = useTranslation();
+  const targetPath = section.moveTo || section.path || "";
   const [sectionOpen, setSectionOpen] = useState(defaultOpen);
   const [expandedAll, setExpandedAll] = useState(false);
   const [copied, setCopied] = useState(false);
+  const decision = useInlineFileDecision(sessionId, assistantMsgId, targetPath);
+  const [reverting, setReverting] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const revertControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => {
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    revertControllerRef.current?.abort();
   }, []);
 
   const [dir, base] = splitPath(section.path);
   const [, moveBase] = splitPath(section.moveTo ?? "");
   const hasCode = section.diff.length > 0;
+  const canDecide = Boolean(
+    sessionId && assistantMsgId && !statusNote && targetPath && !targetPath.startsWith("mesh://"),
+  );
   const canExpandPreview = hasCode && section.renderedLines > INLINE_DIFF_PREVIEW_LINES;
   const visibleLimit = canExpandPreview && !expandedAll ? INLINE_DIFF_PREVIEW_LINES : undefined;
   const shownRows = visibleLimit ?? section.renderedLines;
@@ -108,6 +127,80 @@ function DiffSectionView({
     : statusNote === "pending"
       ? text("Pending", "待应用")
       : "";
+
+  function handleKeep(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (!sessionId || !assistantMsgId || !targetPath || reverting) return;
+    setInlineFileDecision(sessionId, assistantMsgId, targetPath, "kept");
+    if (collapsible) setSectionOpen(false);
+  }
+
+  function handleRevert(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (!sessionId || !assistantMsgId || !targetPath || reverting) return;
+    revertControllerRef.current?.abort();
+    const controller = new AbortController();
+    revertControllerRef.current = controller;
+    setReverting(true);
+    const displayName = moveBase || base || targetPath;
+    void revertInlineDiffFile({
+      sessionId,
+      assistantMsgId,
+      filePath: targetPath,
+      signal: controller.signal,
+    }).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.status === "reverted") {
+        setInlineFileDecision(sessionId, assistantMsgId, targetPath, "reverted");
+        const undos = result.undos;
+        showToast(
+          text(`Reverted ${displayName}`, `已撤销 ${displayName} 的改动`),
+          undos?.length
+            ? {
+                duration: 8000,
+                action: {
+                  label: text("Undo", "恢复"),
+                  run: () => {
+                    void undoInlineRevert(undos).then((undone) => {
+                      if (undone?.status === "ready") {
+                        setInlineFileDecision(sessionId, assistantMsgId, targetPath, null);
+                        showToast(text(`Restored changes to ${displayName}`, `已恢复 ${displayName} 的改动`));
+                      } else if (undone?.status === "blocked") {
+                        showToast(text("Wait for the current turn to finish, then undo", "请等当前这一轮结束后再恢复"));
+                      } else {
+                        showToast(
+                          undone?.status === "conflict"
+                            ? text(`${displayName} changed since, so the revert stays`, `${displayName} 之后又有改动，撤销保持不变`)
+                            : text(`Could not undo: ${undone?.error ?? "no response"}`, `无法恢复：${undone?.error ?? "没有响应"}`),
+                        );
+                      }
+                    });
+                  },
+                },
+              }
+            : {},
+        );
+      } else if (result.status === "blocked") {
+        showToast(text("Wait for the current turn to finish, then revert", "请等当前这一轮结束后再撤销"));
+      } else if (result.status === "conflict") {
+        showToast(text("This change is no longer in the file; open Review to inspect", "文件里已没有这处改动，请在审阅中查看"));
+      } else if (result.status === "multi_file_whole_op") {
+        showToast(text("Use Undo on the turn card or Review to revert created/deleted files", "新建或删除的文件请在本轮文件卡片或审阅中撤回"));
+      } else if (result.status === "in_progress") {
+        showToast(text("A revert for this turn is already in progress", "这一轮的撤回正在进行中"));
+      } else {
+        showToast(
+          text(`Could not revert: ${result.error ?? "no response"}`, `无法撤销：${result.error ?? "没有响应"}`),
+          { tone: "error" },
+        );
+      }
+    }).finally(() => {
+      if (revertControllerRef.current === controller) {
+        revertControllerRef.current = null;
+      }
+      setReverting(false);
+    });
+  }
 
   function handleCopy(e: React.MouseEvent) {
     e.stopPropagation();
@@ -162,6 +255,15 @@ function DiffSectionView({
       ) : null}
       {opLabel ? <span className="tl-inline-diff-tag">{opLabel}</span> : null}
       {statusText ? <span className="tl-inline-diff-tag is-muted">{statusText}</span> : null}
+      {decision === "kept" ? (
+        <span className="tl-inline-diff-tag is-kept" data-inline-decision="kept">
+          {text("Kept", "已保留")}
+        </span>
+      ) : decision === "reverted" ? (
+        <span className="tl-inline-diff-tag is-reverted" data-inline-decision="reverted">
+          {text("Reverted", "已撤销")}
+        </span>
+      ) : null}
     </>
   );
 
@@ -231,7 +333,11 @@ function DiffSectionView({
   ) : null;
 
   return (
-    <div className="tl-inline-diff-section" data-op={section.op}>
+    <div
+      className="tl-inline-diff-section"
+      data-op={section.op}
+      data-decision={decision ?? undefined}
+    >
       <div className="tl-inline-diff-head">
         {collapsible && hasCode ? (
           <button
@@ -247,6 +353,37 @@ function DiffSectionView({
         )}
         <span className="tl-inline-diff-head-right">
           <SectionStats added={section.added} removed={section.removed} />
+          {canDecide && !decision ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="tl-inline-diff-btn"
+                disabled={reverting}
+                onClick={handleKeep}
+                aria-label={text("Keep changes", "保留修改")}
+              >
+                <Check size={12} aria-hidden="true" />
+                <span className="tl-inline-diff-btn-label">{text("Keep", "保留")}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="tl-inline-diff-btn"
+                disabled={reverting}
+                aria-busy={reverting || undefined}
+                onClick={handleRevert}
+                aria-label={reverting ? text("Reverting…", "正在撤销…") : text("Revert file", "撤销文件")}
+              >
+                <Undo2 size={12} aria-hidden="true" />
+                <span className="tl-inline-diff-btn-label">
+                  {reverting ? text("Reverting…", "撤销中…") : text("Revert", "撤销")}
+                </span>
+              </Button>
+            </>
+          ) : null}
           {hasCode ? (
             <Button
               type="button"
@@ -395,6 +532,8 @@ export function InlineEditDiff({
           defaultOpen={!multi || diff.sections.length <= MULTI_FILE_AUTO_OPEN_LIMIT || index === 0}
           statusNote={diff.statusNote}
           canReview={canReview}
+          sessionId={sessionId}
+          assistantMsgId={assistantMsgId}
           onOpenReview={openReview}
         />
       ))}

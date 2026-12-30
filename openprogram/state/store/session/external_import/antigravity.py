@@ -88,6 +88,10 @@ SPAWNS = ("invoke_subagent", "browser_subagent", "send_message")
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 #: The notes Antigravity adds after what the person typed.
 _NOTES = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|SKILL)>[\s\S]*?</\1>")
+_SETTINGS_CHANGE_BLOCK = re.compile(r"<USER_SETTINGS_CHANGE>([\s\S]*?)</USER_SETTINGS_CHANGE>")
+_MODEL_SELECTION_CHANGE = re.compile(
+    r"The user changed setting `Model Selection` from [^\n]+? to ([^\n]+?)(?:\.(?:\s|$)|$)"
+)
 
 
 def default_homes() -> list[Path]:
@@ -336,21 +340,68 @@ def _model(step: dict[str, Any], index: int, models: dict[int, str]) -> str:
     return models.get(index) or ("" if named.startswith("MODEL_") else named)
 
 
+def settings_model_change(content: Any) -> str:
+    """The newly selected model label from Antigravity's ``<USER_SETTINGS_CHANGE>`` block
+    outside ``<USER_REQUEST>`` (e.g. ``Gemini Neon (XHigh)``), or ``""``."""
+    text = str(content or "")
+    # Never inspect text inside <USER_REQUEST> so quoted user prose cannot spoof a model switch.
+    if "<USER_REQUEST>" in text:
+        before, _, rest = text.partition("<USER_REQUEST>")
+        _, _, after = rest.partition("</USER_REQUEST>")
+        outside = f"{before}\n{after}"
+    else:
+        outside = text
+    chosen = ""
+    for block in _SETTINGS_CHANGE_BLOCK.findall(outside):
+        for match in _MODEL_SELECTION_CHANGE.finditer(block):
+            candidate = match.group(1).strip()
+            if candidate:
+                chosen = candidate
+    return chosen
+
+
+def _model_selection(
+    step: dict[str, Any],
+    index: int,
+    models: dict[int, str],
+    model_details: dict[int, tuple[str, str]],
+) -> tuple[str, Optional[str]]:
+    """Canonical ``(model_id, thinking_effort)`` for a model step."""
+    detail = model_details.get(index)
+    if detail is not None:
+        raw_model, raw_label = detail
+        return antigravity_db.parse_model_selection(raw_model, raw_label)
+    named = str(step.get("model") or "")
+    raw = models.get(index) or ("" if named.startswith("MODEL_") else named)
+    return antigravity_db.parse_model_selection(raw, "")
+
+
 def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
-           models: Optional[dict[int, str]] = None) -> list[Turn]:
+           models: Optional[dict[int, str]] = None,
+           model_details: Optional[dict[int, tuple[str, str]]] = None,
+           selection_out: Optional[list[tuple[str, str]]] = None) -> list[Turn]:
     """The turns of one transcript; ``prompts`` are the sources whose message opens one
-    (a subagent's prompt is its parent's asking, not the person's); ``models`` the model of
-    each step, as its database names them."""
+    (a subagent's prompt is its parent's asking, not the person's); ``models`` /
+    ``model_details`` give each step's model (and display label) from its database."""
     models = models or {}
+    model_details = model_details or {}
     order, steps = _read_steps(path)
     turns: list[Turn] = []
     turn: Optional[Turn] = None
     pending: list[ToolBlock] = []
     allowed_roots = (_session_root(path),)
+    latest_model = ""
+    latest_effort = ""
     for index in order:
         step = steps.pop(index)
         ts = parse_timestamp(step.get("created_at"))
         if step.get("type") == "USER_INPUT" and (step.get("source") in prompts or "*" in prompts):
+            changed_label = settings_model_change(step.get("content"))
+            if changed_label:
+                sel_model, sel_effort = antigravity_db.parse_model_selection("", changed_label)
+                if sel_model:
+                    latest_model = sel_model
+                    latest_effort = sel_effort or ""
             images = _pictures(step.get("media"), allowed_roots=allowed_roots)
             text = request_text(step.get("content"))
             text = "\n\n".join(p for p in [text] + [place for _, _, place in images if place] if p)
@@ -362,7 +413,14 @@ def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
         elif turn is None:
             continue
         elif step.get("source") == "MODEL" and step.get("type") == "PLANNER_RESPONSE":
-            turn.model = _model(step, index, models) or turn.model
+            step_model, step_effort = _model_selection(step, index, models, model_details)
+            if step_model:
+                turn.model = step_model
+                latest_model = step_model
+                if step_effort:
+                    latest_effort = step_effort
+                elif step_model.startswith("gemini-pro-orchestrator"):
+                    latest_effort = ""
             if step.get("thinking"):
                 turn.blocks.append({"type": "thinking", "text": str(step["thinking"])})
             if step.get("content"):
@@ -390,6 +448,8 @@ def _turns(path: Path, prompts: tuple[str, ...] = ("USER_EXPLICIT",),
                         parts.append(str(error).strip())
                 tool.result = "\n".join(parts)
             turn.ended_at = ts or turn.ended_at
+    if selection_out is not None and (latest_model or latest_effort):
+        selection_out.append((latest_model, latest_effort))
     return turns
 
 
@@ -503,10 +563,18 @@ def parse(conversation: Conversation) -> ExternalSession:
                               cwd=conversation.cwd, title=conversation.title)
     if conversation.row_only:
         return session
-    session.turns = _turns(conversation.path, models=antigravity_db.step_models(conversation.database))
+    selection: list[tuple[str, str]] = []
+    session.turns = _turns(
+        conversation.path,
+        model_details=antigravity_db.step_model_details(conversation.database),
+        selection_out=selection,
+    )
     _fold(session.turns, conversation.subagents)
     _artifacts(conversation.path.parents[2], session.turns)
-    session.model = next((t.model for t in reversed(session.turns) if t.model), "")
+    if selection:
+        session.model, session.thinking_effort = selection[-1]
+    if not session.model:
+        session.model = next((t.model for t in reversed(session.turns) if t.model), "")
     if not session.title and session.turns:
         session.title = session.turns[0].user_text.strip().splitlines()[0][:80]
     return session

@@ -962,12 +962,33 @@ def run_cli_chat(oneshot: str | None = None,
     ``oneshot`` always uses the Rich path (one-shot doesn't render
     a TUI).
     """
+    if print_options.get("input_format") == "stream-json":
+        from openprogram.interfaces.cli.print_mode.stream_pipe import run_stream_pipe
+
+        pipe_opts = {k: v for k, v in print_options.items() if k != "input_format"}
+        code = run_stream_pipe(
+            resume,
+            initial_prompt=oneshot,
+            new_session=not resume,
+            response_format=response_format,
+            model=model,
+            usage_file=usage_file,
+            transcript_file=transcript_file,
+            effort=effort,
+            **({"private": True} if private else {}),
+            **pipe_opts,
+        )
+        if code:
+            sys.exit(code)
+        return
+
     if oneshot:
+        pipe_opts = {k: v for k, v in print_options.items() if k != "input_format"}
         _run_oneshot(
             resume, oneshot, new_session=not resume,
             response_format=response_format, model=model, usage_file=usage_file,
             transcript_file=transcript_file, effort=effort,
-            **({"private": True} if private else {}), **print_options,
+            **({"private": True} if private else {}), **pipe_opts,
         )
         return
 

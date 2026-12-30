@@ -327,8 +327,7 @@ class AntigravityTurn(HarnessTurn):
         if self.cancel_event.is_set():
             return "", self.usage, self.tool_calls
         db = default_db()
-        records = handoff.read_records(db, self.req.session_id, PROVIDER)
-        plan = handoff.plan_thread(records, self.key, self.history, getattr(self.req, "user_text", None))
+        self.key, records, plan = handoff.resolve_turn_plan(db, self.req, PROVIDER, self.history)
         self.via, plan = self._way(records, plan)
         marked: list[tuple[str, str]] = []
         finished = False
@@ -710,10 +709,7 @@ class AntigravityTurn(HarnessTurn):
         # A message the conversation did not get is told with the next turn, like any it missed.
         held = self.messages[self.messages.index(self.untold[0]) - 1] if self.untold else self.messages[-1]
         try:
-            record = handoff.read_records(db, self.req.session_id, PROVIDER).get(self.key) or {}
-            own = list(record.get("own_turns") or []) if record.get("thread_id") == self.cid else []
-            own = (own + [t for t in self.own if t not in own])[-_OWN_TURNS_KEPT:]
-            update: dict = {"thread_id": self.cid, "own_turns": own, "via": self.via}
+            update: dict = {"thread_id": self.cid, "own_turns": list(self.own), "via": self.via}
             if self.cwd:
                 update["cwd"] = self.cwd
             if seen:
@@ -721,8 +717,47 @@ class AntigravityTurn(HarnessTurn):
             elif self.own:
                 update.update(handoff.held_record(self.history, held, getattr(self.req, "user_text", None)))
             handoff.write_record(db, self.req.session_id, PROVIDER, self.key, update)
+            if seen and self.via == APP and self.cid:
+                self._reconcile_executed_model(db)
         except Exception:  # noqa: BLE001 - the next turn hands off what it cannot tell
             _log.warning("Antigravity conversation record not kept for %s", self.req.session_id, exc_info=True)
+
+    def _reconcile_executed_model(self, db) -> None:
+        """Align the branch's recorded model and effort with what Antigravity App actually ran.
+
+        When the user switches model/effort in Antigravity App before replying from OpenProgram,
+        or when a resumed App conversation stays on its App-side model, read the executed step's
+        model+effort from the conversation database and update OpenProgram's branch config so the
+        UI always stays in sync with Antigravity.
+        """
+        if not self.cid or self.key.startswith("agent:"):
+            return
+        from openprogram.state.store.session.branch_config import config_for_branch
+        from openprogram.state.store.session.external_import import antigravity_db, bring
+
+        details = antigravity_db.step_model_details(self._home() / "conversations" / f"{self.cid}.db")
+        if not details:
+            return
+        raw_model, raw_label = details[max(details)]
+        actual_model, actual_effort = client.parse_model_selection(raw_model, raw_label)
+        if not actual_model:
+            return
+        row = db.get_session(self.req.session_id) or {}
+        branch_id = getattr(self.req, "branch_id", None) or row.get("active_branch_id")
+        current = config_for_branch(row, branch_id)
+        if current.get("harness") != HARNESS_ID and current.get("provider_override") != PROVIDER:
+            return
+        updates: dict[str, Any] = {}
+        if actual_model != current.get("model_override"):
+            updates["model_override"] = actual_model
+        if actual_effort and actual_effort != current.get("thinking_effort"):
+            updates["thinking_effort"] = actual_effort
+        elif actual_model.startswith("gemini-pro-orchestrator") and current.get("thinking_effort") is not None:
+            updates["thinking_effort"] = None
+        if not updates:
+            return
+        db.update_branch_config(self.req.session_id, branch_id, updates)
+        bring.notify_settings_changed(self.req.session_id)
 
 
 def _thread_key(req: Any, history: list[dict]) -> str:

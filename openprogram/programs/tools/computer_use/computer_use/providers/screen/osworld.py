@@ -178,26 +178,96 @@ class OSWorldScreen(Provider):
         finally:
             _current.reset(token)
 
+    @staticmethod
+    def _visual_grounding_needs(action: str, step: dict) -> tuple[bool, bool]:
+        target_desc = str(step.get("target_description") or "").strip()
+        to_target_desc = str(step.get("to_target_description") or "").strip()
+        ground_visual = bool(step.get("ground_visual"))
+        if ground_visual and not target_desc and not to_target_desc:
+            raise errors.BadArgument("ground_visual=True requires target_description.")
+        if action not in {"click", "hover", "drag", "scroll"}:
+            return False, False
+        need_start = bool(target_desc) and (
+            ground_visual or step.get("x") is None or step.get("y") is None
+        )
+        need_end = action == "drag" and bool(to_target_desc) and (
+            ground_visual or step.get("to_x") is None or step.get("to_y") is None
+        )
+        return need_start, need_end
+
+    def _resolve_visual_step(self, action: str, step: dict) -> dict:
+        """Resolve ``target_description`` / ``to_target_description`` on a fresh OSWorld screenshot."""
+        target_desc = str(step.get("target_description") or "").strip()
+        to_target_desc = str(step.get("to_target_description") or "").strip()
+        cleaned = {
+            k: v for k, v in step.items()
+            if k not in ("target_description", "to_target_description", "ground_visual")
+        }
+        need_start, need_end = self._visual_grounding_needs(action, step)
+        if not need_start and not need_end:
+            return cleaned
+
+        from ... import vision_grounding
+
+        image = self._screenshot()
+        scale = _scales.get(self._scale_key(), 1.0)
+        meta = vision_grounding.ScreenshotMeta.from_image(image, capture_scale=scale)
+        try:
+            if need_start:
+                res = vision_grounding.ground_visual(
+                    image, target_desc, meta=meta, context_hint=f"machine={self.machine} action={action}"
+                )
+                cleaned["x"], cleaned["y"] = res.x, res.y
+            if need_end:
+                to_res = vision_grounding.ground_visual(
+                    image, to_target_desc, meta=meta, context_hint=f"machine={self.machine} action=drag destination"
+                )
+                cleaned["to_x"], cleaned["to_y"] = to_res.x, to_res.y
+        except vision_grounding.GroundingError as exc:
+            raise errors.BadArgument(str(exc)) from None
+        return cleaned
+
     def _act(self, steps: Steps, call: Call) -> ToolReturn:
         done: list[str] = []
         failure = ""
         sent = False
         batch = len(steps) > 1
-        # Every step is checked before the first is sent, so a refused argument means nothing ran and a
-        # corrected retry never repeats a step that took effect.
+        # Every static step is checked before the first is sent, so a refused argument means nothing ran and a
+        # corrected retry never repeats a step that took effect. Steps needing vision grounding have their
+        # non-coordinate arguments validated upfront and are grounded per-step right before execution so
+        # multi-step batches see post-step UI changes.
         plan: list[str | float | None] = []
+        deferred_visual: list[bool] = []
         for number, (action, step) in enumerate(steps, 1):
             try:
+                need_start, need_end = self._visual_grounding_needs(action, step)
+                cleaned = {
+                    k: v for k, v in step.items()
+                    if k not in ("target_description", "to_target_description", "ground_visual")
+                }
+                if need_start or need_end:
+                    probe = dict(cleaned)
+                    if need_start:
+                        probe["x"] = 0
+                        probe["y"] = 0
+                    if need_end:
+                        probe["to_x"] = 0
+                        probe["to_y"] = 0
+                    _script(action, probe, platform=self._platform or "")
+                    plan.append(None)
+                    deferred_visual.append(True)
+                    continue
+                deferred_visual.append(False)
                 plan.append(None if action == "get_state" else
-                            _seconds(step.get("seconds"), 1.0) if action == "wait" else self._script(action, step))
+                            _seconds(cleaned.get("seconds"), 1.0) if action == "wait" else self._script(action, cleaned))
             except errors.CallError as exc:
                 raise type(exc)(f"step {number} ({action}): {exc}" if batch else str(exc)) from None
         if self._platform is None and any(action == "type_text" and step.get("clear") for action, step in steps):
             self._probe_platform()
             for idx, (action, step) in enumerate(steps):
-                if action == "type_text" and step.get("clear"):
+                if action == "type_text" and step.get("clear") and not deferred_visual[idx]:
                     plan[idx] = self._script(action, step)
-        for number, ((action, step), work) in enumerate(zip(steps, plan), 1):
+        for number, ((action, step), work, is_visual) in enumerate(zip(steps, plan, deferred_visual), 1):
             try:
                 call.check()
                 if number > 1 and not call.goes_on(action):
@@ -208,6 +278,24 @@ class OSWorldScreen(Provider):
                 # Counted as done, so the tally stays that of the call; the screen is read after the steps anyway.
                 done.append(f"{number}. get_state: the screen is read after the steps" if batch else action)
                 continue
+            if is_visual:
+                try:
+                    if sent:
+                        time.sleep(0.5)
+                    eff_step = self._resolve_visual_step(action, step)
+                    work = self._script(action, eff_step)
+                except errors.Timeout:
+                    raise _ran_out(done, sent) from None
+                except errors.MachineUnreachable as exc:
+                    if not done:
+                        raise
+                    failure = f"step {number} ({action}) failed: {exc}" if batch else str(exc)
+                    break
+                except (errors.BadArgument, errors.NotSupported) as exc:
+                    if not done:
+                        raise type(exc)(f"step {number} ({action}): {exc}" if batch else str(exc)) from None
+                    failure = f"step {number} ({action}) failed: {exc}" if batch else str(exc)
+                    break
             try:
                 if action == "wait":
                     time.sleep(work)

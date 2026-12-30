@@ -76,6 +76,8 @@ class Thread:
     originator: str
     project: Optional[ProjectInfo] = None
     projectless: bool = False
+    effort: str = ""
+    pinned: Optional[bool] = None
 
 
 def state_db(home: Path) -> Optional[Path]:
@@ -528,9 +530,12 @@ def catalog(home: Path) -> Optional[tuple[list[Thread], set[str], list[ProjectIn
             updated_ms_expr = "updated_at_ms" if "updated_at_ms" in cols else "NULL AS updated_at_ms"
             originator_expr = "originator" if "originator" in cols else "'' AS originator"
             project_expr = "project_id" if "project_id" in cols else "NULL AS project_id"
+            effort_expr = "reasoning_effort" if "reasoning_effort" in cols else "'' AS reasoning_effort"
+            pinned_expr = "is_pinned" if "is_pinned" in cols else "NULL AS is_pinned"
             rows = connection.execute(
                 f"SELECT id, rollout_path, cwd, title, {name_expr}, model, model_provider, updated_at,"
-                f" {updated_ms_expr}, {originator_expr}, {project_expr} FROM threads WHERE archived = 0"
+                f" {updated_ms_expr}, {originator_expr}, {project_expr}, {effort_expr}, {pinned_expr}"
+                f" FROM threads WHERE archived = 0"
                 f" AND source IN ({marks}) ORDER BY updated_at DESC", INTERACTIVE_SOURCES).fetchall()
             archived = _archived(connection)
             state_projects, state_legacy, _state_order = _read_state_projects(connection)
@@ -590,6 +595,8 @@ def catalog(home: Path) -> Optional[tuple[list[Thread], set[str], list[ProjectIn
             provider=row["model_provider"] or "openai", updated_at=updated,
             originator=row["originator"] or "",
             project=project, projectless=is_projectless,
+            effort=str(row["reasoning_effort"] or ""),
+            pinned=None if row["is_pinned"] is None else bool(row["is_pinned"]),
         ))
     return found, archived, ordered_projects
 

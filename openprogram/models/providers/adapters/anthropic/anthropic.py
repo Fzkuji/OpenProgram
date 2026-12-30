@@ -739,6 +739,12 @@ def _observe_api_key_limits(model: Any, ant_stream: Any, *, is_oauth: bool,
     observe_headers(model.provider, api_key, headers, account=account)
 
 
+def _partial_recovery_mod():
+    from ...streams import partial_recovery
+
+    return partial_recovery
+
+
 def _is_oauth_token(api_key: str) -> bool:
     """Check if the API key is an OAuth token (sk-ant-oat prefix)."""
     return "sk-ant-oat" in api_key
@@ -1997,6 +2003,22 @@ async def stream_simple(
     # Whether the reply said it was over: ``message_stop``, or a stop reason
     # for a compatible server that never sends one.
     ended = False
+    open_text_cb_idx: int | None = None
+    open_thinking_cb_idx: int | None = None
+    _raw_pr = opts.get("partial_recovery")
+    partial_recovery_on = (
+        bool(_raw_pr)
+        if isinstance(_raw_pr, bool)
+        else (
+            str(_raw_pr).strip().lower() in ("1", "true", "yes", "on")
+            if _raw_pr is not None
+            else os.environ.get("OPENPROGRAM_PARTIAL_RECOVERY", "").strip().lower() in ("1", "true", "yes", "on")
+        )
+    )
+    accumulated_usage = Usage()
+    continuations_used = 0
+    base_messages: list[dict[str, Any]] | None = None
+    beta_retries = 0
 
     _signal = getattr(opts, "signal", None)
 
@@ -2017,7 +2039,7 @@ async def stream_simple(
 
     yield EventStart(type="start", partial=partial)
 
-    for _attempt in range(4):
+    while True:
         yielded_content = False
         try:
             async with _ReplyStream(client, params, _resume) as ant_stream:
@@ -2071,11 +2093,26 @@ async def stream_simple(
                     elif event_type == "content_block_start":
                         block = event.content_block
                         ant_idx = event.index
+                        if block.type == "text" and open_text_cb_idx is not None:
+                            cb_idx = open_text_cb_idx
+                            block_index_map[ant_idx] = cb_idx
+                            yielded_content = True
+                            continue
+                        if block.type != "text" and open_text_cb_idx is not None:
+                            prev_txt = content_blocks[open_text_cb_idx]
+                            yield EventTextEnd(
+                                type="text_end",
+                                content_index=open_text_cb_idx,
+                                content=prev_txt.text if isinstance(prev_txt, TextContent) else "",
+                                partial=partial,
+                            )
+                            open_text_cb_idx = None
                         cb_idx = len(content_blocks)
                         block_index_map[ant_idx] = cb_idx
 
                         if block.type == "text":
                             content_blocks.append(TextContent(type="text", text=""))
+                            open_text_cb_idx = cb_idx
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yielded_content = True
                             yield EventTextStart(type="text_start", content_index=cb_idx, partial=partial)
@@ -2087,6 +2124,7 @@ async def stream_simple(
 
                         elif block.type == "thinking":
                             content_blocks.append(ThinkingContent(type="thinking", thinking=""))
+                            open_thinking_cb_idx = cb_idx
                             partial = partial.model_copy(update={"content": list(content_blocks)})
                             yielded_content = True
                             yield EventThinkingStart(type="thinking_start", content_index=cb_idx, partial=partial)
@@ -2282,8 +2320,12 @@ async def stream_simple(
                                     partial = partial.model_copy(update={"content": list(content_blocks)})
                             # servertool_end waits for its web_search_tool_result.
                         elif isinstance(blk, TextContent):
+                            if open_text_cb_idx == cb_idx:
+                                open_text_cb_idx = None
                             yield EventTextEnd(type="text_end", content_index=cb_idx, content=blk.text, partial=partial)
                         elif isinstance(blk, ThinkingContent):
+                            if open_thinking_cb_idx == cb_idx:
+                                open_thinking_cb_idx = None
                             yield EventThinkingEnd(type="thinking_end", content_index=cb_idx, content=blk.thinking, partial=partial)
                         elif isinstance(blk, ToolCall):
                             raw = tool_arg_buffers.pop(cb_idx, "")
@@ -2397,6 +2439,8 @@ async def stream_simple(
                     raise StreamTruncated("Anthropic stream ended before message_stop", provider=model.provider)
 
                 usage = ant_stream.with_earlier(usage)
+                if continuations_used > 0:
+                    usage = _partial_recovery_mod().accumulate_usage(accumulated_usage, usage)
                 from ...catalog.models import calculate_cost
                 usage.requested_service_tier = "priority" if _fast else None
                 calculate_cost(model, usage)
@@ -2424,7 +2468,7 @@ async def stream_simple(
         except Exception as e:
             if yielded_content:
                 _commit_tentative_refusals()
-            if not yielded_content and not _cancelled() and (
+            if not yielded_content and not _cancelled() and beta_retries < 3 and (
                 _context_edits_active or _mid_conv_active or _tentative_generic in ("ctx", "mid")
             ):
                 err_text = _extract_400_text(e, model.provider)
@@ -2488,17 +2532,64 @@ async def stream_simple(
                             retry_reason = "generic HTTP 400 persisted; retrying without context edits or mid-conversation effort"
 
                     if retry_reason is not None:
+                        beta_retries += 1
                         _log.info("Anthropic %s for %s", retry_reason, model.id)
                         partial = AssistantMessage.empty(model)
                         content_blocks.clear()
                         block_index_map.clear()
                         tool_arg_buffers.clear()
                         server_arg_buffers.clear()
+                        open_text_cb_idx = None
+                        open_thinking_cb_idx = None
                         ended = False
                         reopen_slot()
                         client, is_oauth, params = await _assemble_request(
                             use_mid_conv_effort=_mid_conv_active,
                             use_context_edits=_context_edits_active,
+                        )
+                        capture_request(model, params, wire=ANTHROPIC)
+                        continue
+            if partial_recovery_on and not _cancelled():
+                pr = _partial_recovery_mod()
+                failure_check = _reported_error(e, model.provider)
+                max_cont = pr.max_continuations(opts)
+                if (
+                    continuations_used < max_cont
+                    and pr.is_recoverable_partial_failure(failure_check)
+                ):
+                    partial_text = pr.extract_continuable_text(
+                        content_blocks, min_chars=pr.min_partial_chars(opts),
+                    )
+                    if partial_text is not None:
+                        if open_thinking_cb_idx is not None:
+                            prev_think = content_blocks[open_thinking_cb_idx]
+                            yield EventThinkingEnd(
+                                type="thinking_end",
+                                content_index=open_thinking_cb_idx,
+                                content=prev_think.thinking if isinstance(prev_think, ThinkingContent) else "",
+                                partial=partial,
+                            )
+                            open_thinking_cb_idx = None
+                        accumulated_usage = pr.accumulate_usage(accumulated_usage, partial.usage)
+                        partial = partial.model_copy(update={"usage": Usage()})
+                        continuations_used += 1
+                        if base_messages is None:
+                            base_messages = list(params["messages"])
+                        params = {
+                            **params,
+                            "messages": [
+                                *base_messages,
+                                {"role": "assistant", "content": [{"type": "text", "text": partial_text}]},
+                                {"role": "user", "content": [{"type": "text", "text": pr.CONTINUATION_USER_PROMPT}]},
+                            ],
+                        }
+                        block_index_map.clear()
+                        tool_arg_buffers.clear()
+                        server_arg_buffers.clear()
+                        ended = False
+                        _log.info(
+                            "Anthropic partial recovery continuation %d/%d after %s (%d chars preserved)",
+                            continuations_used, max_cont, type(e).__name__, len(partial_text),
                         )
                         capture_request(model, params, wire=ANTHROPIC)
                         continue

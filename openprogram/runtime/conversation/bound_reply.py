@@ -59,6 +59,7 @@ _NOT_REPLIES = frozenset({"agent_spawn"})
 
 _CHANNEL_LABELS = {
     "wechat": "WeChat", "telegram": "Telegram", "discord": "Discord", "slack": "Slack",
+    "feishu": "Feishu", "dingtalk": "DingTalk",
 }
 
 # Seconds an idle delivery lane waits for more work before its thread ends.

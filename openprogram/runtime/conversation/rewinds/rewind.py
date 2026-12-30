@@ -50,7 +50,7 @@ MODES = (CODE_AND_CONVERSATION, CONVERSATION, CODE)
 JOB_RUNNING_MESSAGE = Both("A background task started in this conversation is still running.", "这个对话启动的后台任务仍在运行。")
 NO_CODE_RESTORE_MESSAGE = Both("Code can no longer be restored to this message.", "已无法把代码恢复到这条消息时的状态。")
 ARCHIVED_MESSAGE = Both("An archived conversation can't be rewound.", "已归档的对话不能回退。")
-_WRITE_TOOLS = {"write", "edit", "apply_patch", "notebook_edit", "translate_document"}
+_WRITE_TOOLS = {"write", "edit", "apply_patch", "lsp_rename", "lsp_code_actions", "notebook_edit", "translate_document"}
 
 
 def _active_chain(index, down_to: str | None = None) -> list:
@@ -120,6 +120,41 @@ def _legacy_gap(journal, index, session_dir, turn_ids: list[str], branched: bool
     return None
 
 
+def _turn_diff_stats(journal, turn_ids: list[str]) -> tuple[list[str], int, int]:
+    """Files and ``(+additions, -deletions)`` recorded across ``turn_ids``."""
+    files: list[str] = []
+    seen: set[str] = set()
+    additions = 0
+    deletions = 0
+    for turn_id in turn_ids:
+        try:
+            mutations = journal.list_mutations(turn_id)
+        except Exception:
+            mutations = []
+        for row in mutations:
+            path = row.get("path")
+            if isinstance(path, str) and path and path not in seen:
+                seen.add(path)
+                files.append(path)
+            stats = row.get("stats") if isinstance(row.get("stats"), dict) else None
+            if stats:
+                added = stats.get("added")
+                removed = stats.get("removed")
+                if isinstance(added, int) and not isinstance(added, bool) and added > 0:
+                    additions += added
+                if isinstance(removed, int) and not isinstance(removed, bool) and removed > 0:
+                    deletions += removed
+        try:
+            backed = journal.list_backed_paths(turn_id)
+        except Exception:
+            backed = []
+        for path in backed:
+            if isinstance(path, str) and path and path not in seen:
+                seen.add(path)
+                files.append(path)
+    return files, additions, deletions
+
+
 def list_rewind_points(
     session_id: str, limit: int | None = 10, *, recover: bool = True,
 ) -> list[dict[str, Any]]:
@@ -143,6 +178,9 @@ def list_rewind_points(
     branched = bool((store.get_session(session_id) or {}).get("branched_from"))
     chain = _active_chain(index)
     pickable = _pickable_positions(chain)
+    backed_turns = set(journal.with_history(
+        [item.id for item in chain if item.role in {"llm", "assistant"}],
+    ))
     points: list[dict[str, Any]] = []
     for position, node in enumerate(chain):
         if position not in pickable:
@@ -153,26 +191,33 @@ def list_rewind_points(
         summary = output[:80].replace("\n", " ").strip()
         if len(output) > 80:
             summary += "..."
-        files: list[str] = []
+        reply_ids: list[str] = []
         for candidate in reversed(chain[:position]):
             if candidate.role == "user":
                 break
-            if candidate.role == "llm":
-                files = journal.list_backed_paths(candidate.id)
-                break
+            if candidate.role in {"llm", "assistant"}:
+                reply_ids.append(candidate.id)
+        backed_reply_ids = [rid for rid in reply_ids if rid in backed_turns]
+        files, additions, deletions = (
+            _turn_diff_stats(journal, backed_reply_ids) if backed_reply_ids else ([], 0, 0)
+        )
         has_checkpoint = node.id in checkpoints
         gap = None if has_checkpoint else _legacy_gap(
             journal, index, session_dir,
-            [item.id for item in chain[:position + 1] if item.role == "llm"],
+            [item.id for item in chain[:position + 1] if item.role in {"llm", "assistant"}],
             branched,
         )
         points.append({
             "msg_id": node.id,
+            "assistant_msg_id": reply_ids[-1] if reply_ids else None,
             "seq": node.seq,
             "summary": summary,
             "user_text": output,
             "created_at": getattr(node, "created_at", 0) or 0,
             "files_affected": files,
+            "file_count": len(files),
+            "additions": additions,
+            "deletions": deletions,
             "attachments": fact_of(node, "attachments") or [],
             "code_available": gap is None,
             "code_unavailable_reason": gap,

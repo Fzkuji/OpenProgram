@@ -26,6 +26,7 @@ specific envelope 类型). WeChat QR 登录因为是流式仍走 WS
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -88,6 +89,47 @@ def _account_key(path) -> str | None:
     if at < 1 or at + 1 >= len(parts):
         return None
     return f"{parts[at - 1]}:{parts[at + 1]}"
+
+
+_WEBHOOK_PLATFORMS = frozenset({"feishu", "dingtalk"})
+_MAX_CHANNEL_WEBHOOK_BYTES = 256 * 1024
+
+
+def _dispatch_channel_webhook(
+    platform: str,
+    account_id: str,
+    headers: dict[str, str],
+    body: bytes,
+) -> tuple[int, dict]:
+    """Verify and dispatch an inbound channel webhook off the event loop."""
+    from openprogram.interfaces.channels import accounts as _acc
+
+    ch = str(platform or "").strip().lower()
+    acct = str(account_id or "").strip()
+    if ch not in _WEBHOOK_PLATFORMS:
+        return 404, {"error": "unknown_webhook_channel"}
+    try:
+        _acc._validate_path_id(acct, "account id")
+    except ValueError:
+        return 400, {"error": "invalid_account_id"}
+    if not _acc.is_enabled(ch, acct) or not _acc.is_configured(ch, acct):
+        return 404, {"error": "channel_account_not_active"}
+
+    if ch == "feishu":
+        from openprogram.interfaces.channels.implementations.feishu import dispatch_webhook
+    else:
+        from openprogram.interfaces.channels.implementations.dingtalk import dispatch_webhook
+    try:
+        return dispatch_webhook(acct, headers, body)
+    except (ValueError, RuntimeError):
+        _log.warning(
+            "channel webhook dispatch failed for %s:%s due to account configuration",
+            ch, acct, exc_info=True,
+        )
+        return 503, {"error": "channel_account_misconfigured"}
+    except Exception:  # noqa: BLE001 - never leak internal errors on unauthenticated ingress
+        _log.exception("unexpected channel webhook dispatch error for %s:%s", ch, acct)
+        return 500, {"error": "webhook_dispatch_failed"}
 
 
 def register(app: FastAPI) -> None:
@@ -350,6 +392,24 @@ def register(app: FastAPI) -> None:
                 detail=tr("pending pairing code not found or expired", "配对码不存在或已过期"),
             )
         return JSONResponse(content={"ok": True, "user_id": user_id})
+
+    @app.post("/hooks/channels/{platform}/{account_id}")
+    async def channel_webhook(platform: str, account_id: str, request: Request):
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > _MAX_CHANNEL_WEBHOOK_BYTES:
+                return JSONResponse({"error": "payload_too_large"}, status_code=413)
+            chunks.append(chunk)
+        body = b"".join(chunks)
+        headers = {k.lower(): v for k, v in request.headers.items()}
+        status_code, payload = await asyncio.to_thread(
+            _dispatch_channel_webhook, platform, account_id, headers, body,
+        )
+        return JSONResponse(content=payload, status_code=status_code)
 
     @app.delete("/api/channels/access/{channel}/{account_id}/{user_id}")
     def revoke_pairing(

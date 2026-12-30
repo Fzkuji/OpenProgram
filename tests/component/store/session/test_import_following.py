@@ -271,6 +271,158 @@ def test_codex_rewind_after_openprogram_turn_migrates_thread_record_to_new_activ
     assert _shown(store, session_id)[-2:] == ["third question on rewound path", "third answer"]
 
 
+def test_codex_paginated_rollout_rollover_continues_on_same_branch_without_splitting(
+    store: SessionStore, tmp_path: Path,
+) -> None:
+    """Codex paginated threads (``history_mode='paginated'``) roll over into new segment files
+    whose ``session_meta`` carries a non-null ``history_base`` and only contain turns from the
+    rollover onward. Syncing the new segment must append seamlessly onto the existing branch
+    instead of treating it as a rewind to ROOT, and ``list_candidates`` must deduplicate segments."""
+    import sqlite3
+    from openprogram.runtime.harnesses import handoff
+    from openprogram.state.store.session.external_import import service
+
+    codex = Codex(tmp_path / "codex")
+    t1 = _turn("seg1-t1", "page 1 question 1", "page 1 answer 1", 1)
+    t2 = _turn("seg1-t2", "page 1 question 2", "page 1 answer 2", 2)
+    seg1 = codex.home / "sessions" / "2026" / "12" / "28" / "rollout-2026-12-28T03-10-21-thread-pag.jsonl"
+    seg1.parent.mkdir(parents=True, exist_ok=True)
+    seg1_records = [
+        {"type": "session_meta", "timestamp": "2026-12-28T03:10:21Z",
+         "payload": {"id": "thread-pag", "cwd": "/work/repo", "originator": "Codex Desktop",
+                     "history_mode": "paginated", "history_base": None}},
+        *t1, *t2,
+    ]
+    seg1.write_text("".join(json.dumps(r) + "\n" for r in seg1_records), encoding="utf-8")
+    os.utime(seg1, (1000, 1000))
+    with sqlite3.connect(codex.home / "state_5.sqlite") as con:
+        con.execute(
+            "INSERT OR REPLACE INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("thread-pag", str(seg1), "/work/repo", "ACL 2027 · 实验", "ACL 2027 · 实验",
+             "gpt-test", "openai", 1000, 1_000_000, "vscode", "Codex Desktop", 0, 1),
+        )
+
+    [created] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    session_id = created["session_id"]
+    branch_before = store.get_session(session_id)["active_branch_id"]
+    assert _shown(store, session_id) == [
+        "page 1 question 1", "page 1 answer 1", "page 1 question 2", "page 1 answer 2",
+    ]
+
+    # Codex rolls over to segment 2 with non-null history_base.
+    t3 = _turn("seg2-t1", "page 2 question 1", "page 2 answer 1", 3)
+    seg2 = codex.home / "sessions" / "2026" / "12" / "29" / "rollout-2026-12-29T06-57-21-thread-pag_seg2.jsonl"
+    seg2.parent.mkdir(parents=True, exist_ok=True)
+    seg2_records = [
+        {"type": "session_meta", "timestamp": "2026-12-29T06:57:21Z",
+         "payload": {"id": "thread-pag", "cwd": "/work/repo", "originator": "Codex Desktop",
+                     "history_mode": "paginated",
+                     "history_base": {"thread_id": "thread-pag", "end_ordinal_exclusive": 998, "end_byte_offset": 12345}}},
+        *t3,
+    ]
+    seg2.write_text("".join(json.dumps(r) + "\n" for r in seg2_records), encoding="utf-8")
+    os.utime(seg2, (2000, 2000))
+    with sqlite3.connect(codex.home / "state_5.sqlite") as con:
+        con.execute(
+            "UPDATE threads SET rollout_path = ?, updated_at = ?, updated_at_ms = ? WHERE id = ?",
+            (str(seg2), 2000, 2_000_000, "thread-pag"),
+        )
+
+    [synced] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    assert synced["status"] == "appended" and synced["turns_added"] == 1
+    meta_after = store.get_session(session_id)
+    assert meta_after["active_branch_id"] == branch_before
+    assert _shown(store, session_id) == [
+        "page 1 question 1", "page 1 answer 1",
+        "page 1 question 2", "page 1 answer 2",
+        "page 2 question 1", "page 2 answer 1",
+    ]
+    records = handoff.read_records(store, session_id, "codex-harness", "")
+    plan = handoff.plan_thread(records, branch_before, store.get_branch(session_id, meta_after["head_id"]), "next")
+    assert plan.action == "resume" and plan.thread_id == "thread-pag" and plan.missed == []
+
+    # Candidate listing deduplicates the two segments into one candidate pointing at seg2.
+    cands = service.list_candidates(["codex"], homes={"codex": codex.home}, store=store)
+    pag_cands = [c for c in cands if c["source_id"] == "thread-pag"]
+    assert len(pag_cands) == 1
+    assert pag_cands[0]["path"] == str(seg2)
+
+
+def test_external_sync_takes_over_hijacked_branch_and_protects_primary_title(
+    store: SessionStore, tmp_path: Path,
+) -> None:
+    """End-to-end Legion regression: when an OpenProgram session's active branch was bound to a
+    stray split-off Codex thread (``stray-latex``) while the primary external thread
+    (``acl-exp``) continues appending onto the active branch:
+    1. Syncing ``acl-exp`` takes back ``records[active_branch_id]`` so the next OpenProgram turn
+       resumes ``acl-exp`` directly with zero missed history.
+    2. Syncing the stray ``engine`` thread ``stray-latex`` must NOT overwrite the session title.
+    """
+    import sqlite3
+    from openprogram.runtime.harnesses import handoff
+
+    codex = Codex(tmp_path / "codex")
+    t1 = _turn("acl-t1", "what dataset", "LongBench", 1)
+    codex.thread("acl-exp", [t1], updated=1000)
+    with sqlite3.connect(codex.db) as con:
+        con.execute("UPDATE threads SET title = ?, name = ? WHERE id = ?", ("ACL 2027 · 实验", "ACL 2027 · 实验", "acl-exp"))
+    [created] = codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    session_id = created["session_id"]
+    meta = store.get_session(session_id)
+    active_branch = meta["active_branch_id"]
+    head_1 = meta["head_id"]
+    assert meta["title"] == "ACL 2027 · 实验"
+
+    # Simulate a stray split-off Codex thread spawned from OpenProgram on active_branch.
+    store.append_message(session_id, {
+        "id": "op_latex", "role": "user", "content": "我是让你吧latex文本发我",
+        "predecessor": head_1, "caller": "ROOT", "created_at": 1100,
+    })
+    store.append_message(session_id, {
+        "id": "op_latex_reply", "role": "assistant", "content": "latex源码",
+        "predecessor": "op_latex", "caller": "ROOT", "created_at": 1101,
+    })
+    store.set_head(session_id, "op_latex_reply")
+    write_record(store, session_id, "codex-harness", active_branch, {
+        "thread_id": "stray-latex",
+        "seen": "op_latex_reply",
+        "own_turns": ["stray-t1"],
+        "at": time.time(),
+    })
+
+    # Stray engine thread syncs back: must NOT overwrite the primary session title.
+    s1 = _turn("stray-t1", "我是让你吧latex文本发我", "latex源码", 2)
+    s2 = _turn("stray-t2", "autodl那边呢", "查了autodl", 3)
+    codex.thread("stray-latex", [s1, s2], updated=1200)
+    with sqlite3.connect(codex.db) as con:
+        con.execute("UPDATE threads SET title = ?, name = ? WHERE id = ?", ("我是让你吧latex文本发我", "我是让你吧latex文本发我", "stray-latex"))
+    codex_sync.sync(home=codex.home, store=store, agent_id="main")
+    assert store.get_session(session_id)["title"] == "ACL 2027 · 实验"
+
+    # User continues in the real Codex thread (acl-exp): sync appends onto active_branch and
+    # MUST reclaim active_branch ownership from stray-latex.
+    t2 = _turn("acl-t2", "optimize fig2", "done optimizing", 4)
+    t3 = _turn("acl-t3", "run remaining experiments", "running now", 5)
+    codex.thread("acl-exp", [t1, t2, t3], updated=2000)
+    with sqlite3.connect(codex.db) as con:
+        con.execute("UPDATE threads SET title = ?, name = ? WHERE id = ?", ("ACL 2027 · 实验", "ACL 2027 · 实验", "acl-exp"))
+    codex_sync.sync(home=codex.home, store=store, agent_id="main")
+
+    meta_after = store.get_session(session_id)
+    assert meta_after["title"] == "ACL 2027 · 实验"
+    records = handoff.read_records(store, session_id, "codex-harness", "")
+    assert records[active_branch]["thread_id"] == "acl-exp"
+    assert records[active_branch]["seen"] == meta_after["head_id"]
+    assert any(lt["id"] == "stray-latex" for lt in records[active_branch].get("left_threads") or [])
+
+    # Next OpenProgram turn resumes acl-exp directly with ZERO missed history.
+    history = store.get_branch(session_id, meta_after["head_id"])
+    plan = handoff.plan_thread(records, active_branch, history, "继续完成呀")
+    assert plan.action == "resume"
+    assert plan.thread_id == "acl-exp"
+    assert plan.missed == []
+
+
 # -- Killed at any moment ----------------------------------------------------------------------
 
 

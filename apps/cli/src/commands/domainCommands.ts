@@ -38,6 +38,7 @@ export const URGENT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'session',
   'branch',
   'branches',
+  'tree',
   'harness',
   'harnesses',
   'project',

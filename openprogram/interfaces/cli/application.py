@@ -428,6 +428,7 @@ def _parse_arguments():
                        ("--usage-file", "usage_file"),
                        ("--transcript-file", "transcript_file"),
                        ("--standalone", "standalone"), ("--output-format", "output_format"),
+                       ("--input-format", "input_format"),
                        ("--include-partial-messages", "include_partial_messages"),
                        ("--permission-mode", "print_permission_mode"),
                        ("--continue", "print_continue"), ("--session-id", "print_session_id"),
@@ -443,8 +444,15 @@ def _parse_arguments():
                        ("--append-system-prompt", "append_system_prompt")):
         if getattr(args, dest, None) is not None and not printing:
             parser.error(f"{flag} requires --print")
+    if (getattr(args, "input_format", None) == "stream-json"
+            and getattr(args, "output_format", None) not in (None, "stream-json")):
+        parser.error("--input-format stream-json requires --output-format stream-json (or omit --output-format)")
+    effective_output = (
+        getattr(args, "output_format", None)
+        or ("stream-json" if getattr(args, "input_format", None) == "stream-json" else None)
+    )
     if (getattr(args, "include_partial_messages", False)
-            and getattr(args, "output_format", None) != "stream-json"):
+            and effective_output != "stream-json"):
         parser.error("--include-partial-messages requires --output-format stream-json")
     if getattr(args, "print_continue", False) and getattr(args, "resume", None):
         parser.error("--continue and --resume cannot be used together")
@@ -681,11 +689,17 @@ def _run_print_prompt(args, parser, tui_enabled) -> None:
 
     response_format = None
     schema_path = getattr(args, "json_schema", None)
-    try:
-        args.print_prompt = resolve_prompt(args.print_prompt,
-                                           schema_from_stdin=schema_path == "-")
-    except PromptInputError as exc:
-        parser.error(said(exc))
+    if getattr(args, "input_format", None) == "stream-json":
+        if schema_path == "-":
+            parser.error("--json-schema - cannot be used with --input-format stream-json")
+        if args.print_prompt == "-":
+            args.print_prompt = None
+    else:
+        try:
+            args.print_prompt = resolve_prompt(args.print_prompt,
+                                               schema_from_stdin=schema_path == "-")
+        except PromptInputError as exc:
+            parser.error(said(exc))
     if not args.resume and not getattr(args, "no_project_binding", False):
         from openprogram.interfaces.cli.commands.conversations.project_folder import notice
 
@@ -766,6 +780,7 @@ def _print_options(args) -> dict:
     if getattr(args, "transcript_file", None):
         options["transcript_file"] = args.transcript_file
     for dest, name in (("standalone", "standalone"), ("output_format", "output_format"),
+                       ("input_format", "input_format"),
                        ("include_partial_messages", "include_partial_messages"),
                        ("print_permission_mode", "permission_mode"),
                        ("print_continue", "continue_last"), ("print_session_id", "new_session_id"),

@@ -15,7 +15,7 @@ from typing import Any, Sequence
 from openprogram.host._platform import language
 
 SETTING = "interface.language"
-_FOR_SCRIPTS = ("--json", "--output-format", "--json-schema")
+_FOR_SCRIPTS = ("--json", "--output-format", "--input-format", "--json-schema")
 
 
 def _shows_chinese(stream: Any) -> bool:
@@ -52,7 +52,9 @@ def begin(argv: Sequence[str], *, profile: str | None = None) -> None:
 
 def end_for_scripts(args: Any) -> None:
     """English after all, for an abbreviated ``--json``."""
-    if getattr(args, "json", False) or getattr(args, "output_format", None) in ("json", "stream-json"):
+    if (getattr(args, "json", False)
+            or getattr(args, "output_format", None) in ("json", "stream-json")
+            or getattr(args, "input_format", None) == "stream-json"):
         language.use_for_process("en")
 
 
