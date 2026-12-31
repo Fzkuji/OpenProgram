@@ -1,0 +1,31 @@
+<title>Auto Research writing plan</title>
+<meta name="description" content="How section plans, evidence checks and author preferences guide a revision.">
+<h1>Auto Research writing plan</h1>
+<p>A reviewer should be able to answer three questions for every proposed edit. What is wrong with the passage? Which evidence or requirement supports the change? Can the author decline it and still submit?</p>
+<h2>Implementation status</h2>
+<p><a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/applications/auto_research">Auto Research</a> already checks an approved section plan with <code>plan</code>. A scoped <code>paper_check</code> uses that plan. Whole-paper checks can run independently. The following steps describe proposed changes.</p>
+<h3>1. Separate rules by source</h3>
+<table class="stack fixed">
+<thead><tr><th>Source</th><th>Handling</th></tr></thead>
+<tbody>
+<tr><th scope="row">Shared rules</th><td>Audit existing checks, prompts, templates and tests before reusing rules. Only ship independently authored rules or material cleared for redistribution. Exclude confidential material and its derivatives from generation, evaluation and logs. Test with synthetic papers.</td></tr>
+<tr><th scope="row">Venue requirements</th><td>Use <code>workflow/venue.md</code> and <code>workflow/rules.json</code> for verified requirements by venue, year, track and submission stage. Keep ICLR, NeurIPS and workshop settings separate. Flag missing or conflicting requirements for review.</td></tr>
+<tr><th scope="row">Author preferences</th><td>Keep <code>writing_rules</code> compatible with existing free text. Treat it as paper-specific guidance. Explicit instructions for the current edit take precedence over preferences learned in <code>workflow/style.md</code>. Only use author-selected examples. Never import personal memory automatically.</td></tr>
+</tbody></table>
+<h3>2. Plan each section before drafting</h3>
+<p>Reuse the purpose, evidence, limits and storyline in <code>templates/plan.md</code>. Map each paragraph to a claim and a supporting result or reference. Show missing support in the plan. Leave unsupported conclusions out of the draft.</p>
+<table class="stack fixed">
+<thead><tr><th>Section</th><th>Review question</th></tr></thead>
+<tbody>
+<tr><th scope="row">Abstract and introduction</th><td>Does the motivation explain the gap and why the contribution matters? An author can opt to reserve detailed scores and model lists for results. Keep names essential to defining the study.</td></tr>
+<tr><th scope="row">Related work</th><td>Do paragraphs organize work by problem and explain the relevant difference? Keep citations next to the claims they support.</td></tr>
+<tr><th scope="row">Method and setup</th><td>Can a reader trace inputs, operations and outputs? Compare the stated configuration with the implementation using <code>settings_check</code>.</td></tr>
+<tr><th scope="row">Results and limitations</th><td>Use <code>result_numbers</code> for measured values and <code>baseline_numbers</code> for cited values. Check metric direction, comparison conditions and exceptions before generalizing.</td></tr>
+<tr><th scope="row">Tables and figures</th><td>Use <code>caption_check</code> to check references and captions. Verify units, rounding and highlighted values against the reported comparison.</td></tr>
+</tbody></table>
+<h3>3. Review and apply selected edits</h3>
+<p>Combine findings from <code>paper_check</code>, <code>proofread</code> and <code>writing_style</code> by source location. Show the original span, proposed text, reason, evidence and severity alongside <code>edits.json</code>. Confirmed errors and verified mandatory violations require correction. Uncertain interpretations need review. Optional style suggestions cannot block a check.</p>
+<p>Preserve motivation, citations and qualifications. Skip synonym swaps without a stated purpose. After approval, back up the source, apply only selected edits to matching passages and compile a clean PDF plus an optional comparison PDF with additions in green and deletions in red. If the source changed or compilation fails, preserve the previous working version and report the affected passages.</p>
+<h3>4. Acceptance tests</h3>
+<p>Use a synthetic table reporting 81.2 and a sentence claiming 82.1 for the same run. Require a correction to the sentence. Moving a verified score out of the introduction remains optional. Test that declining this suggestion preserves the text, that a second paper inherits no preferences and that existing projects without style settings still run.</p>
+<p>Check that a failed build leaves the original source and PDF intact. Inspect the submission package for comparison markup, private examples and local paths. Verify rule provenance before enabling shared defaults.</p>

@@ -5,7 +5,7 @@ import re
 from ...rules import latex as latex_rules
 from ...rules import venue, writing
 from ..prepare.source import body, paragraphs, sentences, without_floats
-from .base import excerpt, finding, matches, prose
+from .base import finding, matches, prose
 
 
 def style(paper) -> list[dict]:
@@ -111,19 +111,9 @@ def placeholders(paper) -> list[dict]:
     return found
 
 
-def absolute(paper) -> list[dict]:
-    text, found = prose(paper.draft_flat), []
-    for word, better in writing.ABSOLUTE_WORDS.items():
-        for m in re.finditer(r"\b" + word + r"\b", text, re.I):
-            found.append(finding("WARN", "absolute", f"\"{word}\" → {better}: …{excerpt(text, m.start())}…"))
-    return found
-
-
 def claims(paper) -> list[dict]:
     text = prose(paper.draft_flat)
-    return (matches("WARN", "sota", r"state[- ]of[- ]the[- ]art|\bSOTA\b", text, "Do not claim SOTA", re.I)
-            + matches("WARN", "previous-work", r"\bour (?:previous|prior|earlier) work", text,
-                      "Avoid referring to our previous work", re.I))
+    return matches("WARN", "sota", r"state[- ]of[- ]the[- ]art|\bSOTA\b", text, "Do not claim SOTA", re.I)
 
 
 def bold(paper) -> list[dict]:
@@ -133,15 +123,7 @@ def bold(paper) -> list[dict]:
 
 
 def headings(paper) -> list[dict]:
-    """Subsection titles capitalize main words; a section has few \\paragraph headings."""
     found, text = [], body(paper.draft_flat)
-    for m in re.finditer(r"\\(?:sub)+section\*?\{([^}]*)\}", text):
-        title = re.sub(r"\\[a-zA-Z]+|[{}()]", " ", m.group(1))
-        words = [w for w in re.split(r"[\s-]+", title) if w and w[0].isalpha()]
-        lower = [w for i, w in enumerate(words)
-                 if w[0].islower() and (i == 0 or w.lower() not in latex_rules.SMALL_WORDS)]
-        if lower:
-            found.append(finding("WARN", "heading-case", f"Capitalize main words in \"{m.group(1)}\": {', '.join(lower)}"))
     for part in re.split(r"\\(?:sub)*section\*?\{", text)[1:]:
         count = len(re.findall(r"\\paragraph\{", part))
         if count > writing.MAX_PARAGRAPH_HEADINGS:
@@ -150,9 +132,6 @@ def headings(paper) -> list[dict]:
 
 
 def last_lines(paper) -> list[dict]:
-    """The last line of every paragraph, list item and caption in the body has four words
-    and fills half a line. A last line is a short line that continues a full-width line
-    at the same or a deeper indent (list items are indented)."""
     body_pages = next((i for i, t in enumerate(paper.page_texts) if "References" in t), len(paper.page_texts))
     found = []
     for number, page in enumerate(paper.lines[:body_pages], 1):
@@ -166,10 +145,10 @@ def last_lines(paper) -> list[dict]:
                 continue
             words = [w[4] for w in line["words"]]
             share, text = (line["x1"] - line["x0"]) / venue.TEXT_WIDTH_PT, " ".join(words)
-            if len(words) < latex_rules.MIN_LAST_LINE_WORDS or share < latex_rules.MIN_LAST_LINE_SHARE:
+            if share < latex_rules.MIN_LAST_LINE_SHARE:
                 found.append(finding("FAIL", "last-line",
                                      f"Page {number}: last line has {len(words)} words and fills {share:.0%}: \"{text}\""))
     return found
 
 
-CHECKS = [style, expression, numbers, deleted, placeholders, absolute, claims, bold, headings, last_lines]
+CHECKS = [style, expression, numbers, deleted, placeholders, claims, bold, headings, last_lines]

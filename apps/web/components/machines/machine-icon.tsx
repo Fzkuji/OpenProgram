@@ -13,6 +13,7 @@ import {
   type MachineState,
 } from "@/lib/machines/store";
 import { Spinner } from "@/components/ui/spinner";
+import { FillIcon } from "@/components/ui/fill-icon";
 import { fade, moveWhileSeen } from "@/lib/motion/while-seen";
 import { cn } from "@/lib/utils";
 import { SystemLogo } from "./system-logo";
@@ -51,6 +52,18 @@ export function MachineIcon({
   const offline = state === "disconnected" || state === "error";
   const connecting = state === "connecting";
   const activeRun = running && !offline && !connecting;
+  const logo = system ? (
+    <SystemLogo
+      system={system}
+      size={size}
+      offline={offline}
+      running={activeRun}
+      className={connecting ? "opacity-55" : undefined}
+    />
+  ) : offline ? (
+    <FallbackOfflineIcon name={machineIconName(machine)} size={size} fill={fill} />
+  ) : null;
+
   return (
     <span
       className={cn("relative inline-flex shrink-0 items-center justify-center", className)}
@@ -60,16 +73,8 @@ export function MachineIcon({
       data-machine-offline={offline ? "" : undefined}
       data-machine-running={activeRun ? "" : undefined}
     >
-      {system ? (
-        <SystemLogo
-          system={system}
-          size={size}
-          offline={offline}
-          running={activeRun}
-          className={connecting ? "opacity-55" : undefined}
-        />
-      ) : offline ? (
-        <FallbackOfflineIcon name={machineIconName(machine)} size={size} fill={fill} />
+      {logo ? (
+        fill ? <FillIcon crop={false} size={size}>{logo}</FillIcon> : logo
       ) : (
         <Fading active={activeRun}>
           <SolarIcon

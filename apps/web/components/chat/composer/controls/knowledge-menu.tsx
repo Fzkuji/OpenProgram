@@ -2,9 +2,8 @@
 
 /** "Knowledge" in the options menu: the collections the conversation searches, each with a check, and the way to
  *  the Knowledge page. */
-import { Settings2 } from "lucide-react";
-
-import { BookTextIcon } from "@/components/animated-icons";
+import { SolarIcon } from "@/components/solar-icons";
+import { KnowledgeIcon } from "../icons";
 import {
   DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -30,7 +29,7 @@ export function KnowledgeMenu({ knowledge }: { knowledge: ReturnType<typeof useK
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger className={item}>
-        <MenuRow icon={<BookTextIcon size={16} />} label={text("Knowledge", "知识库")}
+        <MenuRow icon={<KnowledgeIcon size={16} />} label={text("Knowledge", "知识库")}
           trail={<span className="max-w-32 truncate">{knowledgeSummary(knowledge, text)}</span>} submenu />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className={cn(MENU_PANEL, "min-w-[200px] max-w-[320px]")}>
@@ -50,7 +49,7 @@ export function KnowledgeMenu({ knowledge }: { knowledge: ReturnType<typeof useK
         ) : knowledge.ready ? <div className={MENU_NOTE}>{text("No collections yet.", "还没有知识库。")}</div>
           : knowledge.failed ? <div className={MENU_NOTE}>{text("The collections could not be read.", "无法读取知识库。")}</div> : null}
         <DropdownMenuItem className={item} onSelect={() => navigate("/knowledge")}>
-          <MenuRow icon={<Settings2 size={16} aria-hidden />} label={text("Manage collections", "管理知识库")} />
+          <MenuRow icon={<SolarIcon name="settings-minimalistic" size={16} fit="fill" />} label={text("Manage collections", "管理知识库")} />
         </DropdownMenuItem>
       </DropdownMenuSubContent>
     </DropdownMenuSub>

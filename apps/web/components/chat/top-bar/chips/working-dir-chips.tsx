@@ -110,24 +110,29 @@ const AddWorkingDirPopover = memo(function AddWorkingDirPopover({
             <>
               <div className={GROUP_LABEL}>{text("Recent", "最近")}</div>
               {recent.map((p) => (
-                <div
+                <button
                   key={p.id}
-                  className={itemCls(false)}
+                  type="button"
+                  className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
                   data-tip={p.path}
                   onClick={() => onAddRecent(p.path)}
                 >
                   <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                </div>
+                </button>
               ))}
               <div className={MENU_SEPARATOR} />
             </>
           ) : null}
-          <div className={itemCls(false)} onClick={onChooseFolder}>
+          <button
+            type="button"
+            className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
+            onClick={onChooseFolder}
+          >
             <SolarIcon name="folder-with-files" size={16} fit="fill" className="opacity-70" />
             <span className="flex-1">
               {text("Choose folder…", "选择文件夹…")}
             </span>
-          </div>
+          </button>
           {pickerError ? (
             <div className={cn(MENU_NOTE, MENU_NOTE_ERROR, "pt-1")} role="alert">
               {pickerError}

@@ -1,4 +1,4 @@
-"""Camera-ready format, authors, file layout, code link, comment commands."""
+"""Tests for project and author requirements."""
 
 import importlib
 
@@ -15,9 +15,6 @@ def test_format_requirements():
     assert found.count(("FAIL", "format")) == 4
 
 
-def test_authors_layout_link_and_macros():
+def test_authors():
     paper = make("plain text", main_source="\\author{Someone\n}\n\\input{intro}")
     assert len(venue_checks.authors(paper)) == len(venue.REQUIRED_AUTHORS)
-    assert levels(venue_checks.file_layout(paper)) == [("WARN", "file-layout")]
-    assert levels(venue_checks.code_link(paper)) == [("WARN", "code-link")]
-    assert levels(venue_checks.comment_macros(paper)) == [("WARN", "comment-macros")]

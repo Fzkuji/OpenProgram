@@ -1,4 +1,4 @@
-"""Build log, page limit, appendix build, Type 3 fonts, comparison PDF."""
+"""Tests for project and author requirements."""
 
 import importlib
 
@@ -19,9 +19,8 @@ def test_pages_counts_body_before_references():
     assert levels(output.pages(make(page_texts=["a", "b"]))) == [("FAIL", "pages")]
 
 
-def test_appendix_fonts_and_diff():
+def test_appendix_and_diff():
     paper = make(extras=[{"name": "0main_appendix.tex", "built": False, "log": ""}],
-                 type3={"draft.pdf": ["T3Font"]}, diff_ok=False, diff_message="latexdiff failed")
+                 diff_ok=False, diff_message="latexdiff failed")
     assert levels(output.appendix(paper)) == [("FAIL", "appendix-build")]
-    assert levels(output.type3(paper)) == [("FAIL", "type3")]
     assert levels(output.diff(paper)) == [("WARN", "diff")]

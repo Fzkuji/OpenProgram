@@ -2,7 +2,7 @@
 
 The `paper_check` task of auto_research (`tasks/revision/`). auto_research calls `paper_revision_check()` with the section, `draft_dir`, `baseline`, `scope`, `phases` and the project's plan cards in `workflow/plans/`.
 
-Every proposed change to the GLEE IAB camera-ready paper runs through this Workflow before the author sees it or it is written into the paper. It compares a draft with a committed baseline, checks every item of the AML writing guide, the venue rules and the author's own requirements, and saves a report with a red/green comparison PDF.
+Compare a draft with its baseline using the author’s requirements, public writing guidance and project settings.
 
 | Item | Contract |
 | --- | --- |

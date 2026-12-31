@@ -10,6 +10,7 @@
 import { MessageCircleQuestion } from "lucide-react";
 
 import { buttonVariants } from "@/components/ui/button";
+import { FillIcon } from "@/components/ui/fill-icon";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { toggleSideQuestions, useSideQuestions } from "@/lib/chat/side-question-state";
 import { useTranslation } from "@/lib/i18n";
@@ -53,7 +54,7 @@ export function SideQuestionButton({ sessionId }: { sessionId: string | null }) 
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => toggleSideQuestions(sessionId)}
       >
-        <MessageCircleQuestion aria-hidden="true" />
+        <FillIcon><MessageCircleQuestion aria-hidden="true" /></FillIcon>
       </button>
     </HoverTip>
   );

@@ -12,8 +12,9 @@
 import React, { memo, useRef } from "react";
 import { Columns2, Telescope } from "lucide-react";
 
-import { BookTextIcon, type AnimatedNavIconHandle } from "@/components/animated-icons";
+import { type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
+import { FillIcon } from "@/components/ui/fill-icon";
 
 import {
   DropdownMenu,
@@ -32,6 +33,7 @@ import { useSessionAgentSettings } from "../state/use-session-agent-settings";
 import { ContextBadge } from "../../badges/context-badge";
 import {
   AttachIcon,
+  KnowledgeIcon,
   LiveControlIcon,
   OptionsIcon,
   PrivateChatIcon,
@@ -286,7 +288,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                 {compareChat ? (
                   <PlusMenuRow
                     active={comparing}
-                    icon={<Columns2 size={16} aria-hidden="true" />}
+                    icon={<FillIcon><Columns2 size={16} aria-hidden="true" /></FillIcon>}
                     label={text("Compare models", "比较模型")}
                     trailing={<span className="text-fs-xs text-text-muted"><ActionKeyText action="chat.compareModels" /></span>}
                     onSelect={() => toggleCompare(compareChat)}
@@ -294,7 +296,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                 ) : null}
                 <PlusMenuRow
                   active={false}
-                  icon={<Telescope size={16} aria-hidden="true" />}
+                  icon={<FillIcon><Telescope size={16} aria-hidden="true" /></FillIcon>}
                   label={text("In-depth research", "深度研究")}
                   onSelect={onResearch}
                 />
@@ -395,7 +397,7 @@ export const ControlsCluster = memo(function ControlsCluster({
                   `此对话搜索为它选择的 ${chosenCollections} 个知识库。点击后重新跟随项目和 Agent。`,
                 )} />}>
                   <ToolChip
-                    icon={<BookTextIcon size={16} />}
+                    icon={<KnowledgeIcon size={16} />}
                     label={text("Knowledge", "知识库")}
                     on
                     onToggle={() => knowledge.choose(null)}

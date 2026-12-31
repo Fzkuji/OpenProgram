@@ -1,8 +1,4 @@
-"""Writing rules: the AML guide and the author's review of earlier revisions.
-
-The deterministic checks use the word lists. The reviewer model reads WRITING_RULES;
-the checklist refers to these rules by number.
-"""
+"""Author preferences and public writing guidance. Rule IDs remain stable across revisions."""
 
 import re
 
@@ -31,12 +27,6 @@ DISCOURAGED_WORDS = ("whether", "although", "despite", "notwithstanding", "rathe
                      "instead of", "on the one hand", "on the other hand")
 DISCOURAGED_OPENERS = ("Once", "Although", "Notably", "Interestingly", "Importantly")
 MAX_COMMAS_PER_SENTENCE = 2
-
-# AML guide section 4: replace absolute wording.
-ABSOLUTE_WORDS = {"obvious": "straightforward", "obviously": "straightforwardly",
-                  "always": "generally / usually / often", "never": "rarely",
-                  "avoid": "alleviate / relieve", "avoids": "alleviates",
-                  "eliminate": "alleviate / relieve", "eliminates": "alleviates"}
 
 # Expression rules from public writing guides (sources in rules/README.md).
 # Checked on the paragraphs under review; each hit is a WARN to read, not a ban.
@@ -84,30 +74,13 @@ WRITING_RULES = """\
    ("This section presents ..."); the author asked for this form.
 2. Use plain words. A reader scanning once must understand the sentence.
 3. Short sentences, one idea each. No comma chains.
-4. An analysis states the phenomenon, then the reason, then the conclusion
-   (what this shows is important or necessary). A phenomenon alone is not analysis.
 5. Do not restate numbers that a table or figure already shows.
-6. Every claim needs support from the paper's data, experiments or citations.
-   Temporal coincidence is not causation.
 7. Results sections discuss results. Method details belong in the method section.
 8. A paragraph discusses the figure it cites. Do not mix in another figure's conclusion.
-9. Keep the paper's existing terms. Do not invent new names for existing concepts.
-10. Avoid absolute wording (always, never, obvious, eliminate).
 11. Do not add filler such as "whether X translates into Y" when the answer is known.
 12. Do not write "not X but Y" contrasts, parallel triplets, or explanations
     set off by colons, semicolons or dashes. State "A is B" directly.
-13. Each section or subsection first says why (motivation), then how (what we did).
-14. Introduction: background and significance, the problem and its difficulty,
-    current work and its gap, our approach without technical detail, then the
-    contributions (finding, method, results). Technical detail belongs in the method.
-15. Related work: each subsection ends with the shortcoming of those methods and
-    how our approach differs.
-16. Experimental settings cover the data, metrics, implementation details and
-    baselines that apply to this paper.
-17. Every symbol is explained where it first appears; one symbol, one meaning.
 18. Do not write SOTA or "state-of-the-art"; say the method improves results.
-19. Do not cite a reference as the subject ("[3] shows"); name the method or authors.
-20. Numbers for the same quantity agree everywhere in the paper.
 21. Keep the subject close to its verb. Start a sentence with known context and end it
     with the new or important information (Gopen and Swan).
 22. Put the action in the verb, not in a noun ("we analyze", not "we perform an analysis").
@@ -141,6 +114,9 @@ WRITING_RULES = """\
     Report a violation of one of them as rule 35 and quote the paper rule in the problem.
 36. Say what the method does. A sentence that defines it by what it does not use or
     is not ("we do not use X", "not X but Y") is a violation.
+37. Preserve the motivation. Prefer explaining the problem to listing method names.
+    Reserve detailed scores for results unless the author requests them earlier.
+    Skip synonym substitutions that do not resolve an identified issue.
 """
 
 

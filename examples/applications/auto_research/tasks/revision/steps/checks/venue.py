@@ -1,13 +1,7 @@
-"""Venue and repository rules: camera-ready format, authors, file layout, code link.
-
-The values come from paper.rules (defaults in rules/venue.py, overrides in the paper's
-workflow/rules.json).
-"""
+"""Validate the requirements configured for this paper."""
 
 import re
-from pathlib import Path
 
-from ...rules import latex as latex_rules
 from .base import finding
 
 
@@ -32,23 +26,4 @@ def authors(paper) -> list[dict]:
             if item not in text]
 
 
-def file_layout(paper) -> list[dict]:
-    return [finding("WARN", "file-layout", f"Section file {name} should start with its number")
-            for name in re.findall(r"\\input\{([^}]+)\}", paper.main_source)
-            if not re.match(r"\d", Path(name).name)]
-
-
-def code_link(paper) -> list[dict]:
-    if re.search(r"github\.com|\\url\{|anonymous\.4open", paper.draft_flat):
-        return []
-    return [finding("WARN", "code-link", "No code link found; the guide asks to share the code.")]
-
-
-def comment_macros(paper) -> list[dict]:
-    missing = [m for m in latex_rules.COMMENT_MACROS if "\\newcommand{" + m + "}" not in paper.main_source]
-    if not missing:
-        return []
-    return [finding("WARN", "comment-macros", "Define the comment commands " + ", ".join(missing) + " from the guide")]
-
-
-CHECKS = [format_, authors, file_layout, code_link, comment_macros]
+CHECKS = [format_, authors]

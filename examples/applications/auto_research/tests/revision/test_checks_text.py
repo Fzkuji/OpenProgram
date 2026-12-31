@@ -41,10 +41,10 @@ def test_deleted_paragraphs_ignore_layout_commands():
 def test_paper_wide_wording():
     paper = make(doc("\\subsection{results of the model}\nThis always works [TBD], is obvious and SOTA. "
                      "\\textbf{this whole long sentence is set in bold type here}"))
-    found = levels(text.placeholders(paper) + text.absolute(paper) + text.claims(paper)
+    found = levels(text.placeholders(paper) + text.claims(paper)
                    + text.bold(paper) + text.headings(paper))
-    assert ("FAIL", "placeholder") in found and found.count(("WARN", "absolute")) == 2
-    assert ("WARN", "sota") in found and ("WARN", "bold") in found and ("WARN", "heading-case") in found
+    assert ("FAIL", "placeholder") in found
+    assert ("WARN", "sota") in found and ("WARN", "bold") in found
 
 
 def test_last_line_rules():

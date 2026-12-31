@@ -14,6 +14,7 @@
  * config.toml, and personalities for a model that takes one.
  */
 import { useEffect, useState } from "react";
+import { Bot } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -61,9 +62,10 @@ import { useSessionStore } from "@/lib/session-store";
 import { cn } from "@/lib/utils";
 
 import { openHarnessSetup } from "@/components/chat/composer/harness-sign-in/harness-setup-store";
+import { SolarIcon } from "@/components/solar-icons";
+import { FillIcon } from "@/components/ui/fill-icon";
 import { useBoundChat } from "../bound-chat";
 import { useProjectMachine, type ProjectMachine } from "../use-project-machine";
-import { BotIcon } from "@/components/animated-icons";
 import { AgentMark } from "../chips/model-mark";
 
 /** OpenProgram's own engine: its small mark (a half disc, a quarter disc and
@@ -356,7 +358,7 @@ export function HarnessAgentBadge({ id, state }: { id: string; state: HarnessSta
             disabled={!state.entry}
             className={cn(buttonVariants({ variant: "elevated", size: "sm" })) + " runtime-badge agent-badge"}
           >
-            <BotIcon size={16} className="shrink-0" />
+            <FillIcon><Bot aria-hidden="true" /></FillIcon>
             {label ? <span className="badge-details">{label}</span> : null}
           </button>
         </DropdownMenuTrigger>
@@ -453,7 +455,10 @@ export function HarnessAgentRows({ state, onPicked }: { state: HarnessState; onP
             }}
             className={cn(itemCls(false), MENU_ITEM_STATES)}
           >
-            <MenuRow glyph="settings-minimalistic" label={text("Manage agents…", "管理 Agents…")} />
+            <MenuRow
+              icon={<SolarIcon name="settings-minimalistic" size={16} fit="fill" className="text-text-muted" />}
+              label={text("Manage agents…", "管理 Agents…")}
+            />
           </DropdownMenuItem>
         </>
       ) : null}

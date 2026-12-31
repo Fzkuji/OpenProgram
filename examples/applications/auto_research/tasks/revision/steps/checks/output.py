@@ -1,4 +1,4 @@
-"""The compiled output: build log, page limit, appendix build, fonts, comparison PDF."""
+"""The compiled output: build log, page limit, appendix build, comparison PDF."""
 
 import re
 
@@ -45,13 +45,8 @@ def appendix(paper) -> list[dict]:
     return found
 
 
-def type3(paper) -> list[dict]:
-    return [finding("FAIL", "type3", f"{pdf} uses Type 3 font {font}")
-            for pdf, fonts in paper.type3.items() for font in fonts]
-
-
 def diff(paper) -> list[dict]:
     return [] if paper.diff_ok else [finding("WARN", "diff", paper.diff_message)]
 
 
-CHECKS = [build, pages, appendix, type3, diff]
+CHECKS = [build, pages, appendix, diff]

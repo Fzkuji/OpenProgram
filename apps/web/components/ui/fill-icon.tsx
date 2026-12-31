@@ -16,9 +16,18 @@
  * popups it opens. Every other icon, including the question and approval
  * cards drawn under a reply, keeps its own drawing and the shared 1.12 pop.
  */
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { motion, useAnimation, useReducedMotion } from "framer-motion";
 
+import type { AnimatedNavIconHandle } from "@/components/animated-icons/_shared";
 import { cn } from "@/lib/utils";
 import { FILL_BOX, HOVER_POP_FILL, HOVER_SPRING, followHostHover } from "@/components/ui/hover-pop";
 
@@ -73,11 +82,11 @@ function cachedInkViewBox(svg: SVGSVGElement): string | null {
 
 /** Fit the drawing inside `box` to a `size` px square. */
 function fitDrawing(box: HTMLElement, size: number, crop: boolean) {
+  if (!crop) return;
   const drawing = box.querySelector("svg, img, canvas");
   if (!drawing) return;
   const element = drawing as HTMLElement | SVGSVGElement;
   if (drawing instanceof Element && drawing.tagName.toLowerCase() === "svg") {
-    if (!crop) return;
     const svg = drawing as SVGSVGElement;
     const viewBox = cachedInkViewBox(svg);
     if (!viewBox) return;
@@ -99,20 +108,32 @@ export interface FillIconProps {
   /** The box's side in px. */
   size?: number;
   /** Crop an svg to its ink (true) or leave a drawing that already fills
-   *  its box as it is (false: the context ring). */
+   *  its box as it is (false: the context ring, system logos, project icons). */
   crop?: boolean;
   className?: string;
   style?: CSSProperties;
 }
 
-export function FillIcon({ children, size = FILL_BOX, crop = true, className, style }: FillIconProps) {
+export const FillIcon = forwardRef<AnimatedNavIconHandle, FillIconProps>(function FillIcon(
+  { children, size = FILL_BOX, crop = true, className, style },
+  ref,
+) {
   const self = useRef<HTMLSpanElement>(null);
+  const isControlledRef = useRef(false);
   const pop = useAnimation();
   const reduced = useReducedMotion();
 
+  useImperativeHandle(ref, () => {
+    isControlledRef.current = true;
+    return {
+      startAnimation: () => { if (!reduced) void pop.start("animate"); },
+      stopAnimation: () => { if (!reduced) void pop.start("normal"); },
+    };
+  }, [pop, reduced]);
+
   useEffect(() => {
     const element = self.current;
-    if (!element || reduced) return;
+    if (!element || reduced || isControlledRef.current) return;
     return followHostHover(element, () => void pop.start("animate"), () => void pop.start("normal"));
   }, [pop, reduced]);
 
@@ -120,7 +141,7 @@ export function FillIcon({ children, size = FILL_BOX, crop = true, className, st
   // a glyph switching): the observer catches changes made by children.
   useBrowserLayoutEffect(() => {
     const element = self.current;
-    if (!element) return;
+    if (!element || !crop) return;
     fitDrawing(element, size, crop);
     if (typeof MutationObserver === "undefined") return;
     const watcher = new MutationObserver(() => fitDrawing(element, size, crop));
@@ -143,4 +164,4 @@ export function FillIcon({ children, size = FILL_BOX, crop = true, className, st
       {children}
     </motion.span>
   );
-}
+});

@@ -5,6 +5,7 @@
 import { AudioLines } from "lucide-react";
 
 import { buttonVariants } from "@/components/ui/button";
+import { FillIcon } from "@/components/ui/fill-icon";
 import { HoverTip, TipBody } from "@/components/ui/tooltip";
 import { useTranslation } from "@/lib/i18n";
 import { useShortcutLabel } from "@/lib/keybindings/use-keybindings";
@@ -46,7 +47,7 @@ export function VoiceConversationButton({ chat, live }: {
         onMouseDown={(event) => event.preventDefault()}
         onClick={live ? live.toggle : () => void startVoiceConversation(chat)}
       >
-        <AudioLines aria-hidden="true" />
+        <FillIcon><AudioLines aria-hidden="true" /></FillIcon>
       </button>
     </HoverTip>
   );

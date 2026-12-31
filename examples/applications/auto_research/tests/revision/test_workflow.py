@@ -136,11 +136,11 @@ def test_missing_repository_is_rejected(tmp_path):
         wf.paper_revision_check(str(tmp_path))
 
 
-def test_report_lists_every_guide_item(paper):
+def test_report_lists_each_author_and_project_check(paper):
     checklist = importlib.import_module("auto_research.tasks.revision.rules.checklist")
     result, _ = run(paper, [])
     assert result["status"] == "PASS"
-    assert any("plagiarism" in item for item in result["manual_items"])
+    assert any("Figures in their natural form" in item for item in result["manual_items"])
     report = json.loads((paper / "drafts" / "checks").glob("*/report.json").__next__().read_text())
     assert len(report["checklist"]) == len(checklist.CHECKLIST)
     assert {row["status"] for row in report["checklist"]} <= {"PASS", "TODO", "N/A"}
@@ -221,7 +221,7 @@ def test_phases_limit_the_checks_the_reviewer_and_the_report(paper, tmp_path):
     result, calls = run(paper, [{"issues": []}], draft_dir=str(draft), phases="4")
     request = calls[wf.reviewer][0].text
     assert "Open each section or paragraph with the point" in request          # rule 1 is in phase 4
-    assert "Introduction: background and significance" not in request         # rule 14 is not
+    assert "Preserve the motivation" not in request  # rule 37 belongs to phase 3
     assert "The paper states first place" not in request
 
 

@@ -13,6 +13,7 @@ import { useTranslation } from "@/lib/i18n";
 
 import { type AnimatedNavIconHandle } from "@/components/animated-icons";
 import { SolarIcon } from "@/components/solar-icons";
+import { FillIcon } from "@/components/ui/fill-icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -102,11 +103,9 @@ export function PermissionBadge() {
               onMouseLeave={() => iconRef.current?.stopAnimation?.()}
             >
               {isDanger ? (
-                <ShieldAlert
-                  size={16}
-                  className="badge-glyph shrink-0"
-                  aria-hidden="true"
-                />
+                <FillIcon ref={iconRef} className="badge-glyph shrink-0">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                </FillIcon>
               ) : (
                 <SolarIcon
                   name="shield-check"

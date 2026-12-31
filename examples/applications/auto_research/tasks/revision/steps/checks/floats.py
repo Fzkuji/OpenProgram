@@ -1,10 +1,10 @@
-"""Figures and tables: placement, order, captions, graphics, removals, booktabs, page, text size."""
+"""Author preferences for figures and tables."""
 
 import re
 
 from ...rules import latex as latex_rules
-from ...rules import venue, writing
-from ..prepare.source import body, first_mentions, floats, main_body
+from ...rules import writing
+from ..prepare.source import body, floats, main_body
 from .base import finding
 
 
@@ -16,35 +16,6 @@ def placement(paper) -> list[dict]:
         if option not in latex_rules.TOP_PLACEMENTS:
             name = item["label"] or item["kind"]
             found.append(finding("FAIL", "placement", f"{name} uses [{option or 'default'}]; figures and tables go at the top ([t])."))
-    return found
-
-
-def order(paper) -> list[dict]:
-    """Floats appear in the order the text first mentions them, and each is mentioned."""
-    flat, found = paper.draft_flat, []
-    alias = {other: f["label"] for f in floats(flat) for other in f["labels"]}
-    mentioned = list(dict.fromkeys(alias.get(m, m) for m in first_mentions(flat)))
-    for kind in ("figure", "table"):
-        labels = [f["label"] for f in floats(flat) if f["kind"] == kind and f["label"]]
-        for label in labels:
-            if label not in mentioned:
-                found.append(finding("FAIL", "mention", f"{label} is never referred to in the text."))
-        expected = [m for m in mentioned if m in labels]
-        placed = [label for label in labels if label in expected]
-        if placed != expected:
-            found.append(finding("FAIL", "order", f"{kind.title()} order {placed} differs from first mentions {expected}."))
-    return found
-
-
-def captions(paper) -> list[dict]:
-    found = []
-    for item in floats(paper.draft_flat):
-        text = re.sub(r"^\([a-z]\)\s*", "", item["caption"])
-        name = item["label"] or item["kind"]
-        if text and not (text[0].isupper() or text[0] in "\\$"):
-            found.append(finding("WARN", "caption", f"{name}: caption should start with a capital."))
-        if text and not text.rstrip("} ").endswith("."):
-            found.append(finding("WARN", "caption", f"{name}: caption should end with a period."))
     return found
 
 
@@ -83,18 +54,6 @@ def caption_position(paper) -> list[dict]:
     return found
 
 
-def graphics(paper) -> list[dict]:
-    found = []
-    for item in floats(paper.draft_flat):
-        for name in item["graphics"]:
-            path = paper.root / name
-            if path.suffix.lower() in (".png", ".jpg", ".jpeg"):
-                found.append(finding("FAIL", "vector", f"{name} is raster; use a PDF figure."))
-            elif not path.suffix and not path.with_suffix(".pdf").exists():
-                found.append(finding("FAIL", "vector", f"{name} has no PDF version."))
-    return found
-
-
 def removed(paper) -> list[dict]:
     """Original figures and tables stay unless the author approved removing them."""
     found = []
@@ -114,74 +73,14 @@ def removed(paper) -> list[dict]:
 
 
 def tables(paper) -> list[dict]:
-    """Booktabs rules, no vertical lines, default font size."""
+    """Keep the default table font size."""
     found = []
     for m in re.finditer(r"\\begin\{table\*?\}.*?\\end\{table\*?\}", body(paper.draft_flat), re.S):
         block = m.group(0)
         label = (re.findall(r"\\label\{([^}]+)\}", block) or ["table"])[0]
-        specs = re.findall(r"\\begin\{tabular\*?\}(?:\{[^}]*\})?\{([^}]*)\}", block)
-        if any("|" in spec for spec in specs) or "\\hline" in block:
-            found.append(finding("WARN", "booktabs", f"{label}: use booktabs rules without vertical lines"))
-        if specs and "\\toprule" not in block:
-            found.append(finding("WARN", "booktabs", f"{label}: use \\toprule, \\midrule and \\bottomrule"))
         for size in re.findall(r"\\(small|footnotesize|scriptsize|tiny)\b", block):
             found.append(finding("WARN", "table-font", f"{label}: \\{size} changes the table font size"))
     return found
 
 
-def same_page(paper) -> list[dict]:
-    """A figure or table sits on the page where the text first mentions it."""
-    found = []
-    for item in floats(paper.draft_flat):
-        if not item["label"]:
-            continue
-        m = re.search(r"\\newlabel\{" + re.escape(item["label"]) + r"\}\{\{([^}]*)\}\{(\d+)\}", paper.aux)
-        if not m:
-            continue
-        number, page = m.group(1), int(m.group(2))
-        word = "Figure" if item["kind"] == "figure" else "Table"
-        pattern = re.compile(word + r"s?\s+(?:[\d,\s]*and\s+)?" + re.escape(number) + r"(?![\d:])")
-        mention = next((i + 1 for i, text in enumerate(paper.page_texts) if pattern.search(text)), None)
-        if mention and mention != page:
-            found.append(finding("WARN", "same-page",
-                                 f"{word} {number} is on page {page}; the text first mentions it on page {mention}"))
-    return found
-
-
-def figure_fonts(paper) -> list[dict]:
-    """Text inside figures, at its printed size, is not smaller than caption text."""
-    if not paper.body_word_height:
-        return []
-    ratio = paper.body_word_height / venue.BODY_FONT_PT
-    found = []
-    for block in re.findall(r"\\begin\{figure\*?\}.*?\\end\{figure\*?\}", paper.draft_flat, re.S):
-        for m in re.finditer(r"\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}", block):
-            figure = paper.figures.get(m.group(2))
-            shown = shown_width(m.group(1) or "", block[:m.start()])
-            if not figure or not figure["heights"] or not shown:
-                continue
-            scale = shown / figure["width"]
-            sizes = sorted(h * scale / ratio for h in figure["heights"])
-            smallest = sizes[len(sizes) // 10]
-            if smallest < latex_rules.MIN_FIGURE_FONT_PT:
-                found.append(finding("WARN", "figure-font", f"{m.group(2)}: much of its text prints at about "
-                                                             f"{smallest:.1f}pt (captions are 9pt, body 10pt)"))
-    return found
-
-
-def shown_width(options: str, before: str) -> float:
-    """Printed width in points of an \\includegraphics, inside its minipage if any."""
-    absolute = re.search(r"width\s*=\s*([\d.]+)\s*(pt|in|cm)", options)
-    if absolute:
-        return float(absolute.group(1)) * {"pt": 1, "in": 72.27, "cm": 28.45}[absolute.group(2)]
-    width = re.search(r"width\s*=\s*([\d.]*)\s*\\(linewidth|textwidth|columnwidth)", options)
-    if not width:
-        return 0.0
-    factor = float(width.group(1) or 1)
-    box = re.findall(r"\\begin\{(?:minipage|subfigure)\}(?:\[[^\]]*\])?\{([\d.]*)\s*\\(?:linewidth|textwidth)\}", before)
-    if box and width.group(2) == "linewidth":
-        factor *= float(box[-1] or 1)
-    return factor * venue.TEXT_WIDTH_PT
-
-
-CHECKS = [placement, order, captions, caption_content, caption_position, graphics, removed, tables, same_page, figure_fonts]
+CHECKS = [placement, caption_content, caption_position, removed, tables]

@@ -27,6 +27,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { ProjectIcon } from "@/components/projects/project-icon";
 import { SolarIcon } from "@/components/solar-icons";
+import { FillIcon } from "@/components/ui/fill-icon";
 import { MachineGroupLabel, useMachineOffline } from "@/components/machines/machine-group-label";
 import { useOpenFolderOn, type FolderOnMachine } from "@/components/machines/open-folder-on";
 
@@ -320,21 +321,25 @@ export function ProjectMenu({
               <span>{activeProject && problem ? locationMessage(problem, activeProject, text) : null}</span>
             </div>
             {canConfirmInPlace(problem) ? (
-              <div
-                className={itemCls(false)}
+              <button
+                type="button"
+                disabled={busy}
+                className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
                 onClick={() => !busy && activeProject && confirmFolder(activeProject.id)}
               >
                 <SolarIcon name="check-circle" size={16} fit="fill" className="opacity-70" />
                 <span className="flex-1">{text("Use the folder at this location", "就是这个位置的文件夹")}</span>
-              </div>
+              </button>
             ) : null}
-            <div
-              className={itemCls(false)}
+            <button
+              type="button"
+              disabled={busy}
+              className={cn(itemCls(false), "w-full border-0 bg-transparent text-left")}
               onClick={() => !busy && activeProject && locateFolder(activeProject.id)}
             >
               <SolarIcon name="folder-open" size={16} fit="fill" className="opacity-70" />
               <span className="flex-1">{text("Locate folder…", "定位文件夹…")}</span>
-            </div>
+            </button>
           </>
         ) : (
           <div className={MENU_NOTE}>
@@ -404,9 +409,15 @@ export function ProjectMenu({
         const active = p.id === activeId;
         const unavailable = locationProblem(p) !== null;
         return (
-          <div
+          <button
             key={p.id}
-            className={cn(itemCls(false), offline && "pointer-events-none opacity-50")}
+            type="button"
+            disabled={offline}
+            className={cn(
+              itemCls(false),
+              "w-full border-0 bg-transparent text-left",
+              offline && "pointer-events-none opacity-50",
+            )}
             aria-disabled={offline || undefined}
             data-tip={
               unavailable
@@ -428,7 +439,9 @@ export function ProjectMenu({
             }
           >
             {(p.logo_url || p.icon) ? (
-              <ProjectIcon logoUrl={p.logo_url} icon={p.icon} size={16} radius="sm" />
+              <FillIcon crop={false}>
+                <ProjectIcon logoUrl={p.logo_url} icon={p.icon} size={16} radius="sm" />
+              </FillIcon>
             ) : null}
             <span className="min-w-0 flex-1 truncate">
               {parent && <span className="text-text-muted">{parent} / </span>}
@@ -447,7 +460,7 @@ export function ProjectMenu({
             ) : (
               <span className={CHECK_SLOT_PAD} aria-hidden="true" />
             )}
-          </div>
+          </button>
         );
   }
 }
@@ -553,14 +566,18 @@ export function ProjectBadge({
                 directory is gone — the menu then offers the repair. */}
             {missing ? (
               <SolarIcon name="danger-triangle" size={16} fit="fill" />
+            ) : (project?.logo_url || project?.icon) ? (
+              <FillIcon crop={false}>
+                <ProjectIcon
+                  logoUrl={project?.logo_url}
+                  icon={project?.icon}
+                  size={16}
+                  radius="sm"
+                  fallback={<SolarIcon name="folder-open" size={16} fit="fill" motionPreset="none" />}
+                />
+              </FillIcon>
             ) : (
-              <ProjectIcon
-                logoUrl={project?.logo_url}
-                icon={project?.icon}
-                size={16}
-                radius="sm"
-                fallback={<SolarIcon name="folder-open" size={16} fit="fill" />}
-              />
+              <SolarIcon name="folder-open" size={16} fit="fill" />
             )}
           </span>
           {/* Always show the project name — "Default" for the unbound

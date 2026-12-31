@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
-import { createElement as h } from "react";
+import { createElement as h, createRef } from "react";
 import { installLoader, webRoot } from "../_support/load.mjs";
 import { installDom, render } from "../_support/dom.mjs";
 
@@ -19,7 +19,8 @@ const { generate, solarGlyphs, OUTPUT } = await import("../../scripts/icons/gene
 const { SOLAR_INK } = await import("../../components/solar-icons/ink-bounds.ts");
 const { SOLAR_BODIES } = await import("../../components/solar-icons/bodies.ts");
 const { SolarIcon, solarFillViewBox } = await import("../../components/solar-icons/solar-icon.tsx");
-const { inkViewBox } = await import("../../components/ui/fill-icon.tsx");
+const { FillIcon, inkViewBox } = await import("../../components/ui/fill-icon.tsx");
+const { MachineIcon } = await import("../../components/machines/machine-icon.tsx");
 
 const root = fileURLToPath(webRoot);
 const source = (path) => readFileSync(join(root, path), "utf8");
@@ -100,10 +101,57 @@ describe("FillIcon", () => {
     }
   });
 
-  test("it grows to exactly 18 px on its control's hover", () => {
+  test("it grows to exactly 18 px on its control's hover and forwards AnimatedNavIconHandle", async () => {
     const text = source("components/ui/fill-icon.tsx");
     assert.match(text, /variants=\{HOVER_POP_FILL\}/);
     assert.match(text, /followHostHover\(/);
+    assert.match(text, /useImperativeHandle\(/);
+
+    // Controlled ref handle works cleanly (used by PlusMenuRow and PermissionBadge).
+    const ref = createRef();
+    const view = await render(h(FillIcon, { ref, crop: false }, h("img", { src: "/logo.png", alt: "", className: "object-cover" })));
+    try {
+      assert.equal(typeof ref.current?.startAnimation, "function");
+      assert.equal(typeof ref.current?.stopAnimation, "function");
+      // crop=false leaves existing image fitting (e.g. ProjectIcon's object-cover) untouched.
+      const img = view.container.querySelector("img");
+      assert.equal(img.style.objectFit, "");
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+describe("MachineIcon fill rule", () => {
+  test("fill=true pops SystemLogo and offline fallback to 18 px while preserving macOS optical alignment; fill=false stays static", async () => {
+    const mac = { id: "local", name: "This computer", kind: "local", system: "macos" };
+    const filled = await render(h(MachineIcon, { machine: mac, size: 16, fill: true }));
+    try {
+      const box = filled.container.querySelector('[data-icon-fit="fill"]');
+      assert.ok(box, "fill=true wraps SystemLogo in FillIcon");
+      assert.ok(box.querySelector('[data-machine-system="macos"]'));
+      assert.ok(box.querySelector('svg > g[transform="translate(0 -1)"]'), "macOS optical lift stays intact");
+    } finally {
+      await filled.unmount();
+    }
+
+    const plain = await render(h(MachineIcon, { machine: mac, size: 16, fill: false }));
+    try {
+      assert.equal(plain.container.querySelector('[data-icon-fit="fill"]'), null, "fill=false stays static");
+      assert.ok(plain.container.querySelector('[data-machine-system="macos"]'));
+    } finally {
+      await plain.unmount();
+    }
+
+    const offline = { id: "ssh-off", name: "Offline box", kind: "ssh", status: { state: "disconnected" } };
+    const filledOffline = await render(h(MachineIcon, { machine: offline, size: 16, fill: true }));
+    try {
+      const box = filledOffline.container.querySelector('[data-icon-fit="fill"]');
+      assert.ok(box, "fill=true wraps FallbackOfflineIcon in FillIcon");
+      assert.ok(box.querySelector("svg > defs > mask"));
+    } finally {
+      await filledOffline.unmount();
+    }
   });
 });
 
@@ -136,6 +184,7 @@ describe("scope", () => {
     "components/solar-icons/solar-icon.tsx",
     "components/brand-mark/brand-mark.tsx",
     "components/channels/channel-logo.tsx",
+    "components/machines/machine-icon.tsx",
     "components/ui/fill-icon.tsx",
   ]);
 
@@ -176,5 +225,49 @@ describe("scope", () => {
     const goal = source("components/chat/badges/goal-chip.tsx");
     assert.match(goal, /<SolarIcon name="target" size=\{16\} fit="fill" className="workdir-icon" \/>/);
     assert.doesNotMatch(goal, /\bTarget\b/);
+  });
+
+  test("composer chips and controls wrap non-Solar glyphs in FillIcon and keep pqoqubbw out of the composer", () => {
+    const permission = source("components/chat/top-bar/menus/permission-menu.tsx");
+    assert.match(permission, /<FillIcon\b[^>]*className="badge-glyph shrink-0"[^>]*>\s*<ShieldAlert\b/);
+
+    const voice = source("components/chat/composer/voice/voice-conversation-button.tsx");
+    assert.match(voice, /<FillIcon><AudioLines\b/);
+
+    const sideQuestion = source("components/chat/composer/side-question/side-question.tsx");
+    assert.match(sideQuestion, /<FillIcon><MessageCircleQuestion\b/);
+
+    const harness = source("components/chat/top-bar/menus/harness-menu.tsx");
+    assert.doesNotMatch(harness, /\bBotIcon\b/);
+    assert.match(harness, /<FillIcon><Bot\b/);
+    assert.match(harness, /<SolarIcon name="settings-minimalistic" size=\{16\} fit="fill"/);
+
+    const project = source("components/chat/top-bar/menus/project-menu.tsx");
+    assert.equal((project.match(/<FillIcon crop=\{false\}>\s*<ProjectIcon\b/g) ?? []).length, 2, "custom ProjectIcon pops in both ProjectBadge and ProjectMenu");
+    assert.doesNotMatch(project, /<div[^>]*\bonClick=/, "ProjectMenu rows are semantic buttons so HOVER_HOST covers the full row");
+
+    const controls = source("components/chat/composer/controls/controls-cluster.tsx");
+    assert.doesNotMatch(controls, /\bBookTextIcon\b/);
+    assert.match(controls, /<FillIcon><Columns2\b/);
+    assert.match(controls, /<FillIcon><Telescope\b/);
+    assert.match(controls, /<KnowledgeIcon\b/);
+
+    const knowledge = source("components/chat/composer/controls/knowledge-menu.tsx");
+    assert.doesNotMatch(knowledge, /\bBookTextIcon\b|\bSettings2\b/);
+    assert.match(knowledge, /<KnowledgeIcon\b/);
+    assert.match(knowledge, /<SolarIcon name="settings-minimalistic" size=\{16\} fit="fill"/);
+
+    for (const path of [
+      "components/chat/composer/environment-row/chips/worktree-chip.tsx",
+      "components/chat/top-bar/chips/working-dir-chips.tsx",
+    ]) {
+      assert.doesNotMatch(source(path), /<div[^>]*\bonClick=/, `${path} uses semantic buttons for menu rows so HOVER_HOST covers the full row`);
+    }
+
+    // Only the documented Fast gauge in thinking-effort-pill.tsx may import a runtime icon from animated-icons inside the composer.
+    const animatedUsers = files
+      .filter((file) => file.startsWith("components/chat/composer/") || file.startsWith("components/chat/top-bar/"))
+      .filter((file) => /import\s+(?!type\b)(?:[^;\n]*\b(?!type\b)[A-Z]\w*Icon\b)[^;\n]*from\s+["']@\/components\/animated-icons/.test(source(file)));
+    assert.deepEqual(animatedUsers, ["components/chat/composer/controls/effort/thinking-effort-pill.tsx"]);
   });
 });

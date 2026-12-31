@@ -22,13 +22,13 @@
 <tr><th scope="row">选项触发 <code translate="no">+</code></th><td><code translate="no">tuning-2</code></td></tr>
 <tr><th scope="row">添加文件</th><td><code translate="no">paperclip</code></td></tr>
 <tr><th scope="row">工具、工具配置</th><td><code translate="no">case-minimalistic</code>、<code translate="no">settings-minimalistic</code></td></tr>
-<tr><th scope="row">网页搜索、沙箱</th><td><code translate="no">global</code>、<code translate="no">box-minimalistic</code></td></tr>
-<tr><th scope="row">无人值守 关、开</th><td><code translate="no">eye</code>、<code translate="no">eye-closed</code></td></tr>
+<tr><th scope="row">网页搜索、知识库、沙箱</th><td><code translate="no">global</code>、<code translate="no">book</code>、<code translate="no">box-minimalistic</code></td></tr>
+<tr><th scope="row">无人值守 关、开；私密对话</th><td><code translate="no">eye</code>、<code translate="no">eye-closed</code>；<code translate="no">ghost</code></td></tr>
 <tr><th scope="row">思考力度；快速模式</th><td><code translate="no">fire</code>；快速时变红</td></tr>
 <tr><th scope="row">聊天模型徽章</th><td>服务商标志（<a href="#brand-marks">品牌标志</a>），没有则 <code translate="no">cpu</code></td></tr>
 <tr><th scope="row">渠道胶囊</th><td>品牌色的渠道标志（<a href="#brand-marks">品牌标志</a>）</td></tr>
-<tr><th scope="row">Agent 徽章</th><td>Agent 头像，按<a href="#the-composers-fill-rule">填充规则</a>放置</td></tr>
-<tr><th scope="row">权限徽章</th><td><code translate="no">shield-check</code></td></tr>
+<tr><th scope="row">Agent 徽章</th><td>Agent 头像，按<a href="#the-composers-fill-rule">填充规则</a>放置；外部引擎的 Agent 使用 <code translate="no">FillIcon</code> 包裹的 lucide <code translate="no">Bot</code></td></tr>
+<tr><th scope="row">权限徽章</th><td><code translate="no">shield-check</code>；危险权限模式使用 <code translate="no">FillIcon</code> 包裹的 lucide <code translate="no">ShieldAlert</code></td></tr>
 <tr><th scope="row">本地、网页标签、目标、画中画胶囊</th><td><code translate="no">monitor</code>、<code translate="no">earth</code>、<code translate="no">target</code>、<code translate="no">pip-2</code></td></tr>
 <tr><th scope="row">工作目录、添加目录</th><td><code translate="no">folder-with-files</code>、<code translate="no">add-folder</code></td></tr>
 <tr><th scope="row">项目、项目缺失</th><td><code translate="no">folder-open</code>、<code translate="no">danger-triangle</code></td></tr>
@@ -61,7 +61,7 @@
 <tr><th scope="row">Solar</th><td><code translate="no">SolarIcon fit="fill"</code> 把 view box 裁成围绕墨迹的正方形。边界在 <code translate="no">solar-icons/ink-bounds.ts</code>，光栅化 <code translate="no">bodies.ts</code> 生成（50% 层也算墨迹）：<code translate="no">npm run generate:solar-ink-bounds --workspace apps/web</code>。</td></tr>
 <tr><th scope="row">品牌标志</th><td><code translate="no">BrandMark fit="fill"</code>，经 <code translate="no">ModelMark</code> 和 <code translate="no">ChannelLogo fit="fill"</code>，数据来自 <code translate="no">brand-mark/ink-bounds.generated.ts</code></td></tr>
 <tr><th scope="row">Agent 角色</th><td><code translate="no">fit="mark"</code>，<code translate="no">components/avatar/bot/catalog.ts</code> 的 <code translate="no">botMarkFit</code>；身体作墨迹。上传图、字母方块或 DiceBear 本来就填满方框，只放大。</td></tr>
-<tr><th scope="row">其他</th><td><code translate="no">FillIcon</code>（<code translate="no">components/ui/fill-icon.tsx</code>）按几何加半个描边裁剪 svg，图片或 canvas 整体放入。墨迹框按 svg 的标记缓存，重新渲染不再测量。应用图标和 favicon 是运行时位图，没有测得的墨迹。上下文圆环只响应悬停。</td></tr>
+<tr><th scope="row">其他</th><td><code translate="no">FillIcon</code>（<code translate="no">components/ui/fill-icon.tsx</code>）按几何加半个描边裁剪 svg，图片或 canvas 整体放入，并转发 <code translate="no">AnimatedNavIconHandle</code> 供受控菜单行和胶囊驱动。墨迹框按 svg 标记缓存。已填满方框的图形——上下文圆环、<code translate="no">MachineIcon fill</code> 平台标志、自定义项目图标——传 <code translate="no">crop={false}</code>，只响应悬停放大。</td></tr>
 </tbody>
 </table>
 <details>

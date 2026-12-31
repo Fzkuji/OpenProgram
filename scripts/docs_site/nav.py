@@ -481,6 +481,7 @@ TAB_SECTIONS: dict[str, list[tuple[str, str, list[str]]]] = {
             "reference/design/runtime/programs/research.html",
             "reference/design/runtime/programs/documents.html",
             "reference/design/runtime/workflows/workflow.html",
+            "reference/design/runtime/workflows/auto-research-writing.html",
             "reference/design/runtime/workflows/workflow-recording.html",
             "reference/design/runtime/workflows/self-programming-workflow-ui.html",
             "reference/design/runtime/agent/llm-and-agent.html",

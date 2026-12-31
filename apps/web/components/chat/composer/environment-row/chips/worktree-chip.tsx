@@ -102,31 +102,35 @@ export function WorktreeChip() {
 
   function worktreeItems(row: WorktreeRow) {
     const disabled = Boolean(held || busy);
-    const cls = (danger = false) => cn(itemCls(false, danger), disabled && "pointer-events-none opacity-50");
+    const cls = (danger = false) => cn(
+      itemCls(false, danger),
+      "w-full border-0 bg-transparent text-left",
+      disabled && "pointer-events-none opacity-50",
+    );
     return (
       <>
-        <div className={cls()} aria-disabled={disabled || undefined}
+        <button type="button" disabled={disabled} className={cls()} aria-disabled={disabled || undefined}
           data-tip={text("Commits what the worktree holds and merges it into the checkout.", "提交 worktree 里的改动并合并到工作目录。")}
           onClick={() => void run(`merge:${row.id}`, () => mergeWorktree(sessionId!, row.id))}>
           <SolarIcon name="git-graph" size={16} fit="fill" className="opacity-70" />
           <span className="min-w-0 flex-1 truncate">{text("Merge into checkout", "合并到工作目录")}</span>
-        </div>
-        <div className={cls()} aria-disabled={disabled || undefined}
+        </button>
+        <button type="button" disabled={disabled} className={cls()} aria-disabled={disabled || undefined}
           onClick={() => void run(`squash:${row.id}`, () => mergeWorktree(sessionId!, row.id, true))}>
           <SolarIcon name="git-pull-request" size={16} fit="fill" className="opacity-70" />
           <span className="min-w-0 flex-1 truncate">{text("Squash into one commit", "压成一个提交合并")}</span>
-        </div>
-        <div className={cls()} aria-disabled={disabled || undefined}
+        </button>
+        <button type="button" disabled={disabled} className={cls()} aria-disabled={disabled || undefined}
           data-tip={text("Leaves the folder and its git branch for you; the branch goes back to the checkout.", "保留目录和 git 分支给你，这个分支回到工作目录。")}
           onClick={() => void run(`keep:${row.id}`, () => keepWorktree(sessionId!, row.id))}>
           <SolarIcon name="archive" size={16} fit="fill" className="opacity-70" />
           <span className="min-w-0 flex-1 truncate">{text("Keep as a git branch", "保留为 git 分支")}</span>
-        </div>
-        <div className={cls(true)} aria-disabled={disabled || undefined}
+        </button>
+        <button type="button" disabled={disabled} className={cls(true)} aria-disabled={disabled || undefined}
           onClick={() => { if (!disabled) { setOpen(false); setConfirmDiscard(row); } }}>
           <SolarIcon name="trash-bin-minimalistic" size={16} fit="fill" />
           <span className="min-w-0 flex-1 truncate">{text("Discard…", "丢弃…")}</span>
-        </div>
+        </button>
       </>
     );
   }
@@ -160,19 +164,32 @@ export function WorktreeChip() {
         <PopoverContent side="top" align="start" sideOffset={10} className="w-auto border-0 bg-transparent p-0 shadow-none">
           <div className={`${MENU_PANEL} w-[300px]`}>
             <div className={GROUP_LABEL}>{text("Where this branch runs", "这个分支在哪里运行")}</div>
-            <div className={cn(itemCls(false), own ? "" : "cursor-default")}
-              onClick={() => { if (own) setOpen(false); }}>
+            <button
+              type="button"
+              className={cn(itemCls(false), "w-full border-0 bg-transparent text-left", own ? "" : "cursor-default")}
+              onClick={() => { if (own) setOpen(false); }}
+            >
               <SolarIcon name="folder" size={16} fit="fill" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{text("Checkout", "工作目录")}</span>
               {own ? <span className={CHECK_SLOT_PAD} /> : <MenuCheck />}
-            </div>
-            <div className={cn(itemCls(false), (own || !sourceRepo || busy) && "cursor-default", !own && !sourceRepo && "pointer-events-none opacity-50")}
+            </button>
+            <button
+              type="button"
+              disabled={!own && !sourceRepo}
+              aria-disabled={(!own && !sourceRepo) || undefined}
+              className={cn(
+                itemCls(false),
+                "w-full border-0 bg-transparent text-left",
+                (own || !sourceRepo || busy) && "cursor-default",
+                !own && !sourceRepo && "pointer-events-none opacity-50",
+              )}
               data-tip={own ? undefined : text("The branch's next turn runs in a new git worktree; other branches keep the checkout.", "这个分支的下一轮在新的 git worktree 里运行，其他分支仍用工作目录。")}
-              onClick={() => { if (!own && sourceRepo) void run("create", () => createBranchWorktree(sessionId!, branchId)); }}>
+              onClick={() => { if (!own && sourceRepo) void run("create", () => createBranchWorktree(sessionId!, branchId)); }}
+            >
               <SolarIcon name="git-graph" size={16} fit="fill" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{own ? shortName(own) : text("Own worktree", "独立 worktree")}</span>
               {own ? <MenuCheck /> : <span className={CHECK_SLOT_PAD} />}
-            </div>
+            </button>
             {own ? (
               <>
                 <div className={MENU_NOTE}>{`${fileCount(own)}${committed(own)}`}</div>

@@ -68,6 +68,12 @@ export const WebSearchIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
   },
 );
 
+export const KnowledgeIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
+  function KnowledgeIcon({ size = 16 }, ref) {
+    return <SolarIcon ref={ref} fit="fill" name="book" size={size} />;
+  },
+);
+
 export const SandboxIcon = forwardRef<AnimatedNavIconHandle, IconProps>(
   function SandboxIcon({ size = 16 }, ref) {
     return <SolarIcon ref={ref} fit="fill" name="box-minimalistic" size={size} />;

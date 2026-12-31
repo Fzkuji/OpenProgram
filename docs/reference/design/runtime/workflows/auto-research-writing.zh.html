@@ -1,0 +1,31 @@
+<title>Auto Research 论文写作规划</title>
+<meta name="description" content="怎样用章节计划、证据核对和作者偏好指导论文改稿。">
+<h1>Auto Research 论文写作规划</h1>
+<p>作者看到每条修改建议时，应能判断原句有什么问题、修改依据是什么，以及保留原句是否影响投稿。</p>
+<h2>实现状态</h2>
+<p><a href="https://github.com/Fzkuji/OpenProgram/tree/main/examples/applications/auto_research">Auto Research</a> 已有 <code>plan</code> 任务，检查章节计划是否填写并获批。指定章节的 <code>paper_check</code> 使用该计划，全文检查可以独立执行。以下为待实施方案。</p>
+<h3>1. 按来源划分规则</h3>
+<table class="stack fixed">
+<thead><tr><th>来源</th><th>处理方式</th></tr></thead>
+<tbody>
+<tr><th scope="row">共享规则</th><td>复用规则前，逐项核查现有检查逻辑、提示词、模板和测试的来源。仅随应用分发独立编写或已获分发许可的规则。保密资料及其衍生内容不得用于生成、评测或日志。测试使用虚构论文。</td></tr>
+<tr><th scope="row">会议要求</th><td>通过 <code>workflow/venue.md</code> 和 <code>workflow/rules.json</code> 记录已核实的会议、年份、赛道和投稿阶段要求。ICLR、NeurIPS 和各工作坊分别配置。来源缺失或要求冲突时，列出待确认项。</td></tr>
+<tr><th scope="row">作者偏好</th><td>保留 <code>writing_rules</code> 自由文本格式，作用域限于当前论文。本次改稿的明确指令优先于 <code>workflow/style.md</code> 学到的偏好。只使用作者指定的范文，不自动导入个人记忆。</td></tr>
+</tbody></table>
+<h3>2. 写作前先确定章节论证</h3>
+<p>沿用 <code>templates/plan.md</code> 的章节目的、证据、结论边界和段落顺序。逐段关联论点与结果或文献。缺少依据时，在计划中标出缺口，正文暂不写入相应结论。</p>
+<table class="stack fixed">
+<thead><tr><th>章节</th><th>审读问题</th></tr></thead>
+<tbody>
+<tr><th scope="row">摘要与引言</th><td>动机是否说明研究缺口及贡献的意义？作者可选择将具体分数和模型列表留在结果部分，保留界定研究对象所需的专名。</td></tr>
+<tr><th scope="row">相关工作</th><td>是否围绕问题组织段落，说明关键差异，避免连续罗列方法名？引用是否紧跟对应论述？</td></tr>
+<tr><th scope="row">方法与实验设置</th><td>读者能否从输入、处理步骤追踪到输出？用 <code>settings_check</code> 核对论文设置与实现。</td></tr>
+<tr><th scope="row">结果与局限</th><td>用 <code>result_numbers</code> 核对实测值，用 <code>baseline_numbers</code> 核对引用值。归纳结论前检查指标方向、比较条件与反例。</td></tr>
+<tr><th scope="row">图表</th><td>用 <code>caption_check</code> 检查引用和图注。核对单位、舍入和高亮数值是否与正文比较一致。</td></tr>
+</tbody></table>
+<h3>3. 审阅并应用选定修改</h3>
+<p>按原文位置汇总 <code>paper_check</code>、<code>proofread</code> 和 <code>writing_style</code> 的发现。在 <code>edits.json</code> 配套报告中展示原文、建议、原因、依据和级别。已证实的错误和明确违反投稿硬性要求的内容列为必改，存在歧义的交由作者判断，文风建议不阻断检查。</p>
+<p>保留动机、引用和限定条件。没有明确理由时跳过同义替换。批准后先备份源码，仅对仍匹配的原文应用选定修改，编译干净版 PDF，可另生成绿色标新增、红色标删除的对照版。原文变化或编译失败时保留上次可用版本并报告受影响段落。</p>
+<h3>4. 验收测试</h3>
+<p>用虚构样例验证同一次运行的表格写 81.2、正文误写 82.1 时，正文被标为必改。引言中准确的分数移至结果段仅为可选建议。验证拒绝建议后原文不变，另一篇论文不继承偏好，缺少风格配置的旧项目仍能运行。</p>
+<p>模拟编译失败，核对原始源码和 PDF 均未受损。检查投稿包不含对照标记、私人范文及本地路径。启用共享默认规则前核实来源。</p>
